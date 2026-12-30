@@ -1,6 +1,6 @@
 # How can the GM preview a linked record?
 
-[Q56](matrix.md#q56) · [Acceptance](record-checks.md#preview-a-saved-link) · **Accepted. End-to-end and Mac verification pending.**
+[Q56](matrix.md#q56) · [Acceptance](record-checks.md#preview-a-saved-link) · **Accepted.** [Mounted Linux evidence](../../PROGRESS/review25.md) covers the saved NPC. [The Last Ferry](../../PROGRESS/ferry25.md) adds the location and thread. Mac verification remains open.
 
 While running a session, the GM can check a [linked record](matrix.md#q05)
 without leaving the sentence. In [design 29](../design/README.md#d29),
@@ -85,7 +85,10 @@ Use a bounded read on the GM data connection under the
 [owner's current read policy](rpc.md#private-editing-access). For a saved
 link send source ID, relation, target ID and expected source version.
 The owner resolves the relation at one queue barrier, including its direction
-and membership evidence. For a locally added link request the saved target
+and membership evidence. A note’s parent label requires its saved `session`
+edge. Each encounter actor label, including the current turn, requires
+an NPC in its saved `participants`. Check that field and the target identity
+independently. Keep the session picker separate from Open and Preview. For a locally added link request the saved target
 alone. The client checks the draft link before and after the read. Never
 send the draft or infer a stored relationship. Both paths require independent
 target access. Return only the bounded summary and a validity handle tied to

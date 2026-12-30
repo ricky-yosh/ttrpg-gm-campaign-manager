@@ -1,0 +1,90 @@
+namespace gmmap;
+
+test "J2-M.9 nested terrain at stack capacity reads only visible inputs and reuses them after cancellation" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:m", maps.MapRecord {
+        name: "Field", width: 4096, height: 2048, fogWidth: 4, fogHeight: 4,
+    })
+    stock(mut f, "source:red", "16 16", 256, [255, 0, 0])?
+    stock(mut f, "source:hidden", "16 16", 256, [0, 255, 0])?
+    stock(mut f, "source:blue", "1 1", 1, [0, 0, 255])?
+    let red = decode<maps.Source>(f.c.cache.rows.get("source:red")?.body)?
+    let drawing = f.s.sheet.assets.get(red.digest)?
+    clear_sheet(mut f.s)
+    let tile = blue_tile()
+    put(mut f.c.cache.rows, "tile:paint_15_7", maps.Tile {
+        map: "map:m", leaf: "layer:paint", x: 15, y: 7, width: 128, height: 128,
+        digest: std.enc.hex_32(std.crypto.sha256(tile)), sources: ["source:blue"],
+    })
+    put(mut f.c.cache.rows, "layer:paint", maps.Layer { map: "map:m", name: "Field", kind: "terrain" })
+    // Seven groups and 121 leaves. All copies cover the same 16 by 16 patch.
+    let children: Vec<str> = ["layer:paint"]
+    for i in 0..120 {
+        let id = "layer:art$i"
+        let copies: Vec<str> = []
+        let count: u64 = if i == 0 { 393 } else { 1 }
+        for j in 0..count {
+            let copy = "placement:art${i}_$j"
+            put(mut f.c.cache.rows, copy, maps.Placement {
+                source: if i == 0 { "source:red" } else { "source:hidden" }, x: 1976, y: 952,
+            })
+            copies.push(copy)
+        }
+        put(mut f.c.cache.rows, id, maps.Layer {
+            map: "map:m", name: "Drawing $i", kind: "artwork", shown: i == 0, children: copies,
+        })
+        children.push(id)
+    }
+    for i in 0..7 {
+        let group = "layer:group$i"
+        put(mut f.c.cache.rows, group, maps.Layer {
+            map: "map:m", name: "Group $i", kind: "group", children: children.clone(),
+        })
+        children = [group]
+    }
+    put(mut f.c.cache.rows, "stack:m", maps.Stack { map: "map:m", children })
+    refresh(mut f.s, f.c, f.ctx)
+    assert f.s.board.art.tree.layers.len() == 128 && f.s.board.art.tree.placements.len() == 512
+    let _ = art_action(mut f, .Select("layer:paint"))?
+    choose(mut f.s, .Erase)
+    input_value(mut f.s.layers, "Diameter", "4")
+    input_value(mut f.s.layers, "Softness", "0")
+    f.s.camera = Camera { w: 256.0, h: 256.0, zoom: 16.0 }
+    let view = bookmark(f.s)
+    let index: u64 = 7 * 32 + 15
+    let offset: u64 = 4 * (64 * 128 + 64)
+    for cold in [true, false] {
+        plan_regions(mut f.s)?
+        assert f.s.sheet.regions.len() == 1 && f.s.sheet.todo == [index]
+        let cell = f.s.sheet.regions.get(index)?
+        assert cell.sources == ["tile:paint_15_7", "source:red"] && cell.signature.len() == 394
+        if cold {
+            assert !region_ready(f.s.board.art, mut f.s.sheet, index)?
+            let .Call { method, .. } = media(mut f.s, f.c) else { fail invalid() }
+            assert method == "terrain.tile"
+            reply(mut f.s, gmview.Reply { method, value: std.json.encode(maps.TileReply { hex: std.enc.hex_str(tile) }) })?
+            assert !region_ready(f.s.board.art, mut f.s.sheet, index)?
+            let .Call { method: read, params, .. } = media(mut f.s, f.c) else { fail invalid() }
+            assert read == "media.getPart" && decode<SourceRead>(params)?.id == "source:red"
+            let chunk = Chunk { digest: red.digest.clone(), offset: 0, size: drawing.len(), hex: std.enc.hex_str(drawing) }
+            reply(mut f.s, gmview.Reply { method: read, value: std.json.encode(chunk) })?
+            let .Call { method: released, .. } = media(mut f.s, f.c) else { fail invalid() }
+            assert released == "media.release"
+        }
+        assert region_ready(f.s.board.art, mut f.s.sheet, index)?
+        let saved = region_pixels(f.s, index, false)?
+        assert saved[offset] == 0 && saved[offset + 2] == 255
+        f.s.sheet.todo = []
+        f.s.sheet.pinned = Set.new()
+        let center = maps.Sample { x: 1984.5, y: 960.5 }
+        begin(mut f.s, f.c, f.ctx, center, false)?
+        assert f.s.gesture.active && f.s.sheet.preview.dirty.len() == 1
+        let pixels = region_pixels(f.s, index, true)?
+        assert pixels[offset] == 255 && pixels[offset + 1] == 0 && pixels[offset + 2] == 0
+        assert key(mut f.s, f.c, f.ctx, .Escape)? is .None
+        assert release(mut f.s, f.c, f.ctx, center)? is .None && region_pixels(f.s, index, false)? == saved
+        assert bookmark(f.s) == view && f.s.layers.layer == "layer:paint" && f.s.tool == .Erase
+        assert bytes(f.s) == tile.len() + drawing.len() && f.s.sheet.checked.len() == 2
+        assert f.s.pending.method.is_empty() && media(mut f.s, f.c) is .None
+    }
+}

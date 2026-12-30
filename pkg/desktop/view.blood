@@ -6,77 +6,70 @@ priv fn command_label(command: str, quiet: bool) -> str {
     if quiet { "Changed · $command" } else { command.clone() }
 }
 
-priv fn toolbar(s: State, mut v: ui.View<Msg>) {
-    let t = layout_theme(s)
-    let side = std.num.min(s.width * 0.31, 322.0)
-    let box = ui.Box.row(t.gap).with_h(.Fixed { pt: chrome_bar(t) })
-    let bar = v.open_row("toolbar", box)
-    defer v.end(move bar)
-    if s.tab == .Import && gmlayout.host(s.layout, s.active) == 1 {
-        gmstyle.text(mut v, t, "importing", if s.importPort is .Some(.Records) { "Choose a portrait" } else { "Import map artwork" }, .Title)
-        gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
-        return
-    }
-    v.row("identity", ui.Box.row(t.gap).with_w(.Fixed { pt: side })) { mut tools =>
-        let label = if s.width >= 920.0 * t.scale { "Campaign GM" } else { "GM" }
-        gmstyle.text(mut tools, t, "campaign", label, .Title)
-        if s.ctrl.trusted && client.ready(s.c) {
-            gmstyle.icon(mut tools, t, "undo", "arrow.uturn.backward", "Undo", false, t.control, .Review(.Undo))
-            gmstyle.icon(mut tools, t, "redo", "arrow.uturn.forward", "Redo", false, t.control, .Review(.Redo))
-        }
-    }
-    v.key(.Char { ch: 107 }, ui.Mods { cmd: true }, .Find)
-    gmstyle.field(mut v, t, "search", "Find command  ⌘K", s.query) { move change => .Query(move change) }
-    v.on_key(.Enter, ui.Mods {}, .Run)
-    let command = search(s)
-    let cue = s.ctx.frame
-    let label = command_label(command, cue.quiet)
-    let action: Msg = if !command.is_empty() { .Run } else if cue.quiet { .Recent } else { .Find }
-    let wide = s.width >= 1100.0 * t.scale
-    let ink = gmstyle.appearance(t, if cue.quiet { .Active } else { .Command })
-    ink.focus_for = cue_id()
-    if cue.quiet && command.is_empty() && !t.prefs.reduced && ink.color is .Some(c) {
-        ink.color = .Some(ui.Color { a: cue.opacity, ..c })
-    }
-    let size = side - (if wide { 80.0 + t.gap } else { 0.0 })
-    v.button_box("cue", label, .Fixed { pt: size }, .Fixed { pt: t.control }, v.style(ink), move action)
-    if wide {
-        v.text_box("privacy", "GM only", .Fixed { pt: 80.0 }, .Hug, gmstyle.style(mut v, t, .Status))
-    }
-}
-
-priv fn chrome_bar(t: gmstyle.Theme) -> f32 { std.num.max(36.0, t.control + 4.0) }
-
-priv fn chrome_height(t: gmstyle.Theme) -> f32 { 100.0 + 2.0 * chrome_bar(t) }
-
 priv fn state_label(s: State) -> str {
-    if !s.ctrl.trusted { return "GM control lost · Reopen the campaign for edits" }
+    if !s.ctrl.trusted {
+        if !client.can_close(s.c) { return "GM control lost · Drafts retained · Reopen to edit" }
+        return "GM control lost · Reopen the campaign for edits"
+    }
     if s.c.isolated { return "Campaign identity changed · Drafts isolated" }
     if s.c.cache.stale { return "Reconnecting · Drafts retained" }
-    if s.writing { return "Saving…" }
+    if s.writing {
+        if !s.c.drafts.is_empty() { return "Saving… · Drafts retained" }
+        return "Saving…"
+    }
     let saved = "Revision ${s.c.cache.cursor}"
     if s.c.drafts.is_empty() { return saved }
+    if s.c.drafts.len() == 1 { return "$saved · 1 draft" }
     "$saved · ${s.c.drafts.len()} drafts"
+}
+
+// Temporary messages can be dismissed. A missing Live result belongs
+// to the session and remains visible even after an unrelated Save.
+priv fn has_notice(s: State) -> bool {
+    !s.notice.is_empty() || s.release.blocked || !s.release.key.is_empty()
+}
+
+priv fn dismissible(s: State) -> bool {
+    !s.notice.is_empty() && s.notice != CHECK_RELEASE && s.notice != REOPEN_RELEASE
+}
+
+priv fn notice_label(s: State) -> str {
+    if dismissible(s) && s.notice != EDIT_SAVED { return s.notice.clone() }
+    if !s.ctrl.trusted || s.c.isolated || s.c.cache.stale || s.writing { return state_label(s) }
+    let dirty = !client.can_close(s.c)
+    if s.release.blocked {
+        if dirty { return "Unsaved changes · Save, then Reopen to check Live" }
+        if s.notice == EDIT_SAVED { return "$EDIT_SAVED · Live blocked · Reopen to check" }
+        return REOPEN_RELEASE
+    }
+    if !s.release.key.is_empty() {
+        let progress = if s.release.awaiting { "Saving Live edit…" } else { CHECK_RELEASE }
+        if dirty { return "$progress · Unsaved changes remain" }
+        return progress
+    }
+    if dirty && s.notice == EDIT_SAVED { return "$EDIT_SAVED · Unsaved changes remain" }
+    s.notice.clone()
 }
 
 priv fn status(s: State, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
-    let row = v.open_row("status", ui.Box.row(t.gap).with_h(.Fixed { pt: chrome_bar(t) - 2.0 }))
+    let row = v.open_row("status", status_box(s, t))
     defer v.end(move row)
     if s.closeAsked {
         gmstyle.text(mut v, t, "quit", "Leave the campaign? Unsent work will be lost. Submitted changes may still finish.", .Conflict)
-        gmstyle.button(mut v, t, "keep", "Keep editing", .Cancel)
-        gmstyle.action(mut v, t, "close", "Leave", gmstyle.Control { role: .Danger }, .Discard)
+        gmstyle.button(mut v, t, "keep", "Keep editing", .KeepEditing(s.closeSerial))
+        gmstyle.action(mut v, t, "close", "Leave", gmstyle.Control { role: .Danger }, .Leave {
+            serial: s.closeSerial, drafts: client.draft_serial(s.c),
+        })
         return
     }
     if s.askEditor != 0 {
-        let id = s.askEditor
-        gmstyle.text(mut v, t, "dirty", "Save changes to ${layout_title(s, id)} before closing?", .Conflict)
-        gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
-        gmstyle.action(mut v, t, "discard", "Discard", gmstyle.Control { role: .Danger }, .DiscardClose(id))
-        gmstyle.action(mut v, t, "save", "Save", gmstyle.Control {
-            role: .Confirm, disabled: !layout_access(s, id) || close_busy(s, id) || s.ordinary.is_some(),
-        }, .SaveClose(id))
+        if !close_visible(s) {
+            gmstyle.text(mut v, t, "dirty", "Return to the original editor to finish closing it.", .Conflict)
+            if layout_picker(s).is_none() { gmstyle.button(mut v, t, "cancel", "Cancel", .CancelClose(s.closeSerial)) }
+            return
+        }
+        gmstyle.text(mut v, t, "status", state_label(s), .Status)
         return
     }
     if s.reverse is .Some(action) && !action.target.is_empty() && action.submitted.is_empty() {
@@ -86,26 +79,35 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "confirm", verb, gmstyle.Control { role: .Confirm }, .Reverse(action.clone()))
         return
     }
-    if s.back.is_some() && s.tab != .Import { gmstyle.button(mut v, t, "back", "Back", .Back) }
+    let active = gmlayout.active(s.layout)
+    if map_return(s, 1, active) {
+        gmstyle.button(mut v, t, "back", "Back", .Native(ticket(s, 1, active), .Back))
+    }
     if s.tab == .Map {
         gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
     }
-    let text = if s.notice.is_empty() { client.summary(s.c) } else { s.notice.clone() }
-    if !text.is_empty() {
-        gmstyle.text(mut v, t, "message", text, .Status)
-        gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss)
+    if has_notice(s) {
+        gmstyle.text(mut v, t, "message", notice_label(s), .Status)
+        if dismissible(s) { gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss) }
     } else {
         gmstyle.text(mut v, t, "status", state_label(s), if s.writing { .Pending } else { .Status })
+        if !session_bar(s) { v.text_box("output", "Player off", .Hug, .Hug, gmstyle.style(mut v, t, .Caption)) }
     }
 }
 
 priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
-    let box = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { top: 32.0, left: 16.0, right: 16.0, bottom: 10.0 } }
-    let root = v.open_col("root", box.with_style(gmstyle.style(mut v, t, .Chrome)))
+    let box = if s.c.shielded || s.c.isolated {
+        ui.Box.fill().with_gap(t.gap).with_pad(header_pad(t))
+    } else { ui.Box.fill() }
+    let quiet = canvas_focus(s)
+    let frame = box.with_style(gmstyle.style(mut v, t, .Chrome))
+    let root = if quiet { v.open_stack("root", frame) } else { v.open_col("root", frame) }
     defer v.end(move root)
-    v.key(.Escape, ui.Mods {}, .Cancel)
+    let escape: Msg = if s.closeAsked { .KeepEditing(s.closeSerial) }
+        else if layout_pending(s) { .Cancel } else { .Escape(layout_visit(s)) }
+    v.key(.Escape, ui.Mods {}, move escape)
     if s.c.shielded || s.c.isolated {
         gmstyle.text(mut v, t, "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
         if s.closeAsked { status(s, mut v) }
@@ -114,12 +116,19 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     }
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
+    if quiet {
+        layout_draw(s, mut v)
+        focus_strip(s, t, mut v)
+        return
+    }
     let from = v.msgs.len()
     toolbar(s, mut v)
     stamp(s, 1, 0, from, mut v)
+    chrome_rule(mut v, t, "header-edge")
+    if session_bar(s) { table_bar(s, mut v) }
     layout_draw(s, mut v)
+    chrome_rule(mut v, t, "status-edge")
     if !host_recovery(s, mut v) { status(s, mut v) }
-    table_bar(s, mut v)
 }
 
 priv fn image(picture: Picture, width: f32, height: f32, mut v: ui.View<Msg>) {
@@ -149,6 +158,12 @@ priv fn rules(x: presenter.Status) -> str {
 priv fn last_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
+    // Do not display the old image or claim black while the receiver
+    // is still fencing the stream. Only its reply settles the session.
+    if blank_waiting(s) {
+        gmstyle.text(mut v, theme, "blanking", "Waiting for the display to confirm Blank…", .Pending)
+        return
+    }
     let label = if x.frame == 0 { "Last confirmed output" }
         else if x.mode == "paused" { "Held · Frame ${x.frame}" }
         else if x.liveKind == "portrait" { "Portrait · Frame ${x.frame}" }
@@ -160,7 +175,7 @@ priv fn last_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.Vie
         gmstyle.text(mut v, theme, "loading", "Checking confirmed pixels…", .Status)
     } else {
         image(t.live, w, h, mut v)
-        if x.mode == "paused" {
+        if x.mode == "paused" && !fence_waiting(s) {
             if x.canContinue {
                 let keep = if x.stage.is_empty() { "Continue current" } else { "Continue current · Discard Next" }
                 gmstyle.action(mut v, theme, "keep", keep, gmstyle.Control { w: .Fill, h: .Fixed { pt: theme.control } }, press(t, .Continue))
@@ -174,6 +189,10 @@ priv fn last_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.Vie
 priv fn next_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
+    if fence_waiting(s) {
+        gmstyle.text(mut v, theme, "pending", transition_label(s), .Title)
+        return
+    }
     if x.pending {
         gmstyle.text(mut v, theme, "pending", player_label(t), .Title)
         if !t.sent.id.is_none() {
@@ -295,14 +314,14 @@ priv fn bar_action(mut v: ui.View<Msg>, theme: gmstyle.Theme, key: str, label: s
     else { gmstyle.button(mut v, theme, key, label, move msg) }
 }
 
-priv fn emergency(s: State, theme: gmstyle.Theme, mut v: ui.View<Msg>) {
+priv fn emergency(s: State, theme: gmstyle.Theme, compact: bool, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
     if x.mode == "stopped" && t.route.is_none() { return }
     let waiting = s.ctrl.method == "presenter.publish" || s.ctrl.method == "presenter.resume"
-    let pause = !t.stop && (pausable(x) || waiting)
-    let blankReady = !t.stop && !x.generation.is_empty() && x.mode != "starting" && x.action != "blank"
-    if theme.scale > 1.15 {
+    let pause = !t.stop && !fence_waiting(s) && (pausable(x) || waiting)
+    let blankReady = !t.stop && !blank_waiting(s) && !x.generation.is_empty() && x.mode != "starting"
+    if compact && theme.scale > 1.15 {
         if pause { bar_action(mut v, theme, "pause", "Pause at last publication", "pause.circle", press(t, .Pause)) }
         if blankReady { bar_action(mut v, theme, "blank", "Blank player display", "eye.slash.circle", press(t, .Blank)) }
         if !t.stop { bar_action(mut v, theme, "stop", "Stop player session", "stop.circle", .Stop) }
@@ -319,34 +338,43 @@ priv fn emergency(s: State, theme: gmstyle.Theme, mut v: ui.View<Msg>) {
         gmstyle.Control { role: .Danger, disabled: t.stop, name: "Stop the player session" }, .Stop)
 }
 
+priv fn transition_label(s: State) -> str {
+    if stopping(s) { return "Stopping…" }
+    if blank_waiting(s) { return "Blanking…" }
+    if pause_waiting(s) { return "Pausing…" }
+    player_label(s.table)
+}
+
 priv fn safety_bar(s: State, mut v: ui.View<Msg>) {
     let row = v.open_row("player", ui.Box.row(6.0).with_h(.Fixed { pt: 36.0 }))
     defer v.end(move row)
     let theme = layout_theme(s)
-    let status = if stopping(s) { "Stopping…" } else { player_label(s.table) }
+    let status = transition_label(s)
     v.text_box("state", status, .Fill, .Fixed { pt: 30.0 }, gmstyle.style(mut v, theme, .Status))
-    emergency(s, theme, mut v)
+    emergency(s, theme, true, mut v)
 }
 
 priv fn table_bar(s: State, mut v: ui.View<Msg>) {
     let theme = layout_theme(s)
-    let row = v.open_row("player", ui.Box.row(6.0).with_h(.Fixed { pt: 36.0 }))
+    let pad = ui.Insets.xy(header_pad(theme).left, 0.0)
+    let row = v.open_row("player", ui.Box.row(6.0).with_h(.Fixed { pt: session_height(theme) }).with_pad(pad)
+        .with_style(gmstyle.style(mut v, theme, .Header)))
     defer v.end(move row)
     let t = s.table
     let x = t.current
     let armed = x.mode != "stopped"
-    let label = if stopping(s) { "Stopping…" } else { player_label(t) }
+    let label = transition_label(s)
     if t.motion.tool == "move" && gmmap.live_distance(s.board) is .Some(px) {
         label.push("  ·  $px px")
     }
     if armed { label.push("  ·  ${duration(s)}") }
     let ink = gmstyle.style(mut v, theme, if x.pending { .Pending } else { .Status })
-    v.text_box("state", label, .Fill, .Fixed { pt: 30.0 }, ink)
+    v.text_box("state", label, .Fill, .Fixed { pt: std.num.min(32.0, 20.0 * theme.scale) }, ink)
     if !s.ctrl.trusted || stopping(s) { return }
     let compact = s.width < 1040.0 * theme.scale
     if !t.motion.tool.is_empty() {
         bar_action(mut v, theme, "cancel", "Cancel Live  ·  Esc", "xmark.circle", press(t, .CancelLive))
-    } else if !t.check && t.inspect.is_none() {
+    } else if !fence_waiting(s) && !t.check && t.inspect.is_none() {
         if !x.stage.is_empty() && s.tab != .Table {
             bar_action(mut v, theme, "inspect", if x.stale { "Stale Next" } else { "Next" }, "rectangle.on.rectangle", .Open(.Table))
         }
@@ -357,9 +385,9 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
         if available(s, "move") { bar_action(mut v, theme, "move", "Live move", "arrow.up.and.down.and.arrow.left.and.right", press(t, .Arm("move"))) }
         if available(s, "reveal") { bar_action(mut v, theme, "reveal", "Live reveal", "paintbrush", press(t, .Arm("reveal"))) }
         let id = selected(s)
-        if (!armed || settled(x)) && allowed_source(s, id) && s.safe {
+        if preview_ready(s, id) {
             let candidate = selection(s, id)
-            if portrait(s, id).is_some() {
+            if portrait_shortcut(s,id) {
                 let photo = candidate.clone()
                 photo.portrait = "image"
                 bar_action(mut v, theme, "portrait", "Show portrait", "person.crop.square", inspect_choice(t, move photo))
@@ -376,5 +404,5 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    emergency(s, theme, mut v)
+    emergency(s, theme, false, mut v)
 }

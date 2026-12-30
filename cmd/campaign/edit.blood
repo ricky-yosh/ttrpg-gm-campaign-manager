@@ -51,6 +51,18 @@ priv fn prepared(intent: Change, cache: sync.Cache) -> contract.Edit fails { con
     }
 }
 
+// A standalone create with no other guards has exactly one possible
+// original basis. Send that same canonical command so the owner checks
+// its scoped receipt before the stale zero. Never invent old versions of
+// related rows or turn a stale preparation into an actionable request.
+priv fn submission(intent: Change, cache: sync.Cache) -> contract.Edit fails { contract.Problem } {
+    if !intent.prepare && intent.version == "0" && intent.put.body != "null" && cache.rows.contains(intent.put.id) {
+        let original = prepared(intent, sync.cache())?
+        if original.expected.len() == 1 { return original }
+    }
+    prepared(intent, cache)?
+}
+
 priv fn single_edit(opts: Options) -> str needs { std.sys.Stdio, ipc.Native } fails { contract.Problem } {
     let intent = change(opts.words)?
     let session = connect(opts)?
@@ -62,7 +74,7 @@ priv fn single_edit(opts: Options) -> str needs { std.sys.Stdio, ipc.Native } fa
         fail contract.Problem { kind: "binding.mismatch" }
     }
     let cache = snapshot(mut session)?
-    let params = wire.canonical(std.json.encode(prepared(intent, cache)?))?
+    let params = wire.canonical(std.json.encode(submission(intent, cache)?))?
     if intent.prepare { return render(params, opts.json) }
     render(remote.request(mut session, "campaign.edit", params)?, opts.json)
 }

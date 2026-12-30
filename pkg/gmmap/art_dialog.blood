@@ -94,10 +94,45 @@ priv fn art_dialog<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         let ready = s.sheet.preview.dirty.is_empty() && s.sheet.error.is_empty()
         gmstyle.action(mut v, s.theme, "confirm", title, gmstyle.Control {
             role: .Confirm, disabled: !ready, name: if ready { title.clone() } else { "Wait for the preview" },
-            w: if s.vertical || s.width < 470.0 * s.theme.scale { .Fill } else { .Hug },
+            w: if stacked(s) { .Fill } else { .Hug },
         }, send(.Art(.Confirm)))
     }
     v.end(move row)
+}
+
+priv fn wide_inspector(s: State) -> bool {
+    s.width >= 1200.0 * s.theme.scale && s.height >= 680.0 * s.theme.scale
+}
+
+priv fn wide_layers(s: State) -> bool { s.layers.pane == .Stack && wide_inspector(s) }
+
+// Drag offsets, row hit areas and the floating sheet use one stride.
+priv fn stack_step(s: State) -> f32 {
+    if wide_layers(s) { return 51.0 * s.theme.scale }
+    s.theme.control + 8.0 * s.theme.scale
+}
+
+priv fn art_header<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let side = if wide_layers(s) { 38.0 * t.scale } else { t.control }
+    let stack = s.layers.pane == .Stack
+    let title = if stack { "Layers" } else { "Terrain" }
+    let menu = if stack { "Layer actions and editors" } else { "Terrain actions and editors" }
+    let narrow = inspector_width(s) < 180.0 * t.scale
+    if narrow { gmstyle.text(mut v, t, "title", title, .Brand) }
+    v.row("header", ui.Box { align: .Center, h: .Fixed { pt: stack_step(s) } }) { mut v =>
+        if !narrow { v.text_box("title", title, .Fill, .Hug, gmstyle.style(mut v, t, if wide_inspector(s) { .Title } else { .Brand })) }
+        gmstyle.icon(mut v, t, "actions", "ellipsis", menu, s.layers.menu == .Actions,
+            side, send(.Art(.StackMenu(.Actions))))
+        if stack {
+            gmstyle.icon(mut v, t, "add", "plus", "New layer", s.layers.menu == .Add,
+                side, send(.Art(.StackMenu(.Add))))
+        }
+        gmstyle.action(mut v, t, "close", "×", gmstyle.Control {
+            role: .Tab, name: "Close $title", w: .Fixed { pt: side }, h: .Fixed { pt: side },
+        }, send(.Art(.Pane(.Closed))))
+    }
+    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
 }
 
 priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -113,7 +148,7 @@ priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         }
         gmstyle.action(mut v, s.theme, title, title, gmstyle.Control {
             role: .Tab, selected: s.layers.pane == pane,
-            w: if s.vertical || s.width < 470.0 * s.theme.scale { .Fill } else { .Hug },
+            w: if stacked(s) { .Fill } else { .Hug },
         }, send(.Art(.Pane(pane))))
     }
 }
@@ -121,14 +156,19 @@ priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
 priv fn art_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let section = v.open_col("layers", ui.Box { gap: 4.0, pad: ui.Insets.all(4.0) })
     defer v.end(move section)
-    art_tabs(s, mut v, send)
+    if s.layers.form.method.is_empty() {
+        if s.layers.pane is .Stack | .Brush {
+            art_header(s, mut v, send)
+            if s.layers.pane == .Brush && s.layers.menu == .Actions { art_tabs(s, mut v, send) }
+        } else { art_tabs(s, mut v, send) }
+    }
     if !s.pending.method.is_empty() {
         gmstyle.text(mut v, s.theme, "pending", "Saving ${s.pending.method}. Waiting for confirmation.", .Pending)
     }
     if !s.sheet.error.is_empty() {
         gmstyle.text(mut v, s.theme, "error", "Layer image unavailable. ${s.sheet.error}", .Error)
         art_button(s, mut v, "retry-art", "Retry artwork", .Retry, send)
-    } else if !s.sheet.todo.is_empty() || !s.sheet.request.id.is_empty() {
+    } else if loading_layers(s) {
         gmstyle.text(mut v, s.theme, "loading", "Loading artwork. Editing pauses until the visible layers are ready.", .Pending)
     }
     if s.layers.pane != .Stack && s.layers.pane != .Sources && !s.layers.layer.is_empty() {
@@ -139,7 +179,11 @@ priv fn art_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         art_dialog(s, mut v, send)
         return
     }
-    if s.layers.pane == .Stack { stack_panel(s, mut v, send); return }
+    if s.layers.pane == .Stack {
+        stack_panel(s, mut v, send)
+        if s.layers.menu == .Actions { art_tabs(s, mut v, send) }
+        return
+    }
     if s.layers.pane == .Sources { sources_panel(s, mut v, send); return }
     if s.board.art.tree.layers.get_view(s.layers.layer) is .Some(layer) {
         if s.layers.pane == .Drawing && layer.kind == "artwork" {

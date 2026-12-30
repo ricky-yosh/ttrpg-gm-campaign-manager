@@ -35,6 +35,15 @@ priv fn saved_edge(rows: Map<str, contract.Row>, session: wire.Session, req: con
     if source.version != req.expected || !readable(session, source, "id") { return false }
     match req.relation {
         "links" => contains_link(session, source, req.target, false)
+        "session" | "participants" => {
+            // These are typed inline labels. A participant can also name
+            // a map token, which is never a previewable actor.
+            if req.relation == "session" {
+                if !req.source.starts_with("note:") || !req.target.starts_with("session:") { return false }
+            } else if !req.source.starts_with("encounter:") || !req.target.starts_with("npc:") { return false }
+            let fields = model.links(source) ?? Map.new()
+            readable(session, source, req.relation) && fields.get_view(req.relation) is .Some(ids) && ids.contains(req.target)
+        }
         "incoming" => contains_link(session, target, req.source, true)
         "member" => {
             for row in rows.values_view() {

@@ -15,7 +15,7 @@ pub fn draw_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move M
         let pane = v.open_col(id, ui.Box.fill().with_gap(6.0))
         defer v.end(move pane)
         let name = if kind(id) == "session" { value(s.form, "name") } else { label(s, c, s.form.session) }
-        heading(s, name, 0.0, false, mut v, send)
+        heading(s, name, 0.0, false, detail_width(s), mut v, send)
         let stale = stale_links(s, c, id)
         controls(s, c, stale, mut v, send)
         v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
@@ -30,12 +30,15 @@ pub fn draw_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move M
 }
 
 priv fn note_list<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    gmstyle.text(mut v, s.theme, "index-title", "Sessions and notes", .Text)
+    rule(mut v, s.theme, "notes-divider")
+    gmstyle.text(mut v, s.theme, "index-title", "Sessions and notes", .Section)
     let found = false
     for other in directory_ids(s, c) {
         if kind(other) != "note" && kind(other) != "session" { continue }
         if client.draft(c, s.editor, other) is .Some(draft) && draft.local == "null" { continue }
-        row_button(s, mut v, other, entry_label(s, c, other, ""), send(.Open(other.clone())))
+        let name = entry_label(s, c, other, "")
+        let suffix = if name == other { "" } else { " · $other" }
+        row_button(s, mut v, other, "${entry_mark(s, c, other)}$name$suffix", send(.Open(other.clone())))
         found = true
     }
     if !found { gmstyle.text(mut v, s.theme, "empty", "Create a session or note in Records.", .Status) }

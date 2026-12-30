@@ -50,12 +50,41 @@ priv fn local(mut a: Fixture, move msg: Msg) fails { contract.Problem } {
 }
 
 priv fn type_text(key: str, text: str) -> Msg {
-    .Edit { key: key.clone(), change: ui.FieldChange { operation: .Paste, selection: ui.FieldSelection {}, text: text.clone() } }
+    .Edit { key: key.clone(), change: ui.FieldChange { operation: .Paste, selection: ui.doc.Selection {}, text: text.clone() } }
 }
 
 priv fn command(mut a: Fixture, move msg: Msg) -> contract.Edit fails { contract.Problem } {
     let .Save(edit) = update(mut a.s, mut a.c, context(), move msg)? else { fail invalid() }
     model.edit(std.json.encode(edit), a.c.cache.rows)?
+}
+
+test "private tabs use only a current authorized saved name and never a note excerpt" {
+    let a = fixture()?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, type_text("name", "Unsent name"))?
+    let localName = value(a.s.form, "name")
+    assert localName.contains("Unsent name")
+    let parked = open_for(9)
+    refresh(mut parked, a.c, context())
+    assert committed_title(a.s, a.c, "npc:ash") == "Ash"
+    assert committed_title(parked, a.c, "npc:ash") == "Ash"
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Willow" }))?
+    assert committed_title(parked, a.c, "npc:ash").is_empty()
+    assert committed_title(a.s, a.c, "npc:ash") == "Willow"
+    assert value(a.s.form, "name") == localName
+    feed(mut a, "note:n", std.json.encode(model.Note { session: "session:s", text: "Hidden text" }))?
+    assert a.s.catalog.names.lookup("note:n") == .Some("Hidden text")
+    assert committed_title(a.s, a.c, "note:n").is_empty()
+    assert committed_title(a.s, a.c, "npc:missing").is_empty()
+    feed(mut a, "npc:fern", "null")?
+    assert committed_title(a.s, a.c, "npc:fern").is_empty()
+    accessible(mut a.s, .Unavailable)
+    assert committed_title(a.s, a.c, "npc:ash").is_empty()
+    accessible(mut a.s, .Ready)
+    assert committed_title(a.s, a.c, "npc:ash") == "Willow"
+    client.disconnect(mut a.c, binding(), true)?
+    assert committed_title(a.s, a.c, "npc:ash").is_empty()
+    assert value(a.s.form, "name") == localName
 }
 
 test "J1 typed group saves selected links and affiliation, never an unrelated note" {

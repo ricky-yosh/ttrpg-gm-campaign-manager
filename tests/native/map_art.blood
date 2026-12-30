@@ -37,6 +37,14 @@ priv fn art_requirements(method: str) -> Vec<str> {
     caps
 }
 
+// Parentage is stored on the group. Each child's virtual parent field
+// still requires permission even though that child's row does not change.
+priv fn grouped_children(method: str, params: J, before: J) -> Vec<str> {
+    if method == "layer.group" { return strings(params.get("children")) }
+    if method == "layer.ungroup" { return strings(before.get(params.text("id")).get("children")) }
+    []
+}
+
 // No state feed, raw history, other edits or inherited roles. Include read
 // access to the sibling IDs carried by the old and new children lists.
 priv fn art_grant(method: str, params: J, before: J, omit: str) -> J {
@@ -47,15 +55,17 @@ priv fn art_grant(method: str, params: J, before: J, omit: str) -> J {
     let guards = params.get("expected")
     let target = if params.has("leaf") { params.text("leaf") } else { params.text("id") }
     let reads = guards.keys()
+    let children = grouped_children(method,params,before)
     for id in guards.keys() {
         if before.has(id) && before.get(id).has("children") {
             for child in strings(before.get(id).get("children")) {
                 if !reads.contains(child) { reads.push(child.clone()) }
             }
         }
-        for op in [method.clone(),"receipt.get","history.undo","history.redo"] {
-            rules.push(access_rule(op,id))
-        }
+        let action = access_rule(method,id)
+        if children.contains(id) { action = action.s("field","parent") }
+        rules.push(action)
+        for op in ["receipt.get","history.undo","history.redo"] { rules.push(access_rule(op,id)) }
         if id.starts_with("source:") && id != target {
             for op in ["media.use","media.read"] {
                 if caps.contains(op) { rules.push(access_rule(op,id).s("version",guards.text(id))) }
@@ -80,6 +90,16 @@ priv fn art_alias(method: str, params: J, root: str) -> Vec<str> {
     args
 }
 
+priv fn deny_missing_child(mut t: Trial, requested: J, operation: str, child: str, args: Vec<str>)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let rules = requested.get("rules").list()
+    rules.retain { rule => rule.text("operation") != operation || rule.text("target") != child }
+    let grant = t.control.call("access.grant",requested.put("rules",array(rules)))
+    let binding = grant.get("binding")
+    let _ = audit_cli(t,args,binding.raw(),strings(binding.get("capabilities")),"access.denied")
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+}
+
 priv fn check_art_scope(mut t: Trial, method: str, params: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
     // Keep the advertised action but withhold the target or destination.
     let target = if method.starts_with("terrain.") {
@@ -91,6 +111,10 @@ priv fn check_art_scope(mut t: Trial, method: str, params: J, before: J) needs {
         "stack:mill"
     } else { params.text("id") }
     let scope = art_grant(method,params,before,"")
+    let children = grouped_children(method,params,before)
+    if !children.is_empty() {
+        deny_missing_child(mut t,scope,method,children[0],art_alias(method,params,t.root))
+    }
     let rules = scope.get("rules").list()
     for rule in mut rules {
         if rule.text("operation") == method && rule.text("target") == target {
@@ -133,6 +157,55 @@ priv fn art_reversal(t: Trial, mut p: Peer, binding: J, direction: str, target: 
     assert p.call("history.$direction",request) == saved
     assert p.call("receipt.get",by_key(key)).get("receipt") == saved
     saved
+}
+
+// Keep the forward caller narrow. A separate delegate can reverse a
+// paired action only with both grants, including each reparented child.
+priv fn undo_art(mut t: Trial, mut p: Peer, binding: J, method: str, params: J, before: J, receipt: J) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let key = receipt.text("key")
+    let inverse = match method {
+        "layer.lock" => "layer.unlock"
+        "layer.unlock" => "layer.lock"
+        "layer.hide" => "layer.show"
+        "layer.show" => "layer.hide"
+        "layer.group" => "layer.ungroup"
+        "layer.ungroup" => "layer.group"
+        "layer.create" => "layer.remove"
+        "layer.remove" => "layer.create"
+        "placement.place" | "placement.duplicate" => "placement.detach"
+        "placement.detach" => "placement.place"
+        _ => return art_reversal(t,mut p,binding,"undo",key)
+    }
+    denied(mut p,"history.undo",reversal(t,"undo-$key",key))
+    let requested = art_grant(method,params,before,"")
+    let caps = strings(requested.get("capabilities"))
+    caps.push(inverse.clone())
+    let rules = requested.get("rules").list()
+    for id in receipt.get("versions").keys() {
+        if !id.starts_with("links") { rules.push(access_rule(inverse,id)) }
+    }
+    let children = grouped_children(method,params,before)
+    for id in children {
+        assert !receipt.get("versions").has(id)
+        rules.push(access_rule(inverse,id).s("field","parent"))
+    }
+    let scope = obj().put("capabilities",words(caps)).put("rules",array(rules))
+    if !children.is_empty() {
+        let args: Vec<str> = ["undo",key.clone(),"--campaign",binding.text("campaign"),
+            "--epoch",binding.text("epoch"),"--key","undo-$key"]
+        deny_missing_child(mut t,scope,inverse,children[0],args)
+    }
+    let grant = t.control.call("access.grant",scope)
+    let peer = t.ordinary()
+    let proof = grant.get("binding")
+    let _ = peer.call("hello",proof)
+    let undo = art_reversal(t,mut peer,proof,"undo",key)
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(peer,"\n")
+    peer.close()
+    denied(mut p,"receipt.get",by_key(undo.text("key")))
+    undo
 }
 
 priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, refs: Vec<str>)
@@ -181,6 +254,7 @@ priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, 
     let after = art_rows(mut t)
     assert before != after
     if method.starts_with("terrain.") {
+        checked_tiles(mut t,mut p,receipt,after,before)
         let limited = t.control.call("access.grant",art_grant(method,params,before,"media.write"))
         let blocked = t.ordinary()
         let _ = blocked.call("hello",limited.get("binding"))
@@ -188,10 +262,12 @@ priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, 
         blocked.close()
         let _ = t.control.call("access.revoke",limited.only(["caller"]))
     }
-    let undo = art_reversal(t,mut p,binding,"undo",key)
+    let undo = undo_art(mut t,mut p,binding,method,params,before,receipt)
     assert undo.text("revision") == "${head+2}" && art_rows(mut t) == before
+    if method.starts_with("terrain.") { checked_tiles(mut t,mut p,undo,before,after) }
     let redo = art_reversal(t,mut p,binding,"redo",undo.text("key"))
     assert redo.text("revision") == "${head+3}" && art_rows(mut t) == after
+    if method.starts_with("terrain.") { checked_tiles(mut t,mut p,redo,after,before) }
     assert sorted(receipt.get("versions").keys()) == sorted(redo.get("versions").keys())
     versions = versions.merge(redo.get("versions"))
     let _ = t.control.call("access.revoke",grant.only(["caller"]))
@@ -219,6 +295,97 @@ priv fn admit_source(mut t: Trial, mut versions: J, id: str, previous: str, byte
     art_step(mut t,mut versions,method,id,params,[])
     remove(input)
     assert read_bytes("${t.path}/assets/$digest") == canonical
+}
+
+// J1-M.11. Only the leaf carrying red is locked. Keep the ordinary
+// caller's scope identical to the successful Courtyard move below.
+priv fn locked_courtyard(mut t: Trial, mut versions: J, moved: J, order: J, carried: Vec<str>)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let leaf = on_mill("layer:a")
+    let path: Vec<str> = ["layer:g","layer:yard"]
+    art_step(mut t,mut versions,"layer.lock","market-lock",leaf,path)
+    let locked = moved.put("layer:a",moved.get("layer:a").put("locked",flag(true)))
+    let current = brush_versions(mut t,locked)
+    let key = "yard-blocked"
+    let method = "layer.reorder"
+    let params = art_request(t,versions,key,order,carried)
+    let ids: Vec<str> = ["map:mill","stack:mill","layer:g","layer:yard","layer:mill","layer:a","layer:b"]
+    assert params.get("expected") == current.only(ids)
+    let scope = art_grant(method,params,locked,"")
+    let grant = t.control.call("access.grant",scope)
+    let binding = grant.get("binding")
+    let rights = strings(binding.get("capabilities"))
+    let args = art_alias(method,params,t.root)
+    let head = t.editor.get("state.head")
+    let history = t.editor.get("history.status")
+    let activity = t.editor.get("activity.list")
+    let missing = obj().put("receipt",J {})
+    assert t.editor.call("receipt.get",by_key(key)) == missing
+    for attempt in 1..3 {
+        let _ = audit_cli(t,args,binding.raw(),rights,"access.denied")
+        assert t.editor.get("state.head") == head && brush_versions(mut t,locked) == current
+        assert t.editor.get("history.status") == history && t.editor.get("activity.list") == activity
+        assert t.editor.call("receipt.get",by_key(key)) == missing
+        event("locked-courtyard",obj().n("attempt",attempt).put("head",head))
+    }
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    art_step(mut t,mut versions,"layer.unlock","market-unlock",leaf,path)
+    let fresh = art_request(t,versions,"yard-last",order,carried)
+    assert fresh.get("expected") == brush_versions(mut t,moved).only(ids)
+    assert fresh.get("expected").text("layer:a") != current.text("layer:a")
+    assert art_grant(method,fresh,moved,"") == scope
+    art_step(mut t,mut versions,method,"yard-last",order,carried)
+}
+
+// Compare every row, including the unrelated pin, token, fog and locked
+// Roads. A placement stores coordinates, its parent owns membership.
+priv fn nested_market(mut t: Trial, mut versions: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let start = decimal(t.editor.get("state.head").text("revision"))
+    let inside = on_mill("layer:yard")
+    let children = words(["layer:mill","layer:a"])
+    let name = "Courtyard"
+    let create = inside.s("name",name).put("children",children)
+    art_step(mut t,mut versions,"layer.group","yard",create,["layer:g"])
+    let yard = create.without(["id"]).s("kind","group").put("shown",flag(true))
+        .put("locked",flag(false)).put("eligible",flag(false))
+    let market = before.get("layer:g")
+    let target = market.put("children",words(["layer:yard","layer:b"]))
+    let grouped = before.put("layer:g",target).put("layer:yard",yard)
+    assert art_rows(mut t) == grouped
+    let red = before.get("placement:red")
+    assert red.text("source") == "source:red" && red.num("x") == 8 && red.num("y") == 8
+    let shift = on_mill("placement:red").s("parent","layer:a")
+    let guards: Vec<str> = ["layer:g","layer:yard","layer:mill","source:red"]
+    let stale = art_request(t,versions,"shift-held",shift,guards)
+    art_step(mut t,mut versions,"layer.lock","yard-lock",inside,["layer:g"])
+    let locked = art_request(t,versions,"shift-locked",shift,guards)
+    let scope = art_grant("placement.transfer",locked,grouped,"")
+    let granted = t.control.call("access.grant",scope)
+    let proof = granted.get("binding")
+    let _ = audit_cli(t,art_alias("placement.transfer",locked,t.root),proof.raw(),
+        strings(proof.get("capabilities")),"access.denied")
+    let _ = t.control.call("access.revoke",granted.only(["caller"]))
+    assert art_rows(mut t) == grouped.put("layer:yard",yard.put("locked",flag(true)))
+    art_step(mut t,mut versions,"layer.unlock","yard-unlock",inside,["layer:g"])
+    t.editor.deny("placement.transfer",stale,"conflict.version")
+    assert art_rows(mut t) == grouped
+    art_step(mut t,mut versions,"placement.transfer","shift",shift,guards)
+    let moved = grouped.put("layer:mill",before.get("layer:mill").put("children",words([])))
+        .put("layer:a",before.get("layer:a").put("children",words(["placement:red"])))
+    assert art_rows(mut t) == moved
+    let carried: Vec<str> = ["layer:g","layer:mill","layer:a"]
+    locked_courtyard(mut t,mut versions,moved,inside.s("after","layer:b"),carried)
+    assert art_rows(mut t) == moved.put("layer:g",market.put("children",words(["layer:b","layer:yard"])))
+    art_step(mut t,mut versions,"layer.reorder","yard-first",inside,carried)
+    assert art_rows(mut t) == moved
+    let back = shift.s("parent","layer:mill")
+    art_step(mut t,mut versions,"placement.transfer","shift-back",back,["layer:g","layer:yard","layer:a","source:red"])
+    assert art_rows(mut t) == grouped
+    art_step(mut t,mut versions,"layer.ungroup","yard-remove",inside,carried)
+    assert art_rows(mut t) == before
+    let finish = decimal(t.editor.get("state.head").text("revision"))
+    assert finish == start + 10 * 3
+    event("nested-market",obj().n("x",red.num("x")).n("y",red.num("y")).n("start",start).n("finish",finish))
 }
 
 priv fn mill_layers(mut t: Trial, mut versions: J) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -251,6 +418,7 @@ priv fn mill_layers(mut t: Trial, mut versions: J) needs { OS, std.sys.Fs, std.s
     let shown = art_rows(mut t)
     assert shown.get("layer:g").yes("shown") && !shown.get("layer:b").yes("shown")
     assert shown.get("layer:roads").yes("locked") && shown.get("layer:g").get("children") == children
+    nested_market(mut t,mut versions,shown)
     let change = on_mill("placement:red").n("x",9).n("y",8)
     let path: Vec<str> = ["layer:g","layer:mill","source:red"]
     let pending = art_request(t,versions,"prior",change,path)
@@ -429,6 +597,10 @@ priv fn map_art_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert copy.call(["get","placement:red"]).get("body") == saved.get("placement:red")
     let old = art_request(t,versions,"old",on_mill("layer:roads").s("name","Bridge"),[])
     copy.deny(["layer","rename",old.raw()],"binding.mismatch")
+    // The owner independently rejects a direct RPC using the old epoch.
+    copy.deny(["rpc","layer.rename",old.raw()],"access.denied")
+    assert copy.call(["head"]) == fresh
+    assert copy.call(["get","layer:roads"]).get("body") == saved.get("layer:roads")
     t.launch()
     t.ensure_editor()
     assert t.data.get("state.head") == head && t.data.get("history.status") == empty_history()

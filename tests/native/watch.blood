@@ -1,0 +1,284 @@
+namespace trial;
+
+// The real owner builds every committed revision. At 20 the selected
+// session links to n7. The unrelated Ford map uses 16-pixel grid cells.
+priv fn watch_start(mut t: Trial, pressure: bool, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.clue().text("revision") == "1"
+    let ford = obj().put("map:ford",extent(300,200).s("name","Ford").n("gridSize",16))
+        .put("pin:mill",point(24,40).s("map","map:ford").s("label","Mill"))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"ford",ford)).text("revision") == "2"
+    for n in 3..20 {
+        let place = obj().s("name","Place $n")
+        // Keep the same row count, cursor, inputs and burst size. Fill
+        // the byte queue with a substantial private record, independently
+        // of how many tiny snapshots the lab owner can rebuild in 750 ms.
+        if pressure && n == 3 { place = place.s("text",repeat("p",32768)) }
+        let row = obj().put("location:place$n",place)
+        assert t.cli("campaign.edit",seed_edit(t.binding,"place$n",row)).text("revision") == "$n"
+    }
+    let linked = obj().put("npc:n7",obj().s("name",name))
+        .put("session:one",obj().s("name","Game").put("links",words(["npc:n7"])))
+    // note:one already links to the session. Guard the saved session
+    // and the new reference target, not a nonexistent incoming set.
+    assert t.snapshot().get("linkssession:one").text("version") == "1"
+    let initial = obj().s("npc:n7","0").s("session:one","1")
+    assert t.cli("campaign.edit",edit(t.binding,"oak",initial,linked)).text("revision") == "20"
+}
+
+priv fn watch_move(t: Trial, key: str, version: str, xy: u64, revision: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let expected = obj().s("pin:mill",version).s("map:ford","2")
+    let body = mutation(t.binding,key,expected).s("actor","agent")
+        .s("id","pin:mill").s("map","map:ford").merge(point(xy,xy))
+    let receipt = t.cli("pin.move",body)
+    assert receipt.text("revision") == revision && receipt.yes("undoable")
+}
+
+priv fn watch_last(t: Trial, last: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let row = obj().put("location:last",obj().s("name","Ridge"))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"ridge",row)).text("revision") == "$last"
+}
+
+// Compare the entire committed cache with an independent owner snapshot.
+// Only digests and fixed test counters cross the adapter boundary.
+priv fn watch_match(mut t: Trial, name: str, stage: str, revision: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let result = t.control.get("window.$stage")
+    let fresh = t.snapshot()
+    let hashes: Vec<str> = []
+    for key in fresh.keys() {
+        let row = fresh.get(key)
+        assert row.text("id") == key
+        hashes.push(sha(row.raw()))
+    }
+    hashes.sort()
+    assert strings(result.get("hashes")) == hashes && result.num("revision") == revision
+    let count = if name == "watch-control" || name == "watch-idle" { 1u64 } else if name == "watch-gap" { 3u64 } else { 2u64 }
+    assert result.num("generation") == count
+    if stage == "caught" {
+        if name == "watch-timer" { assert result.num("interval") >= 5000 }
+        if name == "watch-focus" { assert result.num("interval") > 0 && result.num("interval") < 5000 }
+        if name == "watch-duplicate" || name == "watch-off" { assert result.num("interval") == 0 }
+        assert fresh.get("pin:mill").text("version") == "23"
+        assert fresh.get("npc:n7").get("body").text("name") == "Willow"
+        for phase in ["editing","renamed","offline","caught"] {
+            if phase == "offline" && name == "watch-control" { continue }
+            let head = if phase == "editing" { "20" } else if phase == "caught" { "$revision" } else { "21" }
+            event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision",head)
+                .n("pixelWidth",1180).n("pixelHeight",760)))
+        }
+    }
+    event("window-watch",result.without(["hashes"]).s("phase",stage).n("rows",hashes.len()))
+}
+
+priv fn confirm_input(mut t: Trial, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let digest = t.control.get("window.inputs").string()
+    assert digest.len() == 64 && lowercase_hex(digest)
+    event("watch-input",obj().s("case",name).s("digest",digest))
+}
+
+priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = start_trial(root,.Lab,false)
+    let pressure = name == "watch-pressure" || name == "watch-overflow"
+    watch_start(mut t,pressure,"Oak")
+    let before = t.snapshot()
+    assert t.stop().is_empty()
+    if name == "watch-overflow" { t.lab = probe("pressure-owner") }
+    t.window_probe = true
+    t.launch()
+    assert t.snapshot() == before
+    t.attach_receiver()
+    assert t.control.get("window.$name") == obj()
+    if name == "watch-idle" || name == "watch-idle-loss" {
+        watch_match(mut t,name,"unchanged",20)
+        confirm_input(mut t,name)
+        for phase in ["editing","offline","unchanged"] {
+            if phase == "offline" && name == "watch-idle" { continue }
+            event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision","20")
+                .n("pixelWidth",1180).n("pixelHeight",760)))
+        }
+        let leases = t.control.get("window.republish")
+        held_frames(t.blank(),leases)
+        event("window-review-leases",leases)
+        assert t.snapshot() == before && t.data.get("state.head").text("revision") == "20"
+        assert t.stop().is_empty()
+        t.window_probe = false
+        t.mode = .Release
+        t.launch()
+        assert t.snapshot() == before && t.data.get("state.head").text("revision") == "20"
+        assert t.stop().is_empty()
+        return
+    }
+    let specs = describe_service(mut t)
+    let rename = rename_npc(t,"willow",20,"Willow").s("actor","agent")
+    assert valid(specs.get("npc.update").get("params"),rename)
+    let receipt = t.cli("npc.update",rename)
+    assert receipt.text("revision") == "21" && receipt.yes("undoable")
+    let loss = t.control.get("window.loss")
+    if pressure {
+        let sent = loss.num("sent")
+        let width = loss.num("width")
+        let drained = loss.num("drained")
+        let wait = loss.num("waitMs")
+        assert sent >= 467 && sent <= 512 && drained > 0 && drained < sent && width > 32768 && width <= 1048576
+        assert wait <= 750
+        assert sent*width > 3*1048576 && (sent-drained)*width > 2*1048577
+        assert loss == obj().n("width",width).n("sent",sent).n("drained",drained).n("waitMs",wait)
+        event("watch-pressure",loss)
+        if name == "watch-overflow" {
+            let refused = json(t.owner.output.line_by(160,now()+1000))
+            let queued = refused.num("queued")
+            assert queued <= 2*1048577 && queued+width > 2*1048577
+            // The kernel may also have delivered part of the next reply.
+            let index = drained+(queued+width-1)/width
+            assert index < sent && refused == obj().n("capacity",2*1048577).n("queued",queued)
+                .n("width",width).n("index",index)
+            event("watch-refusal",refused)
+        }
+        assert t.data.get("state.head").text("revision") == "21"
+    } else { assert loss == obj() }
+    watch_move(t,"d4","2",56,"22")
+    watch_move(t,"e5","22",72,"23")
+    let late = name == "watch-timer" || name == "watch-focus" || name == "watch-duplicate" || name == "watch-off"
+    let gap = name == "watch-gap"
+    let head: u64 = if gap { 1023 } else { 24 }
+    let racing = name == "watch-race" || pressure
+    if name == "watch-before" || racing || gap {
+        let edge = t.control.get("window.barrier")
+        assert edge == word(if racing { "reply-23" } else { "before-request" })
+        event("watch-barrier",edge)
+    }
+    if gap { expire_watch(mut t) } else if !late { watch_last(t,head) }
+    watch_match(mut t,name,"installed",if gap { 1022 } else if late { 23 } else { 24 })
+    // The activity refresh itself can discover a new head. For lost or
+    // duplicate final hints, wait until that refresh is complete.
+    if late || gap { watch_last(t,head) }
+    watch_match(mut t,name,"caught",head)
+    confirm_input(mut t,name)
+    let leases = t.control.get("window.republish")
+    if name != "watch-control" {
+        for phase in ["activity","dismissed"] {
+            event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision","$head")
+                .n("pixelWidth",1180).n("pixelHeight",760)))
+        }
+    }
+    held_frames(t.blank(),leases)
+    event("window-review-leases",leases)
+    let final = t.snapshot()
+    let oak = before.get("npc:n7")
+    let willow = oak.s("version","21").put("body",oak.get("body").s("name","Willow"))
+    let pin = before.get("pin:mill")
+    let moved = pin.s("version","23").put("body",pin.get("body").merge(point(72,72)))
+    let expected = before.put("pin:mill",moved).put("npc:n7",willow)
+    if gap {
+        let note = before.get("note:one")
+        expected = expected.put("note:one",note.s("version","1022").put("body",note.get("body").s("text","Turn 1022")))
+    }
+    assert final.without(["location:last"]) == expected
+    assert final.get("location:last").text("version") == "$head"
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == final
+    assert t.stop().is_empty()
+}
+
+// Real CLI stdio on this owner. Break the setup into bounded groups
+// while the foreground runner continues servicing the Presenter lease.
+priv fn expire_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    for rev in 24..1023 {
+        let body = obj().s("session","session:one").s("text","Turn $rev")
+        let version = if rev == 24 { "1" } else { "${rev-1}" }
+        let expected = obj().s("session:one","20").s("note:one",version)
+        let params = edit(t.binding,"note-$rev",expected,obj().put("note:one",body))
+        let result = t.data.call("campaign.edit",params)
+        assert result.text("revision") == "$rev" && result.yes("undoable")
+        if (rev-23)%25 == 0 || rev == 1022 {
+            assert t.control.get("window.progress") == word("21")
+        }
+    }
+    let expired = journal_since(mut t,21,1022,true)
+    let retained = journal_since(mut t,22,1022,false)
+    assert expired.len() == 0 && retained.len() == 1000
+    assert retained.at(0).text("key") == "e5" && retained.at(999).text("key") == "note-1022"
+    event("watch-gap",obj().n("after",21).n("first",23).n("head",1022).n("retained",retained.len()))
+}
+
+// Withhold a completed Save at the worker mailbox. The foreground types
+// again, disconnects, then identifies the original receipt on rewatch.
+// Check committed contents independently, including after an exact retry.
+priv fn uncertain_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = start_trial(root,.Lab,false)
+    watch_start(mut t,false,"Oak")
+    let before = t.snapshot()
+    assert t.stop().is_empty()
+    t.window_probe = true
+    t.launch()
+    assert t.snapshot() == before
+    t.attach_receiver()
+    assert t.control.get("window.watch-save") == obj()
+    let saved = t.snapshot()
+    let session = before.get("session:one")
+    let expected = session.s("version","21").put("body",session.get("body").s("text","Unsent"))
+    assert saved == before.put("session:one",expected)
+    assert journal_since(mut t,20,21,false).len() == 1
+    watch_match(mut t,"watch-save","settled",21)
+    watch_match(mut t,"watch-save","retried",21)
+    for phase in ["pending","offline","reconciled"] {
+        let revision = if phase == "reconciled" { "21" } else { "20" }
+        event("gm-interaction",gm_frame(obj().s("frame","watch-save-$phase").s("revision",revision)
+            .n("pixelWidth",1180).n("pixelHeight",760)))
+    }
+    let leases = t.control.get("window.republish")
+    held_frames(t.blank(),leases)
+    event("window-review-leases",leases)
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    assert t.stop().is_empty()
+}
+
+// Two private editors, one owner. Neither the lost reply nor its exact
+// retry may commit a second time. Only a separate guarded resolution can.
+priv fn sibling_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = start_trial(root,.Lab,false)
+    watch_start(mut t,false,"Mara Venn")
+    let before = t.snapshot()
+    assert t.stop().is_empty()
+    t.window_probe = true
+    t.launch()
+    assert t.snapshot() == before
+    t.attach_receiver()
+    assert t.control.get("window.watch-sibling") == obj()
+    let npc = before.get("npc:n7")
+    let first = npc.s("version","21").put("body",npc.get("body").s("text","Main"))
+    let saved = before.put("npc:n7",first)
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    watch_match(mut t,"watch-sibling","settled",21)
+    watch_match(mut t,"watch-sibling","retried",21)
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    watch_match(mut t,"watch-sibling","resolved",22)
+    let last = npc.s("version","22").put("body",npc.get("body").s("text","Side雪春"))
+    let final = before.put("npc:n7",last)
+    assert t.snapshot() == final && journal_since(mut t,20,22,false).len() == 2
+    for phase in ["conflict","comparison","resolved"] {
+        let revision = if phase == "resolved" { "22" } else { "21" }
+        event("gm-interaction",gm_frame(obj().s("frame","sibling-$phase").s("revision",revision)
+            .n("pixelWidth",640).n("pixelHeight",680)))
+    }
+    let leases = t.control.get("window.republish")
+    held_frames(t.blank(),leases)
+    event("window-review-leases",leases)
+    assert t.snapshot() == final && journal_since(mut t,20,22,false).len() == 2
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == final && journal_since(mut t,20,22,false).len() == 2
+    assert t.stop().is_empty()
+}

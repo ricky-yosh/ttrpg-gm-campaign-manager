@@ -5,6 +5,7 @@ priv struct LinkHost {
     stamp: str = "",
     owner: Ticket = Ticket {},
     actions: u64 = 0,
+    landing: Option<ui.Id> = .None,
     layer: ui.Id = ui.Id.none(),
     node: ui.Id = ui.Id.none(),
     place: gmforms.Placement = gmforms.Placement {},
@@ -34,6 +35,7 @@ priv fn dismiss_link(mut s: State) -> bool {
     let owner = s.links.owner
     s.links.owner = Ticket {}
     s.links.stamp = ""
+    s.links.landing = .None
     s.links.node = ui.Id.none()
     if owner.editor == 0 { return false }
     let previous = s.active
@@ -71,6 +73,10 @@ priv fn over_link_card(scene: ui.Scene<Msg>, layer: ui.Id, anchor: ui.Rect) -> b
     let x = scene.eph.pointer_x
     let y = scene.eph.pointer_y
     if card.contains(x, y) { return true }
+    if y >= card.y && y < card.bottom() && y >= anchor.y && y < anchor.bottom() {
+        if card.x > anchor.right() { return x >= anchor.right() && x < card.x }
+        if card.right() < anchor.x { return x >= card.right() && x < anchor.x }
+    }
     if x < card.x || x >= card.right() || x < anchor.x || x >= anchor.right() { return false }
     (y >= anchor.bottom() && y < card.y) || (y >= card.bottom() && y < anchor.y)
 }
@@ -108,7 +114,11 @@ priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, lay
     let previous = s.active
     if !exchange(mut s, pane.origin.editor) { return }
     defer { let _ = exchange(mut s, previous) }
-    if previous == s.active && s.typing && scene.focused() != query_id() { pane.input.field = scene.focused() }
+    // capture_fields updates typing after this pass. Use the current
+    // scene's field for Back, even on the first frame after a focus change.
+    if previous == s.active && gmforms.owns_focus(s.forms, s.c, scene.focused()) {
+        pane.input.field = scene.focused()
+    }
     if gmforms.inspect_links(mut s.forms, s.c, pane.input) { s.changed = true }
     if !gmforms.has_preview(s.forms) {
         if s.links.owner == pane.origin { s.links.node = ui.Id.none() }
@@ -124,7 +134,14 @@ priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, lay
     let focus = scene.rect_of(scene.focused()) ?? ui.Rect.zero()
     let center = if s.links.node == node && s.links.place.anchor == anchor { s.links.place.center }
         else if scene.hovered() == node { scene.eph.pointer_x } else { anchor.x + anchor.w * 0.5 }
-    let place = gmforms.Placement { area, anchor, focus, center }
+    let field = gmforms.focused(s.forms, s.c)
+    let caretLine = clipped(scene.rect_of(field) ?? ui.Rect.zero(), bounds)
+    let text = gmforms.reading_text(s.forms)
+    let prose = if text.is_none() { ui.Rect.zero() } else { clipped(scene.rect_of(text) ?? ui.Rect.zero(),bounds) }
+    // Clip the trigger to its scrolled body but let the card use the
+    // editor's full height. The host can also contain unrelated panes.
+    let tile = scene.rect_of(layout_parent(pane.origin.editor)) ?? bounds
+    let place = gmforms.Placement { area, pane:clipped(area,tile), anchor, focus, caretLine, prose, center }
     if !node.is_none() && s.links.place != place { s.changed = true }
     s.links.place = place
     s.links.node = node
@@ -203,7 +220,13 @@ priv fn preview_data(mut s: State, mut link: gmdata.Link, binding: str) {
                                   read.ticket, read.request, read.result) catch {
             e => { s.notice = explain(e.kind); true }
         } { s.changed = true }
-        if before != gmforms.selected(s.forms) { refresh(mut s) }
+        if before != gmforms.selected(s.forms) {
+            s.links.landing = gmforms.take_focus(mut s.forms)
+            refresh(mut s)
+            // This Open completed outside dispatch. A pointer visit has
+            // no focus command to bind the new tab before the next save.
+            bind_editor(mut s)
+        }
     }
     if !gmforms.card_node(s.forms).is_none() && !client.ready(s.c) { s.changed = true }
     if s.ready && s.ordinary.is_none() && gmforms.pending_preview(s.forms, s.c) is .Some(read) &&
@@ -232,6 +255,14 @@ priv fn route_link(mut s: State, mut cmds: ui.Cmds<Msg>) fails { contract.Proble
 }
 
 priv fn dispatch_link(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
+    // A same-editor Open finishes in the data turn, outside a Rune
+    // command callback. Consume the focus request once, on its own
+    // still-authorized host. Never retry it on a later visit.
+    if s.links.landing.take() is .Some(back) {
+        let host = s.links.owner.host
+        if current_link_host(s) { let _ = r.send(mut s, host, .Host(.Focus(back)), on) }
+        return
+    }
     if !gmforms.awaiting_visit(s.forms) { return }
     let host = s.links.owner.host
     if !current_link_host(s) || !r.send(mut s, host, .VisitLink, on) {

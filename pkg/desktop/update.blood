@@ -10,8 +10,10 @@ priv fn cancel(mut s: State) {
         return
     }
     gmmap.cancel(mut s.board)
-    s.query.set("")
+    let t = s.hosts.dispatch
+    if t.host > 1 { let _ = s.hosts.queries.remove(t.editor) } else { s.query.set("") }
     s.notice = ""
+    if t.host != 0 && t.host != activity_host(s) { return }
     if s.c.panel.open && !s.c.panel.pinned { s.c.panel.open = false }
     client.dismiss(mut s.c)
 }
@@ -28,8 +30,8 @@ priv fn search(s: State) -> str {
 priv fn run_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let name = search(s)
     if name.is_empty() { s.notice = "No matching command"; return }
-    if client.command(mut s.c, name) {
-        cmds.focus(gmactivity.focus_id(activity_parent()))
+    if name == "Agent Activity" {
+        open_activity(mut s, mut cmds)
     } else if name == "Review map proposals" {
         s.authoring = true
         s.offersAt = 0
@@ -58,19 +60,33 @@ priv fn dirty(s: State) -> bool {
             s.ctrl.method != "map.offers" && s.ctrl.method != "puzzle.status")
 }
 
+priv fn cancel_close_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if recovery_host(s).is_some() { return }
+    let id = std.mem.replace(mut s.askEditor, 0)
+    // Cancel may have keyboard focus. Return it only to the same
+    // visible puzzle field, leaving other hosts and IME alone.
+    if s.hosts.dispatch.host == 1 && s.active == id && gmlayout.active(s.layout) == id &&
+        puzzle_editor(s, id) && s.ctrl.trusted && !s.c.isolated && !s.c.shielded &&
+        !s.hosts.focus.contains(id) && !layout_composing(s) && !close_busy(s, id) &&
+        accepts(s, ticket(s, 1, id)) {
+        let field = editor_focus(s, id)
+        if gmpuzzle.owns_focus(s.puzzle, id, puzzle_scope(id), field) { cmds.focus(field) }
+    }
+}
+
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     s.serial += 1
     s.ctx.key = "${s.session}-${s.serial}"
     defer { s.ctx.key = "" }
     match move msg {
-        .Native(_, _) => fail issue("access.denied")
+        .Native(_, _) | .Placement(_, _) | .Escape(_) => fail issue("access.denied")
         .Host(event) => host_event(mut s, move event, mut cmds)
         .Page(down) => {
             s.pageOrigin = s.hosts.dispatch
             s.page = .Some(down)
         }
-        .SaveClose(id) => save_close(mut s, id, mut cmds)?
-        .DiscardClose(id) => if id != 0 && s.askEditor == id { finish_close(mut s, id, true) }
+        .SaveClose(choice) => if !choice.plan && current_close(s, choice) { save_close(mut s, choice.origin.editor, mut cmds)? }
+        .DiscardClose(choice) => if current_close(s, choice) { finish_close(mut s, choice.origin.editor, true) }
         .Open(pane) => {
             if s.active == 0 {
                 if !gmlayout.add(mut s.layout, gmlayout.current_pane(s.layout),
@@ -80,12 +96,32 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             navigate(mut s, pane)
         }
         .Layout(m) => layout_update(mut s, move m, mut cmds)
-        .Find => cmds.focus(query_id())
-        .Recent => { if s.query.value.is_empty() { s.query.set("Agent Activity") }; cmds.focus(query_id()) }
+        .Find => {
+            if s.hosts.dispatch.host == 1 && canvas_focus(s) { s.focusSearch = true }
+            cmds.focus(query_id())
+        }
+        .Recent => {
+            let t = s.hosts.dispatch
+            if t.host > 1 {
+                let field = s.hosts.queries.remove(t.editor) ?? ui.TextField {}
+                if field.value.is_empty() { field.set("Agent Activity") }
+                s.hosts.queries.insert(t.editor, move field)
+            } else if s.query.value.is_empty() { s.query.set("Agent Activity") }
+            cmds.focus(query_id())
+        }
         .Review(direction) => review(mut s, direction)?
         .Reverse(seen) => reverse(mut s, seen)?
-        .Query(change) => { let _ = s.query.apply_change(change) }
+        .Query(change) => {
+            let t = s.hosts.dispatch
+            if t.host > 1 {
+                let field = s.hosts.queries.remove(t.editor) ?? ui.TextField {}
+                let _ = field.apply_change(change)
+                s.hosts.queries.insert(t.editor, move field)
+            } else { let _ = s.query.apply_change(change) }
+        }
         .Run => {
+            if s.hosts.dispatch.host > 1 { run_side(mut s, mut cmds); return }
+            s.focusSearch = false
             let command = search(s)
             if layout_run(mut s, command, mut cmds) { s.query.set("") }
             else { run_search(mut s, mut cmds) }
@@ -106,7 +142,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 gmmap.cancel(mut s.board)
                 let _ = cancel_reversal(mut s)
             }
-            if !info.focused || info.w != s.width || info.h != s.height { layout_lost(mut s) }
+            if !info.focused || !s.focused || info.w != s.width || info.h != s.height { layout_lost(mut s) }
             s.focused = info.focused
             s.width = info.w
             s.height = info.h
@@ -128,6 +164,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
+            if m is .Input(e) && canvas_focus(s) &&
+                e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. } &&
+                focus_bounds(s,layout_theme(s)).contains(e.x,e.y) {
+                if !gmmap.focus_idle(s.board) { gmmap.cancel(mut s.board) }
+                return
+            }
             if live_input(mut s, m)? { return }
             if m is .Choose(.Author) { s.authoring = true; display_plan(mut s) }
             let effect = gmmap.update(mut s.board, mut s.c, s.ctx, move m)?
@@ -135,13 +177,24 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             let path = gmmap.drawn(mut s.board)
             if !path.is_empty() {
                 s.authoring = true
+                client.advance_draft(mut s.c, s.active)
                 gmauthor.stroke(mut s.author, s.c, s.ctx, path)?
                 display_plan(mut s)
             }
             act(mut s, .Map, move effect, mut cmds)?
         }
-        .Plan(m) => plan_action(mut s, move m, mut cmds)?
-        .Activity(m) => {
+        .Plan(m) => {
+            if m is .Visit { source, target } {
+                s.planVisit = .Some(PlanVisit { origin:s.hosts.dispatch, source, target,
+                    generation:s.ctx.generation, revision:client.draft_revision(s.c,s.active) })
+                return
+            }
+            client.advance_draft(mut s.c, s.active)
+            plan_action(mut s, move m, mut cmds)?
+        }
+        .Panel(_, m) | .Activity(m) => {
+            if m is .Back { replay_back(mut s, mut cmds); return }
+            if m is .Replay { .. } && !replay_ready(s) { return }
             if m is .Access(_) && (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if (m is .Ask(_) || m is .Confirm(_)) &&
                 (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
@@ -150,7 +203,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Activity, move effect, mut cmds)?
         }
         .Puzzle(m) => {
-            if s.active != gmpuzzle.bound_editor(s.puzzle) { fail issue("access.denied") }
+            if !puzzle_editor(s, s.active) || s.active != gmpuzzle.bound_editor(s.puzzle) { fail issue("access.denied") }
             let effect = gmpuzzle.update(mut s.puzzle, mut s.c, s.ctx, move m)?
             act(mut s, .Puzzle, move effect, mut cmds)?
         }
@@ -164,18 +217,50 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         }
         .Show(press) => present(mut s, move press, mut cmds)?
         .Stop => stop_presenting(mut s)
+        .CancelClose(serial) => {
+            if serial == s.closeSerial && s.askEditor != 0 && !s.closeAsked &&
+                !s.c.isolated && !s.c.shielded && layout_picker(s).is_none() {
+                cancel_close_prompt(mut s, mut cmds)
+            }
+        }
         .Cancel => {
-            if s.askEditor != 0 { s.askEditor = 0; return }
+            // The Quit warning is displayed above a pending draft close.
             if s.closeAsked { s.closeAsked = false; return }
+            if s.askEditor != 0 {
+                if layout_picker(s).is_some() { let _ = layout_cancel(mut s, mut cmds); return }
+                cancel_close_prompt(mut s, mut cmds)
+                return
+            }
             if layout_cancel(mut s, mut cmds) || cancel_presenter(mut s, mut cmds) ||
                 proposal_cancel(mut s, mut cmds) { return }
+            if s.hosts.dispatch.host == 1 && canvas_focus(s) && !layout_composing(s) && gmmap.focus_idle(s.board) {
+                if s.focusSearch || !s.query.value.is_empty() {
+                    s.focusSearch = false
+                    s.query.set("")
+                    cmds.focus(focus_canvas_id(s))
+                } else { layout_update(mut s, .Focus, mut cmds) }
+                return
+            }
+            if s.hosts.dispatch.host == 1 && !layout_composing(s) { s.focusSearch = false }
             cancel(mut s)
         }
         .Back => back(mut s, mut cmds)
-        .Dismiss => { s.notice = ""; client.dismiss_summary(mut s.c) }
+        .Dismiss => s.notice = ""
         .Close => {
-            if dirty(s) { s.closeAsked = true } else { cmds.quit() }
+            if s.closeAsked { return }
+            if !dirty(s) { cmds.quit(); return }
+            s.closeSerial += 1
+            s.layoutVisit += 1
+            s.arrange.submit = .None
+            s.closeAsked = true
         }
-        .Discard => if s.closeAsked { cmds.quit() }
+        .KeepEditing(serial) => {
+            if s.closeAsked && serial == s.closeSerial { s.closeAsked = false }
+        }
+        .Leave { serial, drafts } => {
+            if !s.closeAsked || serial != s.closeSerial || drafts != client.draft_serial(s.c) { return }
+            s.closeAsked = false
+            cmds.quit()
+        }
     }
 }

@@ -1,0 +1,440 @@
+namespace gmmap;
+
+priv fn press_control(mut scene: ui.Scene<Msg>, mut f: Fixture, id: ui.Id) fails { contract.Problem } {
+    let .Some(button) = scene.rect_of(id) else { fail invalid() }
+    let x = button.x + 0.5 * button.w
+    let y = button.y + 0.5 * button.h
+    event(mut scene, mut f, .Down { x, y })
+    assert !f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Up { x, y })
+    assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
+}
+
+test "J2-U.7 private map palette floats above a full canvas without shifting its camera or swallowing map gestures" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), 1100.0, 760.0)
+    let root = ui.key("panel")
+    let canvas = root.child("canvas")
+    let tools = root.child("dock").child("tools")
+    let options = root.child("inspector").child("options")
+    let more = tools.child("more")
+    let orientation = tools.child("orientation").child("action")
+    let initial = bookmark(f.s)
+    let rect = ui.Rect.new(0.0, 0.0, 1100.0, 760.0)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.rect_of(canvas) == .Some(rect) && f.s.camera.w == rect.w && f.s.camera.h == rect.h
+    let .Some(bar) = scene.rect_of(tools) else { fail invalid() }
+    assert bar.bottom() < rect.bottom() && bar.y > 680.0 && bar.w < 516.0 && bar.h <= 60.0
+    assert std.f32.abs(bar.x + bar.w / 2.0 - 550.0) <= 1.0
+    assert scene.rect_of(options).is_none() && scene.a11y.speak(more).contains("More map tools")
+    let zoom = root.child("zoom").child("actions")
+    let .Some(left) = scene.rect_of(zoom) else { fail invalid() }
+    assert left.x > 0.0 && left.right() < bar.x && left.bottom() < 760.0
+    assert scene.a11y.speak(orientation).contains("Vertical")
+    let moveID = tools.child("Move").child("action")
+    let .Some(active) = scene.a11y.node(moveID) else { fail invalid() }
+    assert active.role is .Button && (active.flags & ui.SELECTED) != 0
+    // Pan starts on any point inside the board, even without a marker.
+    // The padding over the board belongs to the palette, too.
+    press_control(mut scene, mut f, tools.child("Pan").child("action"))?
+    assert f.s.tool == .Pan
+    let x = bar.x + 3.0
+    let y = bar.y + bar.h * 0.5
+    event(mut scene, mut f, .Down { x, y })
+    assert !f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Up { x, y })
+    press_control(mut scene, mut f, more)?
+    assert f.s.more && scene.rect_of(canvas) == .Some(rect) && bookmark(f.s) == initial
+    let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+    assert sheet.x > 550.0 && sheet.right() < 1100.0 && sheet.y > 0.0 && sheet.bottom() < bar.y
+    // Clicking inside the occluding scroll area must not start a pan.
+    event(mut scene, mut f, .Down { x: sheet.x + 4.0, y: sheet.y + 20.0 })
+    assert !f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Up { x: sheet.x + 4.0, y: sheet.y + 20.0 })
+    let importKey = options.child("picker").child("import")
+    assert scene.a11y.speak(importKey).contains("Import image")
+    event(mut scene, mut f, .Focus(more))
+    event(mut scene, mut f, .Key { key: .Space })
+    assert !f.s.more && scene.focused() == more && scene.rect_of(options).is_none()
+    press_control(mut scene, mut f, orientation)?
+    assert f.s.vertical && scene.rect_of(canvas) == .Some(rect) && bookmark(f.s) == initial
+    let .Some(rail) = scene.rect_of(tools) else { fail invalid() }
+    assert rail.w <= 60.0 && rail.x > 0.0 && rail.x < 24.0 && rail.bottom() < 760.0 && rail.h > rail.w * 4.0
+    assert scene.a11y.speak(orientation).contains("Horizontal")
+    for name in ["Move", "Pan", "Reveal", "Conceal", "Author"] {
+        let target = tools.child(name).child("action")
+        assert scene.a11y.speak(target).contains(name)
+        let .Some(item) = scene.rect_of(target) else { fail invalid() }
+        assert item.w >= 30.0 && item.h >= 30.0 && item.x >= rail.x && item.right() <= rail.right()
+        assert item.y >= rail.y && item.bottom() <= rail.bottom()
+    }
+    press_control(mut scene, mut f, tools.child("Reveal").child("action"))?
+    assert f.s.tool == .Reveal && !f.s.gesture.active && f.calls.is_empty()
+    press_control(mut scene, mut f, moveID)?
+    // The 8×8 map fits the canvas at 95pt per square with a 170pt margin.
+    event(mut scene, mut f, .Down { x: 265.0, y: 95.0 })
+    event(mut scene, mut f, .Move { x: 455.0, y: 285.0 })
+    assert f.s.gesture.active && f.s.gesture.drag.is_some() && f.calls.is_empty()
+    event(mut scene, mut f, .Cancel)
+    assert !f.s.gesture.active && f.calls.is_empty() && f.c.cache.cursor == 1
+    assert bookmark(f.s).camera == initial.camera
+    event(mut scene, mut f, .Down { x: 265.0, y: 95.0 })
+    event(mut scene, mut f, .Move { x: 455.0, y: 285.0 })
+    assert f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Up { x: 455.0, y: 285.0 })
+    assert f.calls.len() == 1 && f.errors.is_empty()
+    let .Call { method, params, key } = f.calls[0] else { fail invalid() }
+    let submitted = decode<maps.Move>(params)?
+    assert method == "token.move" && key == "edit1" && submitted.x == 3 && submitted.y == 3
+    assert f.c.cache.cursor == 1
+}
+
+test "J2-U.7 scaled narrow Map reveals overflow without a second active tool or a route behind a shield" {
+    for scale in [1.0f32, 1.25, 2.0] {
+        let f = fixture()?
+        let width = 280.0 * scale
+        let height = 610.0 * scale
+        let scene = ui.Scene.open<Msg>(2048, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let t = gmstyle.sea_glass(gmstyle.Preferences { scale, contrast: true, reduced: true })
+        configure(mut f.s, t, width, height)
+        let root = ui.key("panel")
+        let tools = root.child("dock").child("tools")
+        let options = root.child("inspector").child("options")
+        let more = tools.child("more")
+        let initial = bookmark(f.s)
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let .Some(bar) = scene.rect_of(tools) else { fail invalid() }
+        assert bar.x > 0.0 && bar.right() < width && bar.bottom() < height
+        assert scene.rect_of(tools.child("Author")).is_none()
+        press_control(mut scene, mut f, more)?
+        let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+        assert sheet.right() < width && sheet.x > 0.0 && sheet.bottom() < bar.y
+        for name in ["Author", "grid", "in", "fit", "out"] {
+            let id = options.child(name)
+            let .Some(rect) = scene.rect_of(id) else { fail invalid() }
+            assert rect.x >= sheet.x && rect.right() <= sheet.right()
+        }
+        let author = options.child("Author")
+        reveal(mut scene, mut f, options, author)?
+        press_control(mut scene, mut f, author)?
+        assert f.s.tool == .Author && bookmark(f.s) == initial
+        press_control(mut scene, mut f, more)?
+        press_control(mut scene, mut f, tools.child("orientation").child("action"))?
+        let .Some(rail) = scene.rect_of(tools) else { fail invalid() }
+        let .Some(zoom) = scene.rect_of(root.child("zoom").child("actions")) else { fail invalid() }
+        assert zoom.bottom() < rail.y && rail.x > 0.0 && rail.right() < width / 2.0
+        let selected = tools.child("Author").child("action")
+        let .Some(active) = scene.a11y.node(selected) else { fail invalid() }
+        assert (active.flags & ui.SELECTED) != 0
+        press_control(mut scene, mut f, more)?
+        let .Some(side) = scene.rect_of(options) else { fail invalid() }
+        assert side.x > rail.right() && side.right() < width && scene.rect_of(author).is_none()
+        let title = options.child("picker").child("title")
+        assert scene.a11y.speak(title).contains("Moat")
+        f.c.cache.stale = true
+        scene.invalidate()
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        assert scene.a11y.speak(options.child("hint")).contains("Reconnecting")
+        assert scene.control(selected).is_none()
+        accessible(mut f.s, .Unavailable)
+        scene.invalidate()
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        assert scene.a11y.node(title).is_none() && scene.a11y.node(selected).is_none()
+        assert scene.rect_of(tools).is_none() && scene.rect_of(options).is_none()
+        let canvas = root.child("canvas")
+        assert scene.a11y.speak(canvas).contains("GM access unavailable")
+        assert !scene.a11y.speak(canvas).contains("Mill") && scene.control(canvas).is_none()
+        event(mut scene, mut f, .Activate(selected))
+        assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty() && f.c.cache.cursor == 1
+    }
+}
+
+test "J2-U.7 narrow Layers keeps More tools reachable and preserves unsaved layer text across palette changes" {
+    for scale in [1.0f32, 2.0] {
+        let f = watermill()?
+        let width = 280.0 * scale
+        let height = 610.0 * scale
+        let scene = ui.Scene.open<Msg>(4096, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { scale, reduced: true }), width, height)
+        let panel = ui.key("panel")
+        let tools = panel.child("dock").child("tools")
+        let more = tools.child("more")
+        let options = panel.child("inspector").child("options")
+        let layers = options.child("layers")
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        press_control(mut scene, mut f, more)?
+        let stack = options.child("picker").child("layers")
+        reveal(mut scene, mut f, options, stack)?
+        press_control(mut scene, mut f, stack)?
+        assert f.s.layers.pane == .Stack && !f.s.more
+        press_control(mut scene, mut f, more)?
+        for name in ["Author", "grid", "in", "out", "in", "fit"] {
+            let target = options.child(name)
+            assert scene.rect_of(target).is_some()
+            let before = f.s.grid
+            reveal(mut scene, mut f, options, target)?
+            let .Some(action) = scene.a11y.node(target) else { fail invalid() }
+            assert action.role is .Button && (action.flags & ui.DISABLED) == 0
+            press_control(mut scene, mut f, target)?
+            assert f.s.layers.pane == .Stack && f.s.more && scene.rect_of(layers).is_some()
+            if name == "Author" { assert f.s.tool == .Author }
+            if name == "grid" { assert f.s.grid != before }
+            if name == "in" { assert f.s.camera.zoom == 2.0 }
+            if name == "out" || name == "fit" { assert f.s.camera.zoom == 1.0 }
+        }
+        let right = options.child("adjustments").child("right")
+        reveal(mut scene, mut f, options, right)?
+        event(mut scene, mut f, .Activate(right))
+        assert f.s.gesture.active && f.s.gesture.keyboard && f.calls.is_empty()
+        let cancelID = options.child("preview").child("cancel")
+        reveal(mut scene, mut f, options, cancelID)?
+        event(mut scene, mut f, .Activate(cancelID))
+        assert !f.s.gesture.active && f.calls.is_empty()
+        press_control(mut scene, mut f, more)?
+        let _ = art_action(mut f, .Create("terrain"))?
+        scene.invalidate()
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let field = layers.child("Name")
+        reveal(mut scene, mut f, options, field)?
+        event(mut scene, mut f, .Focus(field))
+        event(mut scene, mut f, .Commit { text: "Elm", composed: false })
+        let edited = input_text(f.s.layers, "Name")
+        assert edited.contains("Elm")
+        press_control(mut scene, mut f, more)?
+        let .Some(disabled) = scene.a11y.node(options.child("Author")) else { fail invalid() }
+        assert (disabled.flags & ui.DISABLED) != 0
+        assert scene.control(options.child("Author")).is_none()
+        assert scene.control(tools.child("Pan").child("action")).is_none()
+        assert scene.control(options.child("adjustments").child("right")).is_none()
+        event(mut scene, mut f, .Activate(tools.child("Pan").child("action")))
+        assert f.s.tool == .Author
+        press_control(mut scene, mut f, more)?
+        press_control(mut scene, mut f, tools.child("orientation").child("action"))?
+        assert f.s.vertical && f.s.layers.pane == .Stack
+        assert scene.rect_of(field).is_some() && input_text(f.s.layers, "Name") == edited
+        resize(mut f.s, width + 4.0, height + 2.0)
+        assert f.s.layers.form.method == "layer.create" && input_text(f.s.layers, "Name") == edited
+        assert f.s.layers.form.kind == "terrain" && f.calls.is_empty() && f.errors.is_empty()
+        assert !can_arm(f.s)
+        authorize(mut f.s, "move")
+        assert f.s.tool == .Author && f.s.layers.form.method == "layer.create"
+        assert input_text(f.s.layers, "Name") == edited && f.c.cache.cursor == 1
+        let _ = art_action(mut f, .Cancel)?
+        assert f.s.layers.form.method.is_empty() && can_arm(f.s)
+    }
+}
+
+test "J2-U.7 and J3-V.1 pointer capture never samples or saves behind a foreground instrument" {
+    let f = fixture()?
+    let token = "token:t"
+    f.s.marker = token.clone()
+    let .Some(i) = find(f.s.board, token) else { fail invalid() }
+    f.s.board.markers[i].hidden = false
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), 1100.0, 760.0)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let dock = ui.key("panel").child("dock").child("tools")
+    let .Some(bar) = scene.rect_of(dock) else { fail invalid() }
+    let x = bar.x + 11.0
+    let y = bar.y + bar.h * 0.5
+    let down = live_event(.Down { button: .Left, clicks: 1 }, 265.0, 95.0)
+    down.rect = ui.Rect.new(0.0, 0.0, 1100.0, 760.0)
+    let drag = live_event(.Move, x, y)
+    drag.rect = down.rect
+    let release = live_event(.Up { button: .Left }, x, y)
+    release.rect = down.rect
+    assert inside(f.s.board.map, sample(transform(f.s.camera, f.s.board.map), x, y))
+    for cross in [true, false] {
+        // The canvas owns the pointer at the origin, even above a button at release.
+        event(mut scene, mut f, .Down { x: down.x, y: down.y })
+        assert f.s.gesture.active
+        if cross { event(mut scene, mut f, .Move { x, y }) }
+        event(mut scene, mut f, .Up { x, y })
+        assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
+        authorize(mut f.s, "move")
+        assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
+        if cross { assert contact(mut f.s, f.c, f.ctx, token, [], drag)? is .Cancel }
+        else { assert contact(mut f.s, f.c, f.ctx, token, [], release)? is .Cancel }
+        cancel(mut f.s)
+        assert update(mut f.s, mut f.c, f.ctx, .Input(release.clone()))? is .None
+        assert f.c.cache.cursor == 1 && decode<maps.Token>(f.c.cache.rows.get("token:t")?.body)?.x == 1
+    }
+}
+
+test "J2-L.8 and J3-V.2 the mounted map and Live hit testing share the toolbar, zoom and inspector footprints" {
+    for scale in [1.0f32, 1.25, 2.0] {
+        let f = fixture()?
+        let side = 800.0 * scale
+        let scene = ui.Scene.open<Msg>(4096, side, side)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { scale, reduced: true }), side, side)
+        let panel = ui.key("panel")
+        let bar = panel.child("dock").child("tools")
+        let zoom = panel.child("zoom").child("actions")
+        let sheet = panel.child("inspector").child("options")
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        authorize(mut f.s, "reveal")
+        for vertical in [false, true] {
+            if vertical { press_control(mut scene, mut f, bar.child("orientation").child("action"))? }
+            press_control(mut scene, mut f, bar.child("more"))?
+            assert f.s.more && f.s.vertical == vertical
+            let camera = bookmark(f.s)
+            let view = view(f.s, f.c)
+            assert view.covers.len() == 3
+            let ids = [bar, zoom, sheet]
+            for i in 0..ids.len() {
+                let .Some(rect) = scene.rect_of(ids[i]) else { fail invalid() }
+                let first = sample(transform(f.s.camera, f.s.board.map), rect.x, rect.y)
+                let end = sample(transform(f.s.camera, f.s.board.map), rect.right(), rect.bottom())
+                let cover = view.covers[i]
+                assert cover.left == first.x && cover.top == first.y && cover.right == end.x && cover.bottom == end.y
+                let x = rect.x + 3.0
+                let y = rect.y + 3.0
+                let block = live_event(.Down { button: .Left, clicks: 1 }, x, y)
+                block.rect = ui.Rect.new(0.0, 0.0, side, side)
+                assert contact(mut f.s, f.c, f.ctx, "", [], block)? is .Cancel && !capturing(f.s)
+                let start = live_event(.Down { button: .Left, clicks: 1 }, side - 42.0 * scale, 65.0 * scale)
+                start.rect = block.rect
+                assert contact(mut f.s, f.c, f.ctx, "", [], start)? is .Begin { .. }
+                let sampleEvent = live_event(.Move, x, y)
+                sampleEvent.rect = block.rect
+                assert contact(mut f.s, f.c, f.ctx, "", [], sampleEvent)? is .Cancel
+                cancel(mut f.s)
+                event(mut scene, mut f, .Down { x, y })
+                event(mut scene, mut f, .Up { x, y })
+                assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
+            }
+            assert bookmark(f.s) == camera && f.c.cache.cursor == 1
+        }
+    }
+}
+
+test "J2-U.7 More names actual editors and opens only the selected terrain or artwork without editing" {
+    for id in ["layer:paint", "layer:mill", "layer:road"] {
+        let f = watermill()?
+        let _ = art_action(mut f, .Select(id.clone()))?
+        choose(mut f.s, .Move)
+        let width = 372.0f32
+        let height = 688.0f32
+        configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), width, height)
+        let scene = ui.Scene.open<Msg>(2048, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let root = ui.key("panel")
+        let more = root.child("dock").child("tools").child("more")
+        let options = root.child("inspector").child("options")
+        let picker = options.child("picker")
+        let initial = bookmark(f.s)
+        let terrain = id == "layer:paint"
+        let target = picker.child(if terrain { "terrain" } else { "artwork" })
+        press_control(mut scene, mut f, more)?
+        assert scene.a11y.speak(picker.child("layers")).contains("Layers and terrain")
+        assert scene.a11y.speak(picker.child("sources")).contains("Artwork sources")
+        assert scene.a11y.speak(target).contains(if terrain { "Paint or erase terrain" } else { "Edit artwork" })
+        assert scene.rect_of(picker.child(if terrain { "artwork" } else { "terrain" })).is_none()
+        let axis = picker.child("axis")
+        assert scene.a11y.speak(axis).contains("Use vertical toolbar")
+        reveal(mut scene, mut f, options, axis)?
+        press_control(mut scene, mut f, axis)?
+        assert f.s.vertical && !f.s.more && f.s.layers.layer == id && f.s.tool == .Move
+        press_control(mut scene, mut f, more)?
+        assert scene.a11y.speak(axis).contains("Use horizontal toolbar")
+        reveal(mut scene, mut f, options, target)?
+        press_control(mut scene, mut f, target)?
+        assert !f.s.more && f.s.layers.layer == id && f.s.layers.form.method.is_empty()
+        assert f.s.layers.pane == (if terrain { ArtPane.Brush } else { ArtPane.Drawing })
+        assert scene.a11y.speak(options.child("layers").child("target")).contains(
+            if terrain { "Meadow" } else if id == "layer:road" { "Roads" } else { "Watermill" })
+        assert bookmark(f.s).camera == initial.camera && f.c.cache.cursor == 1 && f.calls.is_empty()
+    }
+}
+
+test "J2-L.8 and J3-V.2 transient map notices reserve their mounted footprint for Follow and captured input" {
+    for scale in [1.0f32, 2.0] {
+        let f = fixture()?
+        let width = 436.0 * scale
+        let height = 480.0 * scale
+        let scene = ui.Scene.open<Msg>(4096, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { scale, reduced: true }), width, height)
+        let root = ui.key("panel")
+        let card = root.child("notice").child("card")
+        let zoom = root.child("zoom").child("actions")
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        assert scene.rect_of(card).is_none() && view(f.s, f.c).covers.len() == 2
+        authorize(mut f.s, "reveal")
+        let down = live_event(.Down { button: .Left, clicks: 1 }, 130.0 * scale, 300.0 * scale)
+        down.rect = ui.Rect.new(0.0, 0.0, width, height)
+        assert contact(mut f.s, f.c, f.ctx, "", [], down)? is .Begin { .. }
+        f.s.status = "A layer changed. Check the map again."
+        scene.invalidate()
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let .Some(rect) = scene.rect_of(card) else { fail invalid() }
+        let .Some(pad) = scene.rect_of(zoom) else { fail invalid() }
+        assert rect.w > 0.0 && rect.h > 0.0 && rect.x > pad.right() && rect.right() <= width
+        let x = rect.x + 0.5 * rect.w
+        let y = rect.y + 0.5 * rect.h
+        assert inside(f.s.board.map, sample(transform(f.s.camera, f.s.board.map), x, y))
+        let release = live_event(.Up { button: .Left }, x, y)
+        release.rect = down.rect
+        assert contact(mut f.s, f.c, f.ctx, "", [], release)? is .Cancel
+        cancel(mut f.s)
+        let blocked = live_event(.Down { button: .Left, clicks: 1 }, x, y)
+        blocked.rect = down.rect
+        assert contact(mut f.s, f.c, f.ctx, "", [], blocked)? is .Cancel && !capturing(f.s)
+        let covers = view(f.s, f.c).covers
+        assert covers.len() == 3
+        let first = sample(transform(f.s.camera, f.s.board.map), rect.x, rect.y)
+        let end = sample(transform(f.s.camera, f.s.board.map), rect.right(), rect.bottom())
+        assert covers[2].left == first.x && covers[2].top == first.y && covers[2].right == end.x && covers[2].bottom == end.y
+        choose(mut f.s, .Pan)
+        assert update(mut f.s, mut f.c, f.ctx, .Input(down.clone()))? is .None && f.s.gesture.active
+        f.s.status = "A layer changed. Check the map again."
+        assert update(mut f.s, mut f.c, f.ctx, .Input(release.clone()))? is .None && !f.s.gesture.active
+        assert update(mut f.s, mut f.c, f.ctx, .Input(blocked.clone()))? is .None && !f.s.gesture.active
+        assert f.calls.is_empty() && f.c.cache.cursor == 1
+        f.s.status = ""
+        scene.invalidate()
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        assert scene.rect_of(card).is_none() && view(f.s, f.c).covers.len() == 2
+    }
+}
+
+test "J2-L.8 an unmounted private map supplies no Follow geometry during access loss" {
+    let f = fixture()?
+    let theme = f.s.theme.clone()
+    configure(mut f.s, theme, 1100.0, 760.0)
+    let original = view(f.s, f.c)
+    assert !original.map.is_empty() && !original.geometry.is_empty() && !original.covers.is_empty()
+    // Check each guard before refresh has had a chance to retire the old board.
+    for reason in ["untrusted", "isolated", "shielded", "stale", "blocked"] {
+        accessible(mut f.s, if reason != "untrusted" { .Ready } else { .Unavailable })
+        f.c.isolated = reason == "isolated"
+        f.c.shielded = reason == "shielded"
+        f.c.cache.stale = reason == "stale"
+        if reason == "blocked" { sync.block(mut f.c.cache) }
+        let hidden = view(f.s, f.c)
+        assert hidden.editor == original.editor
+        assert hidden.map.is_empty() && hidden.geometry.is_empty() && hidden.covers.is_empty()
+        assert hidden.right == 0.0 && hidden.bottom == 0.0
+    }
+}

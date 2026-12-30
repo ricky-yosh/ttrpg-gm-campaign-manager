@@ -35,7 +35,7 @@ test "J2-U.1 real Records and Map commands share one theme and retain distinct n
     defer scene.close()
     let host = ui.FakeShell {}
     let root = ui.key("panes")
-    let create = root.child("records").child("browser").child("new")
+    let create = root.child("records").child("browser").child("heading").child("new")
     let map = root.child("panel")
     let pick = map.child("options").child("picker").child("import")
     let more = map.child("tools").child("more")

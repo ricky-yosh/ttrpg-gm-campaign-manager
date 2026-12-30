@@ -1,0 +1,127 @@
+namespace trial;
+
+// J3-T.5. The public basis remains the bridge until an acknowledged
+// terminal result. Validate the full channel interval after each input.
+priv fn gesture_note(mut t: Trial, before: J, text: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let note = t.body("note:one").s("text",text)
+    let saved = t.change("typing",obj().put("note:one",note),guards(["note:one","session:one"],"1"),false)
+    assert saved.text("revision") == "3"
+    let after = one_group(mut t,before,"typing","campaign.edit","note:one",note,stacks(["bridge","typing"],[]),.Cli)
+    t.quiet()
+    after
+}
+
+priv fn gesture_release(mut t: Trial, before: J, finish: J, frame: u64, fog: bool) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let done = t.control.call("presenter.live.release",finish)
+    assert done.text("action") == "release" && done.num("frame") == 1 && done.num("gesture") == 0
+    let final = if fog { REVEALED } else { MOVED }
+    let _ = t.expect(moving(finish,final,frame,true,!fog),false)
+    check_live(mut t,final,frame)
+    let id = if fog { "fog:f" } else { "token:t" }
+    let row = before.get("rows").get(id).get("body")
+    let body = if fog { row.s("cells","fe20") } else { row.n("x",3) }
+    let key = finish.text("key")
+    let history = stacks(["bridge","typing",key.clone()],[])
+    one_group(mut t,before,key,if fog { "fog.edit" } else { "token.move" },id,body,history,.Gm)
+}
+
+priv fn live_step_record(step: verification.LiveStep, view: verification.LiveView) -> J {
+    obj().s("action",std.text.show(step)).s("reply",std.text.show(view.reply)).n("revision",view.revision)
+        .s("plane",std.text.show(view.plane)).n("published",view.frame).n("through",view.through)
+        .put("armed",flag(view.armed)).put("released",flag(view.released))
+}
+
+priv fn sample_at(req: J, number: u64, x: u64, y: u64, fraction: str) -> J {
+    req.n("number",number).put("x",json("$x.$fraction")).put("y",json("$y.$fraction"))
+}
+
+priv fn live_stopped(mut t: Trial, step: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.interval.is_empty()
+    t.end_view()
+    step.put("observed",array([blank_event()])).s("mode","stopped")
+}
+
+priv fn gesture_walk(mut t: Trial, path: Vec<verification.LiveStep>, args: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    publish_bridge(mut t,false)
+    let expected = t.state()
+    let fog = path[0] is .Reveal
+    t.watch_walk = true
+    let fraction = args.text("fraction")
+    let basis = motion_input(t,if fog { "reveal" } else { "move" },"gesture")
+    let start = sample_at(basis,0,0,if fog { 1 } else { 0 },fraction)
+    let last = start.clone()
+    let finish = if fog { sample_at(start,4,2,1,fraction) } else { sample_at(start,3,3,0,fraction) }
+    let view = verification.LiveView {}
+    let trace: Vec<J> = []
+    for step in path {
+        view = verification.live_next(view,step)
+        match step {
+            .Move => {
+                let result = t.control.call("presenter.live.begin",start)
+                assert result.num("gesture") == start.num("gesture") && !result.yes("pending")
+                t.quiet()
+            }
+            .Reveal => motion_sample(mut t,start,BRIDGE,view.through,false)
+            .SampleOne | .SampleTwo => {
+                let first = step is .SampleOne
+                let x: u64 = if first { 1 } else { 2 }
+                last = sample_at(start,x,x,if fog { 1 } else { 0 },fraction)
+                let pattern = if fog {
+                    if first { "TOOOOOFFFFFFFFFF" } else { "TOOOOOOFFFFFFFFF" }
+                } else if first { "WTOOOFFFFFFFFFFF" } else { "WWTOOFFFFFFFFFFF" }
+                motion_sample(mut t,last,pattern,view.through,true)
+            }
+            .Corner => {
+                last = sample_at(start,3,2,2,fraction)
+                motion_sample(mut t,last,REVEALED,view.through,true)
+            }
+            .Note => expected = gesture_note(mut t,expected,args.text("note"))
+            .Denied => {
+                t.data.deny("presenter.live.sample",last,expected_error(view.reply))
+                t.quiet()
+            }
+            .Stale => {
+                if args.text("stale") == "last" {
+                    t.control.deny("presenter.live.sample",last,expected_error(view.reply))
+                } else { t.control.deny("presenter.live.sample",start,expected_error(view.reply)) }
+                t.quiet()
+            }
+            .Cancel => {
+                assert t.control.call("presenter.live.cancel",finish).text("action") == "cancel"
+                expect_revert(mut t,view.through,true)
+            }
+            .Release => expected = gesture_release(mut t,expected,finish,view.frame,fog)
+            .Duplicate => {
+                t.control.deny("presenter.live.release",finish,expected_error(view.reply))
+                t.control.deny("presenter.live.cancel",finish,expected_error(view.reply))
+                t.quiet()
+            }
+            .Stop => trace.push(live_stopped(mut t,live_step_record(step,view)))
+            .Arm => t.begin_view()
+            .Fresh => {
+                t.control.deny("presenter.live.begin",start,"conflict.version")
+                t.quiet()
+                let _ = t.publish()
+            }
+            _ => { assert false }
+        }
+        assert expected.get("head").text("revision") == "${view.revision}"
+        if view.released { assert t.state() == expected }
+        else { unchanged(mut t,expected,start) }
+        if view.armed {
+            let status = t.status()
+            assert status.num("frame") == view.frame && !status.yes("pending")
+            if view.plane is .Blank { assert status.text("live").is_empty() && status.text("mode") == "blank" }
+            else {
+                let basis = if view.plane is .B { bridge_digest(bridge(if fog { REVEALED } else { MOVED },1,true)) }
+                    else if step is .Fresh { frame_digest(A) } else { start.text("digest") }
+                assert status.text("live") == basis && status.text("mode") == "running"
+            }
+            trace.push(captured(mut t,live_step_record(step,view),status))
+        }
+    }
+    assert trace.len() == path.len() && t.interval.is_empty()
+    t.end_view()
+    obj().put("steps",array(trace))
+}

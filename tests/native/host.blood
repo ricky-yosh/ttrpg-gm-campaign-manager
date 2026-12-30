@@ -13,6 +13,7 @@ pub struct Trial {
     mode: Launch = .Lab,
     debug: bool = true,
     collect_fault: bool = false,
+    raster_gate: bool = false,
     owner: Job = Job {},
     window_probe: bool = false,
     window: Job = Job {},
@@ -32,6 +33,8 @@ pub struct Trial {
     parts: str = "",
     swaps: Vec<J> = [],
     counts: J = J {},
+    watch_walk: bool = false,
+    interval: Vec<J> = [],
     render: bool = false,
     ahead: Vec<Arrival> = [],
     stamps: Vec<u64> = [],
@@ -56,6 +59,28 @@ priv fn start_trial(root: str, mode: Launch, debug: bool) -> Trial needs { OS, s
 }
 
 priv fn no_capabilities(binding: J) -> J { binding.put("capabilities", words([])).s("proof","") }
+priv fn attach_window(mut t: Trial, fd: i32) needs { OS, std.sys.Env } {
+    let suite = env("TRIAL_SUITE")
+    assert !t.debug && ((mac() && (suite == "gm" || suite == "gm-visible")) ||
+        (std.os.linux() && suite == "gm-offscreen"))
+    let (adapter, child) = pair(true)
+    let visible = suite == "gm-visible"
+    let gm = command(t.root,[probe(suite),t.path.clone()])
+    if visible || suite == "gm-offscreen" { gm.set("CGM_TEST_GM_FRAMES",env("TRIAL_LOG")) }
+    if suite == "gm-offscreen" {
+        // External Vulkan installs can supply an explicit ICD to
+        // this probe only. Retain the isolated HOME and runtime.
+        gm.set("VK_DRIVER_FILES",env("VK_DRIVER_FILES"))
+        gm.set("XDG_RUNTIME_DIR",t.root)
+    }
+    gm.pass = [fd,child]
+    t.window = gm.start()
+    t.window.close_in()
+    close(fd)
+    close(child)
+    t.control = peer(adapter,"window")
+}
+
 pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let clients: Vec<i32> = []
     let cmd = command(t.root,[t.lab.clone()])
@@ -66,23 +91,12 @@ pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         cmd.pass.push(child)
     }
     t.owner = cmd.start()
-    t.owner.close_in()
+    if !t.raster_gate { t.owner.close_in() }
     for fd in cmd.pass { close(fd) }
     send(clients[18],"${t.key}\n")
     t.routes = clients.slice(2,18)
-    if t.window_probe {
-        assert mac() && !t.debug
-        let (adapter, child) = pair(true)
-        let visible = env("TRIAL_SUITE") == "gm-visible"
-        let gm = command(t.root,[probe(if visible { "gm-visible" } else { "gm" }),t.path.clone()])
-        if visible { gm.set("CGM_TEST_GM_FRAMES",env("TRIAL_LOG")) }
-        gm.pass = [clients[0],child]
-        t.window = gm.start()
-        t.window.close_in()
-        close(clients[0])
-        close(child)
-        t.control = peer(adapter,"window")
-    } else { t.control = peer(clients[0],"gm") }
+    if t.window_probe { attach_window(mut t,clients[0]) }
+    else { t.control = peer(clients[0],"gm") }
     t.lab_peer = peer(clients[1],"lab")
     let fresh = t.control.call("hello",hello())
     close(clients[18])
@@ -109,7 +123,17 @@ pub fn Trial.launch_if_valid(mut t: Trial) -> bool needs { OS, std.sys.Fs, std.s
     if t.data.fd() >= 0 || t.owner.pid >= 0 || !t.valid() { return false }
     if t.mode is .Lab { t.attach_lab() }
     if t.mode is .Release {
-        let f = fixture(t.root,t.path,"${release()}/campaign-owner")
+        let exe = "${release()}/campaign-owner"
+        if t.window_probe {
+            assert std.os.linux() && env("TRIAL_SUITE") == "gm-offscreen" && !t.debug
+            // Give a byte-identical release owner the driver's private
+            // socket-passing sibling. Never change the release directory.
+            let isolated = "${t.root}/campaign-owner"
+            executable_copy(exe,isolated)
+            executable_copy(executable(),"${t.root}/campaign-gm")
+            exe = isolated
+        }
+        let f = fixture(t.root,t.path,exe)
         event("closed-before", package_files(t.path))
         t.owner = f.start_owner(command(t.root,[f.exe.clone(), t.path.clone()]))
         t.owner.close_in()
@@ -123,6 +147,7 @@ pub fn Trial.launch_if_valid(mut t: Trial) -> bool needs { OS, std.sys.Fs, std.s
     let head = t.data.get("state.head")
     if !(t.mode is .Lab) { t.binding = head.clone() }
     assert head.text("campaign") == t.binding.text("campaign") && head.text("epoch") == t.binding.text("epoch")
+    if t.mode is .Release && t.window_probe { attach_release_window(mut t) }
     event("open",head.only(["revision","cutoff"]))
     true
 }

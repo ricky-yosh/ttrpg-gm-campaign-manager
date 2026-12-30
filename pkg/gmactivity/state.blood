@@ -15,6 +15,7 @@ pub enum Msg {
     Inspect { pub revision: u64, pub id: str }
     Replay { pub revision: u64, pub id: str }
     Dismiss
+    DismissRecovery { pub generation: u64, pub key: client.RecoveryKey }
     Back
     Follow(bool)
     Reduced(bool)
@@ -47,14 +48,14 @@ pub struct State {
     priv active: Option<Intent> = .None,
     priv awaitingCutoff: Option<Intent> = .None,
     priv notice: str = "",
-    priv replay: bool = false,
+    priv replay: Option<u64> = .None,
     priv reports: Reports = Reports {},
 }
 
 pub fn open() -> State { State {} }
 
 pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
-    if s.theme.prefs != theme.prefs { s.theme = theme.clone() }
+    gmstyle.sync(mut s.theme, theme)
     s.width = width
     s.height = height
 }
@@ -103,12 +104,18 @@ pub fn collection_ready(s: State, c: client.State, ctx: gmview.Context) -> bool 
     settings_ready(s, c, ctx, "media.collect")
 }
 
+/// Only the selected Map editor owns the temporary replay. The shell
+/// records its ID after it resolves an explicit Show on Map request.
+pub fn replay_editor(s: State) -> Option<u64> { s.replay }
+pub fn replayed(mut s: State, editor: u64) { s.replay = .Some(editor) }
+pub fn stop_replay(mut s: State) { s.replay = .None }
+
 /// Recheck authorization, current geometry and retention on each frame.
 /// Inspect alone never draws a replay overlay.
 pub fn detail(s: State, c: client.State, view: client.View) -> Option<client.Detail> {
     if !c.panel.open || c.panel.selected == 0 || waiting(s, c) { return .None }
     let value = client.detail_for(c, c.panel.selected, c.panel.target, view)?
-    if !s.replay { value.overlay = false }
+    if s.replay != .Some(view.editor) { value.overlay = false }
     .Some(value)
 }
 
@@ -119,7 +126,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
             s.notice = "Campaign changed. Review the action again."
         }
     }
-    if c.cache.stale || c.panel.selected == 0 { s.replay = false }
+    if c.cache.stale || c.panel.selected == 0 { s.replay = .None }
     if s.active is .Some(request) {
         // A sent Activity clear must hide rows through data reconnects,
         // even before its control reply arrives. Unsent requests are
@@ -153,32 +160,39 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             client.dismiss(mut c)
             client.pin(mut c, false)
             c.panel.open = false
-            s.replay = false
+            s.replay = .None
         },
         .Filter(actor) => {
             client.filter(mut c, actor)?
-            if c.panel.selected == 0 { s.replay = false }
+            if c.panel.selected == 0 { s.replay = .None }
         },
         .Inspect { revision, id } => {
             if !c.panel.open || waiting(s, c) { fail stale() }
-            s.replay = false
+            s.replay = .None
             let _ = client.inspect(mut c, revision, id, ctx.view)?
         },
         .Replay { revision, id } => {
             if !c.panel.open || waiting(s, c) || c.panel.selected != revision || c.panel.target != id {
                 fail stale()
             }
-            let result = client.show_on_map(mut c, revision, id, ctx.view)?
+            // Validate both sides of the retained move again. Only the
+            // shell can know which editor should receive the new route.
+            let .Some(result) = client.detail_for(c, revision, id, ctx.view) else { fail stale() }
             let .Some(path) = result.movement else { fail stale() }
-            s.replay = true
+            if s.replay.is_none() { s.replay = .Some(ctx.view.editor) }
             return .ShowMap(path.map)
+        },
+        .DismissRecovery { generation, key } => {
+            if c.panel.open && !waiting(s, c) && generation != 0 && generation == ctx.generation {
+                client.dismiss_summary(mut c, key)
+            }
         },
         .Dismiss => {
             client.dismiss(mut c)
-            s.replay = false
+            s.replay = .None
         },
         .Back => {
-            s.replay = false
+            s.replay = .None
             return .Back
         },
         .Follow(value) => client.configure(mut c, client.Feedback { follow: value, reduced: c.reduced }),
@@ -256,7 +270,7 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     if result.value != "{}" { fail stale() }
     if request.which == .Activity {
         s.awaitingCutoff = .Some(request)
-        s.replay = false
+        s.replay = .None
         s.notice = "Earlier Activity is hidden. Undo and Redo are unchanged."
     } else {
         s.notice = "Undo and Redo cleared for this session. Activity is unchanged."

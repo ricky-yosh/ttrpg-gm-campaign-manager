@@ -1,0 +1,55 @@
+namespace trial;
+
+// Unlike the note-only walk, seed no map, markers or uploaded media.
+priv fn map_setup_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Release,false)
+    let image = asset(56,26,"729967")
+    write_bytes("${env("TRIAL_LOG")}/crossing.ppm",unhex(image.data))
+    t.window_probe = true
+    t.launch()
+    let note = hidden().s("session","session:twelve").s("text","At dusk.").put("links",words(["npc:n7"]))
+    let seed = obj().put("npc:n7",named("Mara Venn")).put("location:ferry",named("East Ferry"))
+        .put("session:twelve",linked("The Midnight Crossing","npc:n7")).put("note:ferry",note)
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",seed)).text("revision") == "1"
+    let original = t.snapshot()
+    assert t.control.get("window.setup-map") == obj()
+    let before = t.state()
+    let rows = before.get("rows")
+    let id = "map:sheet-1"
+    assert before.get("head").text("revision") == "3"
+    // One grouped save also revises the reverse links of all three targets.
+    let expected = original.clone()
+    for key in ["linksmap:sheet-1","linksnpc:n7","linkslocation:ferry"] {
+        expected = expected.put(key,row(key,obj()).s("version","3"))
+    }
+    for key in [id.clone(),"pin:gm1","token:gm1"] {
+        expected = expected.put(key,row(key,rows.get(key).get("body")).s("version","3"))
+    }
+    assert rows == expected
+    let map = rows.get(id).get("body")
+    assert map.text("image") == image.digest && map.num("width") == 56 && map.num("height") == 26
+    assert map.num("gridSize") == 8 && map.num("originX") == 2 && map.num("originY") == 1 && map.yes("snap")
+    assert !map.yes("publicImage") && map.text("visibility") == "private"
+    for marker in ["pin:gm1","token:gm1"] {
+        let body = rows.get(marker).get("body")
+        assert body.text("map") == id && body.yes("hidden") && body.text("visibility") == "private"
+        if marker == "pin:gm1" {
+            assert body.text("target") == "location:ferry" && body.num("x") == 38 && body.num("y") == 17
+        } else {
+            assert body.text("target") == "npc:n7" && body.num("x") == 14 && body.num("y") == 13
+        }
+    }
+    assert t.control.get("window.setup-save") == obj()
+    let after = t.state()
+    let saved = row("note:ferry",note.s("text","At dusk. Wait!")).s("version","4")
+    assert after.get("head") == before.get("head").s("revision","4")
+    assert after.get("rows") == rows.put("note:ferry",saved)
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.launch()
+    assert t.state() == after.put("stacks",empty_history())
+    image.check(mut t.data,0)
+    assert t.cli("record.get",by_id("note:ferry")) == saved
+    event("map-setup",obj().s("digest",image.digest).s("reopened","4"))
+    assert t.stop().is_empty()
+}

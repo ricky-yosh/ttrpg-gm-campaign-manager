@@ -17,19 +17,19 @@ test "public token input stays on the trusted path and Escape never releases an 
     let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 32.5)
     let drag = live_event(.Move, 247.5, 32.5)
     let up = live_event(.Up { button: .Left }, 247.5, 32.5)
-    let .Begin { x, y, radius } = contact(mut f.s, f.c, f.ctx, token, down)? else { fail invalid() }
+    let .Begin { x, y, radius } = contact(mut f.s, f.c, f.ctx, token, [], down)? else { fail invalid() }
     assert x == 1.0 && y == 1.0 && radius == 0
-    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, token, drag)? else { fail invalid() }
+    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, token, [], drag)? else { fail invalid() }
     assert sampleX == 3.0 && sampleY == 1.0
     assert live_distance(f.s) == .Some(2)
-    assert contact(mut f.s, f.c, f.ctx, token, live_event(.Cancel, 0.0, 0.0))? is .Cancel
+    assert contact(mut f.s, f.c, f.ctx, token, [], live_event(.Cancel, 0.0, 0.0))? is .Cancel
     cancel(mut f.s)
     assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
-    assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
+    assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
     assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
     assert !capturing(f.s)
-    assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
-    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, token, up)? else { fail invalid() }
+    assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
+    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, token, [], up)? else { fail invalid() }
     assert releaseX == 3.0 && releaseY == 1.0
     assert !capturing(f.s) && update(mut f.s, mut f.c, f.ctx, .Input(up))? is .None
     assert decode<maps.Token>(f.c.cache.rows.get("token:t")?.body)?.x == 1
@@ -42,19 +42,19 @@ test "keyboard reveal emits ordered absolute positions and loses capture without
     let step = live_event(.Key { key: .Right, repeat: false }, 0.0, 0.0)
     let finish = live_event(.Key { key: .Enter, repeat: false }, 0.0, 0.0)
     let escape = live_event(.Key { key: .Escape, repeat: false }, 0.0, 0.0)
-    let .Begin { x: beginX, y: beginY, .. } = contact(mut f.s, f.c, f.ctx, "", start)? else { fail invalid() }
+    let .Begin { x: beginX, y: beginY, .. } = contact(mut f.s, f.c, f.ctx, "", [], start)? else { fail invalid() }
     assert beginX == 4.0 && beginY == 4.0
-    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, "", step)? else { fail invalid() }
+    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, "", [], step)? else { fail invalid() }
     assert sampleX == 6.0 && sampleY == 4.0
-    assert contact(mut f.s, f.c, f.ctx, "", escape)? is .Cancel
+    assert contact(mut f.s, f.c, f.ctx, "", [], escape)? is .Cancel
     cancel(mut f.s)
-    assert contact(mut f.s, f.c, f.ctx, "", start)? is .Begin { .. }
-    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, "", finish)? else { fail invalid() }
+    assert contact(mut f.s, f.c, f.ctx, "", [], start)? is .Begin { .. }
+    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, "", [], finish)? else { fail invalid() }
     assert releaseX == 4.0 && releaseY == 4.0
     assert !capturing(f.s) && decode<maps.Fog>(f.c.cache.rows.get("fog:f")?.body)?.cells == "0800"
-    assert contact(mut f.s, f.c, f.ctx, "", start)? is .Begin { .. }
+    assert contact(mut f.s, f.c, f.ctx, "", [], start)? is .Begin { .. }
     f.c.cache.stale = true
-    assert contact(mut f.s, f.c, f.ctx, "", step)? is .Cancel
+    assert contact(mut f.s, f.c, f.ctx, "", [], step)? is .Cancel
 }
 
 test "an explicit viewing restriction freezes only complete fog cells, including after zoom" {
@@ -68,4 +68,232 @@ test "an explicit viewing restriction freezes only complete fog cells, including
     zoom(mut f.s, true)
     assert live_bounds(f.s, f.c).is_empty()
     assert chosen.len() == 2
+}
+
+test "fractional pan never expands a Live viewing restriction into a clipped fog cell" {
+    let f = fixture()?
+    resize(mut f.s, 260.0, 260.0 + f.s.theme.control * 4.0)
+    assert f.s.camera.w == 260.0 && f.s.camera.h == 260.0
+    zoom(mut f.s, true)
+    // Each map unit is 65 pt, and each fog cell is two map units.
+    // Visible map bounds [1.5,5.5] on each axis contain one whole cell.
+    pan(mut f.s.camera, f.s.board.map, 32.5, 32.5)
+    let first = live_bounds(f.s, f.c)
+    assert first == [[1u64, 1u64, 2u64]]
+    // Shift both clipped edges by one unit to [2.5,6.5].
+    pan(mut f.s.camera, f.s.board.map, -65.0, -65.0)
+    assert live_bounds(f.s, f.c) == [[2u64, 2u64, 3u64]]
+    assert first == [[1u64, 1u64, 2u64]]
+    f.c.cache.stale = true
+    assert live_bounds(f.s, f.c).is_empty()
+}
+
+test "J3-V.1 a held authorized move alone draws its distance beside the private ghost" {
+    let f = fixture()?
+    let token = "token:t"
+    let .Some(i) = find(f.s.board, token) else { fail invalid() }
+    f.s.board.markers[i].hidden = false
+    f.s.marker = token.clone()
+    authorize(mut f.s, "move")
+    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let view = ui.key("panel").child("canvas")
+    let line = view.child("figures").child("measure")
+    let label = view.child("figures").child("distance").child("label")
+    let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 32.5)
+    assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
+    let drag = live_event(.Move, 312.5, 97.5)
+    assert contact(mut f.s, f.c, f.ctx, token, [], drag)? is .Sample { .. }
+    assert live_distance(f.s) == .Some(4)
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let .Some(canvas) = scene.rect_of(view) else { fail invalid() }
+    assert scene.rect_of(line) == .Some(canvas)
+    let .Some(tag) = scene.rect_of(label) else { fail invalid() }
+    let x = canvas.x + 312.5
+    let y = canvas.y + 97.5
+    assert tag.x <= x && tag.right() >= x && tag.bottom() <= y - 12.0 && tag.bottom() >= y - 24.0
+    assert tag.y >= canvas.y && tag.right() <= canvas.right() && scene.control(label).is_none()
+    cancel(mut f.s)
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
+    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
+    event(mut scene, mut f, .Move { x, y })
+    assert f.s.gesture.active && f.s.gesture.drag.is_some() && !capturing(f.s)
+    assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
+    assert f.calls.is_empty() && f.errors.is_empty()
+}
+
+test "J3-V.1 a 6.5 pt displacement at fit scale keeps the ruler over overlapping badges" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:m", maps.MapRecord {
+        name: "Lake", width: 80, height: 80, gridSize: 2, snap: true, fogWidth: 4, fogHeight: 4,
+    })
+    put(mut f.c.cache.rows, "token:t", maps.Token { map: "map:m", x: 39, y: 39, label: "Hero", hidden: false })
+    refresh(mut f.s, f.c, f.ctx)
+    f.s.marker = "token:t"
+    authorize(mut f.s, "move")
+    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let view = ui.key("panel").child("canvas")
+    let line = view.child("figures").child("measure")
+    let label = view.child("figures").child("distance").child("label")
+    let down = live_event(.Down { button: .Left, clicks: 1 }, 276.75, 126.75)
+    assert contact(mut f.s, f.c, f.ctx, "token:t", [], down)? is .Begin { .. }
+    let drag = live_event(.Move, 283.25, 126.75)
+    assert contact(mut f.s, f.c, f.ctx, "token:t", [], drag)? is .Sample { .. }
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert live_distance(f.s) == .Some(2) && scene.rect_of(label).is_some()
+    assert scene.rect_of(line).is_some()
+    let up = live_event(.Up { button: .Left }, 283.25, 126.75)
+    assert contact(mut f.s, f.c, f.ctx, "token:t", [], up)? is .Release { .. }
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
+    assert live_distance(f.s).is_none() && f.calls.is_empty()
+}
+
+test "J3-V.2 a held Live preview checks swept cells and edge footprints without constraining private edits" {
+    let f = fixture()?
+    authorize(mut f.s, "reveal")
+    // Row 1. Endpoint cells 0 and 2 are eligible. The swept cell 1 is not.
+    let split: Vec<Vec<u64>> = [[1,0,1],[1,2,3]]
+    let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 97.5)
+    let drag = live_event(.Move, 312.5, 97.5)
+    let up = live_event(.Up { button: .Left }, 312.5, 97.5)
+    let saved = f.c.cache.rows.clone()
+    for end in [drag,up] {
+        assert contact(mut f.s, f.c, f.ctx, "", split, down)? is .Begin { .. }
+        assert maps.revealed(f.s.board.map, f.s.board.cells, 0, 1)
+        assert f.s.gesture.preview.is_empty() && capturing(f.s)
+        // A later caller cannot broaden the frozen mask by passing no runs.
+        assert (try contact(mut f.s, f.c, f.ctx, "", [], end)) is .Err(e) && e.kind == "access.denied"
+        cancel(mut f.s)
+        assert f.s.gesture.preview.is_empty() && !capturing(f.s)
+    }
+    f.s.radius = 1
+    let wide: Vec<Vec<u64>> = [[0,0,2],[1,0,2],[2,0,2]]
+    assert (try contact(mut f.s, f.c, f.ctx, "", split, down)) is .Err(e) && e.kind == "access.denied"
+    assert !capturing(f.s) && f.s.gesture.preview.is_empty()
+    assert contact(mut f.s, f.c, f.ctx, "", wide, down)? is .Begin { radius:1, .. }
+    assert f.s.gesture.preview == [[0u64,0,2],[1,1,2],[2,0,2]]
+    cancel(mut f.s)
+    // A private stroke retains the full map, with no lingering Live mask.
+    f.s.radius = 0
+    begin(mut f.s, f.c, f.ctx, maps.Sample { x:3.0, y:3.0 }, false)?
+    assert !capturing(f.s) && f.s.gesture.preview == [[1u64,1,2]]
+    assert f.c.cache.rows == saved && f.calls.is_empty()
+}
+
+priv fn bridge_fixture(large: bool, moving: bool) -> Fixture fails { contract.Problem } {
+    let f = fixture()?
+    put(mut f.c.cache.rows,"map:m",maps.MapRecord {
+        name:"Bridge",width:16,height:16,originX:1,originY:1,gridSize:4,snap:true,fogWidth:4,fogHeight:4,
+    })
+    put(mut f.c.cache.rows,"token:t",maps.Token { map:"map:m",x:3,y:3,label:"Hero",hidden:!moving })
+    put(mut f.c.cache.rows,"fog:f",maps.Fog { map:"map:m",cells:if moving { "c000" } else { "" } })
+    select(mut f.s,f.c,"map:m")?
+    if large {
+        zoom(mut f.s,true)
+        pan(mut f.s.camera,f.s.board.map,0.0,260.0)
+    }
+    move f
+}
+
+// Same 16 x 16 Bridge as edge-fit and edge-zoom in the window driver.
+// Coordinates come from the hand-computed fit, never the app transform.
+test "J2-M.3 approved movement and clipped edge reveal agree with the private Bridge at both zooms" {
+    for large in [false,true] {
+        let f = bridge_fixture(large,true)?
+        let start = f.c.cache.rows.clone()
+        let left: f32 = if large { 20.0 } else { 150.0 }
+        let pitch: f32 = if large { 32.5 } else { 16.25 }
+        let token = "token:t"
+        f.s.marker = token.clone()
+        authorize(mut f.s,"move")
+        let y = 3.0*pitch
+        let down = live_event(.Down { button:.Left,clicks:1 },left+3.0*pitch,y)
+        let first = live_event(.Move,left+4.75*pitch,y)
+        let tie = live_event(.Move,left+5.0*pitch,y)
+        let up = live_event(.Up { button:.Left },left+5.0*pitch,y)
+        assert contact(mut f.s,f.c,f.ctx,token,[],down)? is .Begin { radius:0,.. }
+        let .Sample { x:near, .. } = contact(mut f.s,f.c,f.ctx,token,[],first)? else { fail invalid() }
+        assert near == 4.75 && live_distance(f.s) == .Some(0)
+        assert f.s.gesture.drag is .Some(a) && a.ghost() == .Some(maps.Point { x:3,y:3 })
+        let .Sample { x:mid, .. } = contact(mut f.s,f.c,f.ctx,token,[],tie)? else { fail invalid() }
+        assert mid == 5.0 && live_distance(f.s) == .Some(4)
+        assert f.s.gesture.drag is .Some(b) && b.ghost() == .Some(maps.Point { x:7,y:3 })
+        let .Release { x:target, y:row } = contact(mut f.s,f.c,f.ctx,token,[],up)? else { fail invalid() }
+        assert target == 5.0 && row == 3.0 && live_distance(f.s).is_none()
+        assert f.calls.is_empty() && f.c.cache.rows == start
+
+        let reveal = bridge_fixture(large,false)?
+        let rows = reveal.c.cache.rows.clone()
+        authorize(mut reveal.s,"reveal")
+        reveal.s.radius = 1
+        let bounds: Vec<Vec<u64>> = [[0,0,4],[1,0,4]]
+        let press = live_event(.Down { button:.Left,clicks:1 },left+2.0*pitch,2.0*pitch)
+        let middle = live_event(.Move,left+6.0*pitch,2.0*pitch)
+        let end = live_event(.Move,left+10.0*pitch,2.0*pitch)
+        let release = live_event(.Up { button:.Left },left+10.0*pitch,2.0*pitch)
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,press)? is .Begin { radius:1,.. }
+        assert reveal.s.gesture.preview == [[0u64,0,2],[1,0,2]]
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,middle)? is .Sample { .. }
+        assert reveal.s.gesture.preview == [[0u64,0,3],[1,0,3]]
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,end)? is .Sample { .. }
+        assert reveal.s.gesture.preview == bounds
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,release)? is .Release { .. }
+        // The last swept corner is now out of scope. Neither a later
+        // wider argument nor skipping a sample may expand the grant.
+        let cut: Vec<Vec<u64>> = [[0,0,4],[1,0,3]]
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",cut,press)? is .Begin { radius:1,.. }
+        assert (try contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,release)) is .Err(e) && e.kind == "access.denied"
+        cancel(mut reveal.s)
+        assert !capturing(reveal.s) && reveal.s.gesture.preview.is_empty()
+        assert reveal.calls.is_empty() && reveal.c.cache.rows == rows
+    }
+}
+
+test "J2-M.3 a straight Live ruler leaves its source caption clear at fit and zoom" {
+    for large in [false,true] {
+        let f = bridge_fixture(false,true)?
+        // The mounted Bridge has just Hero. The generic fixture also
+        // includes Mill at (4,4). Keep the synthetic scene identical.
+        let _ = f.c.cache.rows.remove("pin:p")
+        select(mut f.s,f.c,"map:m")?
+        if large {
+            zoom(mut f.s,true)
+            pan(mut f.s.camera,f.s.board.map,0.0,260.0)
+        }
+        let left: f32 = if large { 20.0 } else { 150.0 }
+        let pitch: f32 = if large { 32.5 } else { 16.25 }
+        f.s.marker = "token:t"
+        authorize(mut f.s,"move")
+        let down = live_event(.Down { button:.Left,clicks:1 },left+3.0*pitch,3.0*pitch)
+        let drag = live_event(.Move,left+5.0*pitch,3.0*pitch)
+        assert contact(mut f.s,f.c,f.ctx,"token:t",[],down)? is .Begin { .. }
+        assert contact(mut f.s,f.c,f.ctx,"token:t",[],drag)? is .Sample { .. }
+        let scene = ui.Scene.open<Msg>(512,560.0,380.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f,mut host,ui.OutlineText {},render)
+        let board = ui.key("panel").child("canvas")
+        let .Some(area) = scene.rect_of(board) else { fail invalid() }
+        let figures = board.child("figures")
+        assert scene.rect_of(figures.child("token:t").child("label")).is_some()
+        assert scene.rect_of(figures.child("distance").child("label")).is_some()
+        let .Some(hero) = scene.rect_of(figures.child("token:t").child("label")) else { fail invalid() }
+        let .Some(tag) = scene.rect_of(figures.child("distance").child("label")) else { fail invalid() }
+        let line = ui.Rect.new(area.x+left+3.0*pitch,area.y+3.0*pitch-3.0,4.0*pitch,6.0)
+        assert hero.w > 0.0 && !covers(hero,line) && !covers(tag,hero) && !covers(tag,line)
+        assert scene.rect_of(figures.child("measure")) == .Some(area) && live_distance(f.s) == .Some(4)
+    }
 }

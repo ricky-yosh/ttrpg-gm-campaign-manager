@@ -1,0 +1,121 @@
+namespace gmmap;
+
+test "J2-M.8 idle brush coalesces a private tile-edge preview, leaves cleanly and never enters the next stroke" {
+    for zoomed in [false, true] {
+        let f = meadow()?
+        resize(mut f.s, 512.0, 376.0)
+        if zoomed {
+            zoom(mut f.s, true)
+            pan(mut f.s.camera, f.s.board.map, 0.0, 128.0)
+        }
+        plan_regions(mut f.s)?
+        f.s.sheet.todo = []
+        assert !pending_resources(f.s)
+        let assets = f.s.sheet.assets.clone()
+        let used = f.s.sheet.used
+        let scene = ui.Scene.open<Msg>(2048, 512.0, 376.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let .Some(canvas) = scene.rect_of(ui.key("panel").child("canvas")) else { fail invalid() }
+        let t = transform(f.s.camera, f.s.board.map)
+        let y = canvas.y + (t.y + t.scale * 10.0).to_f32()
+        let x = canvas.x + (t.x + t.scale * 128.0).to_f32()
+        let other = x - 8.0 * t.scale.to_f32()
+        event(mut scene, mut f, .Move { x: other, y })
+        event(mut scene, mut f, .Move { x, y })
+        assert f.s.layers.hover.is_some() && pending_resources(f.s)
+        assert !f.s.gesture.active && f.calls.is_empty() && f.s.sheet.preview.temporary.is_empty()
+        preview_hover(mut f.s)
+        assert f.s.sheet.preview.temporary.len() == 2 && f.s.sheet.preview.dirty.len() == 2
+        assert preview_sample(f.s.sheet, 120, 10, 3)? == 0
+        // These two centers are sqrt(0.5) from the stationary brush.
+        // round(65535 * (2.5 - sqrt(0.5)) / 2) over white leaves sRGB 91.
+        assert preview_sample(f.s.sheet, 127, 9, 1)? == 58749
+        assert preview_sample(f.s.sheet, 128, 9, 2)? == 58749
+        let pixels = region_pixels(f.s, 1, true)?
+        let i = 4 * 9 * 128
+        assert pixels[i] == 91 && pixels[i + 1] == 91 && pixels[i + 2] == 255
+        assert region_pixels(f.s, 1, false)?[i] == 255
+        event(mut scene, mut f, .Move { x, y })
+        assert !f.s.sheet.preview.hoverPending && f.s.sheet.request.id.is_empty()
+        event(mut scene, mut f, .Move { x, y: canvas.bottom() + 1.0 })
+        assert f.s.layers.hover.is_none() && !pending_resources(f.s)
+        assert f.s.sheet.assets == assets && f.s.sheet.used == used
+        event(mut scene, mut f, .Move { x, y })
+        preview_hover(mut f.s)
+        assert f.s.sheet.preview.temporary.len() == 2
+        event(mut scene, mut f, .Down { x: other, y })
+        assert f.s.gesture.active && f.s.layers.hover.is_none()
+        assert f.s.sheet.preview.temporary.len() == 1
+        event(mut scene, mut f, .Up { x: other, y })
+        assert f.errors.is_empty() && f.calls.len() == 1
+        let .Call { method, params, .. } = f.calls[0] else { fail invalid() }
+        let brush = decode<maps.PaintStroke>(params)?
+        assert method == "terrain.paint" && brush.points == [maps.PaintPoint { x: 30720, y: 2560 }]
+        assert f.s.sheet.assets == assets && f.s.sheet.used == used
+        assert f.c.cache.cursor == 1 && f.s.board.art.tiles.is_empty()
+    }
+}
+
+test "J2-M.8 idle erase clips at the map edge, respects locks and never requests a missing basis" {
+    let f = meadow()?
+    let data = blue_tile()
+    let tile = maps.Tile {
+        map: "map:m", leaf: "layer:paint", x: 0, y: 0, width: 128, height: 128,
+        digest: std.enc.hex_32(std.crypto.sha256(data)), sources: ["source:rgb"],
+    }
+    let id = maps.tile_id(tile.leaf, 0, 0)
+    put(mut f.c.cache.rows, id, tile)
+    refresh(mut f.s, f.c, f.ctx)
+    resize(mut f.s, 512.0, 376.0)
+    choose(mut f.s, .Erase)
+    f.s.layers.source = ""
+    let corner = maps.Sample { x: 0.5, y: 0.5 }
+    hover_brush(mut f.s, f.c, f.ctx, corner)
+    preview_hover(mut f.s)
+    assert f.s.sheet.preview.dirty.is_empty() && f.s.sheet.request.id.is_empty()
+    assert f.s.pending.method.is_empty() && f.s.sheet.error.is_empty() && !f.s.gesture.active
+    leave_brush(mut f.s)
+    assert !require_asset(f.s.board.art, mut f.s.sheet, id)?
+    let .Call { method, .. } = media(mut f.s, f.c) else { fail invalid() }
+    assert method == "terrain.tile"
+    reply(mut f.s, gmview.Reply { method, value: std.json.encode(maps.TileReply { hex: std.enc.hex_str(data) }) })?
+    let assets = f.s.sheet.assets.clone()
+    hover_brush(mut f.s, f.c, f.ctx, corner)
+    preview_hover(mut f.s)
+    assert f.s.sheet.preview.dirty.len() == 1 && preview_sample(f.s.sheet, 0, 0, 3)? == 0
+    assert preview_sample(f.s.sheet, 4, 4, 3)? == 65535
+    assert region_pixels(f.s, 0, true)?[0] == 255 && region_pixels(f.s, 0, false)?[0] == 0
+    let row = f.c.cache.rows.get(tile.leaf)?
+    row.body = std.json.encode(maps.Layer { map: "map:m", name: "Meadow", kind: "terrain", locked: true })
+    row.version = "2"
+    f.c.cache.rows.insert(row.id.clone(), move row)
+    refresh(mut f.s, f.c, f.ctx)
+    assert f.s.layers.hover.is_none() && f.s.sheet.assets == assets && f.s.sheet.preview.rows.is_empty()
+    hover_brush(mut f.s, f.c, f.ctx, corner)
+    preview_hover(mut f.s)
+    assert f.s.sheet.preview.dirty.is_empty() && f.s.sheet.assets == assets
+    assert f.s.layers.hover.is_none() && hint(f.s, f.c).contains("Locked by 1. Meadow. Unlock that row to edit.")
+    assert f.s.pending.method.is_empty() && f.s.sheet.request.id.is_empty() && f.c.drafts.is_empty()
+}
+
+test "J2-M.8 a hidden group blocks brush feedback and identifies the controlling row" {
+    let f = meadow()?
+    put(mut f.c.cache.rows, "layer:parent", maps.Layer {
+        map: "map:m", name: "Scenery", kind: "group", shown: false, children: ["layer:paint"],
+    })
+    put(mut f.c.cache.rows, "stack:m", maps.Stack {
+        map: "map:m", children: ["layer:parent", "layer:mill", "layer:road"],
+    })
+    refresh(mut f.s, f.c, f.ctx)
+    let point = maps.Sample { x: 64.5, y: 64.5 }
+    hover_brush(mut f.s, f.c, f.ctx, point)
+    preview_hover(mut f.s)
+    assert f.s.layers.hover.is_none() && !f.s.sheet.preview.hoverPending && f.s.sheet.preview.dirty.is_empty()
+    assert hint(f.s, f.c).contains("Hidden by 1. Scenery. Show that row to edit.")
+    begin(mut f.s, f.c, f.ctx, point, false)?
+    assert !f.s.gesture.active && release(mut f.s, f.c, f.ctx, point)? is .None
+    assert f.s.status.contains("Hidden by 1. Scenery. Show that row to edit.") && f.calls.is_empty()
+}

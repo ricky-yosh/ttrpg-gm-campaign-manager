@@ -17,7 +17,14 @@ priv fn duplicate(mut s: State, mut c: client.State, id: str) fails { contract.P
     forget(mut s, id)
     s.started.insert(next.clone(), start)
     s.form.base = contract.Row { id: next }
-    if !s.form.publicPortrait.is_empty() {
+    if kind(s.form.base.id) == "npc" {
+        s.form.page = .Fields
+        s.form.anchor = .None
+    }
+    // A new record keeps its private source, never the original record's
+    // eligibility for player previews. Clear both the form and its draft.
+    if s.form.publicImage || !s.form.publicPortrait.is_empty() {
+        s.form.publicImage = false
         s.form.publicPortrait = ""
         remember(mut s, mut c)?
     }
@@ -53,18 +60,18 @@ priv fn rebase(mut s: State, mut c: client.State, id: str, cursor: u64) fails { 
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
               move msg: Msg) -> gmview.Effect fails { contract.Problem } {
     if c.shielded { fail contract.Problem { kind: "access.denied" } }
+    if client.composing(c, s.editor) && (msg is .Follow(_) || msg is .ReturnLink || msg is .ResumeLink(_)) {
+        let _ = dismiss_preview(mut s)
+        return .None
+    }
     if client.composing(c, s.editor) && !(msg is .Edit { .. } || msg is .Filter(_) || msg is .Compare || msg is .Read(_)) {
         fail conflict()
     }
-    if !s.trusted && (msg is .Save | .SaveGroup | .Rebase(_) | .SaveAs) {
+    if s.access != .Ready && (msg is .Save | .SaveGroup | .Rebase(_) | .SaveAs) {
         fail contract.Problem { kind: "access.denied" }
     }
     if c.isolated && !(msg is .Directory || msg is .Open(_) || msg is .Browse || msg is .Filter(_) || msg is .Compare || msg is .Discard) {
         fail contract.Problem { kind: "access.denied" }
-    }
-    if client.composing(c, s.editor) && (msg is .Follow(_) || msg is .ReturnLink || msg is .ResumeLink(_)) {
-        let _ = dismiss_preview(mut s)
-        return .None
     }
     let id = selected(s)
     // When shrinking to one column, keep the editor the GM was typing in.
@@ -127,7 +134,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .PickPortrait => {
-            if !s.trusted { fail contract.Problem { kind: "access.denied" } }
+            if s.access != .Ready { fail contract.Problem { kind: "access.denied" } }
             if kind(id) != "npc" || !s.form.editPortrait || s.form.deleting || !client.ready(c) ||
                 s.importing.is_some() || !c.editor.composition.is_empty() { fail invalid() }
             s.importing = .Some(PortraitEdit {
@@ -143,7 +150,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             s.form.publicPortrait = ""
         }
         .PublicPortrait(eligible) => {
-            if !s.trusted { fail contract.Problem { kind: "access.denied" } }
+            if s.access != .Ready { fail contract.Problem { kind: "access.denied" } }
             if kind(id) != "npc" || !s.form.editPortrait || s.form.portrait.is_empty() || s.importing.is_some() {
                 fail invalid()
             }
@@ -203,7 +210,14 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             s.picker = .None
             s.directory = false
             s.newMenu = false
-            toggle(mut s.form.reading, "document")
+            s.form.anchor = .None
+            let fight = kind(id) == "encounter"
+            s.form.page = if s.form.page != .Read { .Read } else if fight { .Fields } else { .Edit }
+            if kind(id) == "npc" {
+                s.focus = .Some(body_id(s).child("mode"))
+            } else if !fight {
+                s.focus = .Some(s.scope.child("records").child(id).child("identity").child("tools").child("mode"))
+            }
             return .None
         }
         .Read(key) => {
@@ -233,7 +247,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
                 .Err(problem) => {
                     if !problem.affected.is_empty() {
                         let ids = std.text.join(problem.affected, ", ")
-                        s.saveIssue = "Check $ids. Save linked changes together."
+                        s.saveIssue = "Save together · $ids"
                     }
                     fail problem
                 }

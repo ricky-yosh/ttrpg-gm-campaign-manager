@@ -9,7 +9,7 @@ priv fn arranged() -> State fails { contract.Problem } {
 }
 
 priv fn layout_pass(s: State, mut v: ui.View<Msg>) {
-    let root = v.open_col("root", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, top: 76.0, bottom: 96.0 } })
+    let root = v.open_col("root", ui.Box { h: .Fill, pad: workspace_insets(s) })
     defer v.end(move root)
     v.key(.Escape, ui.Mods {}, .Cancel)
     layout_draw(s, mut v)
@@ -28,10 +28,15 @@ test "layout previews cancel on Escape, composition, stale generation or a missi
     assert s.arrange.preview.is_some() && s.layout.tree == original
     update(mut s, .Cancel, mut cmds)?
     assert !layout_pending(s) && original == s.layout.tree
-    s.c.editor.composition = "よみ"
+    let editor = s.active
+    assert editor != 0 && editor == gmlayout.active(s.layout)
+    let input = client.input(s.c, editor)
+    let marked = client.Editor { composition: "よみ", ..input.clone() }
+    client.set_input(mut s.c, editor, marked.clone())
     layout_update(mut s, .Split(.Right), mut cmds)
-    assert !layout_pending(s) && original == s.layout.tree && s.c.editor.composition == "よみ"
-    s.c.editor.composition = ""
+    assert !layout_pending(s) && original == s.layout.tree && client.input(s.c, editor) == marked
+    assert !client.composing(s.c, 0)
+    client.set_input(mut s.c, editor, input)
     layout_update(mut s, .Split(.Right), mut cmds)
     layout_update(mut s, .Accept, mut cmds)
     let second = gmlayout.active(s.layout)
@@ -45,20 +50,76 @@ test "layout previews cancel on Escape, composition, stale generation or a missi
     assert s.c.cache.cursor == 1 && s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
 }
 
+test "only the live editor can recover a field from a layout change" {
+    let s = editor_pair()?
+    let editor = s.active
+    let other = gmlayout.editors(s.layout)[1]
+    let origin = ticket(s,1,0)
+    s.hosts.dispatch = origin
+    let input = client.Editor { focus:"records/search", anchor:1, caret:3, search:"Mill" }
+    client.set_input(mut s.c, editor, input.clone())
+    let field = gmforms.focused(s.forms,s.c)
+    let cmds = ui.Cmds.new<Msg>()
+    refocus_layout_field(s,mut cmds)
+    assert !field.is_none() && cmds.pop() is .Some(.Focus { key }) && key == field
+    client.set_input(mut s.c, editor, client.Editor { composition:"雪", ..input.clone() })
+    refocus_layout_field(s,mut cmds)
+    assert cmds.is_empty() && client.composing(s.c,editor)
+    client.set_input(mut s.c,editor,input.clone())
+    s.hosts.focus.insert(editor, Input { editor, field })
+    refocus_layout_field(s,mut cmds)
+    assert cmds.is_empty()
+    assert s.hosts.focus.remove(editor).is_some()
+    assert gmlayout.activate(mut s.layout,other)
+    refocus_layout_field(s,mut cmds)
+    assert cmds.is_empty() && gmlayout.active(s.layout) == other
+    declare(mut s.hosts, 2, other, .Mounted)
+    assert gmlayout.detach(mut s.layout, other, 2)
+    remount(mut s.hosts,other)
+    assert gmlayout.active(s.layout) == editor
+    s.hosts.dispatch = ticket(s,2,other)
+    refocus_layout_field(s,mut cmds)
+    assert cmds.is_empty()
+    s.hosts.dispatch = origin
+    assert gmlayout.binding(s.layout,editor).target == "session:s"
+    let _ = s.c.cache.rows.remove("session:s")
+    refocus_layout_field(s,mut cmds)
+    assert cmds.is_empty() && client.input(s.c,editor) == input && s.press.is_none()
+}
+
+test "closing an inactive tab and refusing a move issue no new editor focus" {
+    let s = editor_pair()?
+    let editor = s.active
+    let other = gmlayout.editors(s.layout)[1]
+    s.hosts.dispatch = ticket(s,1,0)
+    client.set_input(mut s.c,editor,client.Editor { focus:"records/search" })
+    let cmds = ui.Cmds.new<Msg>()
+    layout_close(mut s,other,mut cmds)
+    assert gmlayout.host(s.layout,other) == 0 && s.active == editor && cmds.is_empty()
+    s.focus = ui.Id.none()
+    layout_preview(mut s,editor,false,.None,false)
+    let tree = s.layout.tree.clone()
+    layout_update(mut s,.Target(9999),mut cmds)
+    layout_update(mut s,.Accept,mut cmds)
+    assert s.layout.tree == tree && !layout_pending(s) && cmds.is_empty()
+}
+
 test "search toggles independent Focus and Maximize with unchanged saved layout and player" {
     let s = arranged()?
     let cmds = ui.Cmds.new<Msg>()
+    // The paused window already has its safety strip when the GM maximizes.
+    s.table.current.mode = "paused"
+    s.table.current.frame = 7
+    s.table.current.stage = "private-next"
+    s.table.current.reviewed = true
+    let held = s.table.current.clone()
+    resize(mut s)
     let area = layout_area(s)
     assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding { kind: .Map }, area)
     let old = s.layout.tree.clone()
     let editor = gmlayout.active(s.layout)
     let before = layout_bounds(s, editor)
     assert before.is_some() && layout_bounds(s, 4).is_some()
-    s.table.current.mode = "paused"
-    s.table.current.frame = 7
-    s.table.current.stage = "private-next"
-    s.table.current.reviewed = true
-    let held = s.table.current.clone()
     for name in ["Maximize", "Focus mode", "Restore Layout", "Focus mode"] {
         s.query.set(name)
         assert search(s) == name
@@ -86,8 +147,7 @@ test "a long named workspace keeps its chosen icon and overflow selects the exis
     assert layout_short(destination, 200.0, 1.0).starts_with("Pane $pane") && destination.ends_with(name)
     for _ in 0..12 { layout_update(mut s, .Add { pane, kind: .Map }, mut cmds) }
     let count = gmlayout.editors(s.layout).len()
-    let t = layout_theme(s)
-    let strip = layout_strip(s.layout.tree.panes[1], t, 340.0)
+    let strip = layout_strip(s.layout.tree.panes[1], layout_theme(s), 340.0)
     assert strip.first > 0 && strip.count < 13
     layout_update(mut s, .Menu(.Tabs(pane)), mut cmds)
     layout_update(mut s, .Select(id), mut cmds)
@@ -95,7 +155,7 @@ test "a long named workspace keeps its chosen icon and overflow selects the exis
     assert layout_short(name, 142.0, 1.0).ends_with("…")
     for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
         layout_update(mut s, .Edge(edge), mut cmds)
-        let (area, rail) = layout_regions(s, t)
+        let (area, rail) = layout_regions(s, layout_theme(s))
         let frame = layout_frame(s)
         if edge == .Left || edge == .Right {
             assert area.w + rail.w == frame.w && area.h == frame.h && rail.h == frame.h
@@ -118,7 +178,9 @@ test "Rune layout uses the measured hit bounds, accessible rail, stable fields a
     assert scene.a11y.speak(first).contains("Records") && scene.rect_of(editor).is_some()
     let .Some(frame) = scene.rect_of(editor) else { assert false; return }
     let .Some(bounds) = layout_bounds(s, 4) else { assert false; return }
-    assert frame.x == bounds.x + 16.0 && frame.y == bounds.y + 76.0 && frame.w == bounds.w && frame.h == bounds.h
+    let .Some(workspace) = scene.rect_of(root) else { fail mismatch() }
+    assert frame.x == bounds.x + workspace.x && frame.y == bounds.y + workspace.y
+    assert frame.w == bounds.w && frame.h == bounds.h
     scene.input_with(mut s, .Activate(rail.child("rail").child("action")), layout_pass, layout_input)
     assert s.layout.tree.expanded
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
@@ -280,6 +342,41 @@ test "compact pane headers retain overflow and restore the same tabs on a smalle
     assert scene.rect_of(list.child("max")).is_some() && scene.rect_of(list.child("new")).is_some()
     scene.input_with(mut s, .Activate(list.child("tabs")), layout_pass, layout_input)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let previous = gmlayout.active(s.layout)
+    assert previous != 4
     scene.input_with(mut s, .Activate(list.child("tab-3")), layout_pass, layout_input)
+    assert s.arrange.submit.is_some() && gmlayout.active(s.layout) == previous
+    let hostInfo = s.hosts.entries[0]
+    provide { routing.Native } { assert capture_fields(mut s, hostInfo, scene, 100) }
     assert gmlayout.active(s.layout) == 4 && !layout_pending(s) && gmlayout.editors(s.layout).len() == 9
+}
+
+test "UX-13 one visible Restore Layout action keeps its keyboard target at both type sizes" {
+    for scale in [1.0f32,2.0f32] {
+        let s = arranged()?
+        s.width = 1180.0
+        s.height = 760.0
+        s.hosts.preferences.scale = scale
+        resize(mut s)
+        gmlayout.maximize(mut s.layout,true)
+        assert layout_theme(s).scale == scale
+        let control = layout_theme(s).control
+        let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},layout_pass)
+        let tabs = ui.key("root").child("arrangement").child("heading").index(2).child("tabs")
+        let target = tabs.child("max").child("action")
+        let bounds = scene.rect_of(target) ?? fail mismatch()
+        let strip = scene.rect_of(tabs) ?? fail mismatch()
+        let menu = scene.rect_of(tabs.child("tools")) ?? fail mismatch()
+        assert scene.control(target).is_some() && scene.a11y.speak(target).contains("Restore Layout")
+        assert bounds.w > control * 2.0 && bounds.right() <= strip.right() && bounds.x >= menu.right()
+        scene.input_with(mut s,.Focus(target),layout_pass,layout_input)
+        scene.input_with(mut s,.Key { key:.Enter },layout_pass,layout_input)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},layout_pass)
+        assert s.layout.maximized == 0 && scene.focused() == target
+        assert scene.a11y.speak(target).contains("Maximize")
+    }
 }

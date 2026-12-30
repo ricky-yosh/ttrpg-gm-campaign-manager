@@ -1,5 +1,14 @@
 namespace trial;
 
+// Render fixtures have a fixed sequence of deliveries. Keep validated
+// intervals in order, with their channel read times, until the receiver
+// has acknowledged Stop by blanking and closing the observation socket.
+priv struct Interval {
+    phase: str,
+    rows: Vec<J>,
+    times: Vec<u64>,
+}
+
 // One real lab route. Capture validated player traffic only. "redraw" is
 // receiver intent, never a measurement of OS drawing, energy or visibility.
 pub struct Screen {
@@ -12,6 +21,7 @@ pub struct Screen {
     live: str = "",
     previous: str = "",
     deliveries: Vec<J> = [],
+    priv intervals: Vec<Interval> = [],
 }
 
 priv fn screen(root: str, label: str, width: u64, height: u64) -> Screen needs { OS, std.sys.Fs, std.sys.Env } {
@@ -21,18 +31,24 @@ priv fn screen(root: str, label: str, width: u64, height: u64) -> Screen needs {
     event("render-start",extent(width,height).s("fixture",label))
     Screen { trial, label: label.clone(), width, height }
 }
-pub fn Screen.record(mut s: Screen, phase: str, rows: Vec<J>) needs { OS, std.sys.Fs, std.sys.Env } {
-    // Serialize the verified events themselves. A second deep copy of all
-    // chunks and the reconstructed plane can outlive a short display lease.
+priv fn Screen.record(mut s: Screen, phase: str, move rows: Vec<J>) {
     let times = std.mem.take(mut s.trial.stamps)
     assert rows.len() == times.len()
+    // Validation used both parsed fields and exact wire bytes. Keep
+    // only the original wire for archival, never a second parsed plane.
+    for row in mut rows {
+        if row.text("kind") == "wire" { row = row.only(["kind","raw"]) }
+    }
+    s.intervals.push(Interval { phase: phase.clone(), rows: move rows, times: move times })
+}
+
+priv fn archive_interval(label: str, interval: Interval) needs { OS, std.sys.Fs, std.sys.Env } {
     let data = std.bytes.Bytes.new()
-    for i in 0..rows.len() {
-        let record = if rows[i].text("kind") == "wire" { rows[i].only(["kind","raw"]) } else { rows[i].clone() }
-        data.push_str(record.s("phase",phase).n("timeNs",times[i]).raw())
+    for i in 0..interval.rows.len() {
+        data.push_str(interval.rows[i].s("phase",interval.phase).n("timeNs",interval.times[i]).raw())
         data.push_str("\n")
     }
-    let path = "${env("TRIAL_LOG")}/${s.label}.jsonl.gz"
+    let path = "${env("TRIAL_LOG")}/$label.jsonl.gz"
     let .Ok(file) = try std.sys.Fs.open(path,.Append) else { assert false; return }
     let compressed = std.compress.gzip.compress_level(data,1)
     let ok = (try std.sys.Fs.write_all(file,compressed)).is_ok()
@@ -41,6 +57,9 @@ pub fn Screen.record(mut s: Screen, phase: str, rows: Vec<J>) needs { OS, std.sy
 pub fn Screen.finish(mut s: Screen) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     assert s.trial.receiver.pid < 0 && s.trial.ahead.is_empty() && s.trial.stamps.is_empty()
     assert s.trial.stop().is_empty()
+    // JSON encoding and gzip of a 2048² plane can outlast the lease.
+    // Only archive after shutdown. All live checks still precede Stop.
+    for interval in s.intervals { archive_interval(s.label, interval) }
     let report = obj().put("deliveries",array(s.deliveries)).s("fixture",s.label)
         .s("captureSha256",file_sha("${env("TRIAL_LOG")}/${s.label}.jsonl.gz"))
     event("render-complete",report)
@@ -81,7 +100,7 @@ pub fn Screen.observe(mut s: Screen, phase: str, view: Plane, start: bool, began
         s.frame = view.frame
         s.deliveries.push(obj().s("phase",phase).n("frame",view.frame).s("digest",digest).n("chunks",chunks).put("redraw",flag(view.redraw)))
     }
-    s.record(phase,seen)
+    s.record(phase,move seen)
     let status = s.trial.status()
     assert !status.yes("pending") && status.text("generation") == s.generation
     assert status.num("frame") == s.frame && status.text("live") == s.live
@@ -159,5 +178,5 @@ pub fn Screen.stop(mut s: Screen) needs { OS, std.sys.Fs, std.sys.Env } {
     let blank = s.trial.blank()
     assert blank == [blank_event()]
     event("render-phase",obj().s("fixture",s.label).s("phase","stop").n("blankNs",OS.ns()-began))
-    s.record("stop",blank)
+    s.record("stop",move blank)
 }

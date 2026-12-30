@@ -15,7 +15,7 @@ An ID pairs related media. Subjects and states can differ. Letters distinguish s
 For [12](#d12), [13](#d13), [16](#d16) and [29](#d29), compare the
 approved behavior. The clips and stills use 1600 × 1000 pixels except the
 1585 × 992 still for 29. Record window size and display scale separately.
-Composition, decoration and control placement remain open.
+Match the [Sea Glass hierarchy](../architecture/visuals.md) within the approved scope. Use the [current decisions](revisions.md) for placement and behavior.
 
 ## Campaign records
 

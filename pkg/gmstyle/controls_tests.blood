@@ -31,19 +31,26 @@ priv fn record(mut s: Sample, move hit: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds
 priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
 
 priv fn assert_contrast(fg: Option<ui.Color>, bg: Option<ui.Color>) {
+    require_ratio(fg, bg, 4.5)
+}
+
+priv fn require_ratio(fg: Option<ui.Color>, bg: Option<ui.Color>, minimum: f32) {
     let .Some(ink) = fg else { assert false; return }
     let .Some(fill) = bg else { assert false; return }
+    assert ink.a == 1.0 && fill.a == 1.0
     let a = luminance(ink)
     let b = luminance(fill)
-    assert (std.f32.max(a, b) + 0.05) / (std.f32.min(a, b) + 0.05) >= 4.5
+    assert (std.f32.max(a, b) + 0.05) / (std.f32.min(a, b) + 0.05) >= minimum
 }
 
 test "Sea Glass resolves contrast, hover, focus and reduced motion in both private themes" {
     let regular = sea_glass(Preferences {})
     let contrast = sea_glass(Preferences { scale: 1.5, contrast: true, reduced: true })
-    assert regular.bank.len() == 1 && contrast.bank.len() == 1
+    assert appearance(regular, .Chrome).bg == .Some(ui.Color.from_rgb(0xe6f2ee, 1.0))
+    assert appearance(regular, .Panel).bg == .Some(ui.Color.from_rgb(0xfbfdfa, 1.0))
+    assert appearance(contrast, .Panel).bg == .Some(ui.Color.from_rgb(0xffffff, 1.0))
     assert appearance(regular, .Chrome).bg != appearance(regular, .Panel).bg
-    for role in [Role.Button, .Command, .Confirm, .Danger, .Active, .Tab, .Field, .List, .Disabled] {
+    for role in [Role.Button, .Command, .Confirm, .Danger, .Active, .Tab, .Field, .List, .Disabled, .Link, .Tool, .Selected] {
         let a = appearance(regular, role)
         let b = appearance(contrast, role)
         assert a.font.size_pt < b.font.size_pt && b.transition is .Snap && b.snap_children
@@ -55,9 +62,48 @@ test "Sea Glass resolves contrast, hover, focus and reduced motion in both priva
             assert_contrast(st.pressed_color, st.pressed_bg)
         }
     }
-    for role in [Role.Status, .Text, .Pending, .Conflict, .Error, .Title] {
+    for role in [Role.Status, .Text, .Pending, .Conflict, .Error, .Title, .Document, .Section, .Reading, .Caption, .Brand] {
         assert_contrast(appearance(regular, role).color, appearance(regular, .Chrome).bg)
         assert_contrast(appearance(contrast, role).color, appearance(contrast, .Chrome).bg)
+    }
+    for t in [regular, contrast] {
+        let body = appearance(t, .Text)
+        require_ratio(body.color, appearance(t, .Panel).bg, 7.0)
+        require_ratio(body.color, appearance(t, .Chrome).bg, 7.0)
+        let field = appearance(t, .Field)
+        assert field.caret_ink.is_some() && field.caret_ink == field.pressed_border
+        assert_contrast(field.caret_ink, field.bg)
+        for role in [Role.Button, .Confirm, .Field, .Danger, .Command] {
+            let action = appearance(t, role)
+            assert field.caret_ink == action.hover_border && field.caret_ink == action.pressed_border
+            // Check the outer edge against both possible surrounding surfaces.
+            require_ratio(action.hover_border, appearance(t, .Chrome).bg, 3.0)
+            require_ratio(action.pressed_border, appearance(t, .Panel).bg, 3.0)
+        }
+    }
+}
+
+test "Sea Glass reading, navigation, selection and confirmation remain visually distinct at both scales" {
+    for pref in [Preferences {}, Preferences { contrast: true, scale: 2.0, reduced: true }] {
+        let t = sea_glass(pref)
+        let title = appearance(t, .Document)
+        let section = appearance(t, .Section)
+        let body = appearance(t, .Reading)
+        let meta = appearance(t, .Caption)
+        let pick = appearance(t, .Selected)
+        assert title.font.face == ui.FACE_USER && section.font.face == ui.FACE_USER && body.font.face != ui.FACE_USER
+        assert title.font.size_pt > section.font.size_pt && section.font.size_pt > body.font.size_pt
+        assert body.font.size_pt > meta.font.size_pt && meta.font.size_pt >= 13.0 * t.scale
+        assert pick.bg == appearance(t, .Inset).bg && pick.bg != appearance(t, .Confirm).bg
+        assert pick.bg != appearance(t, .Tab).bg && pick.color != appearance(t, .Confirm).color
+        assert appearance(t, .Rule).bg != appearance(t, .Panel).bg
+        for role in [Role.Tab, .Link, .Tool, .List, .Selected] {
+            assert appearance(t, role).border_w == 0.0
+        }
+        for role in [Role.Reading, .Link, .Caption, .Document, .Section] {
+            assert_contrast(appearance(t, role).color, pick.bg)
+            assert_contrast(appearance(t, role).color, appearance(t, .Panel).bg)
+        }
     }
 }
 
@@ -130,5 +176,173 @@ test "largest text wraps selected lists with a visible keyboard anchor on every 
         let .Some(i) = scene.slab.shown.find(id) else { assert false; return }
         assert scene.focused() == id && scene.slab.shown.style[i].focus_for == id
         assert scene.slab.shown.focus_anchor.to_u64() == i
+    }
+}
+
+priv fn wide_actions(s: Sample, mut v: ui.View<u64>) {
+    v.col("root", ui.Box.fill().with_gap(s.theme.gap)) { mut v =>
+        action(mut v, s.theme, "start", "I checked the displays · Start blank",
+            Control { role: .Confirm, w: .Fill }, 1)
+        action(mut v, s.theme, "pick", "Briar Glen · north entrance",
+            Control { role: .List, w: .Fill, selected: true }, 2)
+        action(mut v, s.theme, "wait", "No display available",
+            Control { role: .Confirm, w: .Fill, disabled: true }, 3)
+    }
+}
+
+test "wrapping confirmations and selections have a painted surface, one target and a spoken name" {
+    for prefs in [Preferences {}, Preferences { scale: 2.0, contrast: true, reduced: true }] {
+        let s = Sample { theme: sea_glass(prefs) }
+        let scene = ui.Scene.open<u64>(80, 148.0, 800.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, wide_actions)
+        let root = ui.key("root")
+        for key in ["start", "pick"] {
+            let id = root.child(key)
+            let .Some(i) = scene.slab.shown.find(id) else { assert false; return }
+            // Rune's GPU encoder does not paint a background on a text leaf.
+            assert !(scene.slab.shown.kind[i] is .Text)
+            let st = scene.slab.shown.style[i]
+            assert st.focus_for == id
+            assert_contrast(st.color, st.bg)
+            assert_contrast(st.color, st.hover_bg)
+            assert_contrast(st.color, st.pressed_bg)
+            let .Some(node) = scene.a11y.node(id) else { assert false; return }
+            assert node.role is .Button
+            assert scene.a11y.speak(id).contains(if key == "start" { "Start blank" } else { "north entrance" })
+            let .Some(box) = scene.rect_of(id) else { assert false; return }
+            assert box.w == 148.0 && box.h > s.theme.control
+            scene.input_with(mut s, .Focus(id), wide_actions, record)
+            scene.input_with(mut s, .Key { key: .Space }, wide_actions, record)
+            assert scene.focused() == id
+        }
+        scene.input_with(mut s, .Activate(root.child("wait")), wide_actions, record)
+        assert s.hits == [1, 2]
+    }
+}
+
+priv fn instruments(s: Sample, mut v: ui.View<u64>) {
+    let t = s.theme
+    let side = 36.0 * t.scale
+    v.row("bar", ui.Box { w: .Hug, style: floating(mut v, t), gap: t.gap }) { mut v =>
+        icon(mut v, t, "rail", "map", "Map", true, side, 1)
+        tool(mut v, t, "tool", "cursorarrow", "Move marker", Instrument { selected: true }, side, 2)
+        tool(mut v, t, "other", "hand.raised", "Pan board", Instrument {}, side, 3)
+        tool(mut v, t, "denied", "cloud", "Conceal fog", Instrument { disabled: true }, side, 4)
+    }
+}
+
+test "the rail, active tool and unavailable instrument retain separate ink, focus and input states" {
+    for pref in [Preferences {}, Preferences { contrast: true, scale: 2.0, reduced: true }] {
+        let s = Sample { theme: sea_glass(pref) }
+        let scene = ui.Scene.open<u64>(96, 480.0, 160.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, instruments)
+        let root = ui.key("bar")
+        let .Some(bar) = scene.slab.shown.find(root) else { assert false; return }
+        let sheet = scene.slab.shown.style[bar]
+        assert sheet.overlay && sheet.blocks_input && sheet.snap_children && sheet.shadow_blur > 0.0
+        for name in ["rail", "tool", "other", "denied"] {
+            let id = root.child(name)
+            let hit = id.child("action")
+            let .Some(node) = scene.a11y.node(hit) else { assert false; return }
+            let .Some(i) = scene.slab.shown.find(hit) else { assert false; return }
+            let st = scene.slab.shown.style[i]
+            let selected = name == "rail" || name == "tool"
+            assert ((node.flags & ui.SELECTED) != 0) == selected
+            assert ((node.flags & ui.DISABLED) != 0) == (name == "denied")
+            assert scene.rect_of(hit) == scene.rect_of(id)
+            assert scene.a11y.node(id.child("glyph").child("icon")).is_none()
+            assert scene.a11y.node(id.child("mark")).is_none()
+            assert scene.rect_of(id.child("mark")).is_some() == selected
+            if selected {
+                assert st.bg == appearance(s.theme, if name == "tool" { .Active } else { .Selected }).bg
+            } else { assert st.bg == .Some(ui.Color.clear()) }
+            assert_contrast(st.color, if selected { st.bg } else { sheet.bg })
+            if name == "denied" {
+                assert scene.control(hit).is_none() && scene.a11y.speak(hit).contains("Conceal fog")
+                scene.input_with(mut s, .Activate(hit), instruments, record)
+            } else {
+                assert node.role is .Button && st.focus_for == hit
+                assert_contrast(st.color, st.pressed_bg)
+                scene.input_with(mut s, .Focus(hit), instruments, record)
+                scene.input_with(mut s, .Key { key: .Space }, instruments, record)
+                assert scene.focused() == hit
+            }
+            let .Some(rect) = scene.rect_of(hit) else { assert false; return }
+            let x = rect.x + 0.5 * rect.w
+            let y = rect.y + 0.5 * rect.h
+            scene.input_with(mut s, .Down { x, y }, instruments, record)
+            scene.input_with(mut s, .Up { x, y }, instruments, record)
+        }
+        assert s.hits == [1, 1, 2, 2, 3, 3]
+    }
+}
+
+priv fn wrapped_action(s: Sample, mut v: ui.View<u64>) {
+    reference_action(mut v, s.theme, "wrap", "Mara Venn · North ferry landing",
+        Control { role: s.overrideRole, w: .Fill, name: "Linked record" }, 4)
+}
+
+test "a wrapping control keeps one named focus target with readable ink on its own painted surface" {
+    for pref in [Preferences {}, Preferences { scale: 2.0, contrast: true, reduced: true }] {
+        for role in [Role.Link, .Title, .List, .Active, .Command, .Danger, .Button, .Tab] {
+            let s = Sample { theme: sea_glass(pref), overrideRole: role }
+            let scene = ui.Scene.open<u64>(16, 158.0, 540.0)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, wrapped_action)
+            let id = ui.key("wrap").child("action")
+            let .Some(i) = scene.slab.shown.find(id) else { assert false; return }
+            let .Some(j) = scene.slab.shown.find(ui.key("wrap").child("label")) else { assert false; return }
+            let st = scene.slab.shown.style[i]
+            let ink = scene.slab.shown.style[j].color
+            assert st.focus_for == id && !(scene.slab.shown.kind[i] is .Text)
+            assert ink == st.color && ink == st.pressed_color
+            assert_contrast(ink, st.bg)
+            assert_contrast(ink, st.hover_bg)
+            assert_contrast(ink, st.pressed_bg)
+            assert scene.control(ui.key("wrap").child("label")).is_none()
+            assert scene.a11y.node(ui.key("wrap").child("label")).is_none()
+            assert scene.a11y.node(id) is .Some(button) && button.role is .Button && button.label_len > 0 && button.value_len > 0
+            assert scene.a11y.speak(id).contains("Mara Venn") && scene.a11y.speak(id).contains("Linked record")
+            scene.input_with(mut s, .Focus(id), wrapped_action, record)
+            scene.input_with(mut s, .Key { key: .Space }, wrapped_action, record)
+            assert scene.focused() == id && s.hits == [4]
+        }
+    }
+}
+
+priv fn wrapping_tabs(s: Sample, mut v: ui.View<u64>) {
+    let column = v.open_col("wrapped", ui.Box.fill().with_gap(s.theme.gap))
+    defer v.end(move column)
+    action(mut v, s.theme, "plans", "Plans 1",
+        Control { role: .Tab, w: .Fill, name: "Plans 1", selected: s.selected }, 1)
+    action(mut v, s.theme, "import", "Import image",
+        Control { role: .List, w: .Fill, name: "Import image" }, 2)
+}
+
+test "Plans and Import keep a named button rather than only a value when their captions wrap" {
+    for checked in [false, true] {
+        let s = Sample { theme: sea_glass(Preferences { scale: 2.0 }), selected: checked }
+        let scene = ui.Scene.open<u64>(16, 170.0, 450.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, wrapping_tabs)
+        for (key, label) in [("plans","Plans 1"), ("import","Import image")] {
+            let id = ui.key("wrapped").child(key)
+            let .Some(button) = scene.a11y.node(id) else { assert false; return }
+            assert button.role is .Button && button.label_len > 0 && button.value_len == 0
+            let start = button.label_at.to_u64()
+            let name = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+button.label_len.to_u64()]) ?? ""
+            assert name.contains(label) && (button.flags & ui.SELECTABLE) != 0
+            assert ((button.flags & ui.SELECTED) != 0) == (checked && key == "plans")
+            scene.input_with(mut s, .Focus(id), wrapping_tabs, record)
+            scene.input_with(mut s, .Key { key: .Space }, wrapping_tabs, record)
+            assert scene.focused() == id
+        }
+        assert s.hits == [1,2]
     }
 }

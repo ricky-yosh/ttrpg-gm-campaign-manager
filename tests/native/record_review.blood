@@ -1,0 +1,176 @@
+namespace trial;
+
+// All three hosts seed from the ordinary CLI. The mounted paths also
+// exercise draft conflicts. Only the visible Mac can qualify the display.
+priv fn review_fixture() -> J {
+    obj().put("session:twelve",linked("The Midnight Crossing","npc:mara"))
+        .put("session:dawn",named("Morning passage"))
+        .put("session:ferry",named("The Last Ferry").s("text","Old Watermill · thread:missing")
+            .put("links",words(["location:mill","thread:missing"])))
+        .put("thread:missing",named("The missing apprentice").s("text","At the jetty"))
+        .put("location:mill",named("Old Watermill").s("text","River district"))
+        .put("npc:mara",linked("Mara Venn","location:mill").s("text","Miller"))
+        .put("npc:twin",named("Mara Venn").s("text","Sailor"))
+}
+
+@derive(Copy)
+priv enum ReviewHost { Owner, Visible, Offscreen }
+
+priv fn record_review_trial(root: str, host: ReviewHost) needs { OS, std.sys.Fs, std.sys.Env } {
+    let window = !(host is .Owner)
+    let t = prepare(root,if host is .Offscreen { .Release } else { .Lab },false)
+    t.window_probe = window
+    t.launch()
+    let records = review_fixture()
+    event("linked-fixture",obj().s("sha256",sha(ordered(records).raw())).put("visible",flag(host is .Visible)).put("offscreen",flag(host is .Offscreen)))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    if window { visible_steps(mut t,"record-preview",["record-writing","record-rejoined","record-card","record-parked","record-dismissed"]) }
+    else {
+        let req = obj().s("source","session:twelve").s("expected","1").s("relation","links").s("target","npc:mara")
+        let _ = read_card(mut t,req,"GM only · NPC\nMara Venn\nOld Watermill\nMiller")
+    }
+    assert t.state() == before
+    // Mara still links to the mill. Even a private text proposal must
+    // bind that endpoint, and the missing-guard attempt leaves no receipt.
+    let partial = ordinary_offer(t.binding,"miller","1")
+    let _ = t.refuse("proposal.submit",partial,"invalid.params")
+    assert t.cli("proposal.receipt",by_key("miller")).value.is_null() && t.state() == before
+    let request = partial.put("expected",guards(["npc:mara","location:mill"],"1"))
+    let offer = t.cli("proposal.submit",request)
+    assert offer.text("outcome") == "pending" && offer.text("target") == "npc:mara"
+    assert t.cli("proposal.submit",request) == offer && t.state() == before
+    let undo: Vec<str> = ["seed"]
+    if window {
+        visible_steps(mut t,"record-review",["record-arrival","record-key-card","record-key-dismissed",
+            "record-offer","record-overlap"])
+        assert t.state() == before
+        visible_steps(mut t,"record-resolve",["record-saved","record-unrelated","record-comparison"])
+        let saved = t.state()
+        let note = records.get("session:twelve").s("text","Meet Mara before dawn.")
+        assert saved.get("rows") == before.get("rows").put("session:twelve",row("session:twelve",note).s("version","2"))
+        assert saved.get("head") == before.get("head").s("revision","2")
+        let groups = saved.get("activity").get("groups")
+        assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+        let change = groups.at(1)
+        assert change.text("method") == "campaign.edit" && change.text("origin") == "gm" && change.text("actor") == "human"
+        undo.push(change.text("key"))
+        assert saved.get("stacks") == stacks(undo,[])
+        assert t.cli("proposal.get",offer.only(["offer"])).text("outcome") == "pending"
+        before = saved
+        visible_steps(mut t,"record-accept",["record-accepted","record-return"])
+    } else {
+        assert_pending(mut t,offer)
+        let detail = t.control.call("proposal.review",choose_fields(offer))
+        let field = detail.get("fields").at(0)
+        assert detail.get("fields").len() == 1 && field.text("name") == "text"
+        assert field.text("base") == "Miller" && field.text("current") == "Miller"
+        assert field.text("proposed") == "Head miller" && field.text("result") == "Head miller"
+        assert t.state() == before
+        let decide = acceptance(t.binding,"apply",detail)
+        let accepted = t.control.call("proposal.accept",decide)
+        assert accepted == receipt_expected("apply","2",["npc:mara"])
+        assert t.control.call("proposal.accept",decide) == accepted
+    }
+    let after = t.state()
+    let incoming = records.get("npc:mara").s("text","Head miller")
+    let revision = if window { "3" } else { "2" }
+    assert after.get("rows") == before.get("rows").put("npc:mara",row("npc:mara",incoming).s("version",revision))
+    assert after.get("head") == before.get("head").s("revision",revision)
+    let groups = after.get("activity").get("groups")
+    let prior = before.get("activity").get("groups")
+    assert groups.len() == prior.len()+1
+    for i in 0..prior.len() { assert groups.at(i) == prior.at(i) }
+    let change = groups.at(prior.len())
+    assert change.text("method") == "proposal.accept" && change.text("origin") == "gm" && change.text("actor") == "human"
+    undo.push(change.text("key"))
+    assert after.get("stacks") == stacks(undo,[])
+    let lookup = offer.only(["offer"])
+    let decided = t.cli("proposal.get",lookup)
+    assert decided.text("outcome") == "accepted" && decided.text("target") == "npc:mara"
+    if window {
+        visible_steps(mut t,"record-ferry",["record-ferry","record-mill","record-mill-parked",
+            "record-left","record-thread","record-exit","record-back"])
+        // No edit, history operation or submission accompanied the visit.
+        assert t.state() == after && t.cli("proposal.get",lookup) == decided
+    }
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    // The original submission receipt is immutable. Repeating the same
+    // request must neither re-open the accepted offer nor edit it again.
+    assert t.cli("proposal.receipt",by_key("miller")) == offer
+    assert t.cli("proposal.submit",request) == offer
+    assert t.cli("proposal.get",lookup) == decided
+    assert t.state() == after.put("stacks",empty_history())
+    assert t.stop().is_empty()
+}
+
+priv fn visit_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let records = review_fixture()
+    event("linked-fixture",obj().s("sha256",sha(ordered(records).raw())).put("visible",flag(visible)).put("offscreen",flag(!visible)))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    visible_steps(mut t,"visit-note",["visit-target","visit-writing","visit-card","visit-open-key","visit-open-back","visit-back-key"])
+    assert t.state() == before
+    visible_steps(mut t,"visit-pointer",["visit-select","visit-open-click","visit-back-click"])
+    assert t.state() == before
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == before.put("stacks",empty_history()) && t.stop().is_empty()
+}
+
+// Compare two fields in the private mounted editor. The ordinary client
+// may observe the submission status but never acquires the GM decision.
+priv fn fields_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let records = review_fixture()
+    event("linked-fixture",obj().s("sha256",sha(ordered(records).raw())).put("visible",flag(visible)))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    let request = ordinary_offer(t.binding,"both","1")
+        .put("changes",obj().s("name","Mariel Venn").s("text","Head miller"))
+        .put("expected",guards(["npc:mara","location:mill"],"1"))
+    let offer = t.cli("proposal.submit",request)
+    let lookup = offer.only(["offer"])
+    assert offer.text("outcome") == "pending" && offer.text("target") == "npc:mara"
+    let pending = t.cli("proposal.get",lookup)
+    assert pending.text("outcome") == "pending" && t.state() == before
+    visible_steps(mut t,"fields-start",["fields-incoming","fields-both","fields-dismissed"])
+    assert t.cli("proposal.get",lookup) == pending && t.state() == before
+    visible_steps(mut t,"fields-compare",["fields-reopened","fields-keep-name","fields-none",
+        "fields-restore-text","fields-confirm"])
+    assert t.cli("proposal.get",lookup) == pending && t.state() == before
+    visible_steps(mut t,"fields-accept",["fields-saved"])
+    let after = t.state()
+    let updated = row("npc:mara",records.get("npc:mara").s("text","Head miller")).s("version","2")
+    assert after.get("head") == before.get("head").s("revision","2")
+    assert after.get("rows") == before.get("rows").put("npc:mara",updated)
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let group = groups.at(1)
+    assert group.text("method") == "proposal.accept" && group.text("origin") == "gm" && group.text("actor") == "human"
+    assert !group.raw().contains("Mariel Venn")
+    let key = group.text("key")
+    assert !key.is_empty() && key != "seed" && after.get("stacks") == stacks(["seed",key.clone()],[])
+    let decided = t.cli("proposal.get",lookup)
+    assert decided.text("outcome") == "accepted" && decided.text("target") == "npc:mara"
+    assert t.cli("record.get",by_id("npc:mara")) == updated
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.cli("proposal.receipt",by_key("both")) == offer
+    assert t.cli("proposal.submit",request) == offer && t.cli("proposal.get",lookup) == decided
+    assert t.state() == after.put("stacks",empty_history())
+    event("proposal-selection",obj().n("selected",1).n("excluded",1).n("revision",2))
+    assert t.stop().is_empty()
+}

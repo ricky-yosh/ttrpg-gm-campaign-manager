@@ -35,6 +35,7 @@ priv struct ReturnPoint {
     draftOnly: bool,
     input: client.Editor,
     focus: ui.Id,
+    keyboard: bool,
     campaign: str,
     epoch: str,
 }
@@ -56,38 +57,58 @@ priv struct Inspector {
     visit: Option<LinkVisit> = .None,
 }
 
+pub fn reading_text(s: State) -> ui.Id {
+    if s.form.page != .Read { return ui.Id.none() }
+    if spread(s) { page_prose(s) } else { page_prose(s).child("notes") }
+}
+
 pub fn link_body(s: State) -> ui.Id {
     s.scope.child("records").child(selected(s)).child("body")
 }
 
 pub fn preview_links(s: State) -> Vec<Link> {
     let source = selected(s)
-    let body = link_body(s)
+    let body = page_references(s)
     let links: Vec<Link> = []
     if !s.form.deleting {
+        if source.starts_with("note:") && !s.form.session.is_empty() {
+            links.push(Link { source: source.clone(), relation: "session", target: s.form.session.clone(),
+                node: page_prose(s).child("parent").child("action") })
+        }
+        if source.starts_with("encounter:") {
+            for i in 0..s.form.people.len() {
+                let id = s.form.people[i].actor
+                if i == s.form.turn {
+                    links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
+                        node: body.child("current").child("action") })
+                }
+                links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
+                    node: body.child("actor/$id").child("action") })
+            }
+        }
         for target in s.form.links {
             links.push(Link { source: source.clone(), relation: "links", target: target.clone(),
-                node: body.child("link/$target").child("record") })
+                node: body.child("link/$target").child("record").child("action") })
         }
     }
     for target in s.members {
         links.push(Link { source: source.clone(), relation: "member", target: target.clone(),
-            node: body.child("member/$target") })
+            node: body.child("member/$target").child("action") })
     }
     if s.catalog.incoming.get_view(source) is .Some(ids) {
         for target in ids.view_of() {
             if link_kind(kind(target)) {
                 links.push(Link { source: source.clone(), relation: "incoming", target: target.clone(),
-                    node: body.child("from/$target") })
+                    node: body.child("from/$target").child("action") })
             }
         }
     }
     links
 }
 
-priv fn committed_link(row: contract.Row, target: str) -> bool {
+priv fn committed_link(row: contract.Row, relation: str, target: str) -> bool {
     let fields = model.links(row) ?? Map.new()
-    fields.get_view("links") is .Some(ids) && ids.contains(target)
+    fields.get_view(relation) is .Some(ids) && ids.contains(target)
 }
 
 // Recheck at issue, display and activation. A removed saved edge must
@@ -96,8 +117,9 @@ priv fn link_request(s: State, c: client.State, link: Link) -> Option<contract.P
     if selected(s) != link.source || !preview_links(s).contains(link) ||
         !link_kind(kind(link.target)) || !s.catalog.names.contains(link.target) { return .None }
     let source = row(c, link.source)
-    if link.relation == "links" && !committed_link(source, link.target) {
-        if committed_link(s.form.base, link.target) || client.draft(c, s.editor, link.source).is_none() {
+    if (link.relation == "links" || link.relation == "session" || link.relation == "participants") &&
+        !committed_link(source, link.relation, link.target) {
+        if committed_link(s.form.base, link.relation, link.target) || client.draft(c, s.editor, link.source).is_none() {
             return .None
         }
         return .Some(contract.PreviewRequest { target: link.target.clone() })
@@ -142,6 +164,9 @@ pub fn bind_link_host(mut s: State, host: str) {
 }
 
 priv fn activate_link(mut s: State, c: client.State, ctx: gmview.Context, link: Link, destination: Option<u64>) {
+    // A callback queued before the unavailable result can still arrive
+    // after Rune has disabled the trigger. Match the current render guard.
+    if s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(link.node) { return }
     let initiating: Option<ReturnPoint> = if destination.is_some() { s.inspect.initiating.take() } else { .Some(origin(s, c, ctx)) }
     let _ = dismiss_preview(mut s)
     if initiating.is_none() || s.inspect.host.is_empty() || !client.ready(c) || c.shielded || client.composing(c, s.editor) ||
@@ -187,15 +212,23 @@ pub fn inspect_links(mut s: State, c: client.State, input: PreviewInput) -> bool
         return changed
     }
     let explicit = !input.explicit.is_none()
-    let trigger = if explicit { input.explicit } else if freshFocus { input.focus }
+    // Rune may report a new Notes caret and a pointer entry together.
+    // Only focus on a link takes priority over that entry or skips dwell.
+    let focusedLink = false
+    if freshFocus {
+        for link in input.visible {
+            if link.node == input.focus { focusedLink = true; break }
+        }
+    }
+    let trigger = if explicit { input.explicit } else if focusedLink { input.focus }
         else if freshHover && !input.overCard { input.hover } else { ui.Id.none() }
     let opening = s.inspect.card is .Some(active) && active.opening
     for link in input.visible {
         if !opening && trigger == link.node && link_request(s, c, link).is_some() {
             if !explicit && s.inspect.card is .Some(previous) && previous.link == link &&
-                (previous.loading || !freshFocus) { break }
+                (previous.loading || !focusedLink) { break }
             if s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(link.node) { break }
-            let due = if explicit || freshFocus { input.now } else { input.now.saturating_add(300) }
+            let due = if explicit || focusedLink { input.now } else { input.now.saturating_add(300) }
             start_link(mut s, c, link, due, explicit, false, .None)
             changed = true
             break

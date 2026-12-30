@@ -1,0 +1,99 @@
+namespace desktop;
+
+// The first frame of each race remains at the reviewed head until the
+// driver has committed through the ordinary CLI. Send the click before
+// servicing the next data hint. Only the owner may resolve that race.
+priv fn reversal_walk() -> Vec<WalkPhase> {
+    let records = records_root()
+    let note = records.child("session:twelve").child("body").child("text").child("line/0")
+    let bar = ui.key("root").child("toolbar").child("identity")
+    let undo = bar.child("undo").child("action")
+    let redo = bar.child("redo").child("action")
+    let status = ui.key("root").child("status")
+    let cancel = status.child("cancel")
+    let confirm = status.child("confirm")
+    [
+        WalkPhase { name:"history-draft", actions:[
+            .Until(2), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
+            .Click(note), .Type("Keep the draft."), .Capture("history-draft"),
+            .Click(undo), .Capture("history-undo-cancel"), .Click(cancel), .Capture("history-undo-off"),
+        ] },
+        WalkPhase { name:"history-undo", actions:[
+            .Click(undo), .Capture("history-undo-2"),
+        ] },
+        WalkPhase { name:"history-disjoint", actions:[
+            .Reverse(confirm,.Undo,3), .Capture("history-conflict-3"),
+            .Click(undo), .Capture("history-undo-3"),
+        ] },
+        WalkPhase { name:"history-overlap", actions:[
+            .Reverse(confirm,.Undo,4), .Capture("history-conflict-4"),
+            .Click(undo), .Capture("history-undo-4"),
+        ] },
+        WalkPhase { name:"history-reverse", actions:[
+            .Reverse(confirm,.Undo,5), .Capture("history-saved-5"),
+            .Click(redo), .Capture("history-redo-cancel"), .Click(cancel), .Capture("history-redo-off"),
+        ] },
+        WalkPhase { name:"history-redo", actions:[.Click(redo), .Capture("history-redo-5")] },
+        WalkPhase { name:"history-redo-disjoint", actions:[
+            .Reverse(confirm,.Redo,6), .Capture("history-conflict-6"),
+            .Click(redo), .Capture("history-redo-6"),
+        ] },
+        WalkPhase { name:"history-redo-overlap", actions:[
+            .Reverse(confirm,.Redo,7), .Capture("history-conflict-7"),
+            .Click(undo), .Capture("history-undo-7"),
+        ] },
+        WalkPhase { name:"history-replace", actions:[
+            .Reverse(confirm,.Undo,8), .Capture("history-saved-8"),
+            .Click(redo), .Capture("history-redo-8"),
+        ] },
+        WalkPhase { name:"history-restore", actions:[.Reverse(confirm,.Redo,9), .Capture("history-saved-9")] },
+    ]
+}
+
+priv fn review_frame(name: str) -> bool {
+    (name.starts_with("history-undo-") || name.starts_with("history-redo-")) && !name.ends_with("-off")
+}
+
+priv fn history_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let status = ui.key("root").child("status")
+    let confirm = status.child("confirm")
+    let prompt = status.child("prompt")
+    let cancel = status.child("cancel")
+    if review_frame(name) {
+        let verb = if name.starts_with("history-undo") { "Undo" } else { "Redo" }
+        if !scene.a11y.speak(prompt).contains(verb) || accessible(scene,confirm) != verb ||
+            accessible(scene,cancel) != "Cancel" { fail issue("probe.prompt-$name") }
+    } else if scene.control(confirm).is_some() || scene.control(cancel).is_some() {
+        fail issue("probe.leftover-$name")
+    }
+    if name.starts_with("history-conflict") &&
+        !scene.a11y.speak(status.child("message")).contains("Compare the latest version") {
+        fail issue("probe.conflict-$name")
+    }
+}
+
+priv fn history_frame(s: State, sample: WalkObservation) -> bool {
+    if s.tab != .Records || !sample.windowFocused || sample.player != "stopped" || sample.draftCount != 1 ||
+        gmforms.selected(s.forms) != "session:twelve" || client.pending_for(s.c,s.active) || s.privateCall.is_some() ||
+        s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+    let .Some(draft) = client.draft(s.c,s.active,"session:twelve") else { return false }
+    if !draft.local.contains("Keep the draft.") || draft.base.version != "1" || draft.incoming.is_some() { return false }
+    let name = sample.frame
+    if name == "history-draft" {
+        return sample.revision == 2 && sample.editor == "session:twelve/text/0" && sample.caret == 15 && sample.anchor == 15
+    }
+    if !review_frame(name) { return s.reverse.is_none() }
+    let .Some(action) = s.reverse else { return false }
+    if !valid(s,action) || action.revision != sample.revision || action.target.is_empty() ||
+        !action.plan.is_empty() || !action.submitted.is_empty() || action.cancelled { return false }
+    if action.direction == .Redo {
+        let .Some(entry) = client.operation(s.c,action.target) else { return false }
+        let expected = if sample.revision == 8 { 8u64 } else { 5u64 }
+        return name.starts_with("history-redo-") && entry.revision == expected &&
+            entry.actor == "human" && entry.origin == "gm" && entry.targets == ["npc:ash"]
+    }
+    if !name.starts_with("history-undo-") { return false }
+    let key = if sample.revision == 2 { "brass" } else if sample.revision == 3 { "grey" }
+        else if sample.revision == 4 { "willow" } else { "rowan" }
+    action.target == key
+}

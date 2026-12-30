@@ -70,7 +70,7 @@ can use only its pinned approved material. Imports and edits never update it.
 
 ## Transparent import checks
 
-- **J1-M.14** Pending. Reuse the [three-pixel PNG](../../pkg/imageimport/load_tests.blood)
+- **J1-M.14** [Partial Linux evidence](../../PROGRESS/overlap25.md). Reuse the [three-pixel PNG](../../pkg/imageimport/load_tests.blood)
   with RGBA samples `(21,13,5,0)`, `(255,0,0,128)`, `(8,6,4,255)`.
   Expect canonical pixel bytes `00000000 ff000080 080604ff`. With the
   `CGMRGBA1` header the SHA-256 is

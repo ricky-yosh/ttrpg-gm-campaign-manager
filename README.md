@@ -24,7 +24,7 @@ and private review.
 ### Build from source
 
 Use an Apple Silicon Mac with Xcode Command Line Tools and Python 3.
-Campaign GM requires [Blood v0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
+Campaign GM requires [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
 and the matching SDK. For an existing checkout, [check for older SDK copies](docs/builds.md#development-checkout) first.
 Skip bootstrap if the pinned compiler is already installed.
 
@@ -53,11 +53,11 @@ and [process trials](tests/native/README.md). Maintainers can
 - Run encounters on [maps](docs/architecture/map-edits.md) with grids, pins,
   tokens and fog. Keep private gestures local until release. Commit one
   undoable move or one batch of changed fog rows per changed gesture.
-- [Planned native editing](docs/architecture/matrix.md#native-editing)
-  adds [private workspaces](docs/architecture/workspaces.md), independent
+- [Native editing](docs/architecture/matrix.md#native-editing)
+  includes [private workspaces](docs/architecture/workspaces.md), independent
   editors, detached windows, linked-record previews and private proposals.
   [Scoped CLI editing](docs/architecture/map-access.md), transparent PNGs,
-  independent map layers and terrain painting also await implementation.
+  independent map layers and terrain painting have [focused checks](PROGRESS/inspectors26.md).
 - Extend the same [Map editor](docs/architecture/map-authoring.md) so GMs and
   agents can build, revise and clean up maps. The [proposed design](docs/architecture/map-decision.md)
   keeps buildings editable, refits modular roads and separates accepting a
@@ -71,13 +71,13 @@ and [process trials](tests/native/README.md). Maintainers can
   only the reviewed frame.
   An unchanged player frame requires no app redraws. Safety stops override Pause.
   After unsafe routing or restart, stay blank until the GM re-arms and publishes.
-- The [Live Play target](docs/architecture/live-play.md) adds deliberate
-  public motion, measurement and progressive reveal on a reviewed scene.
+- Use [Live Play](docs/architecture/live-play.md) for deliberate public
+  motion, measurement and progressive reveal on a reviewed scene.
   Deliberate Blank keeps the session open and requires fresh review and Publish.
   [NPC portraits](docs/architecture/npc-projection.md) start image-only. A public
   name or alias requires explicit approval.
-  These controls and [two private displays plus a projector](docs/architecture/audience-route.md)
-  are pending. The beta publishes stills.
+  [Linux checks](PROGRESS/mounted26.md) cover selected interactions. Routing to
+  [two private displays plus a projector](docs/architecture/audience-route.md) still needs Mac QA.
 - Play [Nine Lanterns or Rune Pairs](docs/beta.md#run-a-private-puzzle)
   privately. Reuse a [Blood puzzle package](docs/puzzle-authoring.md) with
   different clues and presets across campaigns. Only the GM can stage a still.
@@ -91,7 +91,7 @@ Start with the [queue](PROGRESS/queue.md#requirements). Click a title or run
 `python3 scripts/check-coverage.py --focus Q18` with that Q ID. The
 [matrix](docs/architecture/matrix.md) links the owner, [design references](docs/design/README.md),
 code, tests and [acceptance cases](docs/architecture/journeys.md).
-Compare the [source audit](docs/audit/README.md) with the
+Compare the [earlier source audit](docs/audit/README.md) with the
 [studio decisions](docs/design/revisions.md). Use the [progress guide](PROGRESS/README.md)
 to find and record evidence.
 

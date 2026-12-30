@@ -34,8 +34,7 @@ def verify():
         raise SystemExit(f"Incomplete or inconsistent native evidence for {suite}")
     if suite == "render":
         pending = {"west", "east", "fog", "cards"}
-        if "portraits" in cases:
-            pending.add("portraits")
+        pending.update({"portraits", "offer-label"}.intersection(cases))
         with events.open("rb") as stream:
             for line in stream:
                 event = json.loads(line)

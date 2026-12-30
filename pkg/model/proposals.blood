@@ -54,6 +54,15 @@ pub fn proposal_fields(units: Vec<str>) -> Vec<str> {
     units.clone()
 }
 
+// The proposal catalog permits only ordinary record IDs in a links
+// replacement. Never clear an existing map reference as a side effect.
+priv fn has_map_link(value: std.json.Value) -> bool fails { contract.Problem } {
+    for id in decode<Vec<str>>(std.json.encode(value))? {
+        if id.starts_with("map:") { return true }
+    }
+    false
+}
+
 /// Only the named, typed fields can change. Preserve omitted values, including
 /// publication and history settings. The affiliation is a single indivisible unit.
 pub fn candidate(base: contract.Row, changes: Map<str, std.json.Value>, excluded: Vec<str>)
@@ -78,6 +87,7 @@ pub fn candidate(base: contract.Row, changes: Map<str, std.json.Value>, excluded
         } else {
             if body.get_view(unit) is .Some(old) {
                 if old == value { fail invalid() }
+                if unit == "links" && (has_map_link(old)? || has_map_link(value)?) { fail invalid() }
             }
             if !excluded.contains(unit) { body.insert(unit.clone(), value) }
         }

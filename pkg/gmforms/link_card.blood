@@ -3,28 +3,67 @@ namespace gmforms;
 @derive(Copy, std.Eq)
 pub struct Placement {
     pub area: ui.Rect = ui.Rect.zero(),
+    pub pane: ui.Rect = ui.Rect.zero(),
     pub anchor: ui.Rect = ui.Rect.zero(),
     pub focus: ui.Rect = ui.Rect.zero(),
+    pub caretLine: ui.Rect = ui.Rect.zero(),
+    pub prose: ui.Rect = ui.Rect.zero(),
     pub center: f32 = 0.0,
 }
 
-// Use the whole available vertical run on either side of the link,
+// Keep both directions inside the originating editor,
 // stopping before the focused input. The gap protects the focus ring.
 priv fn card_space(p: Placement, scale: f32) -> (ui.Rect, bool) {
     let margin: f32 = 6.0
-    let width = std.num.min(408.0 * scale, p.area.w - 2.0 * margin)
+    let width = std.num.min(408.0 * scale, p.pane.w - 2.0 * margin)
     if width < 80.0 { return (ui.Rect.zero(), false) }
-    let left = std.f32.clamp(p.center - width * 0.5, p.area.x + margin, p.area.right() - width - margin)
-    let top = p.area.y + margin
-    let bottom = p.area.bottom() - margin
-    if p.focus.w > 0.0 && p.focus.x < left + width && p.focus.right() > left {
-        if p.focus.bottom() <= p.anchor.y { top = std.num.max(top, p.focus.bottom() + margin) }
-        if p.focus.y >= p.anchor.bottom() { bottom = std.num.min(bottom, p.focus.y - margin) }
+    let left = std.f32.clamp(p.center - width * 0.5, p.pane.x + margin, p.pane.right() - width - margin)
+    let top = p.pane.y + margin
+    let bottom = p.pane.bottom() - margin
+    // Tab moves focus to the link. The source editor still has a caret.
+    for field in [p.focus, p.caretLine] {
+        if field.w <= 0.0 || field.x >= left + width + margin || field.right() <= left - margin { continue }
+        if field.y < p.anchor.y { top = std.num.max(top, field.bottom() + margin) }
+        if field.bottom() > p.anchor.bottom() { bottom = std.num.min(bottom, field.y - margin) }
     }
     let above = p.anchor.y - margin - top
     let below = bottom - p.anchor.bottom() - margin
     if above >= below { return (ui.Rect.new(left, top, width, above), true) }
     (ui.Rect.new(left, p.anchor.bottom() + margin, width, below), false)
+}
+
+// Keep sibling links visible. A horizontal crossing is useful only when
+// the card and trigger share an edge, inside the same document.
+priv fn beside_link(p: Placement, scale: f32) -> Option<ui.Rect> {
+    let margin: f32 = 6.0
+    if p.prose.w <= 0.0 || p.anchor.h <= 0.0 { return .None }
+    let left = p.prose.right()+margin <= p.anchor.x
+    let top = std.num.max(p.prose.bottom()+margin,p.anchor.y)
+    if top > p.anchor.y + (if left { p.anchor.h*0.5 } else { 0.0 }) { return .None }
+    let end = p.pane.bottom()-margin
+    let room = if left { p.anchor.x-p.pane.x } else { p.pane.right()-p.anchor.right() }
+    let width = std.num.min(408.0*scale,room-2.0*margin)
+    if width < 292.0*scale || end-top < 156.0*scale { return .None }
+    let x = if left { p.anchor.x-width-margin } else { p.anchor.right()+margin }
+    for r in [p.focus,p.caretLine] {
+        if r.w > 0.0 && r.right()+margin > x && r.x < x+width+margin &&
+            r.bottom()+margin > p.anchor.y && r.y < end+margin { return .None }
+    }
+    .Some(ui.Rect.new(x,top,width,end-top))
+}
+
+// Prefer to leave the source paragraph readable. Unlike input focus,
+// it must never squeeze the preview out of a short pane.
+priv fn card_y(p: Placement, scale: f32, space: ui.Rect, above: bool, height: f32) -> f32 {
+    if !above { return space.y }
+    let y = space.bottom() - height
+    let text = p.prose
+    if text.w > 0.0 && text.x < space.right() && text.right() > space.x &&
+        text.bottom() > y && text.y < space.bottom() && p.caretLine.w <= 0.0 {
+        let (other, flip) = card_space(Placement { caretLine:text, ..p },scale)
+        if !flip && other.h >= height { return other.y }
+    }
+    y
 }
 
 priv struct CardLine {
@@ -57,7 +96,8 @@ priv fn fit_line<M>(mut v: ui.View<M>, text: str, font: ui.Font, width: f32, las
 pub fn draw_card<M>(s: State, c: client.State, p: Placement, mut v: ui.View<M>) {
     let summary = card_text(s, c)
     if summary.is_empty() { return }
-    let (space, above) = card_space(p, s.theme.scale)
+    let (space, above) = if beside_link(p,s.theme.scale) is .Some(right) { (right,false) }
+        else { card_space(p,s.theme.scale) }
     let pad: f32 = 12.0
     let normal = 22.0 * s.theme.scale
     if space.h < 2.0 * pad + normal { return }
@@ -82,7 +122,7 @@ pub fn draw_card<M>(s: State, c: client.State, p: Placement, mut v: ui.View<M>) 
             height += h
         }
     }
-    let y = if above { space.bottom() - height } else { space.y }
+    let y = card_y(p,s.theme.scale,space,above,height)
     let inset = ui.Insets { left: space.x - p.area.x, top: y - p.area.y }
     let layer = v.open_col("link-layer", ui.Box { h: .Fill, pad: inset, snap: true })
     defer v.end(move layer)

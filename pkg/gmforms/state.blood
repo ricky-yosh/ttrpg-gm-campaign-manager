@@ -64,7 +64,7 @@ pub enum Msg {
 pub struct State {
     priv form: Form = Form {},
     priv importing: Option<PortraitEdit> = .None,
-    priv primary: bool = false,
+    priv portraitHost: PortraitHost = .Detached,
     priv thumb: Thumbnail = Thumbnail {},
     priv inspect: Inspector = Inspector {},
     priv catalog: Catalog = Catalog {},
@@ -79,7 +79,7 @@ pub struct State {
     priv theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     priv width: f32 = 560.0,
     priv height: f32 = 380.0,
-    priv trusted: bool = true,
+    priv access: client.EditorAccess = .Ready,
     priv picker: Option<Target> = .None,
     priv comparing: bool = false,
     priv typing: bool = false,
@@ -201,7 +201,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
 pub fn view(s: State, c: client.State) -> client.View {
     let result = client.View { editor: s.editor, typing: s.typing || client.composing(c, s.editor) }
     let id = selected(s)
-    if !s.trusted || (compact(s) && (s.directory || s.picker.is_some() || s.newMenu)) { return result }
+    if s.access != .Ready || (compact(s) && (s.directory || s.picker.is_some() || s.newMenu)) { return result }
     if client.draft(c, s.editor, id).is_none() && !s.form.deleting && !c.isolated && !c.shielded {
         // The title stays above the scroll view. Fall back to the quiet cue
         // if the name might not fit in the smallest supported workspace.

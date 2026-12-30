@@ -76,6 +76,70 @@ priv fn first_tile(owner: Owner) -> maps.Tile fails { contract.Problem } {
     decode<maps.Tile>(row.body)?
 }
 
+test "terrain refuses invalid paths and failed media checks without consuming the stroke key" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-admission-")?
+        defer tmp.close()?
+        let path = tmp.join("brush.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        setup_paint(mut owner, peer)?
+        let brush = paint_command(owner, "stroke")?
+        let raw = std.json.encode(brush)
+        let head = revision(owner)
+        let rows = owner.state.rows.clone()
+        let journal = std.json.encode(owner.state.journal)
+        let keys = status_keys(mut owner, peer, "{}")?
+        let source = decode<maps.Source>(rows.get("source:grass")?.body)?
+        let file = "$path/assets/${source.digest}"
+        let texture = vault.read(path, source.digest)?
+        for fault in ["empty", "outside", "oversize", "missing", "replaced", "install"] {
+            let candidate = brush.clone()
+            if fault == "empty" { candidate.points = [] }
+            if fault == "outside" { candidate.points[1].x = 256 * 256 }
+            if fault == "oversize" { candidate.diameter = 513 }
+            if fault == "missing" { std.sys.Fs.rename(file, tmp.join("held")?)? }
+            let collision = ""
+            if fault == "replaced" || fault == "install" {
+                let .Some(job) = begin_paint(mut owner, peer, "terrain.paint", raw, false)? else { fail denied() }
+                let result = render_paint(move job)
+                if fault == "replaced" {
+                    // The worker captured valid bytes before the file changed.
+                    std.sys.write_text(file, "P6\n3 1\n255\nabcdefghi")?
+                } else {
+                    // A different file already occupies the destination digest.
+                    let .Ok(tiles) = result.changed.clone() else { fail denied() }
+                    let tile = tiles.get("tile:ground_0_0")?
+                    let hash = vault.digest(tile.view_of())
+                    collision = "$path/assets/$hash"
+                    std.sys.write_text(collision, "wrong tile")?
+                }
+                paint_result(mut owner, .Some(move result))
+            }
+            let attempt = try paint_send(mut owner, peer, "terrain.paint", std.json.encode(candidate))
+            paint_result(mut owner, .None)
+            let .Err(problem) = attempt else { fail denied() }
+            let expected = if fault == "empty" || fault == "outside" { "invalid.params" }
+                else if fault == "oversize" { "limit.exceeded" } else { "storage.corrupt" }
+            assert problem.kind == expected
+            if fault == "missing" { std.sys.Fs.rename(tmp.join("held")?, file)? }
+            if fault == "replaced" { std.sys.Fs.write(file, texture)? }
+            if fault == "install" { std.sys.Fs.remove(collision)? }
+            assert revision(owner) == head && owner.state.rows == rows && std.json.encode(owner.state.journal) == journal
+            assert storage.lookup(mut owner.db, "stroke")?.is_none() && take_output(mut owner).is_empty()
+            let after = status_keys(mut owner, peer, "{}")?
+            assert after.undo == keys.undo && after.redo == keys.redo
+        }
+        let receipt = paint_send(mut owner, peer, "terrain.paint", raw)?
+        assert paint_send(mut owner, peer, "terrain.paint", raw)? == receipt
+        assert revision(owner) == head + 1 && maps.tiles(owner.state.rows, brush.leaf)?.len() == 2
+    }
+}
+
 test "terrain worker results, rollback, receipt retry and one retained reversal survive unrelated writes" {
     provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
         let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-")?
@@ -94,10 +158,15 @@ test "terrain worker results, rollback, receipt retry and one retained reversal 
         let head = revision(owner)
         let .Err(busy) = try begin_paint(mut owner, peer, "terrain.paint", raw, true) else { fail denied() }
         assert busy.kind == "owner.busy"
+        let journal = std.json.encode(owner.state.journal)
+        let stacks = status_keys(mut owner, peer, "{}")?
         let rejected = try route(mut owner, peer, "terrain.paint", raw, 1) { _key =>
             .Some(contract.Problem { kind: "storage.write_failed" })
         }
-        assert rejected.is_err()
+        let .Err(rollback) = rejected else { fail denied() }
+        assert rollback.kind == "storage.write_failed" && std.json.encode(owner.state.journal) == journal
+        let rolledBack = status_keys(mut owner, peer, "{}")?
+        assert rolledBack.undo == stacks.undo && rolledBack.redo == stacks.redo
         assert revision(owner) == head && owner.state.rows == base && storage.lookup(mut owner.db, "paint")?.is_none()
         let .Some(job) = begin_paint(mut owner, peer, "terrain.paint", raw, false)? else { fail denied() }
         paint_result(mut owner, .Some(render_paint(move job)))
@@ -136,6 +205,13 @@ test "terrain worker results, rollback, receipt retry and one retained reversal 
         assert vault.digest(bytes) == original.digest
         let edge = maps.TILE_HEADER + 8 * (8 * 128 + 126)
         assert std.bytes.load_u64_be(bytes, edge) == 0x8000000000008000
+        let tilePath = "$path/assets/${original.digest}"
+        let other = decode<maps.Tile>(owner.state.rows.get("tile:ground_1_0")?.body)?
+        std.sys.Fs.write(tilePath, vault.read(path, other.digest)?)?
+        let .Err(damaged) = try paint_send(mut owner, data, "terrain.tile", std.json.encode(fetch)) else { fail denied() }
+        assert damaged.kind == "storage.corrupt"
+        std.sys.Fs.write(tilePath, bytes)?
+        assert paint_send(mut owner, data, "terrain.tile", std.json.encode(fetch))? == std.json.encode(reply)
         fetch.version = "0"
         assert (try paint_send(mut owner, data, "terrain.tile", std.json.encode(fetch))).is_err()
         fetch.version = saved.revision.clone()
@@ -444,5 +520,105 @@ test "terrain rights require all contributing textures, tile revisions and opera
         terrain_access(owner, peer, "history.undo", inverse)?
         peer.scope.rules.retain { rule => rule.operation != "media.use" }
         assert (try terrain_access(owner, peer, "history.undo", inverse)).is_err()
+    }
+}
+
+test "terrain reversal verifies the contributing texture before either direction commits" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-inverse-")?
+        defer tmp.close()?
+        let path = tmp.join("brush.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        let texture = "P6\n1 1\n255\nabc"
+        let bytes: Vec<u8> = []
+        bytes.push_str(texture)
+        let hash = vault.digest(bytes)
+        setup_field(mut owner, peer, 256, 128, bytes, 1, 1)?
+        let brush = paint_command(owner, "paint")?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+        let tile = first_tile(owner)?
+        for undo in [true, false] {
+            let method = if undo { "history.undo" } else { "history.redo" }
+            let target = if undo { "paint" } else { "undo" }
+            let key = if undo { "undo" } else { "redo" }
+            let head = revision(owner)
+            let before = owner.state.rows.clone()
+            let keys = status_keys(mut owner, peer, "{}")?
+            std.sys.write_text("$path/assets/$hash", "corrupt")?
+            let attempt = try reverse_key(mut owner, peer, method, key, target)
+            assert attempt.is_err()
+            let .Err(problem) = attempt else { fail denied() }
+            assert problem.kind == "storage.corrupt"
+            assert revision(owner) == head && owner.state.rows == before
+            assert storage.lookup(mut owner.db, key)?.is_none() && take_output(mut owner).is_empty()
+            std.sys.write_text("$path/assets/$hash", texture)?
+            let after = status_keys(mut owner, peer, "{}")?
+            assert after.undo == keys.undo && after.redo == keys.redo
+            let saved = reverse_key(mut owner, peer, method, key, target)?
+            assert saved.undoable && revision(owner) == head + 1
+            if undo { assert owner.state.rows.get("tile:ground_0_0")?.body == "null" }
+            else { assert std.json.encode(first_tile(owner)?) == std.json.encode(tile) }
+            assert take_output(mut owner).is_empty()
+        }
+    }
+}
+
+test "terrain reversal keeps the full journal group or refuses before Undo and Redo" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-journal-")?
+        defer tmp.close()?
+        let undoBytes: u64 = 0
+        let undoKey = "undo-a-longer-operation-key-for-the-inverse"
+        let redoKey = "redo-an-even-longer-operation-key-for-the-inverse-after-reversing"
+        // Measure a real Undo, then put the cap one byte below and exactly
+        // on its encoded size. The next Redo has a longer key again.
+        for fixture in ["measure", "short", "exact"] {
+            let path = tmp.join("$fixture.campaign")?
+            lifecycle.create(path)?
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = paint_client(owner)
+            setup_paint(mut owner, peer)?
+            if fixture != "measure" {
+                let cap = if fixture == "short" { undoBytes - 1 } else { undoBytes }
+                owner.stack = history.open(owner.state.journal, history.Limits { journalBytes: cap })?
+            }
+            let brush = paint_command(owner, "paint")?
+            let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+            if fixture != "short" {
+                let undo = reverse_key(mut owner, peer, "history.undo", undoKey, "paint")?
+                assert undo.undoable && !owner.state.journal.is_empty()
+                let group = owner.state.journal[owner.state.journal.len() - 1]
+                assert group.key == undoKey
+                if fixture == "measure" {
+                    undoBytes = std.json.encode(group).len()
+                    let _ = reverse_key(mut owner, peer, "history.redo", redoKey, undoKey)?
+                    assert std.json.encode(owner.state.journal[owner.state.journal.len() - 1]).len() > undoBytes
+                    continue
+                }
+                assert std.json.encode(group).len() == undoBytes
+            }
+            let undo = fixture == "short"
+            let method = if undo { "history.undo" } else { "history.redo" }
+            let target = if undo { "paint" } else { undoKey }
+            let key = if undo { undoKey } else { redoKey }
+            let head = revision(owner)
+            let rows = owner.state.rows.clone()
+            let attempt = try reverse_key(mut owner, peer, method, key, target)
+            assert attempt.is_err()
+            let .Err(problem) = attempt else { fail denied() }
+            assert problem.kind == "limit.exceeded"
+            assert revision(owner) == head && rows == owner.state.rows
+            assert storage.lookup(mut owner.db, key)?.is_none() && take_output(mut owner).is_empty()
+            let saved = reverse_key(mut owner, peer, method, "ok", target)?
+            assert saved.undoable && revision(owner) == head + 1
+        }
     }
 }

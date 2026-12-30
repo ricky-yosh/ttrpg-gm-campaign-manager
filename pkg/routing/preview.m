@@ -1,6 +1,6 @@
 #import <AppKit/AppKit.h>
 
-// Rune v0.0.23 exports its accessibility node IDs on its native elements.
+// Rune declares nodeId on its internal UiA11yElement in ui/mac/a11y_mac.m.
 // Leave AXPress (Open) to Rune. Preview is an independent action on the
 // existing element, never another focus stop or a retained Blood callback.
 @protocol CGMLinkView <NSObject>

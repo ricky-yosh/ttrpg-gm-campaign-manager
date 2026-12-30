@@ -92,21 +92,40 @@ priv fn cut(value: str) -> str {
     "${value[0..value.floor_char_boundary(27)]}…"
 }
 
-priv fn button<M>(mut v: ui.View<M>, key: str, title: str, move message: M) {
-    ui.kit.button(mut v, key, title, ui.kit.ButtonStyle { size: .Sm, fill: true }, .Dark, move message)
+priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, text: str) {
+    let style = gmstyle.style(mut v, t, .Text)
+    v.label_styled(text, style)
 }
 
-priv fn primary<M>(mut v: ui.View<M>, key: str, title: str, enabled: bool, move message: M) {
-    ui.kit.button(mut v, key, title, ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: !enabled }, .Dark, move message)
+priv fn button<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, title: str, move message: M) {
+    gmstyle.action(mut v, t, key, title, gmstyle.Control { w: .Fill }, move message)
 }
 
-priv fn input<M>(d: Draft, id: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn primary<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, title: str, enabled: bool, move message: M) {
+    gmstyle.action(mut v, t, key, title, gmstyle.Control { role: .Confirm, w: .Fill, disabled: !enabled }, move message)
+}
+
+// Native Tab only visits the displayed slice of a scroll view. Bridge
+// descriptions that can span an entire viewport. Keep the outer ends
+// unbound so that traversal leaves the inspector normally.
+priv fn visit<M>(mut v: ui.View<M>, source: ui.Id, target: ui.Id, back: bool, send: |move Msg| -> M) {
+    v.on_key(.Tab, ui.Mods { shift:back }, send(.Visit { source, target }))
+}
+
+priv fn control(parent: ui.Id, field: str) -> ui.Id {
+    parent.child("input-$field").child(if options(field).is_empty() { "value" } else { "pick" })
+}
+
+priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let id = names[at]
+    let group = v.scope_id()
     let choices = options(id)
-    v.row("input-$id", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-        v.text_box("name", id, .Fixed(108.0), .Hug, ui.StyleId.none())
+    v.row("input-$id", ui.Box { w: .Fill, h: .Hug, gap: t.gap, align: .Center }) { mut v =>
+        v.text_box("name", id, .Fixed(108.0 * t.scale), .Hug, gmstyle.style(mut v, t, .Text))
         if choices.is_empty() {
             let f = field(d, id)
-            v.text_field("value", id, f, ui.FieldSpec { h: .Fixed(29.0) }) { move change =>
+            let spec = gmstyle.field_spec(mut v, t, "value")
+            v.text_field("value", id, f, spec) { move change =>
                 send(.Edit { id: id.clone(), change: move change })
             }
         } else {
@@ -115,164 +134,222 @@ priv fn input<M>(d: Draft, id: str, mut v: ui.View<M>, send: |move Msg| -> M) {
             for i in 0..choices.len() {
                 if choices[i] == value { next = (i + 1) % choices.len() }
             }
-            button(mut v, "pick", value, send(.Choose { id: id.clone(), value: choices[next].clone() }))
+            button(mut v, t, "pick", value, send(.Choose { id: id.clone(), value: choices[next].clone() }))
+        }
+        let here = control(group, id)
+        if at == 0 || id == "Public" || id == "Exclusions" {
+            let before = if at == 0 { group.child("menu") } else { control(group, names[at-1]) }
+            visit(mut v, here, before, true, send)
+        }
+        if at+1 < names.len() && (names[at+1] == "Public" || names[at+1] == "Exclusions") {
+            visit(mut v, here, control(group, names[at+1]), false, send)
         }
     }
 }
 
-priv fn catalog<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
-    v.row("search", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-        primary(mut v, "brief", "Plot brief", ready, send(.Site))
-        primary(mut v, "find", "Find assets", ready, send(.Search))
+priv fn catalog<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    v.row("search", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
+        primary(mut v, t, "brief", "Plot brief", ready, send(.Site))
+        primary(mut v, t, "find", "Find assets", ready, send(.Search))
     }
     if s.brief is .Some(b) {
-        v.label(cut("Plot ${b.site.id} · ${b.site.width}×${b.site.height}"))
-        v.label("${b.site.facing} · level ${b.site.level}")
-        for example in b.site.examples { v.label(cut("Style $example")) }
-        for need in b.site.need { v.label(cut("Needs $need")) }
+        caption(mut v, t, cut("Plot ${b.site.id} · ${b.site.width}×${b.site.height}"))
+        caption(mut v, t, "${b.site.facing} · level ${b.site.level}")
+        for example in b.site.examples { caption(mut v, t, cut("Style $example")) }
+        for need in b.site.need { caption(mut v, t, cut("Needs $need")) }
     }
     if s.hits is .Some(hits) {
-        if hits.candidates.is_empty() { v.label("No matches in this plot.") }
+        if hits.candidates.is_empty() { caption(mut v, t, "No matches in this plot.") }
         for item in hits.candidates {
             let kind = if item.editable { "editable" } else { "decoration" }
             let fit = if item.fits { "fits" } else { "too large" }
-            v.label(cut("${item.name} · v${item.version}"))
-            v.label("${item.width}×${item.height} · $kind · $fit")
-            v.label("${item.origin} · ${item.permission}")
-            if item.entrance { v.label("Includes a door") }
-            if item.uncertain { v.label("Provenance uncertain") }
-            if !item.r#match { v.label("Some parts still needed") }
-            button(mut v, item.id, "Place this copy", send(.Choose { id: "Asset", value: item.id.clone() }))
+            caption(mut v, t, cut("${item.name} · v${item.version}"))
+            caption(mut v, t, "${item.width}×${item.height} · $kind · $fit")
+            caption(mut v, t, "${item.origin} · ${item.permission}")
+            if item.entrance { caption(mut v, t, "Includes a door") }
+            if item.uncertain { caption(mut v, t, "Provenance uncertain") }
+            if !item.r#match { caption(mut v, t, "Some parts still needed") }
+            button(mut v, t, item.id, "Place this copy", send(.Choose { id: "Asset", value: item.id.clone() }))
             if item.kind == "part" {
-                button(mut v, "swap-${item.id}", "Swap selected part", send(.Choose { id: "Swap", value: item.id.clone() }))
+                button(mut v, t, "swap-${item.id}", "Swap selected part", send(.Choose { id: "Swap", value: item.id.clone() }))
             }
         }
     }
 }
 
-priv fn editor<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let d = s.draft
     if d.tool.is_empty() {
         let menu = tools(d.page)
         for i in 0..(menu.len() + 1) / 2 {
-            v.row("tools-$i", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+            v.row("tools-$i", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
                 for j in i*2..std.num.min(i*2 + 2, menu.len()) {
-                    button(mut v, menu[j], menu[j], send(.Tool(menu[j].clone())))
+                    button(mut v, t, menu[j], menu[j], send(.Tool(menu[j].clone())))
                 }
             }
         }
         if d.page == "Parts" && s.scene is .Some(scene) {
             for g in scene.groups.values_view() {
-                button(mut v, "group-${g.id}", cut("Edit ${g.id}"), send(.Pick { group: g.id.clone(), part: "" }))
+                button(mut v, t, "group-${g.id}", cut("Edit ${g.id}"), send(.Pick { group: g.id.clone(), part: "" }))
                 let roof = false
                 for p in g.parts {
                     if p.kind == "roof" { roof = true }
-                    button(mut v, "part-${g.id}/${p.id}", cut("${p.kind} · ${p.id}"), send(.Pick { group: g.id.clone(), part: p.id.clone() }))
+                    button(mut v, t, "part-${g.id}/${p.id}", cut("${p.kind} · ${p.id}"), send(.Pick { group: g.id.clone(), part: p.id.clone() }))
                 }
-                if roof { button(mut v, "lift-${g.id}", cut("Lift roof · ${g.id}"), send(.Lift(g.id.clone()))) }
+                if roof { button(mut v, t, "lift-${g.id}", cut("Lift roof · ${g.id}"), send(.Lift(g.id.clone()))) }
             }
         }
         if d.page == "Roads" && s.scene is .Some(scene) {
-            for id in scene.roads.nodes.keys_view() { v.label(cut("Junction $id")) }
-            for id in scene.roads.brushes.keys_view() { v.label(cut("Brush $id")) }
-            for id in scene.roads.runs.keys_view() { v.label(cut("Road $id")) }
+            for id in scene.roads.nodes.keys_view() { caption(mut v, t, cut("Junction $id")) }
+            for id in scene.roads.brushes.keys_view() { caption(mut v, t, cut("Brush $id")) }
+            for id in scene.roads.runs.keys_view() { caption(mut v, t, cut("Road $id")) }
         }
         if d.page == "Sites" && s.scene is .Some(scene) {
-            for id in scene.sites.keys_view() { v.label(cut("Plot $id")) }
+            for id in scene.sites.keys_view() { caption(mut v, t, cut("Plot $id")) }
         }
         return
     }
-    button(mut v, "menu", "Back to ${d.page}", send(.Page(d.page.clone())))
-    v.label(d.tool)
-    let info = hint(d.tool)
-    if !info.is_empty() { v.label(info) }
-    if !d.points.is_empty() { v.label("${d.points.len()} captured points") }
-    for id in fields(d.tool) {
-        if id == "Public" { v.label("Eligibility only. Stage separately.") }
-        if id == "Exclusions" { v.label("Each exclusion uses x,y,w,h.") }
-        input(d, id, mut v, send)
+    button(mut v, t, "menu", "Back to ${d.page}", send(.Page(d.page.clone())))
+    let names = fields(d.tool)
+    if !names.is_empty() {
+        let parent = v.scope_id()
+        visit(mut v, parent.child("menu"), control(parent, names[0]), false, send)
     }
-    if d.tool == "Protect piece" || d.tool == "Omit piece" { pieces(s, mut v, send) }
-    if d.tool == "Check route" { route(s, mut v) }
-    else if d.tool == "Find assets" { catalog(s, ready, mut v, send) }
-    else { primary(mut v, "add", "Add to draft", true, send(.Queue)) }
+    gmstyle.text(mut v, t, "heading", d.tool, .Section)
+    let info = hint(d.tool)
+    if !info.is_empty() { caption(mut v, t, info) }
+    if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
+    for at in 0..names.len() {
+        let id = names[at]
+        if id == "Public" { caption(mut v, t, "Eligibility only. Stage separately.") }
+        if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
+        input(d, names, at, t, mut v, send)
+    }
+    if d.tool == "Protect piece" || d.tool == "Omit piece" { pieces(s, t, mut v, send) }
+    if d.tool == "Check route" { route(s, t, mut v) }
+    else if d.tool == "Find assets" { catalog(s, ready, t, mut v, send) }
+    else { primary(mut v, t, "add", "Add to draft", true, send(.Queue)) }
 }
 
-priv fn review<M>(s: State, ctx: gmview.Context, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn apply_block(s: State, c: client.State, ctx: gmview.Context, ready: bool) -> str {
+    let .Some(r) = s.review else { return "Review a proposal first" }
+    if ctx.nowMs >= r.offer.expiresMs { return "Proposal expired" }
+    if !ready { return "Waiting for sync" }
+    if !available(s, r.offer) || !valid(r, c, ctx) { return "Review the latest version" }
+    if r.before { return "Show proposal first" }
+    ""
+}
+
+priv fn review<M>(s: State, ctx: gmview.Context, blocked: str, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     if s.review is .Some(r) {
         let o = r.offer
-        v.label(cut("Review ${o.id}"))
-        v.label("Version ${o.version} · ${o.affected.len()} records")
-        for i in r.page..std.num.min(r.page + 8, r.lines.len()) {
-            let line = r.lines[i]
-            let at: u64 = 0
-            while at < line.len() {
-                let end = line.floor_char_boundary(std.num.min(at + 29, line.len()))
-                v.label(line[at..end])
-                at = end
+        let buttons = v.scope_id()
+        let reject = buttons.child("cancel")
+        let over = if r.parts.is_some() { buttons.child("compare") }
+            else if r.lines.len() > 8 { buttons.child("pages").child("next") }
+            else { ui.Id.none() }
+        gmstyle.text(mut v, t, "heading", "Map change", .Section)
+        let count = o.affected.len()
+        let noun = if count == 1 { "record" } else { "records" }
+        gmstyle.text(mut v, t, "identity", "Version ${o.version} · $count $noun", .Caption)
+        v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: t.gap, pad: ui.Insets.all(t.gap),
+            style: gmstyle.style(mut v, t, .Inset) }) { mut v =>
+            for i in r.page..std.num.min(r.page + 8, r.lines.len()) {
+                gmstyle.text(mut v, t, "change-$i", r.lines[i], .Text)
             }
         }
         if r.lines.len() > 8 {
-            v.label("Page ${r.page/8 + 1} of ${(r.lines.len() + 7)/8}")
-            v.row("pages", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                button(mut v, "previous", "Previous", send(.More(false)))
-                button(mut v, "next", "Next", send(.More(true)))
+            caption(mut v, t, "Page ${r.page/8 + 1} of ${(r.lines.len() + 7)/8}")
+            v.row("pages", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
+                button(mut v, t, "previous", "Previous", send(.More(false)))
+                button(mut v, t, "next", "Next", send(.More(true)))
+                if !blocked.is_empty() && r.parts.is_none() { visit(mut v, over, reject, false, send) }
             }
         }
         if r.parts.is_some() {
-            button(mut v, "compare", if r.before { "Show proposal" } else { "Show current map" }, send(.Compare))
+            button(mut v, t, "compare", if r.before { "Show proposal" } else { "Show current map" }, send(.Compare))
+            if !blocked.is_empty() { visit(mut v, over, reject, false, send) }
         }
-        primary(mut v, "apply", "Apply to campaign", ready && ctx.nowMs < o.expiresMs && !r.before,
-            send(.Apply { id: o.id.clone(), version: o.version.clone(), digest: o.digest.clone() }))
-        button(mut v, "cancel", "Reject proposal", send(.Cancel { id: o.id.clone(), version: o.version.clone() }))
+        if blocked.is_empty() {
+            primary(mut v, t, "apply", "Apply to campaign", true,
+                send(.Apply { id: o.id.clone(), version: o.version.clone(), digest: o.digest.clone() }))
+        } else {
+            let reason = "Apply unavailable · $blocked"
+            v.text_box("apply", reason, .Fill, .Hug, gmstyle.style(mut v, t, .Disabled))
+            v.describe(ui.DISABLED, reason)
+        }
+        button(mut v, t, "cancel", "Reject proposal", send(.Cancel { id: o.id.clone(), version: o.version.clone() }))
+        if !blocked.is_empty() && !over.is_none() { visit(mut v, reject, over, true, send) }
     }
-    button(mut v, "offers", "Refresh proposals", send(.Offers))
+    button(mut v, t, "offers", "Refresh proposals", send(.Offers))
     for o in s.offers {
         if o.map != s.map || o.expiresMs <= ctx.nowMs { continue }
-        v.row("offer-${o.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.row("offer-${o.id}", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
             let short = o.id[0..o.id.floor_char_boundary(std.num.min(o.id.len(), 8))]
-            button(mut v, "review", "Review $short · v${o.version}", send(.Review { id: o.id.clone(), version: o.version.clone() }))
-            button(mut v, "reject", "Reject", send(.Cancel { id: o.id.clone(), version: o.version.clone() }))
+            let current = s.review is .Some(active) && matches(active.offer, o)
+            let label = if current { cut("Review ${o.id}") } else { "Review $short · v${o.version}" }
+            button(mut v, t, "review", label, send(.Review { id: o.id.clone(), version: o.version.clone() }))
+            if current { return }
+            button(mut v, t, "reject", "Reject", send(.Cancel { id: o.id.clone(), version: o.version.clone() }))
         }
     }
 }
 
-pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let root = v.open_col("author-${ctx.map}", ui.Box { w: .Fill, h: .Fill, gap: 6.0 })
+priv fn scroll_key(s: State) -> str {
+    let key = "content-${s.draft.page}-${s.draft.tool}"
+    if s.draft.page == "Review" && s.review is .Some(r) { key.push("-${r.offer.id}-${r.page}") }
+    key
+}
+
+pub fn content(s: State, parent: ui.Id) -> ui.Id {
+    parent.child("author-${s.map}").child(scroll_key(s))
+}
+
+pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let root = v.open_col("author-${ctx.map}", ui.Box { w: .Fill, h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style: gmstyle.style(mut v, t, .Panel) })
     defer v.end(move root)
-    if ctx.map.is_empty() || s.current.is_none() { v.label("Select a map to edit."); return }
+    if ctx.map.is_empty() || s.current.is_none() { caption(mut v, t, "Select a map to edit."); return }
     let ready = client.ready(c) && !c.isolated && s.pending.is_none()
-    v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+    let scroll = scroll_key(s)
+    let blocked = apply_block(s,c,ctx,ready)
+    let body = v.scope_id().child(scroll).child("tools")
+    v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
         let count: u64 = 0
         for o in s.offers {
             if o.map == ctx.map && o.expiresMs > ctx.nowMs { count += 1 }
         }
         for page in ["Parts","Roads","Sites","Review"] {
             let label = if page == "Review" { "Plans $count" } else { page.clone() }
-            let spec = ui.kit.ButtonStyle { size: .Sm, kind: if page == s.draft.page { .Primary } else { .Secondary }, fill: true }
-            ui.kit.button(mut v, page, label, spec, .Dark, send(.Page(page.clone())))
+            let spec = gmstyle.Control { role: .Tab, w: .Fill, selected: page == s.draft.page, name: label.clone() }
+            gmstyle.action(mut v, t, page, label, spec, send(.Page(page.clone())))
+            if page == "Review" && s.draft.page == "Review" && s.review is .Some(r) {
+                let first = if r.lines.len() > 8 { body.child("pages").child("previous") }
+                    else if r.parts.is_some() { body.child("compare") }
+                    else if blocked.is_empty() { body.child("apply") }
+                    else { body.child("cancel") }
+                let source = v.scope_id().child(page)
+                visit(mut v, source, first, false, send)
+            }
         }
     }
-    if !s.notice.is_empty() { v.label(s.notice) }
-    if s.lifted.is_some() { button(mut v, "lower", "Put the roof back", send(.Lower)) }
-    let scroll = "content-${s.draft.page}-${s.draft.tool}"
-    if s.draft.page == "Review" && s.review is .Some(active) { scroll.push("-${active.offer.id}-${active.page}") }
+    if !s.notice.is_empty() { gmstyle.text(mut v, t, "notice", s.notice, .Status) }
+    if s.lifted.is_some() { button(mut v, t, "lower", "Put the roof back", send(.Lower)) }
     v.scroll(scroll, ui.Box.fill()) { mut v =>
-        v.col("tools", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            if s.draft.page == "Review" { review(s, ctx, ready, mut v, send) }
-            else { editor(s, ready, mut v, send) }
+        v.col("tools", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
+            if s.draft.page == "Review" { review(s, ctx, blocked, t, mut v, send) }
+            else { editor(s, ready, t, mut v, send) }
             if !s.draft.steps.is_empty() {
-                v.label("Draft · ${action_count(s.draft)} of 64 changes")
-                for step in s.draft.steps { v.label(cut(step.label)) }
-                button(mut v, "drop", "Remove last step", send(.Drop))
+                caption(mut v, t, "Draft · ${action_count(s.draft)} of 64 changes")
+                for step in s.draft.steps { caption(mut v, t, cut(step.label)) }
+                button(mut v, t, "drop", "Remove last step", send(.Drop))
             }
-            if unsent(s.draft) { button(mut v, "discard", "Discard local draft", send(.Discard)) }
-            if !s.draft.undo.is_empty() { button(mut v, "undo", "Undo map change", send(.Undo(s.draft.undo.clone()))) }
-            if !s.draft.redo.is_empty() { button(mut v, "redo", "Redo map change", send(.Redo(s.draft.redo.clone()))) }
+            if unsent(s.draft) { button(mut v, t, "discard", "Discard local draft", send(.Discard)) }
+            if !s.draft.undo.is_empty() { button(mut v, t, "undo", "Undo map change", send(.Undo(s.draft.undo.clone()))) }
+            if !s.draft.redo.is_empty() { button(mut v, t, "redo", "Redo map change", send(.Redo(s.draft.redo.clone()))) }
         }
     }
     if !s.draft.steps.is_empty() && s.review.is_none() {
-        if behind(s) { primary(mut v, "replan", "Replan on updated map", ready, send(.Replan)) }
-        else { primary(mut v, "propose", "Propose ${s.draft.steps.len()} steps", ready, send(.Propose)) }
+        if behind(s) { primary(mut v, t, "replan", "Replan on updated map", ready, send(.Replan)) }
+        else { primary(mut v, t, "propose", "Propose ${s.draft.steps.len()} steps", ready, send(.Propose)) }
     }
 }

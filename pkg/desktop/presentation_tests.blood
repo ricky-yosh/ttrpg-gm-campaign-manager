@@ -170,7 +170,7 @@ priv fn test_display(s: State, mut v: ui.View<Msg>) {
     v.stack("arrangement", ui.Box.fill()) { mut body =>
         if s.tab == .Table {
             body.col("presenter", ui.Box.fill()) { mut panel =>
-                show(s, s.width, s.height - 36.0, mut panel)
+                show(s, s.width, s.height - session_height(layout_theme(s)), mut panel)
             }
         }
         preview_overlay(s, mut body)
@@ -297,11 +297,13 @@ test "each ordered motion retains its original packet identity until one release
     let s = connected()?
     s.table.current = frame_test()
     s.table.motion = test_motion(s.table.current)
+    s.notice = LIVE_INSTRUCTION
     let methods = ["begin", "sample", "sample", "release"]
     let xs: Vec<f64> = [1.0, 3.0, 3.0, 5.0]
     let ys: Vec<f64> = [1.0, 1.0, 3.0, 3.0]
     for n in 0..methods.len() {
         let .Some(req) = next_motion(mut s) else { fail mismatch() }
+        assert s.notice == (if methods[n] == "release" { "" } else { LIVE_INSTRUCTION })
         assert req.method == "presenter.live.${methods[n]}" && req.port == .Table
         let packet = std.json.decode<presenter.Gesture>(req.params)?
         assert packet.gesture == 5 && packet.frame == 1 && packet.host == "1.2.3.4"
@@ -399,7 +401,7 @@ test "a Cancel fence still permits Pause and a pending Stop cannot arm a new ses
 priv fn scaled_safety(s: State, mut v: ui.View<Msg>) {
     let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true })
     v.row("player", ui.Box.fill().with_gap(6.0)) { mut row =>
-        emergency(s, theme, mut row)
+        emergency(s, theme, true, mut row)
     }
 }
 
@@ -472,6 +474,29 @@ test "main safety bar stays in bounds alongside a map with every supported publi
         let .Some(rect) = scene.rect_of(row.child(key)) else { fail mismatch() }
         assert rect.w > 0.0 && rect.x >= 0.0 && rect.right() <= 908.0 && rect.bottom() <= s.height
     }
+    // A private layer form covers both Live gesture routes, including
+    // events queued just before the palette changed. Safety stays mounted.
+    let held = s.table.current.clone()
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    s.hosts.dispatch = ticket(s, 1, s.active)
+    assert !live_host(s).is_empty()
+    let stale = observed(s.table, .Arm("move"))
+    let _ = gmmap.update(mut s.board, mut s.c, s.ctx, .Art(.Pane(.Stack)))?
+    let _ = gmmap.update(mut s.board, mut s.c, s.ctx, .Art(.Create("terrain")))?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert !available(s, "move") && !available(s, "reveal")
+    assert scene.rect_of(row.child("move")).is_none() && scene.rect_of(row.child("reveal")).is_none()
+    for key in ["pause", "blank", "stop"] { assert scene.rect_of(row.child(key)).is_some() }
+    let cmds = ui.Cmds.new<Msg>()
+    assert (try present(mut s, stale, mut cmds)).is_err()
+    assert s.table.motion.tool.is_empty() && s.press.is_none() && s.table.current == held && !gmmap.can_arm(s.board)
+    let _ = gmmap.update(mut s.board, mut s.c, s.ctx, .Art(.Cancel))?
+    assert available(s, "move") && available(s, "reveal")
+    present(mut s, observed(s.table, .Arm("move")), mut cmds)?
+    assert s.table.motion.tool == "move" && s.table.current == held
+    cancel_motion(mut s)
     s.c.cache.stale = true
     assert !available(s, "move") && !available(s, "reveal")
 }
@@ -518,4 +543,149 @@ test "a refused Cancel reconciles owner-side invalidation without replay or loss
             assert stop.method == "presenter.stop"
         }
     }
+}
+
+// controls() drains a response and may ask upkeep for another request
+// before resources() has validated the digest or created a texture.
+test "a complete preview waits for upload without reading past the final pixel" {
+    for kind in ["next", "exposed", "live", "inspect"] {
+        let t = Table { current: stopped(), renewAt: 2000 }
+        let part = presenter.Preview {
+            generation: "abc", stage: "n1", digest: "private",
+            width: 2, height: 2, offset: 0, pixels: "ffffff0000ff0000ff0000ff",
+        }
+        let x = stopped()
+        x.generation = "abc"
+        x.mode = "blank"
+        x.width = part.width
+        x.height = part.height
+        x.stage = part.stage.clone()
+        x.digest = part.digest.clone()
+        let method = "presenter.preview"
+        if kind == "live" {
+            method = "presenter.live"
+            x = frame_test()
+            part.stage = "1"
+            part.digest = x.live.clone()
+        } else if kind == "inspect" {
+            method = "presenter.inspectPart"
+            part.generation = ""
+            x.generation = ""
+            let source = presenter.Stage { generation: "", source: "map:m" }
+            t.inspect = .Some(Inspection { source, status: x.clone(), loading: false })
+            x = stopped()
+        } else if kind == "exposed" {
+            x.scope = std.json.encode(presenter.LiveScope { map: "map:m", reveal: true })
+            x.exposedDigest = "maximum"
+            part.digest = x.exposedDigest.clone()
+            t.next = tested_picture(3)
+        }
+        t.current = x.clone()
+        let .Some(read) = upkeep(t, 10) else { fail mismatch() }
+        let query = std.json.decode<presenter.Read>(read.params)?
+        assert read.method == method && query.offset == 0 && query.exposed == (kind == "exposed")
+        preview(mut t, gmview.Reply { method, value: std.json.encode(part) })?
+        assert upkeep(t, 11).is_none()
+        assert t.current == x && !t.current.reviewed
+        assert (try command(t, observed(t, .Review), 12)).is_err()
+        if kind != "inspect" { assert upkeep(t, 2000) is .Some(renew) && renew.method == "presenter.renew" }
+    }
+}
+
+test "preview read-ahead requests the exact missing tail and never the end offset" {
+    let t = Table { current: frame_test(), renewAt: 2000 }
+    let part = presenter.Preview {
+        generation: "abc", stage: "1", digest: t.current.live.clone(), width: 256, height: 129,
+        offset: 0, pixels: std.text.repeat("112233", 256 * 128),
+    }
+    preview(mut t, gmview.Reply { method: "presenter.live", value: std.json.encode(part) })?
+    let .Some(tail) = upkeep(t, 10) else { fail mismatch() }
+    assert tail.method == "presenter.live" && std.json.decode<presenter.Read>(tail.params)?.offset == presenter.CHUNK
+    part.offset = presenter.CHUNK
+    part.pixels = std.text.repeat("112233", 256)
+    let reply = gmview.Reply { method: "presenter.live", value: std.json.encode(part) }
+    preview(mut t, reply)?
+    assert t.live.id.is_none() && t.live.pixels.len() == 256 * 129 * 6 && upkeep(t, 11).is_none()
+    assert (try preview(mut t, reply)).is_err()
+}
+
+test "a keyboard caption choice holds focus through the private portrait reload" {
+    let s = connected()?
+    s.safe = true
+    s.width = 1180.0
+    s.height = 760.0
+    s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    let id = "npc:mara"
+    let npc = model.Prep {
+        name: "Private title", publicLabel: "Mara", publicAlias: "The Miller",
+        portrait: "pinned", publicPortrait: "pinned",
+    }
+    s.c.cache.rows.insert(id.clone(), contract.Row { id:id.clone(),version:"3",body:std.json.encode(npc) })
+    gmforms.select(mut s.forms,s.c,id)?
+    let choice = selection(s,id)
+    choice.portrait = "image"
+    let ready = stopped()
+    ready.stage = "image"
+    let basis = s.table.current.clone()
+    s.table.inspect = .Some(Inspection { source:choice.clone(), status:ready.clone(), loading:false, picture:tested_picture(8) })
+    let scene = ui.Scene.open<Msg>(1024,s.width,s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let card = preview_id()
+    let options = card.child("options")
+    let name = options.child("name")
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+    assert scene.rect_of(name).is_some()
+    scene.input_with(mut s,.Focus(card.child("close")),test_display,test_action)
+    for (option,reverse) in [("image",false),("name",false),("alias",false),("name",true)] {
+        scene.input_with(mut s,.Key { key:.Tab, mods:ui.Mods { shift:reverse } },test_display,test_action)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+        assert scene.focused() == options.child(option) && scene.focus_visible() && s.press.is_none()
+    }
+    scene.input_with(mut s,.Key { key:.Enter },test_display,test_action)
+    let .Some(p) = s.press.take() else { fail mismatch() }
+    let .Inspect(request) = p.action else { fail mismatch() }
+    assert request.portrait == "name" && p.inspected == "image"
+    s.table.inspect = .Some(Inspection { source:request.clone() })
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+    assert scene.rect_of(card.child("preview")).is_none() && scene.rect_of(card.child("stage")).is_none()
+    assert scene.focused() == name && scene.focus_visible()
+    scene.input_with(mut s,.Key { key:.Enter },test_display,test_action)
+    assert s.press.is_none() && s.table.inspect is .Some(i) && i.source.portrait == "name" && i.loading
+    ready.stage = "name"
+    s.table.inspect = .Some(Inspection { source:request.clone(), status:ready, loading:false, picture:tested_picture(9) })
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+    assert scene.focused() == name && scene.focus_visible() && scene.a11y.speak(name).contains("Mara")
+    assert s.table.current == basis && s.press.is_none() && s.c.drafts.is_empty()
+}
+
+test "J2.5 data replay leaves Presenter offline and rejects a delayed Start" {
+    let s = split_link_fixture()?
+    navigate(mut s, .Table)
+    s.hosts.dispatch = ticket(s, 1, s.active)
+    let start = observed(s.table, .Start)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let button = layout_parent(s.active).child("workspace").child("display").child("start")
+    assert scene.control(button).is_some()
+
+    // Begin at the private UI boundary after transport has revoked control.
+    s.ctrl.trusted = false
+    blank(mut s.table)
+    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+    client.disconnect(mut s.c, b, false)?
+    resume_renamed_link(mut s, false)?
+    assert client.ready(s.c) && s.safe && !s.ctrl.trusted && s.table.current == start.seen
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(button).is_none()
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert text.contains("GM control disconnected")
+    let cmds = ui.Cmds.new<Msg>()
+    assert (try present(mut s, start, mut cmds)).is_err()
+    assert cmds.is_empty() && s.press.is_none() && s.table.current == stopped()
 }

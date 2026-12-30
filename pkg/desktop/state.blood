@@ -1,12 +1,20 @@
 namespace desktop;
 
+priv const EDIT_SAVED: str = "Edit saved"
+
 @derive(Copy, std.Eq)
 priv enum Pane { Records, Map, Puzzle, Table, Settings, Import }
 
 priv struct ReturnTo {
+    origin: Ticket,
+    destination: Ticket,
+    space: u64,
+    previousTab: u64,
+    binding: gmlayout.Binding,
     pane: Pane,
     focus: ui.Id,
     board: gmmap.Bookmark,
+    sessionBar: bool,
 }
 
 priv enum Msg {
@@ -14,9 +22,12 @@ priv enum Msg {
     Host(HostMsg)
     Open(Pane)
     Page(bool)
-    SaveClose(u64)
-    DiscardClose(u64)
+    CancelClose(u64)
+    SaveClose(CloseChoice)
+    DiscardClose(CloseChoice)
     Layout(LayoutMsg)
+    Placement(LayoutVisit, LayoutMsg)
+    Escape(LayoutVisit)
     Changed(ui.WindowInfo)
     Find
     Recent
@@ -31,6 +42,7 @@ priv enum Msg {
     VisitLink
     Board(gmmap.Msg)
     Plan(gmauthor.Msg)
+    Panel(u64, gmactivity.Msg)
     Activity(gmactivity.Msg)
     Puzzle(gmpuzzle.Msg)
     File(launchpad.Msg)
@@ -40,7 +52,8 @@ priv enum Msg {
     Back
     Dismiss
     Close
-    Discard
+    KeepEditing(u64)
+    Leave { serial: u64, drafts: u64 }
 }
 
 priv struct Outgoing {
@@ -55,14 +68,21 @@ priv struct Outgoing {
 
 priv struct State {
     hosts: Hosts = Hosts {},
+    campaignTitle: str = "",
+    measuredChrome: ui.Insets = ui.Insets.zero(),
+    measuredPortrait: u64 = 0,
     active: u64 = 4,
     space: u64 = 1,
     panels: Map<u64, Activity> = Map.new(),
+    panelOwner: Ticket = Ticket {},
+    lastMap: Map<u64, u64> = Map.new(),
     pendingEditor: u64 = 0,
     askEditor: u64 = 0,
+    closeSerial: u64 = 0,
     saveEditor: u64 = 0,
     page: Option<bool> = .None,
     pageOrigin: Ticket = Ticket {},
+    planVisit: Option<PlanVisit> = .None,
     unavailable: bool = false,
     mediaAfter: u64 = 0,
     reader: u64 = 0,
@@ -70,6 +90,7 @@ priv struct State {
     c: client.State = client.open(),
     layout: gmlayout.State = gmlayout.open(),
     arrange: Arrangement = Arrangement {},
+    layoutVisit: u64 = 0,
     layoutIdentity: str = "",
     layoutScope: str = "",
     ctx: gmview.Context = gmview.Context {},
@@ -78,11 +99,12 @@ priv struct State {
     links: LinkHost = LinkHost {},
     author: gmauthor.State = gmauthor.open(),
     activity: gmactivity.State = gmactivity.open(),
-    puzzle: gmpuzzle.State = gmpuzzle.open(),
+    puzzle: gmpuzzle.State = gmpuzzle.open_for(4),
     files: launchpad.Browser,
     importPort: Option<Port> = .None,
     reverse: Option<Reversal> = .None,
     query: ui.TextField = ui.TextField {},
+    focusSearch: bool = false,
     tab: Pane = .Records,
     authoring: bool = false,
     notes: bool = false,
@@ -104,6 +126,7 @@ priv struct State {
     offersAt: u64 = 0,
     ctrl: Control = Control {},
     proposals: Proposals = Proposals {},
+    release: LiveRelease = LiveRelease {},
     table: Table = Table { current: stopped() },
     press: Option<Press> = .None,
     privateCall: Option<Request> = .None,
@@ -145,6 +168,21 @@ priv fn refresh(mut s: State) {
     s.changed = true
 }
 
+// A newly split or restored editor has not passed through navigate.
+// Give its very first mounted input the same route as a later Back.
+priv fn route_input(mut c: client.State, editor: u64, pane: Pane) {
+    let input = client.input(c, editor)
+    input.route = match pane {
+        .Records => "Records"
+        .Map => "Map"
+        .Puzzle => "Puzzles"
+        .Settings => "Settings"
+        .Import => "Import"
+        .Table => "Presenter"
+    }
+    client.set_input(mut c, editor, move input)
+}
+
 priv fn navigate(mut s: State, pane: Pane) {
     if s.tab != pane { let _ = cancel_reversal(mut s) }
     if s.tab == .Settings && pane != .Settings {
@@ -169,16 +207,7 @@ priv fn navigate(mut s: State, pane: Pane) {
     s.tab = pane
     display_plan(mut s)
     s.c.mapOpen = pane == .Map
-    let input = client.input(s.c, s.active)
-    input.route = match pane {
-        .Records => "Records"
-        .Map => "Map"
-        .Puzzle => "Puzzles"
-        .Settings => "Settings"
-        .Import => "Import"
-        .Table => "Presenter"
-    }
-    client.set_input(mut s.c, s.active, move input)
+    route_input(mut s.c, s.active, pane)
     bind_editor(mut s)
     resize(mut s)
 }
@@ -243,8 +272,9 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
         return
     }
     if result.method == "history.clearActivity" && result.error.is_empty() {
+        // Hide the old comparison. The pending cutoff suppresses the
+        // recovery status until its visible range can be recomputed.
         client.dismiss(mut s.c)
-        client.dismiss_summary(mut s.c)
     }
     if result.method == "history.clearUndo" && result.error.is_empty() {
         let _ = cancel_reversal(mut s)
@@ -255,7 +285,7 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
     } else if result.method == "history.clearActivity" || result.method == "map.apply" ||
         result.method == "history.undo" || result.method == "history.redo" {
         s.checking = true
-    } else if result.method == "campaign.edit" { s.notice = "Saved" }
+    } else if result.method == "campaign.edit" { s.notice = EDIT_SAVED }
     match port {
         .History => history_reply(mut s, result)?
         .Records => {
@@ -272,13 +302,16 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
             gmmap.reply(mut s.board, result)?
         }
         .Author => {
+            if result.method != "map.offers" { client.advance_draft(mut s.c, s.active) }
             gmauthor.reply(mut s.author, result)?
             display_plan(mut s)
         }
         .Activity => gmactivity.reply(mut s.activity, result)?
         .Puzzle => {
-            if result.method == "campaign.edit" { gmpuzzle.reply_for(mut s.puzzle, s.active, result)? }
-            else { gmpuzzle.reply(mut s.puzzle, result)? }
+            // Finish can add an unsaved result while the Quit warning is open.
+            let before = gmpuzzle.dirty_for(s.puzzle, s.active)
+            gmpuzzle.reply_for(mut s.puzzle, s.active, result)?
+            if gmpuzzle.dirty_for(s.puzzle, s.active) != before { client.advance_draft(mut s.c, s.active) }
         }
         .Table | .Proposals => fail issue("access.denied")
     }
@@ -337,24 +370,7 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             gmforms.select(mut s.forms, s.c, id)?
             navigate(mut s, .Records)
         }
-        .ShowMap(id) => {
-            let original = gmmap.bookmark(s.board)
-            gmmap.select(mut s.board, s.c, id) catch {
-                e => {
-                    if s.back.is_none() {
-                        client.back_for(mut s.c, s.active)
-                        s.c.mapOpen = s.tab == .Map
-                    }
-                    fail e
-                }
-            }
-            if s.back.is_none() {
-                let focus = if s.lastField.is_none() { s.focus } else { s.lastField }
-                s.back = .Some(ReturnTo { pane: s.tab, focus, board: original })
-            }
-            navigate(mut s, .Map)
-            refresh(mut s)
-        }
+        .ShowMap(id) => show_map(mut s, port, id)?
         .Back => back(mut s, mut cmds)
         .Copy(text) => {
             if port != .Activity || s.tab != .Settings { fail issue("access.denied") }
@@ -369,17 +385,5 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             navigate(mut s, .Import)
         }
         .ImportImage(_) | .Thumbnail(_) => fail issue("access.denied")
-    }
-}
-
-priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    client.back_for(mut s.c, s.active)
-    if s.back.take() is .Some(previous) {
-        navigate(mut s, previous.pane)
-        if !gmmap.restore(mut s.board, s.c, previous.board) {
-            s.notice = "The original map changed or is unavailable."
-        }
-        refresh(mut s)
-        if !previous.focus.is_none() { cmds.focus(previous.focus) }
     }
 }

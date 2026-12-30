@@ -33,13 +33,13 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut
     if !choice.scope.is_empty() {
         let limited = !live.bounds.is_empty()
         let bounds = if limited { [] } else { gmmap.live_bounds(s.board, s.c) }
-        let text = if limited { "Limit to selected area" } else { "Limit to cells fully inside this view" }
+        let text = if limited { "Use the entire map" } else { "Limit to whole cells in view" }
         let change = choice.clone()
         let pick = live.clone()
         pick.bounds = bounds.clone()
         change.scope = std.json.encode(pick)
         gmstyle.action(mut v, theme, "bounds", text, gmstyle.Control {
-            selected: limited, disabled: !limited && bounds.is_empty(), w: .Fill,
+            disabled: !limited && bounds.is_empty(), w: .Fill,
         }, inspect_choice(t, move change))
         let coverage = if limited { "Only the selected area." } else { "The entire map." }
         gmstyle.text(mut v, theme, "coverage", coverage, .Status)
@@ -59,15 +59,63 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut
     }
 }
 
-priv fn portrait_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut v: ui.View<Msg>) {
+priv fn awaiting_pixels(i: Inspection) -> bool {
+    i.loading || (!i.status.stage.is_empty() && i.picture.id.is_none())
+}
+
+priv fn portrait_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, waiting: bool, mut v: ui.View<Msg>) {
     for option in ["image", "name", "alias"] {
         let change = choice.clone()
         change.portrait = option.clone()
         let label = caption(s, change) catch { contract.Problem { .. } => continue }
         gmstyle.action(mut v, theme, option, label, gmstyle.Control {
-            selected: choice.portrait == option, disabled: !s.table.current.stage.is_empty(), w: .Fill,
+            selected: choice.portrait == option,
+            disabled: !s.table.current.stage.is_empty() || (waiting && option != choice.portrait), w: .Fill,
         }, inspect_choice(s.table, move change))
     }
+}
+
+// A portrait is inspected beside its own saved record. The transient
+// space belongs to this tile only, never to the layout tree or a Map.
+priv fn inspecting_editor(s: State) -> u64 {
+    if !s.safe || !s.ctrl.trusted || s.table.check || s.tab != .Records ||
+        s.unavailable || s.c.shielded || s.c.isolated { return 0 }
+    let .Some(i) = s.table.inspect else { return 0 }
+    if i.source.portrait.is_empty() || i.source.source != gmforms.selected(s.forms) ||
+        gmlayout.host(s.layout,s.active) != 1 { return 0 }
+    s.active
+}
+
+priv fn portrait_slot(s: State, editor: u64, area: gmlayout.Rect) -> Option<gmlayout.Rect> {
+    if editor == 0 || editor != inspecting_editor(s) { return .None }
+    let t = layout_theme(s)
+    let inset = t.gap
+    // At the reference size the portrait takes just over a quarter
+    // of the editor. Compact views keep the shorter 344 point dock.
+    let wide = std.f32.clamp(area.w*0.28,344.0*t.scale,432.0*t.scale)
+    let target = std.f32.clamp(area.w*0.40,232.0*t.scale,wide)
+    // Before falling back to a local overlay, let the picture shrink
+    // to keep a usable column for the title, keyboard return and fields.
+    let available = area.w - 2.0*inset
+    let alongside = available - 228.0*t.scale
+    // A compact overlay cannot share the row with a usable form.
+    // Use its width for the controls instead of leaving a sliver of
+    // editable text and actions alongside a cropped portrait.
+    let w = if alongside >= 180.0*t.scale { std.num.min(target,alongside) }
+        else { std.num.min(wide,available) }
+    let extra = std.f32.max(0.0,w-344.0*t.scale)*0.625
+    let h = std.num.min(458.0*t.scale+extra, area.h-2.0*inset)
+    if w <= 24.0 || h <= 24.0 { return .None }
+    .Some(gmlayout.Rect { x:area.x+area.w-w-inset, y:area.y+inset, w,h })
+}
+
+priv fn document_area(s: State, editor: u64, area: gmlayout.Rect) -> gmlayout.Rect {
+    let .Some(slot) = portrait_slot(s,editor,area) else { return area }
+    let width = slot.x-area.x-layout_theme(s).gap
+    // At the minimum pane size, keep the full form underneath a local
+    // preview. Never collapse an editor to an unusable sliver.
+    if width < 228.0*layout_theme(s).scale { return area }
+    gmlayout.Rect { w:width, ..area }
 }
 
 /// Placed last inside the workspace stack. The canvas keeps its geometry.
@@ -79,15 +127,31 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     let width = std.num.min(s.width - 60.0, 344.0 * theme.scale)
     let height = std.num.min(s.height - 196.0, (if t.check { 274.0 } else { 458.0 }) * theme.scale)
     let left = std.num.max(0.0, s.width - width - 44.0)
-    let place = v.open_col("preview", ui.Box {
-        w: .Fixed { pt: left + width }, h: .Fixed { pt: height + 12.0 }, pad: ui.Insets { top: 12.0, left },
-    })
+    let box = gmlayout.Rect { x:left, y:12.0, w:width, h:height }
+    let editor = inspecting_editor(s)
+    let coversRecord = false
+    if editor != 0 {
+        let .Some(area) = layout_bounds(s,editor) else { return }
+        let .Some(slot) = portrait_slot(s,editor,area) else { return }
+        coversRecord = document_area(s,editor,area).w == area.w
+        box = slot
+        width = slot.w
+        height = slot.h
+    }
+    let place = v.open_col("preview", layout_place(box))
     defer v.end(move place)
     let base = gmstyle.appearance(theme, .Panel)
-    let card = v.open_col("card", ui.Box { style: v.style(ui.Style {
-        overlay: true, blocks_input: false, clip_children: true,
+    let short = editor != 0 && height < 320.0*theme.scale
+    let surface = ui.Box { style: v.style(ui.Style {
+        // The dock leaves other work usable. On a narrow tile the
+        // portrait replaces the form until dismissed. Do not click
+        // through its pixels to a covered command or input.
+        overlay: true, blocks_input: coversRecord, clip_children: true,
         shadow_blur: 18.0, shadow_dy: 3.0, shadow_alpha: 0.24, radius: 10.0, ..base
-    }), h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) })
+    }), h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) }
+    // In short stacked panes, scroll the whole card as a single unit.
+    // Keep the same control IDs when crossing the height threshold.
+    let card = if short { v.open_scroll("card",surface) } else { v.open_col("card",surface) }
     defer v.end(move card)
     gmstyle.button(mut v, theme, "close", "Close preview  ·  Esc", press(t, .Dismiss))
     let room = width - 24.0
@@ -99,24 +163,37 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     }
     let .Some(i) = t.inspect else { return }
     gmstyle.text(mut v, theme, "title", "Player preview · Private", .Pending)
-    if i.loading || (!i.status.stage.is_empty() && i.picture.id.is_none()) {
+    let waiting = awaiting_pixels(i)
+    let portraitChoice = !i.source.portrait.is_empty()
+    let plane = if editor != 0 { std.f32.max(height*0.40,height-275.0*theme.scale) } else { height*0.40 }
+    if waiting && (!portraitChoice || !valid_selection(s, i.source) || private_portrait(s, i.source)) {
         gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status)
         return
     }
     if !valid_selection(s, i.source) { gmstyle.text(mut v, theme, "stale", "Selection changed.", .Conflict); return }
-    if i.picture.id.is_none() {
+    if waiting {
+        // Reserve the public plane without retaining pixels from the
+        // previous choice. Keep its successor at the same keyboard stop.
+        let loading = v.open_col("checking", ui.Box {
+            h: .Fixed { pt: std.num.min(room * 0.625, plane) }, justify: .Center,
+        })
+        gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status)
+        v.end(move loading)
+    } else if i.picture.id.is_none() {
         gmstyle.text(mut v, theme, "error", "Preview unavailable. Check the selection and its permissions.", .Error)
     } else {
-        image(i.picture, room, height * 0.40, mut v)
+        image(i.picture, room, plane, mut v)
     }
     if private_portrait(s, i.source) {
         gmstyle.text(mut v, theme, "private", "Private only · Allow review and save first.", .Status)
         return
     }
-    v.scroll("options", ui.Box.fill().with_gap(4.0)) { mut v =>
-        if !i.source.portrait.is_empty() { portrait_options(s, theme, i.source, mut v) }
-        if i.source.source.starts_with("map:") && s.tab == .Map { map_options(s, theme, i.source, mut v) }
-    }
+    let options = if short { v.open_col("options",ui.Box { h:.Hug, gap:4.0 }) }
+        else { v.open_scroll("options",ui.Box.fill().with_gap(4.0)) }
+    if portraitChoice { portrait_options(s, theme, i.source, waiting, mut v) }
+    if i.source.source.starts_with("map:") && s.tab == .Map { map_options(s, theme, i.source, mut v) }
+    v.end(move options)
+    if waiting { return }
     if !t.current.stage.is_empty() {
         gmstyle.button(mut v, theme, "discard", "Discard existing Next", press(t, .Discard))
     } else if t.current.mode == "stopped" {

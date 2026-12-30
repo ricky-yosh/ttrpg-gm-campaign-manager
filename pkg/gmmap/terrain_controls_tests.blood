@@ -1,0 +1,61 @@
+namespace gmmap;
+
+test "J2-M.8 terrain slider keys and drag update exact values without saving a stroke" {
+    let f = meadow()?
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 900.0, 720.0)
+    art_pane(mut f.s, .Brush)
+    let scene = ui.Scene.open<Msg>(2048, 900.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("inspector").child("options")
+    let panel = options.child("layers")
+    let size = panel.child("range-Diameter").child("adjust").child("track").child("action")
+    reveal(mut scene, mut f, options, size)?
+    let .Some(rail) = scene.rect_of(size) else { fail invalid() }
+    let .Some(entry) = scene.rect_of(panel.child("range-Diameter").child("Diameter")) else { fail invalid() }
+    assert rail.right() <= entry.x && entry.y <= rail.y && rail.y < entry.bottom()
+    assert scene.a11y.speak(panel.child("textures")).contains("source:rgb")
+    event(mut scene, mut f, .Focus(size))
+    event(mut scene, mut f, .Key { key: .End })
+    assert input_text(f.s.layers, "Diameter") == "512"
+    event(mut scene, mut f, .Key { key: .Left })
+    assert scene.a11y.speak(panel.child("range-Diameter").child("Diameter")).contains("511")
+    event(mut scene, mut f, .Key { key: .Home })
+    assert input_text(f.s.layers, "Diameter") == "1"
+    let edge = panel.child("range-Softness").child("adjust").child("track").child("action")
+    reveal(mut scene, mut f, options, edge)?
+    let .Some(track) = scene.rect_of(edge) else { fail invalid() }
+    let y = track.y + track.h / 2.0
+    event(mut scene, mut f, .Down { x: track.x + 2.0, y })
+    assert input_text(f.s.layers, "Softness") == "0"
+    let x = track.right() - 2.0
+    event(mut scene, mut f, .Move { x, y })
+    event(mut scene, mut f, .Up { x, y })
+    assert input_text(f.s.layers, "Softness") == "100"
+    assert scene.a11y.speak(panel.child("range-Softness").child("Softness")).contains("100")
+    assert f.s.layers.source == "source:rgb" && f.s.layers.layer == "layer:paint"
+    assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
+}
+
+test "J2-M.8 a wide brush gives precise pointer control without covering the values" {
+    let f = meadow()?
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 1600.0, 1000.0)
+    art_pane(mut f.s, .Brush)
+    let scene = ui.Scene.open<Msg>(2048, 1600.0, 1000.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("inspector").child("options")
+    let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+    assert sheet == sheet_rect(f.s) && sheet.w == 398.0
+    for id in ["Diameter", "Softness"] {
+        let row = options.child("layers").child("range-$id")
+        let .Some(rail) = scene.rect_of(row.child("adjust").child("track").child("action")) else { fail invalid() }
+        let .Some(field) = scene.rect_of(row.child(id)) else { fail invalid() }
+        assert rail.w >= 194.0 && rail.right() <= field.x && field.right() <= sheet.right()
+        assert rail.y >= sheet.y && field.bottom() <= sheet.bottom()
+    }
+}

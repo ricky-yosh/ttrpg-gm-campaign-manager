@@ -18,13 +18,13 @@ priv struct State {
 
 priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.window_with(1, "GM probe", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(260.0, 90.0), visible: false },
+        kind: .Standard { initial_size: ui.Size.new(260.0, 90.0), visible: false },
         screen_share_private: true,
     })
     sh.on_close(.Closed)
     if s.generation > 0 && !s.retired {
         sh.window_with(2, "Private probe", ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size.new(260.0, 90.0), visible: false, close: .Ask },
+            kind: .Standard { initial_size: ui.Size.new(260.0, 90.0), visible: false, close: .Ask },
             screen_share_private: true,
         })
         sh.on_close(.SideClose(s.generation))

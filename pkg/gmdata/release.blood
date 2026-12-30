@@ -1,0 +1,44 @@
+namespace gmdata;
+
+/// A read-only answer for a terminal Live release. Zero means the owner
+/// explicitly returned a null receipt. This result has no editor destination
+/// and grants no display authority.
+pub struct ReleaseResult {
+    pub key: str,
+    pub revision: u64,
+}
+
+/// Only after the control reply, or on a fresh trusted control connection
+/// with its own completed watch. Never accept this through ordinary submit.
+pub fn check_release(mut link: Link, c: client.State, binding: sync.Binding, key: str) fails { contract.Problem } {
+    if key.is_empty() || key.len() > 128 { fail problem("invalid.params") }
+    if binding != link.state.binding { fail problem("binding.mismatch") }
+    if !ready(link,c) || link.state.stopped { fail problem("owner.busy") }
+    enqueue(mut link, "receipt.get", std.json.encode(Lookup { key: key.clone() }))?
+    link.state.releaseKey = key.clone()
+}
+
+// A release can predate the replacement watch, unlike a submitted draft.
+// If the hint lost the race, do not signal success until the feed catches up.
+priv fn finish_release(mut link: Link, mut c: client.State, event: Event) -> bool fails { contract.Problem } {
+    if !event.error.is_empty() { fail problem(event.error) }
+    let key = link.state.releaseKey
+    let found = decode<Found>(event.value)?
+    let revision: u64 = 0
+    if found.receipt is .Some(receipt) {
+        revision = contract.version(receipt.revision)?
+        if receipt.key != key || revision == 0 { fail problem("invalid.response") }
+        c.cache.latest = std.num.max(c.cache.latest, revision)
+    } else if !catalog.valid_result("receipt.get", event.value) {
+        fail problem("invalid.response")
+    }
+    link.state.releaseResult = .Some(ReleaseResult { key: key.clone(), revision })
+    true
+}
+
+priv fn deliver_release(mut link: Link, c: client.State) -> Option<ReleaseResult> {
+    if link.state.releaseResult.is_none() || !link.state.attached || link.state.stopped || link.state.reset ||
+        link.owner.proof.is_empty() || !client.ready(c) { return .None }
+    link.state.releaseKey = ""
+    link.state.releaseResult.take()
+}

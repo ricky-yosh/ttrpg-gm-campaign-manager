@@ -30,9 +30,26 @@ priv fn visible_records(digest: str) -> J {
         .put("location:ferry",named("East Ferry"))
 }
 
+// Call only after matching the frame name against the fixture.
+priv fn gm_frame(item: J) -> J needs { std.sys.Fs, std.sys.Env } {
+    let name = item.text("frame")
+    let png = "${env("TRIAL_LOG")}/$name.png"
+    assert stat(png).kind == .File && permissions(png) == 384
+    let bytes = read_bytes(png)
+    assert bytes.len() > 24 && bytes.slice(0,8) == [137u8,80,78,71,13,10,26,10]
+    assert std.bytes.load_u32_be(bytes,16).to_u64() == item.num("pixelWidth")
+    assert std.bytes.load_u32_be(bytes,20).to_u64() == item.num("pixelHeight")
+    item.s("pngSha256",sha(bytes))
+}
+
 // Bind every required frame to the input and state trace. The GM returns
 // observations on the inherited adapter socket, never its control proof.
 priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = measured_steps(mut t,step,expected)
+}
+
+priv fn measured_steps(mut t: Trial, step: str, expected: Vec<str>) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let measured: Vec<J> = []
     let trace = t.control.get("window.$step")
     let frames: Vec<str> = []
     for item in trace.list() {
@@ -40,31 +57,37 @@ priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, s
         let record = item.clone()
         if !name.is_empty() {
             assert frames.len() < expected.len() && expected[frames.len()] == name
-            let png = "${env("TRIAL_LOG")}/$name.png"
-            assert stat(png).kind == .File && permissions(png) == 384
-            let bytes = read_bytes(png)
-            assert bytes.len() > 24 && bytes.slice(0,8) == [137u8,80,78,71,13,10,26,10]
-            assert std.bytes.load_u32_be(bytes,16).to_u64() == item.num("pixelWidth")
-            assert std.bytes.load_u32_be(bytes,20).to_u64() == item.num("pixelHeight")
             frames.push(name.clone())
-            record = record.s("pngSha256",sha(bytes))
+            record = gm_frame(item)
+            if item.has("paneBounds") {
+                assert item.get("paneBounds").len() == 16
+                measured.push(item.only(["width","height","scaleMilli","uiScaleMilli","paneBounds"]))
+            }
         }
         event("gm-interaction",record)
     }
     assert frames == expected
+    measured
 }
 
-priv fn visible_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
-    let t = prepare(root,.Lab,false)
+priv fn private_edit_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
     t.window_probe = true
     t.launch()
     let image = ford_image()
-    assert t.cli("media.put",image) == image.only(["digest"])
+    // Keep the synthetic artwork off the Linux single-argument limit.
+    // The actual edits below must cross the ordinary CLI boundary.
+    if visible { assert t.cli("media.put",image) == image.only(["digest"]) }
+    else { assert t.data.call("media.put",image) == image.only(["digest"]) }
     let records = visible_records(image.text("digest"))
     event("gm-fixture",records)
     assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let seeded = t.state()
+    visible_steps(mut t,"seed-activity",["seed-cleared"])
     let original = t.state()
-    visible_steps(mut t,"draft",["records","map","map-narrow","search","activity","notes","narrow","scaled","restored"])
+    assert original == seeded.put("head",seeded.get("head").s("cutoff","1"))
+        .put("activity",json(r#"{"groups":[],"cutoff":"1","more":false}"#))
+    visible_steps(mut t,"draft",["records","map-tools","map","map-narrow","search","activity","again","notes","narrow","scaled","restored"])
     assert t.state() == original
     let first = mutation(t.binding,"mill",guards(["pin:mill","map:ford"],"1")).s("actor","agent")
         .s("id","pin:mill").s("map","map:ford").merge(point(72,72))
@@ -76,7 +99,7 @@ priv fn visible_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
         .s("id","pin:mill").s("map","map:ford").merge(point(88,88))
     assert t.cli("pin.move",second).text("revision") == "4"
     let moved = t.state()
-    visible_steps(mut t,"replay",["filtered","reduced","movement","replay","back","npc-draft"])
+    visible_steps(mut t,"replay",["filtered","reduced","three","human","movement","dismissed","replay-first","replay","back","npc-draft"])
     assert t.state() == moved
     let incoming = named("Mara Venn").s("text","North Bridge")
     let conflict = edit(t.binding,"conflict",guards(["npc:n7"],"1"),obj().put("npc:n7",incoming)).s("actor","agent")

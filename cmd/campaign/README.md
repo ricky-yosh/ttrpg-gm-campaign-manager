@@ -138,7 +138,11 @@ campaign --package "$package" edit "$request"
 
 After an uncertain write, check `receipt remove-oak` in the original campaign
 and epoch. For an exact retry, reuse the saved JSON unchanged. The owner
-checks all guards and permissions at submission.
+checks all guards and permissions at submission. A standalone `put` that
+created a record with `--expect 0` and no other guards can also be repeated
+unchanged. The owner checks the exact command, caller and epoch before
+returning its receipt. A new key still conflicts with the existing record.
+For edits with dependencies, retain the original prepared JSON.
 
 ## Offer a private record change
 
@@ -266,7 +270,11 @@ campaign --package "$package" placement place \
 - After a lost response use `receipt KEY` before retrying the identical
   request in its original campaign and epoch. Keep the same file for a
   file-based retry. `undo KEY` takes a fresh key. `redo` targets that Undo
-  key. Both require the original rights, their own direction and a running
-  owner that still retains the change.
+  key. Both require the original rights, their own history permission and a
+  running owner that still retains the change. Undo also needs the paired
+  layer or placement action on each affected row. For example, reversing
+  `layer lock` requires `layer.unlock` as well as `layer.lock`. Reversing a
+  placement or duplicate requires `placement.detach`, and restoring a
+  detached drawing requires `placement.place`.
 
 Only the GM can clear art for the player display. These commands never publish.

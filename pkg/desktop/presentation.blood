@@ -52,6 +52,26 @@ priv fn stopping(s: State) -> bool {
     s.table.stop || s.ctrl.stopQueued || s.ctrl.cancelStart || s.ctrl.method == "presenter.stop"
 }
 
+// The last owner status can still say running between a press, transport
+// dispatch and the first pending reply. Blank takes priority throughout.
+priv fn blank_waiting(s: State) -> bool {
+    s.ctrl.method == "presenter.blank" || s.table.current.action == "blank" ||
+        (s.press is .Some(p) && p.action is .Blank)
+}
+
+priv fn pause_waiting(s: State) -> bool {
+    s.ctrl.method == "presenter.pause" || s.table.current.action == "pause" ||
+        (s.press is .Some(p) && p.action is .Pause)
+}
+
+priv fn fence_waiting(s: State) -> bool { blank_waiting(s) || pause_waiting(s) }
+
+priv fn inspection_ready(s: State) -> bool {
+    s.press.is_none() && !fence_waiting(s) && s.ctrl.method != "presenter.start" &&
+        s.ctrl.method != "presenter.inspect" && s.ctrl.method != "presenter.dismiss" &&
+        preview_state(s.table.current, s.table.route.is_some())
+}
+
 priv fn stop_presenting(mut s: State) {
     s.press = .None
     clear_motion(mut s)
@@ -74,7 +94,7 @@ priv fn cancel_presenter(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
 priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     if !s.ctrl.trusted || !s.safe || stopping(s) || intent.seen != s.table.current { fail blocked() }
     if intent.action is .Pause | .Blank {
-        if s.press is .Some(queued) && queued.action is .Blank { return }
+        if blank_waiting(s) || (intent.action is .Pause && pause_waiting(s)) { return }
         if intent.action is .Pause && !pausable(s.table.current) &&
             s.ctrl.method != "presenter.publish" && s.ctrl.method != "presenter.resume" { fail blocked() }
         clear_motion(mut s)
@@ -85,7 +105,7 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
     }
     if s.hosts.dispatch.host != 1 { fail issue("access.denied") }
     if intent.action is .Dismiss | .CancelLive { let _ = cancel_presenter(mut s, mut cmds); return }
-    if s.press.is_some() || !s.table.motion.tool.is_empty() { fail blocked() }
+    if s.press.is_some() || fence_waiting(s) || !s.table.motion.tool.is_empty() { fail blocked() }
     if intent.action is .Arm(tool) {
         arm(mut s, tool)?
         cmds.focus(layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas"))
@@ -100,20 +120,23 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
     if intent.action is .Check {
         if s.table.current.frame == 0 || s.table.inspect.is_some() { fail blocked() }
         s.table.check = true
-        s.table.returnFocus = if s.focus.is_none() { ui.key("root").child("player").child("check") } else { s.focus }
+        s.table.returnFocus = if s.focus.is_none() { preview_trigger(s, "check") } else { s.focus }
         cmds.focus(preview_id().child("close"))
         return
     }
     if intent.action is .Inspect(source) {
+        // The pending caption stays focusable. Repeated activation must
+        // not cancel or replace the in-flight private preview.
+        if s.table.inspect is .Some(i) && !i.source.portrait.is_empty() && awaiting_pixels(i) { return }
+        if !inspection_ready(s) { fail blocked() }
         if s.table.current.nextKind == "portrait" && s.table.stagedSource == source.source {
             s.notice = "Discard the staged portrait before changing its caption."
             return
         }
-        if !valid_selection(s, source) || s.ctrl.method == "presenter.inspect" ||
-            s.ctrl.method == "presenter.start" || s.ctrl.method == "presenter.dismiss" || s.table.check { fail blocked() }
+        if !valid_selection(s, source) || s.table.check { fail blocked() }
         let button = if !source.portrait.is_empty() { "portrait" } else { "preview" }
         let focus = if s.table.inspect.is_none() {
-            if !s.focus.is_none() { s.focus } else { ui.key("root").child("player").child(button) }
+            if !s.focus.is_none() { s.focus } else { preview_trigger(s, button) }
         } else { s.table.returnFocus }
         if s.table.inspect.take() is .Some(old) {
             if old.status.stage != intent.inspected || old.source.source != source.source ||
@@ -159,6 +182,7 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
     } else if intent.action is .Review | .Publish | .Resume | .Continue {
         if s.tab != .Table || s.table.inspect.is_some() || s.table.check || !client.ready(s.c) { fail blocked() }
     } else if intent.action is .Start {
+        if s.ctrl.method == "presenter.start" || !player_off(s.table.current, s.table.route.is_some()) { fail blocked() }
         dismiss(mut s.table)
     }
     if !(intent.action is .Start | .Discard) { intent.connection = s.ctx.generation }

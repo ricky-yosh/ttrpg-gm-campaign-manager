@@ -92,8 +92,19 @@ priv fn reveal_dependency(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.s
     match kind {
         "private" | "transform" => {
             let patch = if kind == "private" { obj().s("name","Secret map name") } else { obj().n("originX",1) }
-            let body = t.body("map:b").merge(patch)
-            let _ = t.change("metadata",obj().put("map:b",body),guards(["map:b"],"1"),true)
+            let previous = t.body("map:b")
+            let rows = obj().put("map:b",previous.merge(patch))
+            let expected = guards(["map:b"],"1")
+            if kind == "transform" {
+                // Recalibration guards the map's incoming links and every
+                // referencing row. A partial request must preserve the review.
+                let held = t.status()
+                t.editor.deny("campaign.edit",edit(t.binding,"incomplete",expected,rows),"invalid.params")
+                assert t.status() == held && t.body("map:b") == previous
+                t.quiet()
+                expected = expected.merge(guards(["linksmap:b","token:b","fog:b"],"1"))
+            }
+            let _ = t.change("metadata",rows,expected,true)
         },
         "reference" => {
             let request = mutation(t.binding,"npc-name",guards(["npc:one"],"1")).put("patch",by_id("npc:one").s("name","New name"))
@@ -189,7 +200,13 @@ priv fn reveal_cases() -> Vec<str> {
     ["J3.1-controls","J3.2-private","J3.2-reference","J3.2-visibility","J3.2-membership","J3.2-collection",
      "J3.2-transform","J3.2-fog","J3.2-media","J3.3-edit","J3.3-resume","J3.4-rejections","J3.4-identical-publish","J3.4-identical-resume",
      "J3.5-stop","J3.5-restart","J3.5-duplicate","J3.5-partial","J3.5-timeout","J3.5-paused","J3.5-pending","J3.5-expiry",
-     "J3.6-journal","J3.6-snapshot","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss",
+     "J3.6-journal","J3.6-snapshot","J3.6-ack","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss",
+     "J3-M.3-layers","J3-M.3-paused",
+     "J3-M.4-poison","J3-M.4-ground",
+     "J3-M.4-order-edit","J3-M.4-order-publish","J3-M.4-order-edit-paused","J3-M.4-order-resume",
+     "J3-M.4-order-edit-loss","J3-M.4-order-publish-loss","J3-M.4-order-edit-paused-loss","J3-M.4-order-resume-loss",
+     "J3-M.4-strip","J3-M.4-strip-twin","J3-M.4-alpha","J3-M.4-alpha-twin","J3-M.4-veil","J3-M.4-veil-twin",
+     "J3-V.1-edge","J3-V.1-edge-cut","J3-V.2-edge","J3-V.2-edge-cut",
      "J3-V.1-move","J3-V.1-twin","J3-V.1-lost","J3-V.1-cancel","J3-V.2-reveal","J3-V.2-cancel",
      "J3-V.3-denials","J3-V.3-modes","J3-V.3-data","J3-V.4-saturation",
      "J3-V.4-release-before","J3-V.4-release-unswapped","J3-V.4-release-applied",
@@ -204,15 +221,33 @@ priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
     let t = prepare(root,.Lab,false)
     if name == "J3.5-paused" || name == "J3.5-pending" || name == "J3.5-expiry" ||
        name == "J3-V.4-loss-lease" || name == "J3-V.4-loss-control" {
-        executable_copy(t.lab,"$root/campaign-lab-owner")
-        executable_copy(executable(),"$root/campaign-gm")
-        t.lab = "$root/campaign-lab-owner"
+        prepare_reattach(mut t)
     }
     t.launch()
     assert t.clue().text("revision") == "1"
     let parts = name.split("-")
     match parts[0] {
         "J3" => match name {
+            "J3-M.3-layers" => mill_public(mut t,false),
+            "J3-M.3-paused" => mill_public(mut t,true),
+            "J3-M.4-poison" => poison_bank(mut t),
+            "J3-M.4-order-edit" => seam_order(mut t,true,false,false),
+            "J3-M.4-order-publish" => seam_order(mut t,false,false,false),
+            "J3-M.4-order-edit-paused" => seam_order(mut t,true,false,true),
+            "J3-M.4-order-resume" => seam_order(mut t,false,false,true),
+            "J3-M.4-order-edit-loss" => seam_order(mut t,true,true,false),
+            "J3-M.4-order-publish-loss" => seam_order(mut t,false,true,false),
+            "J3-M.4-order-edit-paused-loss" => seam_order(mut t,true,true,true),
+            "J3-M.4-order-resume-loss" => seam_order(mut t,false,true,true),
+            "J3-M.4-ground" => erase_private_ground(mut t),
+            "J3-M.4-strip" => terrain_public(mut t,false,true,false),
+            "J3-M.4-strip-twin" => terrain_public(mut t,false,true,true),
+            "J3-M.4-alpha" => terrain_public(mut t,true,false,false),
+            "J3-M.4-alpha-twin" => terrain_public(mut t,true,false,true),
+            "J3-M.4-veil" => terrain_public(mut t,true,true,false),
+            "J3-M.4-veil-twin" => terrain_public(mut t,true,true,true),
+            "J3-V.1-edge" | "J3-V.1-edge-cut" => edge_motion(mut t,false,name.ends_with("-cut")),
+            "J3-V.2-edge" | "J3-V.2-edge-cut" => edge_motion(mut t,true,name.ends_with("-cut")),
             "J3-V.1-move" => approved_motion(mut t,false,false,false,false),
             "J3-V.1-twin" => approved_motion(mut t,false,false,false,true),
             "J3-V.1-lost" => approved_motion(mut t,false,false,true,false),
@@ -268,7 +303,10 @@ priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
             else { reveal_lost(mut t,parts[1]) }
         },
         "J3.7" => reveal_idle(mut t,parts[1] == "paused",parts[2] == "stop"),
-        "J3.6" => reveal_reconnect(mut t,parts[1] == "journal"),
+        "J3.6" => {
+            if parts[1] == "ack" { replacement_ack(mut t) }
+            else { reveal_reconnect(mut t,parts[1] == "journal") }
+        },
         "J3.4" => {
             if parts[1] == "rejections" { reveal_rejections(mut t) }
             else { reveal_identical(mut t,parts[2]) }

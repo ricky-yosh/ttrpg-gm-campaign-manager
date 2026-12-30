@@ -48,6 +48,11 @@ test "J2-C.2 inspect a parked split without activating it, Escape, transfer and 
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, layout_pass)
         let key = ui.key("root").child("arrangement").child("link-layer").child("card")
         assert scene.rect_of(key).is_some() && scene.a11y.speak(node).contains("Loading")
+        let .Some(card) = scene.rect_of(key) else { assert false; return }
+        let .Some(document) = scene.rect_of(layout_parent(source)) else { assert false; return }
+        let .Some(map) = scene.rect_of(layout_parent(writing)) else { assert false; return }
+        assert card.x >= document.x && card.right() <= document.right()
+        assert card.y >= document.y && card.bottom() <= document.bottom() && clipped(card,map).w == 0.0
         assert scene.focused() == focused && s.ordinary.is_none() && s.privateCall.is_none()
         cancel(mut s)
         assert s.links.node.is_none() && s.active == writing
@@ -119,4 +124,68 @@ test "J2-C.2 Back from another window restores the initiating link on its own ho
     assert s.hosts.focus.get_view(source) is .Some(pending) && pending.field == input.focus
     assert client.draft(s.c, target, "npc:ash") is .Some(draft) && draft.local.contains("Unsaved Ash")
     assert s.c.cache.cursor == 1 && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "J2-C.2 Tab from dirty Notes reaches the private linked record and Escape keeps keyboard focus" {
+    let s = split_link_fixture()?
+    s.width = 1180.0
+    s.height = 760.0
+    s.focused = true
+    bind_editor(mut s)
+    materialize(mut s)
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+    let origin = ticket(s, 1, s.active)
+    let target = gmforms.preview_links(s.forms)[0].node
+    let field = gmforms.link_body(s.forms).child("text").child("line/0")
+    assert scene.rect_of(field).is_some()
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: "Dawn", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+    assert scene.focused() == field
+    assert client.draft(s.c, s.active, "session:s") is .Some(d) && d.local.contains("Dawn")
+    assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+    let saved = s.c.drafts.clone()
+    let input = client.input(s.c, s.active)
+    assert input.focus == "session:s/text/0" && input.caret == 4 && input.anchor == 4
+    let order: Vec<ui.Id> = [field]
+    provide { routing.Native } {
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 100)
+        while scene.focused() != target {
+            scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+            let focus = scene.focused()
+            assert !focus.is_none() && !order.contains(focus) && scene.focus_visible()
+            order.push(focus)
+            assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+            assert client.input(s.c, s.active) == input
+            preview_feedback(mut s, scene, 100, 1, origin.generation, 100+order.len())
+        }
+        assert s.links.owner == origin && s.links.node == target
+        let .Some(read) = gmforms.pending_preview(s.forms, s.c) else { fail mismatch() }
+        gmforms.preview_sent(mut s.forms)
+        let validity = contract.PreviewValidity { revision: "1", token: std.text.repeat("a", 64) }
+        let reply = contract.Preview { summary: "GM only · NPC\nAsh\nPrivate miller", validity: .Some(validity) }
+        assert gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, s.links.stamp, read.ticket, read.request, reply)?
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+        let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+        assert scene.rect_of(card).is_some() && scene.a11y.speak(target).contains("Private miller")
+        let .Some(panel) = scene.rect_of(card) else { assert false; return }
+        let .Some(notes) = scene.rect_of(gmforms.link_body(s.forms).child("text")) else { assert false; return }
+        let .Some(link) = scene.rect_of(target) else { assert false; return }
+        assert clipped(panel, notes).w == 0.0 && clipped(panel, link).w == 0.0
+        assert scene.focused() == target && scene.focus_visible() && s.c.drafts == saved
+        scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 1000)
+        assert scene.focused() == target && scene.focus_visible() && !gmforms.has_preview(s.forms)
+        assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+        assert client.input(s.c, s.active) == input
+        assert !scene.a11y.speak(target).contains("Private miller") && scene.rect_of(card).is_none()
+    }
+    assert gmforms.selected(s.forms) == "session:s" && s.c.drafts == saved && s.c.cache.cursor == 1
+    assert s.ordinary.is_none() && s.privateCall.is_none()
 }

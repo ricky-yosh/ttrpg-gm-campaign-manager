@@ -1,0 +1,109 @@
+namespace gmmap;
+
+test "J2-M.7 Layers opens at the upper right and keyboard disclosures preserve the private stack" {
+    let f = watermill()?
+    let scene = ui.Scene.open<Msg>(2048, 900.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 900.0, 720.0)
+    art_pane(mut f.s, .Stack)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("inspector").child("options")
+    let panel = options.child("layers")
+    let header = panel.child("header")
+    let row = panel.child("rows").child("layer:mill")
+    let .Some(grip) = scene.rect_of(row.child("drag")) else { fail invalid() }
+    assert grip.h == 38.0
+    let rename = panel.child("organize").child("rename")
+    let add = header.child("add").child("action")
+    let actions = header.child("actions").child("action")
+    let create = panel.child("new").child("terrain")
+    let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+    assert sheet == sheet_rect(f.s) && sheet.x > 450.0 && sheet.h < 360.0
+    for key in [add, actions, header.child("close"), row.child("drag"), row.child("locked")] {
+        let .Some(rect) = scene.rect_of(key) else { fail invalid() }
+        assert rect.y >= sheet.y && rect.bottom() <= sheet.bottom()
+    }
+    assert scene.rect_of(create).is_none() && scene.rect_of(rename).is_none()
+    event(mut scene, mut f, .Focus(add))
+    event(mut scene, mut f, .Key { key: .Space })
+    assert scene.rect_of(create).is_some()
+    event(mut scene, mut f, .Activate(row.child("row")))
+    assert scene.rect_of(create).is_none() && scene.rect_of(rename).is_some()
+    assert scene.rect_of(panel.child("position").child("up")).is_none()
+    event(mut scene, mut f, .Focus(actions))
+    event(mut scene, mut f, .Key { key: .Space })
+    assert scene.rect_of(panel.child("position").child("up")).is_some()
+    event(mut scene, mut f, .Activate(rename))
+    assert f.s.layers.form.method == "layer.rename"
+    event(mut scene, mut f, .Focus(panel.child("Name")))
+    event(mut scene, mut f, .Key { key: .Escape })
+    assert f.s.layers.form.method.is_empty() && f.s.layers.layer == "layer:mill"
+    assert scene.rect_of(rename).is_none() && scene.rect_of(options) == .Some(sheet)
+    event(mut scene, mut f, .Activate(header.child("close")))
+    assert f.s.layers.pane == .Closed && f.calls.is_empty() && f.errors.is_empty()
+}
+
+test "J2-M.8 Terrain keeps the layer visible and offers editor navigation from a compact left sheet" {
+    let f = watermill()?
+    let scene = ui.Scene.open<Msg>(2048, 900.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 900.0, 720.0)
+    let _ = art_action(mut f, .Select("layer:paint"))?
+    art_pane(mut f.s, .Brush)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("inspector").child("options")
+    let panel = options.child("layers")
+    let pages = panel.child("pages")
+    let menu = panel.child("header").child("actions").child("action")
+    let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+    assert sheet == sheet_rect(f.s) && sheet.x == INSET && sheet.h <= 340.0
+    assert scene.a11y.speak(panel.child("target")).contains("Meadow")
+    assert scene.a11y.speak(panel.child("effective")).contains("unlocked")
+    assert scene.rect_of(pages).is_none()
+    let review = panel.child("review")
+    assert scene.rect_of(review).is_none()
+    event(mut scene, mut f, .Focus(menu))
+    event(mut scene, mut f, .Key { key: .Space })
+    for title in ["Layers", "Artwork", "Terrain", "Sources", "Close"] {
+        assert scene.rect_of(pages.child(title)).is_some()
+    }
+    let .Some(extended) = scene.rect_of(options) else { fail invalid() }
+    let .Some(action) = scene.rect_of(review) else { fail invalid() }
+    assert extended == sheet_rect(f.s) && extended.h > sheet.h
+    assert extended.x == sheet.x && extended.y == sheet.y && extended.bottom() < zoom_rect(f.s).y
+    assert action.y >= extended.y && action.bottom() <= extended.bottom()
+    assert scene.a11y.speak(review).contains("Review for players")
+    event(mut scene, mut f, .Activate(menu))
+    assert scene.rect_of(options) == .Some(sheet) && scene.rect_of(review).is_none()
+    event(mut scene, mut f, .Activate(menu))
+    event(mut scene, mut f, .Activate(pages.child("Layers")))
+    assert f.s.layers.pane == .Stack && f.s.layers.layer == "layer:paint"
+    assert scene.rect_of(pages).is_none() && f.calls.is_empty() && f.errors.is_empty()
+}
+
+test "J2-M.7 Layer names share the row background and wide drag grips span a full row" {
+    let f = watermill()?
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    for large in [false, true] {
+        let cell = gmstyle.chrome_list(t, large)
+        assert gmstyle.appearance(cell, .List).bg == gmstyle.appearance(t, .Chrome).bg
+        assert gmstyle.appearance(cell, .Selected).bg == gmstyle.appearance(t, .Inset).bg
+    }
+    let scene = ui.Scene.open<Msg>(2048, 1600.0, 1000.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, t, 1600.0, 1000.0)
+    art_pane(mut f.s, .Stack)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("inspector").child("options")
+    let row = options.child("layers").child("rows").child("layer:mill")
+    let .Some(grip) = scene.rect_of(row.child("drag")) else { fail invalid() }
+    let .Some(label) = scene.rect_of(row.child("row")) else { fail invalid() }
+    assert grip.h == 51.0 && grip.h == label.h && grip.y == label.y
+    assert sheet_rect(f.s).w == 368.0 && sheet_rect(f.s).right() < f.s.width
+}

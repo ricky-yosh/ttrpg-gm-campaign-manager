@@ -1,0 +1,99 @@
+namespace gmmap;
+
+// Distinguish every digest so a cache hit cannot mask an offscreen fetch.
+// The engine full-leaf test independently checks the fill texture and bytes.
+priv fn dense_tile(base: Vec<u8>, x: u64, y: u64) -> Vec<u8> {
+    let tile = base.clone()
+    tile[maps.TILE_HEADER] = x.to_u8()
+    tile[maps.TILE_HEADER + 2] = y.to_u8()
+    tile
+}
+
+test "J2-M.9 full resync bounds cold and warm terrain reads and Escape drops only the seam preview" {
+    let f = fixture()?
+    client.edit(mut f.c, "note:local", "private")?
+    let drafts = f.c.drafts.clone()
+    let rows = f.c.cache.rows.clone()
+    put(mut rows, "map:m", maps.MapRecord { name: "Field", width: 4096, height: 2048, fogWidth: 4, fogHeight: 4 })
+    let mapRow = rows.get("map:m")?
+    mapRow.version = "2"
+    rows.insert("map:m", move mapRow)
+    put(mut rows, "stack:m", maps.Stack { map: "map:m", children: ["layer:paint"] })
+    put(mut rows, "layer:paint", maps.Layer { map: "map:m", name: "Field", kind: "terrain" })
+    let blue = std.bytes.of_str("P6\n1 1\n255\n")
+    blue.push_bytes([0, 0, 255])
+    put(mut rows, "source:blue", maps.Source { digest: std.enc.hex_32(std.crypto.sha256(blue)), width: 1, height: 1 })
+    let base = blue_tile()
+    for y in 0..16 {
+        for x in 0..32 {
+            let data = dense_tile(base, x, y)
+            put(mut rows, maps.tile_id("layer:paint", x, y), maps.Tile {
+                map: "map:m", leaf: "layer:paint", x, y, width: 128, height: 128,
+                digest: std.enc.hex_32(std.crypto.sha256(data)), sources: ["source:blue"],
+            })
+        }
+    }
+    let binding = sync.Binding { campaign: "c", epoch: "e", connection: 2, identity: "test", nonce: "owner" }
+    let cursor = client.attach(mut f.c, binding, 1)?
+    let stream = sync.stream()
+    let request = sync.Request { binding: binding.clone(), nowMs: 1, allowed: true }
+    let limits = sync.Limits { frame: 8192 }
+    let part = sync.start(mut stream, request, true, cursor, 67, 0, rows, [], limits)?
+    assert part.resyncRequired && part.count > 1 && part.pages <= 2
+    f.ctx.generation = 2
+    loop {
+        let applied = client.accept(mut f.c, binding, part, 1, limits)?
+        refresh(mut f.s, f.c, f.ctx)
+        assert f.c.drafts == drafts
+        if applied.done { break }
+        assert !client.ready(f.c) && f.s.board.art.tiles.is_empty() && media(mut f.s, f.c) is .None
+        part = sync.next(mut stream, request, sync.Continue { continuation: part.continuation })?
+    }
+    assert f.c.cache.rows == rows && f.s.board.art.tiles.len() == 512 && bytes(f.s) == 0
+    let _ = art_action(mut f, .Select("layer:paint"))?
+    choose(mut f.s, .Erase)
+    input_value(mut f.s.layers, "Diameter", "4")
+    input_value(mut f.s.layers, "Softness", "0")
+
+    // Native scale at the center exposes columns 15–16 and rows 7–8.
+    // Pan one column right, then return to the now-warm original view.
+    f.s.camera = Camera { w: 256.0, h: 256.0, zoom: 16.0 }
+    for pass in 0..3 {
+        if pass == 1 { pan(mut f.s.camera, f.s.board.map, -128.0, 0.0) }
+        if pass == 2 { pan(mut f.s.camera, f.s.board.map, 128.0, 0.0) }
+        plan_regions(mut f.s)?
+        assert f.s.sheet.regions.len() == 4 && f.s.sheet.todo.len() == 4
+        while !f.s.sheet.todo.is_empty() {
+            let index = f.s.sheet.todo.pop() catch { NotFound {} => fail invalid() }
+            let x = index % 32
+            let y = index / 32
+            let left: u64 = if pass == 1 { 16 } else { 15 }
+            assert x >= left && x <= left + 1 && (y == 7 || y == 8)
+            let cold = pass == 0 || (pass == 1 && x == 17)
+            assert region_ready(f.s.board.art, mut f.s.sheet, index)? == !cold
+            if cold {
+                let .Call { method, params, .. } = media(mut f.s, f.c) else { fail invalid() }
+                let read = decode<maps.TileRequest>(params)?
+                assert method == "terrain.tile" && read.x == x && read.y == y && read.version == "1"
+                let data = dense_tile(base, x, y)
+                reply(mut f.s, gmview.Reply { method, value: std.json.encode(maps.TileReply { hex: std.enc.hex_str(data) }) })?
+                assert region_ready(f.s.board.art, mut f.s.sheet, index)?
+            }
+            f.s.sheet.pinned = Set.new()
+            let pixels = region_pixels(f.s, index, false)?
+            assert pixels[4] == 0 && pixels[5] == 0 && pixels[6] == 255 && pixels[7] == 255
+        }
+        let count: u64 = if pass == 0 { 4 } else { 6 }
+        assert bytes(f.s) == count * base.len() && f.s.sheet.checked.len() == count
+        assert media(mut f.s, f.c) is .None
+    }
+    let assets = f.s.sheet.assets.clone()
+    let seam = maps.Sample { x: 2048.0, y: 1024.0 }
+    begin(mut f.s, f.c, f.ctx, seam, false)?
+    assert f.s.gesture.active && f.s.sheet.preview.dirty.len() == 4 && f.s.sheet.preview.temporary.len() == 4
+    assert preview_sample(f.s.sheet, 2047, 1023, 3)? == 0
+    assert key(mut f.s, f.c, f.ctx, .Escape)? is .None && !f.s.gesture.active
+    assert release(mut f.s, f.c, f.ctx, seam)? is .None && f.s.pending.method.is_empty()
+    assert f.s.sheet.assets == assets && !pending_resources(f.s) && media(mut f.s, f.c) is .None
+    assert f.c.cache.cursor == 67 && f.c.cache.rows == rows && f.c.drafts == drafts
+}

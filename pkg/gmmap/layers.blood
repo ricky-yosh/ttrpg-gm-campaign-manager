@@ -7,11 +7,17 @@ pub enum ArtPane { Closed, Stack, Drawing, Brush, Sources }
 @derive(Copy, std.Eq)
 pub enum Drop { Above, Below, Inside, Front }
 
+@derive(Copy, std.Eq)
+pub enum StackMenu { Closed, Add, Quick, Actions }
+
 pub enum ArtMsg {
+    StackMenu(StackMenu)
     Pane(ArtPane)
     Select(str)
     SelectCopy(str)
     SelectSource(str)
+    Textures
+    Texture(str)
     Fold(str)
     Drag { pub id: str, pub event: ui.InputEvent }
     Toggle { pub id: str, pub lock: bool }
@@ -40,6 +46,7 @@ pub enum ArtMsg {
     Point
     Finish
     Size(u64)
+    Softness(u64)
     Retry
 }
 
@@ -71,9 +78,11 @@ priv struct Form {
 
 priv struct Selection {
     pane: ArtPane = .Closed,
+    menu: StackMenu = .Closed,
     layer: str = "",
     copy: str = "",
     source: str = "",
+    choosingTexture: bool = false,
     collapsed: Set<str> = Set.new(),
     fields: Map<str, ui.TextField> = Map.new(),
     form: Form = Form {},
@@ -170,6 +179,7 @@ priv fn visible_rows(s: State) -> Vec<str> {
 
 priv fn pick_layer(mut s: State, id: str) {
     cancel(mut s)
+    s.layers.menu = .Closed
     s.layers.layer = id.clone()
     s.layers.copy = ""
     if s.board.art.tree.layers.get_view(id) is .Some(layer) {
@@ -257,10 +267,12 @@ priv fn art_install(mut s: State, next: Board) {
         return
     }
     if s.board.art.rows == next.art.rows && s.board.parts == next.parts { return }
+    leave_brush(mut s)
     if (s.gesture.active && map_tool(s.tool)) || !s.layers.drag.id.is_empty() || !s.layers.form.method.is_empty() {
         cancel(mut s)
         s.status = "Map artwork changed. Check the current version before editing."
     }
+    s.layers.choosingTexture = false
     if !next.art.tree.layers.contains(s.layers.layer) {
         s.layers.layer = ""
         s.layers.copy = ""

@@ -30,7 +30,7 @@ priv fn matches(d: puzzle.Definition, setup: model.PuzzleSetup) -> bool {
 
 priv fn field(value: str) -> ui.TextField {
     // Preserve the exact committed text, including line breaks from CLI edits.
-    ui.TextField { value: value.clone(), selection: ui.FieldSelection { anchor: value.len(), caret: value.len() } }
+    ui.TextField { value: value.clone(), selection: ui.doc.Selection { anchor: value.len(), caret: value.len() } }
 }
 
 priv fn saved_setup(c: client.State, editor: u64, ref: puzzle.Saved) -> model.PuzzleSetup fails { contract.Problem } {

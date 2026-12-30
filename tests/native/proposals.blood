@@ -231,17 +231,22 @@ priv fn proposal_recovery(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 }
 
 priv fn proposal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    if name == "record-review" { record_review_trial(root,.Owner); return }
     if name == "lifecycle" { proposal_lifecycle(root); return }
-    let t = start_trial(root,.Lab,name == "recovery")
-    if name != "player" && name != "relations" { let _ = t.cli("campaign.edit",proposal_record(t.binding)) }
+    let t = prepare(root,.Lab,name == "recovery")
+    if name == "control-loss" { prepare_reattach(mut t) }
+    t.launch()
+    if name != "player" && name != "control-loss" && name != "relations" { let _ = t.cli("campaign.edit",proposal_record(t.binding)) }
     t.ensure_editor()
     match name {
         "decision" => proposal_decision(mut t)
         "relations" => proposal_relations(mut t)
         "recovery" => proposal_recovery(mut t)
         "scope" => proposal_scopes(mut t)
+        "grants" => proposal_rights_trial(mut t)
         "capacity" => proposal_capacity(mut t)
         "player" => proposal_player(mut t)
+        "control-loss" => proposal_control_loss(mut t)
         _ => { assert false }
     }
     assert t.stop().is_empty()
@@ -286,20 +291,43 @@ priv fn proposal_scopes(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     event("J2-R.1",obj().n("scopedPeers",2).put("restartBlocked",flag(true)))
 }
 
+// Measure only a fresh, successful submission on an already attached
+// ordinary peer. Keep CLI startup, validation probes and retries separate.
+priv fn admit_offer(mut peer: Peer, request: J, mut times: Vec<u64>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let start = now()
+    let reply = peer.call("proposal.submit",request)
+    times.push(now()-start)
+    assert reply.text("outcome") == "pending" && reply.text("version") == "1"
+    reply
+}
+
 priv fn proposal_capacity(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.stop().is_empty()
     let seeded = stat("${t.path}/campaign.db").len
     t.launch()
     t.ensure_editor()
     let request = ordinary_offer(t.binding,"local","1")
-    let first = t.data.call("proposal.submit",request)
-    for i in 1..16 { let _ = t.data.call("proposal.submit",request.s("key","local-$i")) }
+    let admissions: Vec<u64> = []
+    let first = admit_offer(mut t.data,request,mut admissions)
+    for i in 1..16 { let _ = admit_offer(mut t.data,request.s("key","local-$i"),mut admissions) }
+    // Each invocation starts a new full local CLI process. A retry returns
+    // the original receipt, but a fresh key cannot get a seventeenth slot.
+    let cli = Cli { root:t.root.clone(), path:t.path.clone() }
+    assert cli.call(["proposal","submit",request.raw()]) == first
+    assert cli.call(["proposal","receipt","local"]) == first
+    cli.deny(["proposal","submit",request.s("key","over-cli").raw()],"limit.exceeded")
+    assert t.data.call("proposal.receipt",by_key("over-cli")).value.is_null()
     let _ = t.refuse("proposal.submit",request.s("key","over-author"),"limit.exceeded")
     for author in 1..4 {
         let peer = offer_peer(t)
-        for i in 0..16 { let _ = peer.call("proposal.submit",request.s("key","peer-$author-$i")) }
+        for i in 0..16 { let _ = admit_offer(mut peer,request.s("key","peer-$author-$i"),mut admissions) }
         peer.close()
     }
+    assert admissions.len() == 64
+    let full = admissions[63]
+    admissions.sort()
+    event("J2-R.1 admission",obj().n("samples",admissions.len()).n("p95ms",admissions[60])
+        .n("fullMs",full).n("maxMs",admissions[63]))
     let extra = offer_peer(t)
     extra.deny("proposal.submit",request.s("key","over-total"),"limit.exceeded")
     let samples: Vec<u64> = []
@@ -332,6 +360,9 @@ priv fn proposal_capacity(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     t.launch()
     t.ensure_editor()
     let opened = now()-began
+    let last = request.s("key","local-15")
+    let retained = cli.call(["proposal","receipt","local-15"])
+    assert ids.contains(retained.text("offer")) && cli.call(["proposal","submit",last.raw()]) == retained
     let closed: u64 = 0
     for _ in 0..4 {
         let batch = t.control.get("proposal.inbox").get("offers")
@@ -392,4 +423,58 @@ priv fn proposal_player(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.show("resume",fresh,plane(B,2))
     t.end_view()
     event("J3-R.1",obj().n("approvedDeliveries",2).put("publicPixelsEqual",flag(true)))
+}
+
+// Drop only the trusted control while a player frame, a reviewed Next
+// and an undecided private offer are all live. The owner stays running.
+priv fn proposal_control_loss(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    assert t.data.call("campaign.edit",proposal_record(t.binding)).text("revision") == "2"
+    let _ = t.baseline()
+    let proof = t.stage("map:b",B)
+    let held = t.status()
+    let offer = t.data.call("proposal.submit",ordinary_offer(t.binding,"pending","2"))
+    let old = t.control.call("proposal.review",choose_fields(offer))
+    let commit = acceptance(t.binding,"lost-decision",old)
+    let before = t.state()
+    assert held.yes("reviewed") && t.status() == held
+    t.quiet()
+    assert OS.shutdown(t.control.fd(),1) == 0
+    assert t.blank() == [blank_event()]
+    assert ready(t.control.fd(),30000)
+    t.editor.close()
+    reattach(mut t)
+    expect_stopped(mut t)
+    t.data.deny("proposal.accept",commit,"access.denied")
+    t.data.deny("proposal.reject",decision(t.binding,"wrong-channel",offer),"access.denied")
+    t.ensure_editor()
+    t.control.deny("proposal.accept",commit,"conflict.version")
+    assert t.state() == before && t.body("npc:mara").text("text") == "Miller"
+    assert_pending(mut t,offer)
+    t.begin_view()
+    assert t.generation != proof.text("generation")
+    let blank = blank_status(t.token())
+    assert t.status() == blank
+    for method in ["presenter.review","presenter.publish","presenter.resume"] {
+        t.control.deny(method,proof,"conflict.version")
+    }
+    assert t.status() == blank
+    t.quiet()
+    let fresh = t.control.call("proposal.review",choose_fields(offer))
+    assert fresh.text("review") != old.text("review") && fresh.get("fields") == old.get("fields")
+    t.control.deny("proposal.accept",commit,"conflict.version")
+    assert t.state() == before && t.status() == blank
+    t.quiet()
+    // Require a fresh GM decision and prove its retry commits only once.
+    let accept = acceptance(t.binding,"new-decision",fresh)
+    let saved = t.control.call("proposal.accept",accept)
+    assert saved == receipt_expected("new-decision","3",["npc:mara"])
+    assert t.control.call("proposal.accept",accept) == saved
+    assert t.body("npc:mara").text("text") == "Head miller"
+    assert t.data.call("proposal.get",offer.only(["offer"])).text("outcome") == "accepted"
+    assert t.control.get("proposal.inbox").get("offers").len() == 0
+    assert t.data.get("state.head").text("revision") == "3" && t.status() == blank
+    t.quiet()
+    t.end_view()
+    event("J3-R.1 control loss",obj().n("revision",3).n("deliveriesAfterLoss",0))
 }

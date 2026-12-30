@@ -23,6 +23,17 @@ pub fn ready(state: State) -> bool {
         !sync.receiving(state.cache) && state.pending.is_none() && state.cache.cursor >= state.cache.latest
 }
 
+/// Only Ready enables editor operations. Syncing distinguishes temporary
+/// loss of a current cache from an actual loss of GM authority.
+@derive(Copy, std.Eq)
+pub enum EditorAccess { Unavailable, Syncing, Ready }
+
+pub fn editor_access(state: State, authorized: bool) -> EditorAccess {
+    if !authorized || state.isolated || state.shielded { return .Unavailable }
+    if !ready(state) { return .Syncing }
+    .Ready
+}
+
 pub fn can_close(state: State) -> bool {
     for value in state.inputs.values_view() {
         if !value.composition.is_empty() { return false }
@@ -50,6 +61,7 @@ priv fn submitted(state: State, editor: u64, id: str) -> bool {
 pub fn edit_from(mut state: State, editor: u64, base: contract.Row, local: str) fails { contract.Problem } {
     let key = draft_key(editor, base.id)
     if state.isolated || state.shielded || !state.installed || base.id.is_empty() || key.is_empty() { fail denied() }
+    advance_draft(mut state, editor)
     let d = if state.drafts.remove(key) is .Some(previous) {
         previous
     } else {
@@ -74,7 +86,7 @@ pub fn edit(mut state: State, id: str, local: str) fails { contract.Problem } {
 
 pub fn discard_for(mut state: State, editor: u64, id: str) fails { contract.Problem } {
     if submitted(state, editor, id) { fail conflict() }
-    let _ = state.drafts.remove(draft_key(editor, id))
+    if state.drafts.remove(draft_key(editor, id)).is_some() { advance_draft(mut state, editor) }
 }
 
 pub fn discard(mut state: State, id: str) fails { contract.Problem } {
@@ -196,6 +208,7 @@ priv fn reconcile(mut state: State) fails { contract.Problem } {
     for id in pending.submitted.keys_view() {
         let key = draft_key(pending.editor, id)
         let .Some(draft) = state.drafts.remove(key) else { continue }
+        advance_draft(mut state, pending.editor)
         let .Some(body) = pending.submitted.get_view(id) else { continue }
         if draft.local == body { continue }
         let row = committed(state, id)
@@ -218,6 +231,7 @@ priv fn conflicts(mut state: State) {
             if installed == incoming.version { continue }
         } else if installed == previous.base.version { continue }
         let .Some(draft) = state.drafts.remove(key) else { continue }
+        advance_draft(mut state, draft.editor)
         let row = committed(state, draft.base.id)
         draft.incoming = if row.version == draft.base.version { .None } else { .Some(row) }
         state.drafts.insert(key.clone(), draft)
@@ -252,6 +266,7 @@ pub fn rejected(mut state: State, binding: sync.Binding, key: str) fails { contr
         let .Some(draft) = state.drafts.get_view(slot) else { continue }
         if draft.local == draft.base.body && draft.incoming.is_none() {
             let _ = state.drafts.remove(slot)
+            advance_draft(mut state, p.editor)
         }
     }
 }

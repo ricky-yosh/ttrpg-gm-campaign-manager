@@ -17,7 +17,7 @@
 
 ## Editors
 
-- **J2-U.7** Resize [Records and Map](../design/ux-editors.md#ux25) while typing. Toggle portrait size twice in View and enter Edit. Verify unchanged text anchor, no implicit edit or projection. Exercise both toolbar orientations, long labels, missing artwork, empty, invalid, denied, stale and pending states ([UX-26–32](../design/ux-editors.md#ux26)). Require reachable actions, roster and initiative without clipping.
+- **J2-U.7** Resize [Records and Map](../design/ux-editors.md#ux25) while typing. On a saved NPC, choose **Read record**. Toggle portrait size twice and enter **Edit portrait**. Return to **Edit record** with the same draft and selection. Check that stale links cannot reopen a removed target and scroll to every editing control. See [the mounted form checks](../../PROGRESS/frames26.md#reading-an-npc). Verify unchanged text anchor, no implicit edit or projection. Exercise both toolbar orientations, long labels, missing artwork, empty, invalid, denied, stale and pending states ([UX-26–32](../design/ux-editors.md#ux26)). Require reachable actions, roster and initiative without clipping.
 - **J2-U.8** Save a change in one Mara tab while a detached copy has a different draft. Freeze the second editor’s local bytes, selection and base. Require a single incoming value and a visible conflict, no focus change or silent merge. Repeat after rewatch and receipt loss. Resolve explicitly and check one guarded Save. Repeat [Activity replay](journeys.md#j2-live-comparisons) from both contexts. Exercise [card return](record-checks.md#preview-a-saved-link) and [offer blocking](record-checks.md#authority-and-the-gm-window) separately when available.
 
 Next → [Window ownership](windows.md) · [Evidence](verification.md#what-counts)

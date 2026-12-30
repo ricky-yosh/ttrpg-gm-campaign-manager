@@ -20,6 +20,11 @@ From a [prepared checkout](../docs/builds.md#development-checkout) with
 the [Rune Linux prerequisites](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/README.md#linux-install-wgpu-native-outside-the-system-search-paths),
 use a private writable runtime directory and a fresh compiler cache when
 changing native headers. The local run used no X11 or Wayland display.
+For the [document type check](../pkg/gmstyle/type_tests.blood), verify
+`DejaVu Serif` (`fonts-dejavu-core` on Debian and Ubuntu) is available.
+Rune registers [exact families](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/linux/text_linux.c#L251-L277).
+Matching `serif` through Fontconfig alone can still leave a sans fallback
+in the running app. Compare [rendered documents](sea-glass.md) separately.
 
 ```sh
 scripts/test.sh pkg/gm* pkg/desktop pkg/launcher pkg/routing cmd/launcher

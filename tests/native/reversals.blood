@@ -1,0 +1,77 @@
+namespace trial;
+
+priv fn turn_record(mut t: Trial, before: J, id: str, key: str, title: str) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let change = obj().put(id,named(title))
+    let request = edit(t.binding,key,guards([id.clone()],before.get("rows").get(id).text("version")),change)
+    let (after,_) = t.commit(before,"campaign.edit",request,change)
+    after
+}
+
+// Compare the whole logical state. Confirming a review cannot retarget
+// another edit, rewrite the draft, or add a second group or key.
+priv fn gm_turn(mut t: Trial, before: J, method: str, rev: str, title: str) -> (J,str)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let after = t.state()
+    let rows = before.get("rows")
+    let saved = row("npc:ash",named(title)).s("version",rev)
+    assert after.get("rows") == rows.put("npc:ash",saved)
+    assert after.get("head") == before.get("head").s("revision",rev)
+    let previous = before.get("activity").get("groups")
+    let current = after.get("activity").get("groups")
+    assert current.len() == previous.len()+1
+    for i in 0..previous.len() { assert current.at(i) == previous.at(i) }
+    let group = current.at(previous.len())
+    assert group.text("origin") == "gm" && group.text("actor") == "human"
+    assert group.text("revision") == rev && group.text("method") == method
+    let key = group.text("key")
+    let changes = group.get("changes")
+    assert !key.is_empty() && changes.len() == 1
+    assert changes.at(0).get("before") == rows.get("npc:ash") && changes.at(0).get("after") == saved
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+    (after,key)
+}
+
+priv fn reversal_window_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let fixture = obj().put("session:twelve",named("Night watch")).put("item:key",named("Iron key"))
+        .put("npc:ash",named("Ash"))
+    let (seed,_,_) = t.seed(fixture,[])
+    let brass = turn_record(mut t,seed,"item:key","brass","Brass key")
+    visible_steps(mut t,"history-draft",["history-draft","history-undo-cancel","history-undo-off"])
+    assert t.state() == brass
+    visible_steps(mut t,"history-undo",["history-undo-2"])
+    let grey = turn_record(mut t,brass,"npc:ash","grey","Ash Grey")
+    visible_steps(mut t,"history-disjoint",["history-conflict-3","history-undo-3"])
+    assert t.state() == grey
+    let willow = turn_record(mut t,grey,"npc:ash","willow","Ash Willow")
+    visible_steps(mut t,"history-overlap",["history-conflict-4","history-undo-4"])
+    assert t.state() == willow
+    visible_steps(mut t,"history-reverse",["history-saved-5","history-redo-cancel","history-redo-off"])
+    let (undone,first) = gm_turn(mut t,willow,"history.undo","5","Ash Grey")
+    assert undone.get("stacks") == stacks(["seed","brass","grey"],[first.clone()])
+    visible_steps(mut t,"history-redo",["history-redo-5"])
+    let iron = turn_record(mut t,undone,"item:key","iron","Iron key")
+    visible_steps(mut t,"history-redo-disjoint",["history-conflict-6","history-redo-6"])
+    assert t.state() == iron
+    let rowan = turn_record(mut t,iron,"npc:ash","rowan","Ash Rowan")
+    visible_steps(mut t,"history-redo-overlap",["history-conflict-7","history-undo-7"])
+    assert t.state() == rowan
+    visible_steps(mut t,"history-replace",["history-saved-8","history-redo-8"])
+    let (again,second) = gm_turn(mut t,rowan,"history.undo","8","Ash Grey")
+    assert again.get("stacks") == stacks(["seed","brass","grey","iron"],[first.clone(),second.clone()])
+    visible_steps(mut t,"history-restore",["history-saved-9"])
+    let (restored,third) = gm_turn(mut t,again,"history.redo","9","Ash Rowan")
+    assert restored.get("stacks") == stacks(["seed","brass","grey","iron",third.clone()],[first.clone()])
+    assert restored.get("rows").get("session:twelve") == seed.get("rows").get("session:twelve")
+    assert t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    assert t.state() == restored.put("stacks",empty_history())
+    event("reversal-window",obj().put("visible",flag(visible)).put("keys",words([first,second,third]))
+        .s("reopened","9").put("conflicts",words(["3","4","6","7"])))
+    assert t.stop().is_empty()
+}

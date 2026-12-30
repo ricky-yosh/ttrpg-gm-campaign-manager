@@ -109,15 +109,26 @@ priv fn settled(x: presenter.Status) -> bool {
     !x.pending && x.gesture == 0 && (x.mode == "blank" || x.mode == "running" || x.mode == "paused")
 }
 
+// A preflight route can be installed while the last owner reply still
+// says stopped. Inspect only from truly off or a settled presentation.
+priv fn player_off(x: presenter.Status, routed: bool) -> bool {
+    x.mode == "stopped" && !routed && !x.pending && x.gesture == 0
+}
+
+priv fn preview_state(x: presenter.Status, routed: bool) -> bool {
+    player_off(x, routed) || settled(x)
+}
+
 priv fn command(t: Table, press: Press, now: u64) -> Request fails { contract.Problem } {
     let s = t.current
     if s != press.seen || t.stop || s.sequence == std.u64.MAX { fail blocked() }
     if press.action is .Start {
-        if s.mode != "stopped" || t.route.is_some() { fail blocked() }
+        if !player_off(s, t.route.is_some()) { fail blocked() }
         return Request { method: "presenter.start", params: std.json.encode(presenter.Start { deadline: now + presenter.LEASE_MS }) }
     }
     if press.action is .Inspect(candidate) {
-        if candidate.generation != s.generation || candidate.sequence != 0 { fail blocked() }
+        if !preview_state(s, t.route.is_some()) || candidate.generation != s.generation ||
+            candidate.sequence != 0 { fail blocked() }
         return Request { method: "presenter.inspect", params: std.json.encode(candidate) }
     }
     if s.generation.is_empty() { fail blocked() }
@@ -190,7 +201,13 @@ priv fn upkeep(t: Table, now: u64) -> Option<Request> {
     .None
 }
 
+priv fn complete_picture(picture: Picture) -> bool {
+    !picture.pixels.is_empty() && picture.pixels.len() == picture.width * picture.height * 6
+}
+
 priv fn read_part(s: presenter.Status, method: str, stage: str, picture: Picture, exposed: bool) -> Option<Request> {
+    // The last reply can arrive a turn before the window uploads the verified image.
+    if complete_picture(picture) { return .None }
     let part = presenter.Read { generation: s.generation.clone(), stage: stage.clone(), offset: picture.pixels.len(), exposed }
     .Some(Request { method: method.clone(), params: std.json.encode(part) })
 }
@@ -306,7 +323,7 @@ priv fn upload(mut picture: Picture, digest: str, mut w: ui.Window)
     needs { ui.WindowHost, vault.Native } fails { contract.Problem } {
     let width = picture.width
     let height = picture.height
-    if picture.pixels.is_empty() || picture.pixels.len() != width * height * 6 { return }
+    if !complete_picture(picture) { return }
     let pixels = std.mem.take(mut picture.pixels)
     if vault.digest("RGB8/$width/$height/$pixels") != digest { fail mismatch() }
     let rgb = std.text.from_hex(pixels) catch { std.Malformed { .. } => fail mismatch() }

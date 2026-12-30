@@ -25,6 +25,18 @@ priv struct Page {
     priv version: str = "",
 }
 
+/// Local buttons carry only the identity of the draft they displayed.
+/// In particular, an old Close must never become Discard after typing.
+@derive(Copy, std.Eq)
+pub struct DraftChoice {
+    priv editor: u64,
+    priv revision: u64,
+}
+
+pub fn draft_choice(c: client.State, editor: u64) -> DraftChoice {
+    DraftChoice { editor, revision: client.draft_revision(c, editor) }
+}
+
 pub enum Msg {
     Start
     Launch(puzzle.Launch)
@@ -34,15 +46,27 @@ pub enum Msg {
     Inspect(puzzle.Saved)
     Choose(puzzle.Launch)
     Change { pub field: Field, pub change: ui.FieldChange }
-    SaveSetup
-    CopySetup
-    DiscardSetup
+    SaveSetup(DraftChoice)
+    CopySetup(DraftChoice)
+    DiscardSetup(DraftChoice)
     Press(puzzle.Move)
     Finish { pub session: str, pub turn: u64 }
     Edit(ui.FieldChange)
     Destination { pub session: str, pub version: str }
-    Save { pub session: str, pub version: str }
-    Discard
+    Save { pub session: str, pub version: str, pub choice: DraftChoice }
+    Discard(DraftChoice)
+}
+
+priv fn current_choice(msg: Msg, c: client.State, editor: u64) -> bool {
+    let seen = match msg {
+        .SaveSetup(choice) => choice
+        .CopySetup(choice) => choice
+        .DiscardSetup(choice) => choice
+        .Save { choice, .. } => choice
+        .Discard(choice) => choice
+        _ => return true
+    }
+    seen == draft_choice(c, editor)
 }
 
 priv fn page_dirty(s: Page) -> bool {
@@ -117,7 +141,7 @@ priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move 
     if s.input.composing && !(msg is .Change { .. } | .Edit(_)) {
         fail contract.Problem { kind: "invalid.params" }
     }
-    if (msg is .Discard && s.result) || (msg is .DiscardSetup && s.setup.editing) {
+    if (msg is .Discard(_) && s.result) || (msg is .DiscardSetup(_) && s.setup.editing) {
         if client.composing(c, s.editor) || composing(s.setup) || !s.text.marked_line.is_empty() {
             fail contract.Problem { kind: "invalid.params" }
         }
@@ -156,8 +180,8 @@ priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move 
     match msg {
         .Choose(launch) if s.setup.editing => { choose(mut s, launch)?; .None }
         .Change { field, change: input } if s.setup.editing => { change(mut s.setup, field, input); .None }
-        .SaveSetup if s.setup.editing => save_setup(mut s, mut c, ctx)?
-        .CopySetup if s.setup.editing && stale(s, c) && client.ready(c) &&
+        .SaveSetup(_) if s.setup.editing => save_setup(mut s, mut c, ctx)?
+        .CopySetup(_) if s.setup.editing && stale(s, c) && client.ready(c) &&
             !composing(s.setup) && !client.composing(c, s.editor) => {
             if owns_draft(s, c) { client.discard_for(mut c, s.editor, s.target)? }
             s.setup.base = contract.Row { id: "" }
@@ -184,7 +208,7 @@ priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move 
             s.version = version.clone()
             .None
         }
-        .Save { session, version } => save(mut s, mut c, ctx, session, version)?
+        .Save { session, version, .. } => save(mut s, mut c, ctx, session, version)?
         _ => fail contract.Problem { kind: "puzzle.state" }
     }
 }

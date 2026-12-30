@@ -15,6 +15,7 @@ priv struct Preview {
     textures: Map<u64, ui.ImageId> = Map.new(),
     temporary: Set<str> = Set.new(),
     isolated: bool = false,
+    hoverPending: bool = false,
     inputs: Vec<str> = [],
 }
 
@@ -214,7 +215,7 @@ priv fn region_ready(b: ArtBoard, mut sheet: Sheet, index: u64) -> bool fails { 
 priv fn render_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } fails { contract.Problem } {
     if s.sheet.rebuild || s.camera != s.sheet.camera { plan_regions(mut s)? }
     flush_images(mut s.sheet, mut w)
-    if !s.trusted || !s.sheet.error.is_empty() { return }
+    if s.access != .Ready || !s.sheet.error.is_empty() { return }
     if !s.board.map.image.is_empty() && s.art.canonical.is_empty() { return }
     if !s.sheet.request.id.is_empty() { return }
     for _ in 0..8 {
@@ -230,6 +231,8 @@ priv fn render_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } fa
     }
     if !s.sheet.todo.is_empty() { return }
     swatches(mut s, mut w)?
+    if !s.sheet.request.id.is_empty() { return }
+    preview_hover(mut s)
     if s.sheet.preview.isolated {
         let count = s.sheet.preview.inputs.len()
         for i in 0..count {
@@ -265,9 +268,10 @@ priv fn layer_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } 
 }
 
 pub fn pending_resources(s: State) -> bool {
-    s.trusted && s.sheet.error.is_empty() && s.sheet.request.id.is_empty() &&
+    s.access == .Ready && s.sheet.error.is_empty() && s.sheet.request.id.is_empty() &&
         (s.board.map.image.is_empty() || !s.art.canonical.is_empty()) &&
-        (s.sheet.rebuild || s.sheet.camera != s.camera || !s.sheet.todo.is_empty() || !s.sheet.preview.dirty.is_empty())
+        (s.sheet.rebuild || s.sheet.camera != s.camera || !s.sheet.todo.is_empty() ||
+            s.sheet.preview.hoverPending || !s.sheet.preview.dirty.is_empty())
 }
 
 priv fn draw_cell<M>(mut v: ui.View<M>, s: State, t: Transform, index: u64, texture: ui.ImageId) {

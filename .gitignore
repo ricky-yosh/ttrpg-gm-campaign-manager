@@ -52,6 +52,9 @@ __pycache__/
 # Pinned Blood packages installed by scripts/prepare.sh
 /pkg/abi/
 /pkg/bsqlite/
+/pkg/color/
+/pkg/gpu/
 /pkg/image/
+/pkg/motion/
 /pkg/ui/
 /pkg/verify/

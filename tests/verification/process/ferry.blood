@@ -1,0 +1,186 @@
+namespace trial;
+
+// Both publications are hand-authored 2×2 planes from the model. The
+// added pin captures a dependency without adding visible player pixels.
+priv fn ferry_rows() -> J {
+    json(r#"{
+        "session:crossing":{"name":"The Midnight Crossing","links":["npc:mara","location:mill","faction:guild","item:book","thread:missing","note:ferry","encounter:bridge"]},
+        "session:ferry":{"name":"The Last Ferry","links":["npc:mara","location:mill","faction:guild","item:book","thread:missing","note:ferry","encounter:bridge"]},
+        "npc:mara":{"name":"Mara Venn","text":"Miller","links":["location:mill"]},
+        "npc:twin":{"name":"Mara Venn","text":"PRIVATE-TWIN"},
+        "location:mill":{"name":"Old Watermill","text":"PRIVATE-SITE"},
+        "faction:guild":{"name":"Millers’ Guild"},
+        "faction:river":{"name":"River Guild"},
+        "affiliation:member":{"npc":"npc:mara","faction":"faction:guild","kind":"membership","role":"Treasurer"},
+        "affiliation:friend":{"npc":"npc:mara","faction":"faction:river","kind":"friendly","role":"Chair"},
+        "item:book":{"name":"Guild Ledger","links":["npc:mara"]},
+        "thread:missing":{"name":"The missing apprentice"},
+        "note:ferry":{"session":"session:one","text":"PRIVATE-FERRY"},
+        "encounter:bridge":{"name":"Crossing","turn":0,"participants":[{"actor":"npc:mara","stats":"PRIVATE-STATS"}]},
+        "pin:observed":{"map":"map:b","x":1,"y":1,"hidden":false,"target":"npc:mara"}
+    }"#)
+}
+
+priv fn ferry_start(root: str, paused: bool) -> Trial needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    t.lab = probe("control/campaign-lab-owner")
+    t.launch()
+    assert t.clue().text("revision") == "1"
+    let rows = ferry_rows()
+    let expected = guards(rows.keys(),"0").s("members:guild","0").s("members:river","0")
+        .s("map:b","1").s("session:one","1")
+    assert t.change("seed",rows,expected,false).text("revision") == "2"
+    t.begin_view()
+    let _ = t.publish()
+    if paused { t.pause() }
+    t
+}
+
+priv fn ferry_card() -> J {
+    target("npc:mara").s("source","session:ferry").s("expected","2").s("relation","links")
+}
+priv const MARA_CARD: str = "GM only · NPC\nMara Venn\nOld Watermill\nMillers’ Guild · Treasurer\nMiller"
+
+priv struct FerryReview {
+    first: J = J {},
+    pending: J = J {},
+    old: J = J {},
+    approved: J = J {},
+    saved: J = J {},
+}
+
+priv fn ferry_edit(mut t: Trial, mut offer: FerryReview, action: PrivateStep) -> verification.Action
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let expected = guards(["npc:mara","location:mill"],"2")
+    let request = ordinary_offer(t.binding,"submit","2").put("expected",expected)
+    match action {
+        .Preview => {
+            let _ = read_card(mut t,ferry_card(),MARA_CARD)
+        }
+        .Missing => {
+            let _ = read_card(mut t,ferry_card().s("target","npc:missing"),"Record unavailable")
+            let _ = read_card(mut t,ferry_card().s("target","npc:twin"),"Record unavailable")
+        }
+        .Deny => {
+            let _ = t.refuse("record.preview",ferry_card(),"access.denied")
+            t.data.deny("proposal.accept",obj(),"access.denied")
+        }
+        .Unrelated => {
+            let body = obj().put("thread:missing",named("An unrelated lead"))
+            let _ = t.change("unrelated",body,guards(["thread:missing"],"2"),false)
+            return .CliNote
+        }
+        .Submit => {
+            offer.first = t.cli("proposal.submit",request)
+            let initial = t.control.call("proposal.review",choose_fields(offer.first))
+            offer.old = acceptance(t.binding,"old",initial)
+        }
+        .Replace => {
+            let replace = request.s("key","replace").merge(offer_ref(offer.first)).put("changes",obj().s("text","Keeper"))
+            offer.pending = t.cli("proposal.replace",replace)
+            assert offer.pending.text("version") == "2" && offer.pending.text("offer") == offer.first.text("offer")
+            let review = t.control.call("proposal.review",choose_fields(offer.pending))
+            assert review.get("selected") == words(["text"])
+            offer.approved = acceptance(t.binding,"accept",review)
+            // The ordinary CLI lacks the control method. Even a complete
+            // decision sent directly on the data channel has no authority.
+            let _ = t.refuse("proposal.accept",offer.approved,"method.not_found")
+            t.data.deny("proposal.accept",offer.approved,"access.denied")
+        }
+        .StaleDecision => t.control.deny("proposal.accept",offer.old,"conflict.version"),
+        .Accept => {
+            offer.saved = t.control.call("proposal.accept",offer.approved)
+            assert t.control.call("proposal.accept",offer.approved) == offer.saved
+            assert t.body("npc:mara").text("text") == "Keeper"
+            return .GmDependency
+        }
+        .Reject => {
+            let reject = decision(t.binding,"reject",offer.pending)
+            assert t.control.call("proposal.reject",reject).text("outcome") == "rejected"
+            assert t.body("npc:mara").text("text") == "Miller"
+        }
+        .Direct => {
+            let body = ferry_rows().get("npc:mara").s("text","Independently edited")
+            offer.saved = t.change("direct",obj().put("npc:mara",body),expected,false)
+            assert t.body("npc:mara").text("text") == "Independently edited"
+            return .CliDependency
+        }
+        .Reverse => {
+            let inverse = reversal(t,"undo",offer.saved.text("key")).s("reviewedHead",offer.saved.text("revision"))
+            let receipt = t.control.call("history.undo",inverse)
+            assert decimal(receipt.text("revision")) == decimal(offer.saved.text("revision"))+1
+            assert t.body("npc:mara").text("text") == "Miller"
+            return .GmDependency
+        }
+        _ => { assert false }
+    }
+    .Navigate
+}
+
+priv fn ferry_run(root: str, entry: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let .Some(steps) = decode_ferry(entry.get("walk")) else { assert false; return J {} }
+    if steps.contains(.Readers) { return ferry_reader(root,entry,steps) }
+    let paused = steps[0] is .Pause
+    let t = ferry_start(root,paused)
+    let proof = t.stage("map:b",B)
+    let view = verification.View { mode: .Running, live: .A }
+    if paused { view = verification.advance(view,.Pause).view }
+    view = verification.advance(verification.advance(view,.StageB).view,.Review).view
+    check_view(t.status(),view,1,proof)
+    let offer = FerryReview {}
+    let trace: Vec<J> = []
+    let revision: u64 = 2
+    let delivery = if paused { "resume" } else { "publish" }
+    let promote: verification.Action = if paused { .Resume } else { .Publish }
+    let frame: u64 = 1
+    for step in steps {
+        let prior = t.status()
+        let name = std.text.show(step)
+        event("ferry-step",word(name))
+        let expected = verification.Observation { view }
+        if step is .Reveal {
+            proof = t.stage("map:b",B)
+            view = verification.advance(verification.advance(view,.StageB).view,.Review).view
+            check_view(t.status(),view,frame,proof)
+            expected = verification.advance(view,promote)
+            assert expected.delivery is .B && expected.view.pending
+            frame += 1
+            let _ = t.show(delivery,proof,plane(verification.pixels(expected.delivery),frame))
+            proof = obj()
+            view = verification.advance(expected.view,.Ack).view
+        } else if step is .StalePublication {
+            expected = verification.advance(view,promote)
+            assert expected.reply is .Conflict
+            t.control.deny("presenter.$delivery",proof,"conflict.version")
+            assert t.status() == prior
+        } else if !(step is .Run || step is .Pause) {
+            let action = ferry_edit(mut t,mut offer,step)
+            expected = verification.advance(view,action)
+            if action is .Navigate || action is .CliNote { assert t.status() == prior }
+            if !(action is .Navigate) { revision += 1 }
+            view = expected.view
+        }
+        assert t.data.get("state.head").text("revision") == "$revision"
+        check_view(t.status(),view,frame,proof)
+        t.quiet()
+        trace.push(obj().s("action",name).n("revision",revision).n("frame",frame)
+            .s("live",verification.digest(view.live)).put("stale",flag(view.stale))
+            .s("reply",std.text.show(expected.reply)).s("delivery",verification.pixels(expected.delivery)))
+    }
+    assert frame == 2 && revision == 5 && view.live is .B && view.mode is .Running && !view.pending
+    assert t.body("thread:missing").text("name") == "An unrelated lead"
+    t.end_view()
+    assert t.stop().is_empty()
+    obj().put("entry",entry).put("trace",array(trace))
+}
+
+priv fn run_ferry(root: str, plan: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert plan == ferry_plan()
+    let traces: Vec<J> = []
+    for item in plan.get("selected").list() {
+        let id = traces.len()
+        traces.push(ferry_run(nested(root,"record-$id"),item))
+    }
+    assert traces.len() == 6
+    obj().put("traces",array(traces))
+}

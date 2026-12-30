@@ -1,0 +1,84 @@
+namespace gmmap;
+
+// Rune's speak helper replaces each non-ASCII byte with '?'. Check the
+// exact label exposed to the host, including the private separator.
+priv fn accessible_caption(scene: ui.Scene<Msg>, key: ui.Id) -> str {
+    let .Some(node) = scene.a11y.node(key) else { return "" }
+    let start = node.label_at.to_u64()
+    std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+node.label_len.to_u64()]) ?? ""
+}
+
+test "J2-U.7 J2-M.7 Watermill private captions clear both badges and each other" {
+    for scale in [1.0f32,1.25,2.0] {
+        let f = fixture()?
+        f.s.board.map = maps.MapRecord { name:"The mill", width:256, height:128, fogWidth:2, fogHeight:2 }
+        f.s.board.cells = maps.Fog { map:"map:m", cells:"e" }
+        f.s.board.markers = [
+            Marker { id:"pin:mill", version:"1", point:maps.Point { x:75,y:60 }, name:"pin:mill", hidden:true },
+            Marker { id:"pin:west", version:"1", point:maps.Point { x:15,y:12 }, name:"West", hidden:false },
+            Marker { id:"pin:east", version:"1", point:maps.Point { x:224,y:114 }, name:"East", hidden:false },
+            Marker { id:"token:mill", version:"1", point:maps.Point { x:90,y:60 }, name:"token:mill", hidden:true },
+        ]
+        f.s.marker = "pin:mill"
+        configure_shell(mut f.s,gmstyle.sea_glass(gmstyle.Preferences { scale }),1142.0,646.0,.Some(true))
+        let scene = ui.Scene.open<Msg>(4096,1142.0,646.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f,mut host,ui.OutlineText {},render)
+        let figures = ui.key("panel").child("canvas").child("figures")
+        let pin = figures.child("pin:mill").child("label")
+        let token = figures.child("token:mill").child("label")
+        let .Some(area) = scene.rect_of(figures) else { fail invalid() }
+        let .Some(a) = scene.rect_of(pin) else { fail invalid() }
+        let .Some(b) = scene.rect_of(token) else { fail invalid() }
+        assert accessible_caption(scene,pin) == "GM only · pin:mill"
+        assert accessible_caption(scene,token) == "GM only · token:mill"
+        assert scene.a11y.node(pin) is .Some(pn) && pn.role is .Label
+        assert scene.a11y.node(token) is .Some(tn) && tn.role is .Label
+        assert a.w > 1.0 && b.w > 1.0
+        assert !covers(a,b) && a.x >= area.x && b.right() <= area.right()
+        let t = transform(f.s.camera,f.s.board.map)
+        for i in 0..f.s.board.markers.len() {
+            let p = marker_position(f.s.board,t,i).offset(area.x,area.y)
+            let badge = badge_box(p,HIT_RADIUS.to_f32())
+            assert !covers(a,badge) && !covers(b,badge)
+        }
+    }
+}
+
+test "Crowded private captions yield to selection and retain omitted names" {
+    let f = fixture()?
+    f.s.board.markers = []
+    for i in 0..20 {
+        f.s.board.markers.push(Marker { id:"pin:p$i", version:"1", point:maps.Point { x:4,y:4 },
+            name:"Secret $i", hidden:true })
+    }
+    f.s.marker = "pin:p19"
+    let scene = ui.Scene.open<Msg>(4096,560.0,380.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f,mut host,ui.OutlineText {},render)
+    let figures = ui.key("panel").child("canvas").child("figures")
+    let .Some(area) = scene.rect_of(figures) else { fail invalid() }
+    let t = transform(f.s.camera,f.s.board.map)
+    let visible: Vec<ui.Rect> = []
+    for a in f.s.board.markers {
+        let key = figures.child(a.id).child("label")
+        assert accessible_caption(scene,key) == "GM only · ${a.name}"
+        let .Some(r) = scene.rect_of(key) else { fail invalid() }
+        let .Some(node) = scene.a11y.node(key) else { fail invalid() }
+        if a.id == f.s.marker { assert node.role is .Label && r.w > 1.0 }
+        if node.role is .Group {
+            assert r.w == 18.0 && r.h == 18.0 && scene.control(key).is_none()
+            continue
+        }
+        assert node.role is .Label && r.w > 1.0
+        for i in 0..f.s.board.markers.len() {
+            let p = marker_position(f.s.board,t,i).offset(area.x,area.y)
+            assert !covers(r,badge_box(p,HIT_RADIUS.to_f32()))
+        }
+        for other in visible { assert !covers(r,other) }
+        visible.push(r)
+    }
+    assert !visible.is_empty() && visible.len() < f.s.board.markers.len()
+}

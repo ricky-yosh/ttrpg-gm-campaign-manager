@@ -1,0 +1,71 @@
+namespace desktop;
+
+// Only a quiet Map in a single primary pane can replace the normal
+// header with an overlay. Never cover a safety strip,
+// recovery choice, editor, private review, pending write or return path.
+priv fn canvas_focus(s: State) -> bool {
+    if !s.layout.focus || s.layout.maximized != 0 || s.tab != .Map || notes(s) || plans(s) ||
+        s.active == 0 || s.active != gmlayout.active(s.layout) || panel(s) || layout_pending(s) ||
+        has_notice(s) || s.closeAsked || s.askEditor != 0 || s.reverse.is_some() || s.back.is_some() ||
+        !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.c.shielded || s.c.isolated ||
+        s.unavailable || s.writing || s.press.is_some() || recovery_host(s).is_some() ||
+        session_bar(s) || s.table.inspect.is_some() || s.table.check || !s.table.motion.tool.is_empty() ||
+        !gmmap.focus_ready(s.board) || s.links.owner.editor != 0 { return false }
+    for space in s.layout.tree.spaces {
+        if space.id == s.layout.tree.current { return space.active == space.root }
+    }
+    false
+}
+
+priv fn focus_canvas_id(s: State) -> ui.Id {
+    layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+}
+
+priv fn focus_search(s: State) -> bool {
+    s.focusSearch || !s.query.value.is_empty() || !s.query.marked_line.is_empty()
+}
+
+priv fn focus_exit_width(t: gmstyle.Theme) -> f32 { 212.0 * t.scale }
+
+// Use the same point bounds to block a captured drop over a private
+// command and to draw that command. Neither an expired cue nor a hidden
+// tool rail should take space on the map.
+priv fn focus_bounds(s: State, t: gmstyle.Theme) -> ui.Rect {
+    let pad = header_pad(t)
+    let edge = pad.right + t.gap
+    let extra = if focus_search(s) { 356.0 * t.scale + t.gap * 0.5 }
+        else if s.ctx.frame.quiet && command_host(s) == 1 { 140.0 * t.scale + t.gap * 0.5 }
+        else { 0.0 }
+    let width = std.num.min(focus_exit_width(t) + extra, s.width - 2.0 * edge)
+    ui.Rect.new(s.width - width - edge, std.num.max(pad.top, edge), width, t.control + 1.5 * t.gap)
+}
+
+priv fn focus_strip(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
+    let r = focus_bounds(s,t)
+    let gap = t.gap * 0.5
+    let bar = v.open_row("toolbar", ui.Box {
+        h: .Fixed { pt: r.bottom() }, pad: ui.Insets { left:r.x, top:r.y }, align: .Center, gap,
+    })
+    defer v.end(move bar)
+    let exit = std.num.min(focus_exit_width(t), r.w)
+    let room = r.w - exit - gap
+    if focus_search(s) {
+        let base = gmstyle.appearance(t, .Field)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(r.x, r.y, room, r.h), fill: base.bg ?? ui.Color.clear(),
+            radius: base.radius, border_w: base.border_w, border_color: gmstyle.appearance(t,.Rule).bg ?? ui.Color.clear(),
+        })
+        commands(s, t, room, mut v)
+    } else {
+        v.key(.Char { ch:107 }, ui.Mods { cmd:true }, .Find)
+        if room > 0.0 {
+            gmstyle.action(mut v, t, "cue", "Recent changes", gmstyle.Control {
+                w:.Fixed {pt:room}, h:.Fixed {pt:t.control},
+            }, .Recent)
+        }
+    }
+    let label = if focus_search(s) || !gmmap.focus_idle(s.board) { "Exit focus mode" } else { "Exit focus mode   Esc" }
+    gmstyle.action(mut v, t, "exit", label, gmstyle.Control {
+        w:.Fixed {pt:exit}, h:.Fixed {pt:r.h},
+    }, .Layout(.Focus))
+}

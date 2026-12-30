@@ -113,11 +113,205 @@ test "Map explains missing art, stale and denied edits without leaving the priva
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.a11y.speak(hintKey).contains("Reconnecting")
     event(mut scene, mut f, .Activate(importKey))
-    accessible(mut f.s, false)
+    accessible(mut f.s, client.editor_access(f.c, true))
+    assert f.s.access == .Syncing
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(hintKey).contains("Reconnecting")
+    assert scene.a11y.speak(ui.key("panel").child("canvas")).contains("gestures are paused")
+    assert (try update(mut f.s, mut f.c, f.ctx, .Pick)).is_err()
+    accessible(mut f.s, client.editor_access(f.c, false))
     scene.invalidate()
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.a11y.speak(hintKey).contains("GM access unavailable")
     event(mut scene, mut f, .Activate(importKey))
     assert f.calls.is_empty() && f.errors.is_empty() && f.c.cache.cursor == 1
     assert (try update(mut f.s, mut f.c, f.ctx, .Pick)).is_err()
+}
+
+test "J2-U.7 a compact split keeps the map name and import controls above the canvas" {
+    for scale in [1.0f32, 1.25, 2.0] {
+        let f = fixture()?
+        let width = if scale == 1.0 { 430.0f32 } else { 548.0f32 }
+        let height = if scale == 1.0 { 394.0f32 } else if scale == 1.25 { 543.0f32 } else { 372.0f32 }
+        let theme = gmstyle.sea_glass(gmstyle.Preferences {
+            contrast: scale > 1.0, reduced: true, scale,
+        })
+        configure(mut f.s, theme, width, height)
+        let scene = ui.Scene.open<Msg>(768, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let root = ui.key("panel")
+        let options = root.child("options")
+        let picker = options.child("picker")
+        let .Some(view) = scene.rect_of(options) else { fail invalid() }
+        let .Some(canvas) = scene.rect_of(root.child("canvas")) else { fail invalid() }
+        assert view.bottom() == canvas.y && canvas.h == f.s.camera.h && canvas.h > height / 2.0
+        for name in ["title", "details", "layers", "import"] {
+            let .Some(rect) = scene.rect_of(picker.child(name)) else { fail invalid() }
+            assert rect.h > 0.0 && rect.w > 0.0 && rect.x >= view.x && rect.right() <= view.right()
+            assert rect.y >= view.y && rect.bottom() <= canvas.y
+        }
+        assert scene.a11y.speak(picker.child("title")).contains("Moat")
+        let pick = picker.child("import")
+        assert scene.a11y.speak(pick).contains("Import image")
+        event(mut scene, mut f, .Focus(picker.child("layers")))
+        event(mut scene, mut f, .Key { key: .Tab })
+        assert scene.focused() == pick
+        event(mut scene, mut f, .Key { key: .Space })
+        assert f.calls.len() == 1 && f.calls[0] is .PickImage
+        assert scene.rect_of(root.child("canvas")) == .Some(canvas)
+        assert f.c.cache.cursor == 1 && f.errors.is_empty()
+    }
+}
+
+test "J2-U.7 small map switches keep six controls in view at twice the text size" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:n", maps.MapRecord { name: "Ford", width: 8, height: 8 })
+    refresh(mut f.s, f.c, f.ctx)
+    let name = "The Bay of Silent Reeds · 月の入江 · Upper Falls"
+    f.s.board.map.name = name.clone()
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    configure(mut f.s, theme, 548.0, 372.0)
+    let scene = ui.Scene.open<Msg>(768, 548.0, 372.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let panel = ui.key("panel")
+    let options = panel.child("options")
+    let picker = options.child("picker")
+    let .Some(view) = scene.rect_of(options) else { fail invalid() }
+    let .Some(canvas) = scene.rect_of(panel.child("canvas")) else { fail invalid() }
+    assert view.bottom() == canvas.y && canvas.h > 186.0
+    // speak() substitutes '?' for non-ASCII bytes. Compare the packed
+    // semantic value so the complete Japanese name is checked too.
+    let .Some(title) = scene.a11y.node(picker.child("title")) else { fail invalid() }
+    assert title.value_len.to_u64() == name.len()
+    for i in 0..name.len() {
+        assert scene.a11y.curr.name_bytes()[title.value_at.to_u64() + i] == name.byte(i)
+    }
+    assert scene.a11y.speak(picker.child("previous")).contains("Previous map")
+    assert scene.a11y.speak(picker.child("next")).contains("Next map")
+    assert scene.a11y.speak(picker.child("import")).contains("Import image")
+    for key in ["title", "previous", "next", "details", "layers", "import"] {
+        let control = picker.child(key)
+        let .Some(rect) = scene.rect_of(control) else { fail invalid() }
+        assert rect.w > 0.0 && rect.h > 0.0 && rect.x >= view.x && rect.right() <= view.right()
+        assert rect.y >= view.y && rect.bottom() <= canvas.y
+        if key == "title" { continue }
+        if key == "previous" { event(mut scene, mut f, .Focus(control)) }
+        else { event(mut scene, mut f, .Key { key: .Tab }) }
+        assert scene.focused() == control && scene.control(control).is_some()
+    }
+    for action in ["next", "previous"] {
+        event(mut scene, mut f, .Focus(picker.child(action)))
+        let key: ui.KeyIn = if action == "next" { .Enter } else { .Space }
+        event(mut scene, mut f, .Key { key })
+        assert selected(f.s) == (if action == "next" { "map:n" } else { "map:m" })
+        assert scene.rect_of(panel.child("canvas")) == .Some(canvas)
+    }
+    assert f.calls.is_empty() && f.errors.is_empty() && f.c.cache.cursor == 1
+}
+
+test "J2-U.7 short split moves idle guidance to More without hiding progress or errors" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:n", maps.MapRecord { name: "Ford", width: 8, height: 8 })
+    select(mut f.s, f.c, "map:n")?
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { contrast: true, scale: 2.0, reduced: true })
+    configure(mut f.s, theme, 548.0, 372.0)
+    let scene = ui.Scene.open<Msg>(768, 548.0, 372.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let root = ui.key("panel")
+    let options = root.child("options")
+    let marker = options.child("selection").child("marker")
+    let help = options.child("hint")
+    let more = root.child("tools").child("more")
+    let canvas = root.child("canvas")
+    let bounds = scene.rect_of(canvas)
+    assert scene.rect_of(marker).is_none() && scene.rect_of(help).is_none()
+    assert scene.a11y.speak(canvas).contains("Add pins and tokens in Records.")
+    event(mut scene, mut f, .Activate(more))
+    assert scene.rect_of(canvas) == bounds && scene.rect_of(help).is_some()
+    reveal(mut scene, mut f, options, marker)?
+    assert scene.a11y.speak(marker).contains("Add pins and tokens in Records.")
+    event(mut scene, mut f, .Activate(more))
+    assert scene.rect_of(marker).is_none() && scene.rect_of(help).is_none()
+    f.s.sheet.error = "offline"
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(help).contains("Artwork unavailable")
+    f.s.sheet.error = ""
+    f.c.cache.stale = true
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(help).contains("Reconnecting")
+    assert f.calls.is_empty() && f.errors.is_empty() && scene.rect_of(canvas) == bounds
+}
+
+test "J2-U.7 a pending Watermill asset stays visible after the region queue drains" {
+    let f = watermill()?
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    configure(mut f.s, theme, 548.0, 372.0)
+    f.s.marker = ""
+    budget(mut f.s, 0)
+    assert !require_asset(f.s.board.art, mut f.s.sheet, "source:red")?
+    let .Call { method, .. } = layer_media(mut f.s) else { fail invalid() }
+    assert method == "media.getPart" && f.s.sheet.request.sent && f.s.sheet.todo.is_empty()
+    let scene = ui.Scene.open<Msg>(768, 548.0, 372.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("options")
+    let loading = options.child("hint")
+    assert scene.a11y.speak(loading).contains("Loading artwork")
+    let .Some(body) = scene.rect_of(options) else { fail invalid() }
+    let .Some(text) = scene.rect_of(loading) else { fail invalid() }
+    assert text.y >= body.y && text.bottom() <= body.bottom()
+    assert layer_media(mut f.s) is .None && f.c.cache.cursor == 1 && f.calls.is_empty()
+}
+
+test "J2-U.7 a short Map shows the private review instead of half a marker instruction" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:n", maps.MapRecord { name: "Briar Glen", width: 8, height: 8 })
+    select(mut f.s, f.c, "map:n")?
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    configure(mut f.s, theme, 882.0, 268.0)
+    let scene = ui.Scene.open<Msg>(768, 882.0, 268.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("panel")
+    let options = root.child("options")
+    let marker = options.child("selection").child("marker")
+    let help = options.child("hint")
+    let more = root.child("tools").child("more")
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let bounds = scene.rect_of(root.child("canvas"))
+    assert scene.rect_of(marker).is_none() && scene.rect_of(help).is_none()
+    assert scene.control(options.child("picker").child("layers")).is_some()
+    overlay(mut f.s, .Some([]))
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let .Some(view) = scene.rect_of(options) else { fail invalid() }
+    let .Some(label) = scene.rect_of(help) else { fail invalid() }
+    assert label.y >= view.y && label.bottom() <= view.bottom()
+    assert scene.a11y.speak(help).contains("Private proposal") && scene.rect_of(marker).is_none()
+    event(mut scene, mut f, .Activate(more))
+    reveal(mut scene, mut f, options, marker)?
+    assert scene.a11y.speak(marker).contains("Add pins and tokens in Records.")
+    assert scene.control(options.child("picker").child("layers")).is_some()
+    assert scene.rect_of(root.child("canvas")) == bounds
+    assert f.calls.is_empty() && f.errors.is_empty()
+    f.s.gesture.keyboard = true
+    f.s.gesture.active = true
+    assert hint(f.s, f.c).contains("Escape cancels")
+    f.s.art.error = "Unavailable"
+    assert hint(f.s, f.c).contains("Image unavailable")
 }

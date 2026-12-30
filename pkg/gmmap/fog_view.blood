@@ -1,0 +1,123 @@
+namespace gmmap;
+
+// Both lists are sorted, non-overlapping row spans. The brush selects
+// only concealed cells, so each cut belongs to a single source span.
+// Work is linear in runs, independent of map pixel area.
+priv fn remaining_fog(m: maps.MapRecord, all: bool, source: Vec<Vec<u64>>,
+    cuts: Vec<Vec<u64>>) -> Vec<maps.Stamp> {
+    let count = if all { m.fogHeight } else { source.len() }
+    let bands: Vec<maps.Stamp> = Vec.with_capacity(count + cuts.len())
+    let next: u64 = 0
+    for i in 0..count {
+        let y = if all { i } else { source[i][0] }
+        let left = if all { 0 } else { source[i][1] }
+        let end = if all { m.fogWidth } else { source[i][2] }
+        while next < cuts.len() && cuts[next][0] == y && cuts[next][1] < end {
+            let hole = cuts[next]
+            if left < hole[1] {
+                bands.push(maps.Stamp { left, top:y, right:hole[1], bottom:y+1 })
+            }
+            left = hole[2]
+            next += 1
+        }
+        if left < end { bands.push(maps.Stamp { left, top:y, right:end, bottom:y+1 }) }
+    }
+    bands
+}
+
+priv fn stamp_rect(t: Transform, m: maps.MapRecord, cells: maps.Stamp) -> ui.Rect {
+    let w = m.width.to_f64() / m.fogWidth.to_f64()
+    let h = m.height.to_f64() / m.fogHeight.to_f64()
+    box(t, cells.left.to_f64()*w, cells.top.to_f64()*h,
+        (cells.right-cells.left).to_f64()*w, (cells.bottom-cells.top).to_f64()*h)
+}
+
+// Sharp PaintRect coverage includes both edges. Adjacent translucent
+// rows then shade the same pixel twice at a half-pixel boundary. Rune
+// triangles give shared samples a single owner. Derive each edge from
+// its cell index, even for fractional zoom or a subpixel row.
+priv fn fog_band<M>(mut v: ui.View<M>, t: Transform, m: maps.MapRecord, cells: maps.Stamp, ink: ui.Color) {
+    let w = t.scale * m.width.to_f64() / m.fogWidth.to_f64()
+    let h = t.scale * m.height.to_f64() / m.fogHeight.to_f64()
+    let x = (t.x + cells.left.to_f64() * w).to_f32()
+    let y = (t.y + cells.top.to_f64() * h).to_f32()
+    let right = (t.x + cells.right.to_f64() * w).to_f32()
+    let bottom = (t.y + cells.bottom.to_f64() * h).to_f32()
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    v.tri(ui.engine.tri_inst(x,y, right,y, right,bottom, ink,ink,ink, 1.0,ui.engine.NO_CLIP,sharp))
+    v.tri(ui.engine.tri_inst(x,y, right,bottom, x,bottom, ink,ink,ink, 1.0,ui.engine.NO_CLIP,sharp))
+}
+
+// The private board can contain edits and labels absent from the
+// published scene. Only the owner renders an audience aperture.
+priv fn fog_plane<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
+    let m = s.board.map
+    let all = !s.board.fog.is_empty() && s.board.cells.cells.is_empty()
+    let shade = gmstyle.fog_color(s.theme,s.gesture.presenting && s.tool == .Reveal)
+    if s.fog.failed { fill(mut v,at,shade); return }
+    if s.tool == .Reveal && !s.gesture.preview.is_empty() && !s.fog.dirty && s.fog.tiles.is_empty() {
+        let bands = remaining_fog(m, all, s.fog.runs, s.gesture.preview)
+        for band in bands { fog_band(mut v,t,m,band,shade) }
+    } else if all {
+        fill(mut v, at, shade)
+    } else if !s.fog.dirty {
+        runs(mut v, m, t, s.fog.runs, shade)
+    }
+}
+
+priv fn fog_cursor<M>(mut v: ui.View<M>, s: State, t: Transform) -> ui.Rect {
+    let .Some(b) = s.gesture.brush else { return ui.Rect.zero() }
+    let .Some(cells) = b.current_stamp() else { return ui.Rect.zero() }
+    let area = stamp_rect(t, s.board.map, cells)
+    let active = gmstyle.appearance(s.theme,.Active)
+    let .Some(light) = active.color else { return ui.Rect.zero() }
+    let .Some(dark) = gmstyle.appearance(s.theme,.Text).color else { return ui.Rect.zero() }
+    let side = std.f32.min(area.w,area.h)
+    // The circular cursor follows the clipped footprint. Small corner
+    // ticks show that the raster includes cells beyond the ring.
+    let line = std.f32.min(side / 4.0, 3.5 * s.theme.scale)
+    for (stroke,ink) in [(line,dark),(line*0.55,light)] {
+        let _ = v.paint_rect(ui.PaintRect {
+            at:area, radius:side*0.5, border_w:stroke, border_color:ink, fill:ui.Color.clear(),
+        })
+        if side >= 28.0 * s.theme.scale {
+            let tick = std.f32.min(side*0.14, 9.0*s.theme.scale)
+            for x in [area.x,area.right()-stroke] {
+                for y in [area.y,area.bottom()-stroke] {
+                    let a = if x == area.x { x } else { area.right()-tick }
+                    let b = if y == area.y { y } else { area.bottom()-tick }
+                    fill(mut v,ui.Rect.new(a,y,tick,stroke),ink)
+                    fill(mut v,ui.Rect.new(x,b,stroke,tick),ink)
+                }
+            }
+        }
+    }
+    let p = box(t, s.gesture.cursor.x, s.gesture.cursor.y, 0.0, 0.0)
+    let radius = 8.0 * s.theme.scale
+    circle(mut v, p.x, p.y, radius + 1.0, dark, 4.0)
+    circle(mut v, p.x, p.y, radius, light, 2.0)
+    badge(mut v, t, s.gesture.cursor, true, dark, light, 3.0)
+    area
+}
+
+// The Rune encoder consumes parent paints before child paints. Keep
+// the callout in a separate pass after all marker badges on figures.
+priv fn fog_label<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, area: ui.Rect) {
+    if area.w <= 0.0 || area.h <= 0.0 { return }
+    let active = gmstyle.appearance(s.theme,.Active)
+    let .Some(light) = active.color else { return }
+    let .Some(dark) = gmstyle.appearance(s.theme,.Text).color else { return }
+    let text = if s.gesture.presenting { "Live reveal" }
+        else if s.tool == .Reveal { "Private reveal" } else { "Private conceal" }
+    let width = v.measure_text(text,active.font) + 3.0*s.theme.gap
+    let at = callout_box(mut v, s, c, t, area, width, s.theme.control, area)
+    if at.w == 0.0 { return }
+    let style = v.style(ui.Style { color:active.color, font:active.font })
+    let height = 16.0 * s.theme.scale
+    let pad = ui.Insets { left:at.x + 1.5*s.theme.gap, top:at.y + (at.h - height) / 2.0 }
+    v.stack("brush-mode", ui.Box { h:.Fill, pad, snap:true }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at, fill:dark, radius:active.radius,
+            border_w:1.0, border_color:light })
+        v.text_box("label",text,.Fixed { pt:at.w - 3.0*s.theme.gap },.Fixed { pt:height },style)
+    }
+}

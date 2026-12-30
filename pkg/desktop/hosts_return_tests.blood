@@ -1,0 +1,370 @@
+namespace desktop;
+
+priv fn pin_at_home(mut s: State, owner: Ticket) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Native(owner, .Find), mut cmds)
+    let change = ui.FieldChange { operation:.Paste, selection:ui.doc.Selection {}, text:"Agent Activity" }
+    on(mut s, .Native(owner, .Query(move change)), mut cmds)
+    on(mut s, .Native(owner, .Run), mut cmds)
+    on(mut s, .Native(owner, .Panel(s.space, .Pin(true))), mut cmds)
+    on(mut s, .Native(owner, .Panel(s.space, .Filter("agent"))), mut cmds)
+    assert has_panel(s, owner) && !panel(s) && s.c.panel.pinned && s.c.panel.actor == "agent"
+}
+
+test "J2-U.6 a remounted Activity owner cannot trap the workspace before reconciliation" {
+    let s = activity_desk(1760.0)?
+    activity_move(mut s, "agent", 5, 5)?
+    let copy = mara_host(mut s)?
+    let held = hold_display(mut s)?
+    let primary = ticket(s, 1, 0)
+    let old = ticket(s, 2, copy)
+    pin_at_home(mut s, old)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Native(old, .Panel(1, .Inspect { revision:2, id:"pin:p" })), mut cmds)
+    s.query.set("Agent Activity")
+    on(mut s, .Native(primary, .Run), mut cmds)
+    let .Some(request) = s.hosts.activityFocus else { fail mismatch() }
+    assert focus_allowed(s, request) && request.target == old && cmds.is_empty()
+    let stamp = s.serial
+    remount(mut s.hosts, copy)
+    assert !accepts(s, old) && !focus_allowed(s, request) && s.hosts.activityFocus.is_none()
+    on(mut s, .Host(.Changed(old, ui.WindowInfo { focused:true, w:400.0, h:420.0 })), mut cmds)
+    on(mut s, .Native(old, .Panel(1, .Close)), mut cmds)
+    on(mut s, .Native(old, .Run), mut cmds)
+    assert s.serial == stamp && cmds.is_empty() && s.c.panel.pinned
+    // No intervening materialize or workspace switch may be needed.
+    s.query.set("Agent Activity")
+    on(mut s, .Native(primary, .Run), mut cmds)
+    assert panel(s) && has_panel(s, primary) && !has_panel(s, ticket(s, 2, copy))
+    assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.panel.selected == 2
+    assert !cmds.is_empty() && s.hosts.activityFocus.is_none() && s.query.value.is_empty()
+    assert_held(s, mut held)
+}
+
+test "J2-U.4 pinned Activity follows a completed return but stays with dirty work on refusal" {
+    provide { ui.WindowHost } {
+        for route in ["close", "dock", "pending", "narrow", "away", "query", "mark", "dock-query", "survivor"] {
+            let query = route == "query" || route == "dock-query"
+            let marked = route == "mark" || route == "survivor"
+            let s = activity_desk(1760.0)?
+            let copy = mara_host(mut s)?
+            let held = hold_display(mut s)?
+            let primary = ticket(s, 1, 0)
+            let other = ticket(s, 2, copy)
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:1180.0, h:760.0 })), mut cmds)
+            on(mut s, .Host(.Changed(other, ui.WindowInfo { focused:true, w:640.0, h:680.0 })), mut cmds)
+            pin_at_home(mut s, other)
+            let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+            defer runner.close()
+            runner.set_idle_wait_ms(0)
+            runner.wake_now()
+            assert runner.next(mut s, shell, draw, on)
+            s.hosts.entries[0].handle = runner.window_handle(1)
+            s.hosts.entries[1].handle = runner.window_handle(2)
+            let .Some(index) = runner.find_slot(2) else { fail mismatch() }
+            let slot = runner.take_slot(index)
+            let .Some(w) = move slot else { fail mismatch() }
+            let pin = gmactivity.focus_id(activity_parent(s.space))
+            let field = mara_body(copy).child("text").child("line/0")
+            assert w.session.scene.control(pin).is_some() && w.session.scene.control(field).is_some()
+            w.session.scene.input_with(mut s, .Focus(field), replay_side, command_input)
+            w.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, replay_side, command_input)
+            w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)
+            let shellHost = ui.FakeShell {}
+            let _ = w.session.scene.step_with(s, mut shellHost, ui.OutlineText {}, replay_side)
+            assert s.active == copy && !gmforms.capture_input(mut s.forms, mut s.c, w.session.scene)
+            if query || marked {
+                if query {
+                    s.query.set("Map")
+                    w.session.scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },
+                        replay_side, command_input)
+                    let _ = w.session.scene.step_with(s, mut shellHost, ui.OutlineText {}, replay_side)
+                    assert w.session.scene.focused() == query_id()
+                    w.session.scene.input_with(mut s, .Commit { text:"Ag", composed:false }, replay_side, command_input)
+                    let _ = w.session.scene.step_with(s, mut shellHost, ui.OutlineText {}, replay_side)
+                    assert s.hosts.queries.get_view(copy) is .Some(q) && q.value == "Ag"
+                }
+                // Close can arrive in the same turn, while the marked
+                // bytes exist only in the native scene.
+                w.session.scene.input_with(mut s, .Preedit { text:"はる", cursor_start:0, cursor_end:6 },
+                    replay_side, command_input)
+                assert w.session.scene.eph.preedit is .Some(mark) && mark.field == w.session.scene.focused()
+                if marked {
+                    assert !gmforms.capture_input(mut s.forms, mut s.c, w.session.scene)
+                    assert client.input(s.c, copy).composition == "はる"
+                }
+            }
+            runner.restore_slot(index, move w)
+            let input = client.input(s.c, copy)
+            let drafts = s.c.drafts.clone()
+            assert input.anchor == 15 && input.caret == 14 && drafts.len() == 1
+            let key = ""
+            if route == "pending" {
+                let edit = mara_save(mut s, 2, copy)?
+                key = edit.key
+                assert client.pending_for(s.c, copy)
+            }
+            if route == "narrow" {
+                // 940pt can fit this split only by ignoring the returning panel.
+                gmlayout.navigation(mut s.layout, .Left, true)
+                on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:940.0, h:600.0 })), mut cmds)
+                let width = layout_area(s).w
+                assert width >= 482.0 && width - activity_width(s) - layout_theme(s).gap < 482.0
+            }
+            if route == "away" {
+                assert gmlayout.create(mut s.layout, "Prep", .Book)
+                materialize(mut s)
+                assert s.space != 1 && !s.c.panel.open && returning_panel(s, copy)
+                s.query.set("Prep")
+            }
+            let workspace = s.space
+            let active = s.active
+            let original = s.layout.tree.detached[0].origin
+            let target = gmlayout.current_pane(s.layout)
+            if route == "dock" || route == "dock-query" {
+                assert runner.send(mut s, 2, .Native(other, .Layout(.Menu(.Dock(copy)))), on)
+                let generation = s.layout.generation
+                assert runner.send(mut s, 2, .Native(other, .Layout(.Dock { editor:copy, target, generation })), on)
+                assert original != target && s.hosts.entries[1].dock == target
+            } else { assert runner.send(mut s, 2, .Host(.Close(other)), on) }
+            assert s.hosts.entries[1].phase == .Returning && !accepts(s, other)
+            let moved = attempt_return(mut s, mut runner, 1, false)
+            if query {
+                // A command belongs to its original window. The primary
+                // search has its own text and cannot receive this preedit.
+                assert !moved && accepts(s, other) && has_panel(s, other) && !panel(s)
+                assert s.notice.contains("composing") && s.hosts.entries[1].dock == 0
+                if route == "dock-query" { assert s.notice.contains("Dock") }
+                assert s.query.value == "Map" && s.c.drafts == drafts && client.input(s.c, copy) == input
+                assert runner.next(mut s, shell, draw, on)
+                let again = runner.take_slot(index)
+                let .Some(side) = move again else { fail mismatch() }
+                assert side.session.scene.focused() == query_id() && side.session.scene.control(pin).is_some()
+                assert side.session.scene.a11y.speak(ui.key("root").child("message")).contains(s.notice)
+                assert side.session.scene.eph.preedit is .Some(mark) && mark.field == query_id() &&
+                    mark.cursor_start == 0 && mark.cursor_end == 6
+                assert std.text.from_utf8_slice(side.session.scene.eph.preedit_text())? == "はる"
+                side.session.scene.input_with(mut s, .Commit { text:"春", composed:true }, replay_side, command_input)
+                assert s.hosts.queries.get_view(copy) is .Some(q) && q.value == "Ag春"
+                assert side.session.scene.eph.preedit.is_none() && s.query.value == "Map"
+                runner.restore_slot(index, move side)
+                assert runner.send(mut s, 2, .Host(.Close(other)), on)
+                moved = attempt_return(mut s, mut runner, 1, false)
+                // A blocked Dock is canceled. A subsequent native Close
+                // may only restore the surviving original pane.
+                assert gmlayout.pane(s.layout, copy) == original && original != target
+                assert s.query.value == "Map" && !s.hosts.queries.contains(copy)
+            }
+            if route == "pending" || route == "narrow" {
+                assert !moved && gmlayout.host(s.layout, copy) == 2 && s.panelOwner == other
+                assert accepts(s, other) && has_panel(s, other) && !panel(s)
+                if route == "pending" {
+                    assert client.pending_for(s.c, copy) && s.notice.contains("Save pending")
+                    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+                    client.rejected(mut s.c, b, key)?
+                } else { assert s.notice.contains("Dock") }
+                assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.drafts == drafts
+                assert client.input(s.c, copy) == input && s.c.cache.cursor == 1
+                assert_held(s, mut held)
+                continue
+            }
+            if route == "away" {
+                assert moved && gmlayout.host(s.layout, copy) == 1 && s.space == workspace && s.active == active
+                assert !s.c.panel.open && s.c.panel.actor.is_empty() && s.query.value == "Prep"
+                assert runner.next(mut s, shell, draw, on)
+                let home = s.hosts.entries[0]
+                restore_input(mut s, mut runner, home)
+                assert s.hosts.focus.contains(copy) && s.active == active && s.space == workspace
+                assert s.c.drafts == drafts && client.input(s.c, copy) == input
+                assert gmlayout.switch_to(mut s.layout, 1)
+                materialize(mut s)
+                runner.invalidate_all()
+                runner.wake_now()
+            }
+            assert moved && gmlayout.host(s.layout, copy) == 1 && s.active == copy
+            assert has_panel(s, primary) && !has_panel(s, other) && s.c.panel.pinned && s.c.panel.actor == "agent"
+            let stamp = s.serial
+            on(mut s, .Native(other, .Panel(1, .Close)), mut cmds)
+            on(mut s, .Native(other, .Form(.Save)), mut cmds)
+            on(mut s, .Host(.Close(other)), mut cmds)
+            assert s.serial == stamp && s.c.panel.pinned && s.ordinary.is_none()
+            assert runner.next(mut s, shell, draw, on)
+            let main = s.hosts.entries[0]
+            if route == "survivor" {
+                // A new preedit can arrive between the move and the
+                // first settled layout in the surviving window.
+                let .Some(at) = runner.find_slot(1) else { fail mismatch() }
+                let visible = runner.take_slot(at)
+                let .Some(root) = move visible else { fail mismatch() }
+                root.session.scene.input_with(mut s, .Focus(query_id()), command_view, command_input)
+                root.session.scene.input_with(mut s, .Preedit { text:"みず", cursor_start:3, cursor_end:6 },
+                    command_view, command_input)
+                assert root.session.scene.eph.preedit is .Some(mark) && mark.field == query_id()
+                runner.restore_slot(at, move root)
+                restore_input(mut s, mut runner, main)
+                assert s.hosts.focus.get_view(copy) is .Some(waiting) && waiting.field == field &&
+                    waiting.text == "はる" && waiting.start == 0 && waiting.end == 6
+                assert runner.next(mut s, shell, draw, on)
+                let live = runner.take_slot(at)
+                let .Some(activeMain) = move live else { fail mismatch() }
+                assert activeMain.session.scene.focused() == query_id() &&
+                    activeMain.session.scene.eph.preedit is .Some(mark) && mark.field == query_id() &&
+                    mark.cursor_start == 3 && mark.cursor_end == 6
+                assert std.text.from_utf8_slice(activeMain.session.scene.eph.preedit_text())? == "みず"
+                activeMain.session.scene.input_with(mut s, .Commit { text:"水", composed:true }, command_view, command_input)
+                assert s.query.value == "水" && activeMain.session.scene.eph.preedit.is_none()
+                runner.restore_slot(at, move activeMain)
+            }
+            restore_input(mut s, mut runner, main)
+            assert !s.hosts.focus.contains(copy)
+            assert runner.next(mut s, shell, draw, on)
+            let .Some(root) = runner.find_slot(1) else { fail mismatch() }
+            let primarySlot = runner.take_slot(root)
+            let .Some(returned) = move primarySlot else { fail mismatch() }
+            assert returned.session.scene.control(pin).is_some() && returned.session.scene.focused() == field
+            assert returned.session.scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
+            if marked {
+                // A moved record keeps its exact field, marked bytes and selection.
+                assert returned.session.scene.eph.preedit is .Some(mark) && mark.field == field &&
+                    mark.cursor_start == 0 && mark.cursor_end == 6
+                assert std.text.from_utf8_slice(returned.session.scene.eph.preedit_text())? == "はる"
+            }
+            if route == "survivor" { assert s.query.value == "水" }
+            runner.restore_slot(root, move returned)
+            assert client.input(s.c, copy) == input && s.c.drafts == drafts && s.c.cache.cursor == 1
+            assert_held(s, mut held)
+        }
+    }
+}
+
+test "J2-U.6 composing in the original search defers an already queued detach" {
+    provide { ui.WindowHost } {
+        let s = activity_desk(1180.0)?
+        let held = hold_display(mut s)?
+        let id = s.active
+        let editor = ticket(s, 1, id)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Host(.Changed(ticket(s, 1, 0), ui.WindowInfo { w:1180.0, h:760.0, focused:true })), mut cmds)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, on)
+        s.hosts.entries[0].handle = runner.window_handle(1)
+        let .Some(index) = runner.find_slot(1) else { fail mismatch() }
+        let first = runner.take_slot(index)
+        let .Some(main) = move first else { fail mismatch() }
+        let field = layout_parent(id).child("workspace").child("forms").child("records")
+            .child("session:s").child("body").child("text").child("line/0")
+        main.session.scene.input_with(mut s, .Focus(field), command_view, command_input)
+        main.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, command_view, command_input)
+        main.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, command_view, command_input)
+        let host = ui.FakeShell {}
+        let _ = main.session.scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert !gmforms.capture_input(mut s.forms, mut s.c, main.session.scene)
+        runner.restore_slot(index, move main)
+        let input = client.input(s.c, id)
+        let drafts = s.c.drafts.clone()
+        let layout = s.layout.tree.clone()
+        assert input.anchor == 15 && input.caret == 14 && drafts.len() == 1
+        assert runner.send(mut s, 1, .Native(editor, .Layout(.Detach(id))), on)
+        assert s.hosts.entries.len() == 2 && s.hosts.entries[1].phase == .Opening
+        assert runner.next(mut s, shell, draw, on) && runner.is_open(2)
+        s.hosts.entries[1].handle = runner.window_handle(2)
+        // The GM uses the primary toolbar while Rune opens the hidden
+        // destination. The request has passed the earlier layout guard.
+        let slot = runner.take_slot(index)
+        let .Some(w) = move slot else { fail mismatch() }
+        w.session.scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },
+            command_view, command_input)
+        let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert w.session.scene.focused() == query_id()
+        w.session.scene.input_with(mut s, .Commit { text:"Ag", composed:false }, command_view, command_input)
+        w.session.scene.input_with(mut s, .Preedit { text:"はる", cursor_start:0, cursor_end:6 }, command_view, command_input)
+        assert s.query.value == "Ag" && w.session.scene.eph.preedit is .Some(mark) && mark.field == query_id()
+        runner.restore_slot(index, move w)
+        assert move_editor(mut s, mut runner, 1) is .Composing
+        assert s.notice.contains("composing") && s.notice.contains("detach")
+        assert s.layout.tree == layout && s.active == id && accepts(s, editor) && !s.hosts.focus.contains(id)
+        assert !accepts(s, ticket(s, 2, id)) && !s.hosts.queries.contains(id)
+        assert runner.next(mut s, shell, draw, on)
+        let again = runner.take_slot(index)
+        let .Some(visible) = move again else { fail mismatch() }
+        assert visible.session.scene.focused() == query_id() && s.query.value == "Ag"
+        assert visible.session.scene.a11y.speak(ui.key("root").child("status").child("message")).contains(s.notice)
+        assert visible.session.scene.eph.preedit is .Some(mark) && mark.field == query_id() &&
+            mark.cursor_start == 0 && mark.cursor_end == 6
+        assert std.text.from_utf8_slice(visible.session.scene.eph.preedit_text())? == "はる"
+        visible.session.scene.input_with(mut s, .Commit { text:"春", composed:true }, command_view, command_input)
+        assert s.query.value == "Ag春" && visible.session.scene.eph.preedit.is_none()
+        runner.restore_slot(index, move visible)
+        assert client.input(s.c, id) == input && s.c.drafts == drafts && s.c.cache.cursor == 1
+        assert_held(s, mut held)
+    }
+}
+
+test "J2-U.6 closing a background window cannot cover the primary tab's marked text" {
+    provide { ui.WindowHost } {
+        let s = activity_document(1180.0, 36)?
+        let id = s.active
+        let pane = gmlayout.current_pane(s.layout)
+        assert gmlayout.add(mut s.layout, pane, gmlayout.Binding { kind:.Records, target:"session:s" })
+        let copy = gmlayout.active(s.layout)
+        materialize(mut s)
+        assert copy != id && gmlayout.detach(mut s.layout, copy, 2)
+        declare(mut s.hosts, 2, copy, .Mounted)
+        remount(mut s.hosts, copy)
+        materialize(mut s)
+        let other = ticket(s, 2, copy)
+        let held = hold_display(mut s)?
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Host(.Changed(ticket(s, 1, 0), ui.WindowInfo { w:1180.0, h:760.0, focused:true })), mut cmds)
+        on(mut s, .Host(.Changed(other, ui.WindowInfo { w:640.0, h:680.0 })), mut cmds)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, on)
+        s.hosts.entries[0].handle = runner.window_handle(1)
+        s.hosts.entries[1].handle = runner.window_handle(2)
+        let .Some(index) = runner.find_slot(1) else { fail mismatch() }
+        let slot = runner.take_slot(index)
+        let .Some(w) = move slot else { fail mismatch() }
+        let body = layout_parent(id).child("workspace").child("forms").child("records")
+            .child("session:s").child("body")
+        w.session.scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let field = activity_type(mut s, mut w.session.scene, mut host, body)?
+        w.session.scene.input_with(mut s, .Preedit { text:"はる", cursor_start:0, cursor_end:6 }, command_view, command_input)
+        let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.active == id && !gmforms.capture_input(mut s.forms, mut s.c, w.session.scene)
+        runner.restore_slot(index, move w)
+        let input = client.input(s.c, id)
+        let drafts = s.c.drafts.clone()
+        let layout = s.layout.tree.clone()
+        assert input.composition == "はる" && input.anchor == 15 && input.caret == 14 && drafts.len() == 1
+        assert runner.send(mut s, 2, .Host(.Close(other)), on)
+        assert !attempt_return(mut s, mut runner, 1, false)
+        assert accepts(s, other) && s.notice.contains("composing") && s.notice.contains("primary")
+        assert s.layout.tree == layout && s.active == id && !s.hosts.focus.contains(copy)
+        assert runner.next(mut s, shell, draw, on)
+        let again = runner.take_slot(index)
+        let .Some(main) = move again else { fail mismatch() }
+        assert main.session.scene.focused() == field && main.session.scene.control(field).is_some()
+        assert main.session.scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_end == 6
+        assert std.text.from_utf8_slice(main.session.scene.eph.preedit_text())? == "はる"
+        assert client.input(s.c, id) == input && s.c.drafts == drafts && main.session.scene.scroll_of(body).to_u64() == input.scroll
+        main.session.scene.input_with(mut s, .Commit { text:"春", composed:true }, command_view, command_input)
+        let _ = main.session.scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let _ = gmforms.capture_input(mut s.forms, mut s.c, main.session.scene)
+        runner.restore_slot(index, move main)
+        assert !client.composing(s.c, id) && client.draft(s.c, id, "session:s") is .Some(d) && d.local.contains("雪春")
+        let complete = s.c.drafts.clone()
+        assert runner.send(mut s, 2, .Host(.Close(other)), on)
+        assert attempt_return(mut s, mut runner, 1, false)
+        assert s.active == copy && gmlayout.pane(s.layout, copy) == pane && gmlayout.pane(s.layout, id) == pane
+        assert s.c.drafts == complete && s.c.cache.cursor == 1
+        assert_held(s, mut held)
+    }
+}

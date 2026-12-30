@@ -84,6 +84,15 @@ internally and refuse without disclosing restricted values or existence.
 | Transfer chunks or release a hold | Recheck direction, read or write scope, owner, caller, connection, range and limits on each part. Release only one’s own hold, even when denied further reads. |
 | Inspect status, reconcile a receipt, Undo or Redo | Scope each to its target. For an inverse require current permission for that direction and underlying change, including affected objects, retained values, references and media. Reject an entire mixed group if any operation is forbidden. Never infer rights from authorship or stack position. |
 
+For a private map link, guard the source record and both sets of references.
+Require read access and the link or unlink operation on **both** the record
+and map, including on grouped writes and inverses. A grouped write also
+requires the corresponding record write. Compare positions among retained
+references. Moving a retained map requires both directions. Adding or removing
+another link alone does not move it. A dedicated link command changes only
+map references in a prep or note links list, or the encounter’s map field.
+A [proposal](record-proposals.md) cannot bypass these grants.
+
 Media use, reading bytes, writing bytes and export are distinct. Check
 `media.write` for every tile mutation including both reversal directions.
 Authorize internal tile reads by map, leaf, coordinate and version. Check

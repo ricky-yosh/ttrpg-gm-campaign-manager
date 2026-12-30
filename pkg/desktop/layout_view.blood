@@ -1,16 +1,22 @@
 namespace desktop;
 
-/// In the root column the toolbar takes 36pt. Its following gap starts the
-/// workspace at (16, 76); status and player controls stay outside every pane.
 priv fn layout_frame(s: State) -> gmlayout.Rect {
-    gmlayout.Rect { w: std.num.max(1.0, s.width - 32.0), h: std.num.max(1.0, s.height - chrome_height(layout_theme(s))) }
+    let pad = workspace_insets(s)
+    gmlayout.Rect {
+        w: std.num.max(1.0, s.width - pad.left - pad.right),
+        h: std.num.max(1.0, s.height - pad.top - pad.bottom),
+    }
 }
 
 priv fn layout_header(t: gmstyle.Theme) -> f32 { t.control + 4.0 }
 
 priv fn layout_regions(s: State, t: gmstyle.Theme) -> (gmlayout.Rect, gmlayout.Rect) {
+    workspace_regions(s, t, panel(s))
+}
+
+priv fn workspace_regions(s: State, t: gmstyle.Theme, history: bool) -> (gmlayout.Rect, gmlayout.Rect) {
     let body = layout_frame(s)
-    if panel(s) { body.w -= activity_width(s) + t.gap }
+    if history { body.w -= activity_width(s) + t.gap }
     let bar = body
     if s.layout.focus { return (body, bar) }
     let edge = s.layout.tree.edge
@@ -41,7 +47,7 @@ priv fn layout_bounds(s: State, editor: u64) -> Option<gmlayout.Rect> {
     let (area, _) = layout_regions(s, t)
     for tile in gmlayout.visible(s.layout, area, s.arrange.resize) {
         for p in s.layout.tree.panes {
-            if p.id == tile.id && p.active == editor { return .Some(layout_body(t, tile.bounds)) }
+            if p.id == tile.id && p.active == editor { return .Some(if canvas_focus(s) { tile.bounds } else { layout_body(t, tile.bounds) }) }
         }
     }
     .None
@@ -97,45 +103,81 @@ priv fn layout_symbol_name(icon: gmlayout.Icon) -> str {
     }
 }
 
+priv fn workspace_caption(s: State, space: gmlayout.Space) -> str {
+    if s.safe && s.ctrl.trusted && client.ready(s.c) && !s.c.isolated && !s.c.shielded {
+        let label = single_title(space.name)
+        if !label.is_empty() { return label }
+    }
+    "Workspace ${space.id}"
+}
+
+priv fn rail_action(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, label: str, mark: str,
+                    wide: bool, width: f32, move action: LayoutMsg) {
+    if !wide {
+        gmstyle.icon(mut v, t, key, mark, label, false, t.control, .Layout(move action))
+        return
+    }
+    let line = v.open_stack(key, ui.Box.fixed(width, t.control))
+    defer v.end(move line)
+    named_item(mut v, t, LayoutItem {
+        name: label.clone(), meaning: label.clone(), symbol: mark.clone(), width, selectable: false,
+    }, .Layout(move action))
+}
+
 priv fn layout_navigation(s: State, t: gmstyle.Theme, r: gmlayout.Rect, mut v: ui.View<Msg>) {
     let edge = s.layout.tree.edge
     let rail = edge == .Left || edge == .Right
+    let wide = rail && s.layout.tree.expanded
     let wrap = v.open_col("nav-frame", layout_place(r))
     defer v.end(move wrap)
-    let b = ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(4.0), style: layout_surface(mut v, t, .Chrome) }
+    let bg = layout_surface(mut v, t, .Chrome)
+    let b = ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(4.0), style: bg }
     let row = if rail { v.open_col("navigation", b) } else { v.open_row("navigation", b) }
     defer v.end(move row)
+    let line = if rail { ui.Rect.new(if edge == .Left { r.w - 1.0 } else { 0.0 }, 0.0, 1.0, r.h) }
+        else { ui.Rect.new(0.0, if edge == .Top { r.h - 1.0 } else { 0.0 }, r.w, 1.0) }
+    let _ = v.paint_rect(ui.PaintRect { at: line, fill: gmstyle.appearance(t, .Rule).bg ?? ui.Color.clear() })
     let item = if rail { t.control } else { 126.0 * t.scale }
-    let room = if rail { r.h - 8.0 - 3.0 * (t.control + 4.0) } else { r.w - 8.0 - 2.0 * (t.control + 4.0) }
+    let title = wide && r.h >= 5.0 * (t.control + 4.0) + 8.0 && t.scale <= 1.6
+    let span = if rail { r.h } else { r.w }
+    let fixed = if title { 4.0 } else if rail { 3.0 } else { 2.0 }
+    let room = span - 8.0 - fixed * (t.control + 4.0)
     let capacity = std.num.max(1.0, room / (item + 4.0)).to_u64()
     let first = layout_first_space(s, capacity)
+    let width = if rail { r.w - 8.0 } else { item }
+    if title {
+        v.row("heading", ui.Box { h: .Fixed { pt: t.control }, align: .Center, pad: ui.Insets.xy(t.gap, 0.0) }) { mut row =>
+            gmstyle.text(mut row, t, "workspaces", "WORKSPACES", .Caption)
+        }
+    }
     for i in first..std.num.min(s.layout.tree.spaces.len(), first + capacity) {
         let ws = s.layout.tree.spaces[i]
         let chosen = ws.id == s.layout.tree.current
         let key = "space-${ws.id}"
-        let name = "${ws.name} · ${layout_symbol_name(ws.icon)}"
-        if rail && !s.layout.tree.expanded {
-            gmstyle.icon(mut v, t, key, layout_mark(ws.icon), name, chosen, t.control, .Layout(.Switch(ws.id)))
+        let name = workspace_caption(s, ws)
+        let meaning = "$name · ${layout_symbol_name(ws.icon)}"
+        if rail && !wide {
+            gmstyle.icon(mut v, t, key, layout_mark(ws.icon), meaning, chosen, t.control, .Layout(.Switch(ws.id)))
         } else {
-            let w = if rail { r.w - 8.0 } else { item }
-            v.row(key, ui.Box.fixed(w, t.control)) { mut v =>
-                gmstyle.icon(mut v, t, "icon", layout_mark(ws.icon), name, chosen, t.control, .Layout(.Switch(ws.id)))
-                gmstyle.action(mut v, t, "name", layout_short(ws.name, w - t.control, t.scale), gmstyle.Control {
-                    role: .Tab, selected: chosen, name: ws.name.clone(), w: .Fill, h: .Fill,
-                }, .Layout(.Switch(ws.id)))
-            }
+            let frame = v.open_row(key, ui.Box.fixed(width, t.control))
+            let icon = v.open_stack("icon", ui.Box.fill())
+            named_item(mut v, t, LayoutItem {
+                name, meaning, symbol: layout_mark(ws.icon), width,
+                selected: chosen, underline: chosen && !rail, marker: chosen && rail,
+            }, .Layout(.Switch(ws.id)))
+            v.end(move icon)
+            v.end(move frame)
         }
     }
-    gmstyle.icon(mut v, t, "create", "plus", "New workspace", false, t.control, .Layout(.Menu(.Create)))
+    rail_action(mut v, t, "create", "New workspace", "plus", wide, width, .Menu(.Create))
     v.space()
     if rail {
-        let expanded = s.layout.tree.expanded
-        let symbol = if (edge == .Left) == expanded { "chevron.left" } else { "chevron.right" }
-        let label = if expanded { "Retract navigation" } else { "Expand navigation" }
-        gmstyle.icon(mut v, t, "rail", symbol, label, false, t.control, .Layout(.Retract))
+        let symbol = if (edge == .Left) == wide { "chevron.left" } else { "chevron.right" }
+        let label = if wide { "Collapse" } else { "Expand navigation" }
+        rail_action(mut v, t, "rail", label, symbol, wide, width, .Retract)
     }
     let name = if capacity < s.layout.tree.spaces.len() { "More workspaces and navigation" } else { "Workspace navigation" }
-    gmstyle.icon(mut v, t, "options", "ellipsis", name, false, t.control, .Layout(.Menu(.Navigation)))
+    rail_action(mut v, t, "options", name, "ellipsis", wide, width, .Menu(.Navigation))
 }
 
 priv fn layout_first_space(s: State, capacity: u64) -> u64 {
@@ -150,6 +192,7 @@ priv struct TabStrip {
     first: u64,
     count: u64,
     width: f32,
+    overflow: f32,
 }
 
 priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
@@ -159,7 +202,16 @@ priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
     for i in 0..p.tabs.len() {
         if p.tabs[i].editor == p.active { first = (i + 1).saturating_sub(count) }
     }
-    TabStrip { first, count, width: std.num.min(200.0 * t.scale, room / std.num.max(1.0, count.to_f32())) }
+    // Keep the same visible tabs. Show the count when it fits without
+    // evicting a close control or desynchronizing drag hit testing.
+    let slots = std.num.max(1.0, count.to_f32())
+    let extra = std.num.max(0.0, 78.0 * t.scale - t.control)
+    let full = count < p.tabs.len() && room - extra >= slots * 128.0 * t.scale
+    let allowed = if full { room - extra } else { room }
+    TabStrip {
+        first, count, width: std.num.min(148.0 * t.scale, allowed / slots),
+        overflow: if full { t.control + extra } else { t.control },
+    }
 }
 
 // A previously wide monitor may have held more panes. Keep every tab
@@ -174,7 +226,7 @@ priv fn layout_before(s: State, t: gmstyle.Theme, id: u64, r: gmlayout.Rect, x: 
         if p.id != id { continue }
         let strip = layout_strip(p, t, r.w)
         for i in strip.first..strip.first + strip.count {
-            if x < r.x + t.control + 4.0 + (0.5 + (i - strip.first).to_f32()) * strip.width {
+            if x < r.x + 2.0 + (0.5 + (i - strip.first).to_f32()) * strip.width {
                 return p.tabs[i].editor
             }
         }
@@ -182,71 +234,188 @@ priv fn layout_before(s: State, t: gmstyle.Theme, id: u64, r: gmlayout.Rect, x: 
     0
 }
 
-priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Rect, mut v: ui.View<Msg>) {
-    let height = std.num.min(r.h, layout_header(t))
-    let frame = v.open_col_at("heading", p.id, layout_place(gmlayout.Rect { h: height, ..r }))
-    defer v.end(move frame)
-    let chrome = layout_surface(mut v, t, .Chrome)
-    let row = v.open_row("tabs", ui.Box {
-        h: .Fill, gap: 2.0, pad: ui.Insets.all(2.0), style: chrome,
-    })
-    defer v.end(move row)
-    let current = p.id == gmlayout.current_pane(s.layout)
-    let label = if current { "Active pane actions and move" } else { "Pane actions and move" }
-    let active = p.active
-    if layout_compact(t, r) {
-        let title = if active == 0 { "New tab" } else { layout_title(s, active) }
-        let menu: LayoutPanel = if active == 0 { .NewTab(p.id) } else { .Tools(active) }
-        gmstyle.action(mut v, t, "tools", layout_short(title, r.w, t.scale), gmstyle.Control {
-            role: .Tab, w: .Fill, h: .Fill, selected: current, name: "Pane actions · $title",
-        }, .Layout(.Menu(menu)))
-        return
+// The menu handle doubles as a pane drag grip. A short click, keyboard
+// activation and accessibility action open the same pane's menu.
+priv fn pane_tools(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, active: u64, current: bool) {
+    let stack = v.open_stack(key, ui.Box.fixed(t.control, t.control))
+    defer v.end(move stack)
+    let name = if current { "Active pane actions and move" } else { "Pane actions and move" }
+    let st = gmstyle.appearance(t, .Tool)
+    st.focus_for = v.scope_id().child("action")
+    st.bg = .Some(ui.Color.clear())
+    st.pressed_bg = st.hover_bg
+    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
+    st.pad = ui.Insets.zero()
+    v.button_box("action", name, .Fill, .Fill, v.style(st), .Layout(.Menu(.Tools(active))))
+    if active != 0 {
+        v.on_drag { event => .Some(.Layout(.TabDrag { editor: active, whole: true, event })) }
     }
-    gmstyle.action(mut v, t, "tools", if current { "◆" } else { "◇" }, gmstyle.Control {
-        role: .Tab, w: .Fixed { pt: t.control }, h: .Fill, name: label,
-    }, .Layout(.Menu(.Tools(active))))
-    v.on_drag { event => .Some(.Layout(.TabDrag { editor: active, whole: true, event })) }
-    let strip = layout_strip(p, t, r.w)
-    for i in strip.first..strip.first + strip.count {
-        let tab = p.tabs[i]
-        let editor = tab.editor
-        let title = layout_title(s, editor)
-        let text = layout_short(title, strip.width, t.scale)
-        gmstyle.action(mut v, t, "tab-${tab.id}", text, gmstyle.Control {
-            role: .Tab, selected: editor == active, w: .Fixed { pt: strip.width - 2.0 },
-            h: .Fill, name: title,
-        }, .Layout(.Select(editor)))
-        v.on_drag { event => .Some(.Layout(.TabDrag { editor, whole: false, event })) }
-    }
-    v.space()
-    gmstyle.icon(mut v, t, "new", "plus", "New tab", false, t.control, .Layout(.Menu(.NewTab(p.id))))
-    if strip.count < p.tabs.len() {
-        gmstyle.icon(mut v, t, "more", "chevron.down", "All ${p.tabs.len()} tabs", false, t.control,
-            .Layout(.Menu(.Tabs(p.id))))
-    } else {
-        let max = s.layout.maximized != 0
-        let symbol = if max { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }
-        let action: Msg = if current { .Layout(.Maximize(!max)) } else { .Layout(.Menu(.Tools(active))) }
-        let title = if !current { "Pane actions" } else if max { "Restore Layout" } else { "Maximize" }
-        gmstyle.icon(mut v, t, "max", if current { symbol } else { "ellipsis" }, title, false, t.control, move action)
+    v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut row =>
+        row.decorative()
+        gmstyle.symbol(mut row, "icon", "ellipsis", t.control * 0.55, st.color ?? ui.Color.clear())
     }
 }
 
-priv fn layout_splitter(t: gmstyle.Theme, tile: gmlayout.Tile, b: gmlayout.Split, mut v: ui.View<Msg>) {
+priv fn tab_entry(s: State, t: gmstyle.Theme, tab: gmlayout.Tab, width: f32, chosen: bool, current: bool,
+                  mut v: ui.View<Msg>) -> LayoutItem {
+    let editor = tab.editor
+    let close = chosen && current && width >= 126.0 * t.scale
+    let size = t.control - 6.0
+    let room = if close { width - size - 2.0 } else { width }
+    let entry = tab_item(s, editor, room, chosen, chosen && current)
+    item_button(mut v, t, "tab-${tab.id}", entry, .Layout(.Select(editor)))
+    v.on_drag { event => .Some(.Layout(.TabDrag { editor, whole: false, event })) }
+    if close {
+        let shown = tab_close_target(s, editor)
+        let disabled = !tab_close_enabled(s, shown.choice.origin)
+        let label = "Close tab · ${entry.name}"
+        gmstyle.tool(mut v, t, "close-${tab.id}", "xmark", label, gmstyle.Instrument { disabled },
+            size, .Layout(.CloseTab(shown)))
+    }
+    entry
+}
+
+priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Rect, mut v: ui.View<Msg>) {
+    let height = std.num.min(r.h, layout_header(t))
+    let frame = v.open_stack_at("heading", p.id, layout_place(gmlayout.Rect { h: height, ..r }))
+    defer v.end(move frame)
+    let base = ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.all(2.0), align: .Center }
+    let row = v.open_row("tabs", base.with_style(layout_surface(mut v, t, .Header)))
+    let current = p.id == gmlayout.current_pane(s.layout)
+    let active = p.active
+    let edge = gmstyle.appearance(t, .Rule).bg ?? ui.Color.clear()
+    let _ = v.paint_rect(ui.PaintRect {
+        pin_y: .End, at: ui.Rect.new(0.0, 0.0, r.w, 1.0), fill: edge,
+    })
+    if layout_compact(t, r) {
+        let menu: LayoutPanel = if active == 0 { .NewTab(p.id) } else { .Tools(active) }
+        let entry = tab_item(s, active, r.w, active != 0, current)
+        let title = if active == 0 { "New tab" } else { entry.name.clone() }
+        let name = if active == 0 { "New tab" } else { "Pane actions · ${entry.meaning}" }
+        let room = r.w - (if entry.dirty { 44.0 } else { 32.0 }) * t.scale
+        let text = gmstyle.fit_caption(mut v, title, gmstyle.appearance(t, .Tab).font, room)
+        let label = if entry.dirty { "• $text" } else if text.is_empty() { "…" } else { text }
+        gmstyle.action(mut v, t, "tools", label, gmstyle.Control {
+            role: .Tab, w: .Fill, h: .Fill, selected: current, name,
+        }, .Layout(.Menu(menu)))
+        v.end(move row)
+        return
+    }
+    let strip = layout_strip(p, t, r.w)
+    let entries: Vec<LayoutItem> = []
+    for i in strip.first..strip.first + strip.count {
+        let tab = p.tabs[i]
+        entries.push(tab_entry(s, t, tab, strip.width - 2.0, tab.editor == active, current, mut v))
+    }
+    gmstyle.icon(mut v, t, "new", "plus", "New tab", false, t.control, .Layout(.Menu(.NewTab(p.id))))
+    v.space()
+    if strip.count < p.tabs.len() {
+        let label = "${p.tabs.len() - strip.count} more"
+        let name = "$label · All ${p.tabs.len()} tabs"
+        let menu = Msg.Layout(.Menu(.Tabs(p.id)))
+        if strip.overflow > t.control {
+            let chip = v.open_stack("more", ui.Box.fixed(strip.overflow, t.control))
+            gmstyle.action(mut v, t, "action", label, gmstyle.Control {
+                role: .Tool, w: .Fill, h: .Fill, name,
+            }, move menu)
+            v.end(move chip)
+        } else {
+            gmstyle.icon(mut v, t, "more", "chevron.down", name, false, t.control, move menu)
+        }
+        pane_tools(mut v, t, "tools", active, current)
+    } else if current {
+        pane_tools(mut v, t, "tools", active, current)
+        let max = s.layout.maximized != 0
+        let symbol = if max { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }
+        let title = if max { "Restore Layout" } else { "Maximize" }
+        // Use the spare space after the measured tabs. Never shrink or
+        // hide a tab for the label. Both sizes keep a single action ID.
+        let room = r.w - 4.0 - strip.width * strip.count.to_f32() - 2.0 * (t.control + 2.0)
+        let caption = v.measure_text(title, gmstyle.appearance(t,.Link).font) + 2.0 * t.gap + 2.0
+        let split = false
+        for space in s.layout.tree.spaces {
+            if space.id == s.layout.tree.current { split = space.root != p.id }
+        }
+        if (max || split) && room >= caption {
+            let box = v.open_stack("max",ui.Box.fixed(caption,t.control))
+            gmstyle.action(mut v,t,"action",title,gmstyle.Control {
+                role:.Link, w:.Fill, h:.Fixed { pt:t.control }, name:title.clone(),
+            },.Layout(.Maximize(!max)))
+            v.end(move box)
+        } else {
+            gmstyle.icon(mut v,t,"max",symbol,title,false,t.control,.Layout(.Maximize(!max)))
+        }
+    } else if active != 0 {
+        pane_tools(mut v, t, "max", active, current)
+    }
+    v.end(move row)
+    // Keep the tab widget IDs stable. This top layer is entirely
+    // decorative and leaves input and VoiceOver to the buttons below.
+    let faces = v.open_row("faces", base)
+    defer v.end(move faces)
+    v.decorative()
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let tab = p.tabs[strip.first + i]
+        item_face(mut v, t, "tab-${tab.id}", entry)
+        if entry.width < strip.width - 2.0 {
+            v.spacer("close-${tab.id}", .Fixed { pt: t.control - 6.0 }, .Fixed { pt: 1.0 })
+        }
+    }
+}
+
+priv fn layout_splitter(t: gmstyle.Theme, tile: gmlayout.Tile, b: gmlayout.Split, drag: gmlayout.Resize,
+                        mut v: ui.View<Msg>) {
     let frame = v.open_col_at("divider", tile.id, layout_place(tile.bounds))
     defer v.end(move frame)
-    let style = gmstyle.appearance(t, .Splitter)
-    style.pad = ui.Insets.zero()
-    style.radius = 3.0
-    style.focus_for = v.scope_id().child("resize")
     let id = tile.id
-    let name = if b.across { "Resize panes left or right" } else { "Resize panes up or down" }
+    let active = id == drag.id
+    let style = gmstyle.appearance(t, .Splitter)
+    let rule = gmstyle.appearance(t, if active { .Active } else { .Rule })
+    let r = tile.bounds
+    let width = if active || t.prefs.contrast { 2.0 } else { 1.0 }
+    let line = if b.across {
+        ui.Rect.new(r.x + (r.w - width) * 0.5, r.y, width, r.h)
+    } else { ui.Rect.new(r.x, r.y + (r.h - width) * 0.5, r.w, width) }
+    let _ = v.paint_rect(ui.PaintRect { at: line, fill: rule.bg ?? ui.Color.clear() })
+    // Only the paint is thin. The whole measured divider is an accessible
+    // drag handle and retains its keyboard focus ring while moving.
+    style.bg = .Some(ui.Color.clear())
+    style.hover_bg = gmstyle.appearance(t, .Inset).bg
+    style.pressed_bg = if active { style.bg } else { style.hover_bg }
+    style.focus_for = v.scope_id().child("resize")
     style.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
+    let name = if b.across { "Resize panes left or right" } else { "Resize panes up or down" }
+    let percent = (if active { drag.ratio } else { b.ratio }) / 100
     v.button_box("resize", name, .Fill, .Fill, v.style(style), .Layout(.Menu(.Divider(id))))
-    v.describe(0, "${b.ratio / 100}%")
+    v.describe(0, "$percent%")
     v.on_drag { event => .Some(.Layout(.DividerDrag { id, event })) }
     v.on_key(if b.across { .Left } else { .Up }, ui.Mods {}, .Layout(.Nudge { id, delta: -20.0 }))
     v.on_key(if b.across { .Right } else { .Down }, ui.Mods {}, .Layout(.Nudge { id, delta: 20.0 }))
+}
+
+priv fn resize_label(t: gmstyle.Theme, area: gmlayout.Rect, handle: gmlayout.Rect, value: u64,
+                     mut v: ui.View<Msg>) {
+    let percent = value / 100
+    let label = "$percent%   /   ${100 - percent}%"
+    let style = gmstyle.appearance(t, .Active)
+    let w = std.num.min(area.w, v.measure_text(label, style.font) + 4.0 * t.gap)
+    let h = std.num.min(area.h, t.control)
+    let left = std.num.clamp(handle.x + (handle.w - w) * 0.5, area.x, area.x + area.w - w)
+    let top = std.num.clamp(handle.y + (handle.h - h) * 0.5, area.y, area.y + area.h - h)
+    layout_tag(mut v, "proportion", "ratio", style, gmlayout.Rect { x: left, y: top, w, h }, label)
+    v.decorative()
+}
+
+// A passive readout above the private canvas. It cannot receive keyboard
+// focus or own a pointer while Rune is tracking the original drag.
+priv fn layout_tag(mut v: ui.View<Msg>, key: str, name: str, style: ui.Style, rect: gmlayout.Rect, label: str) {
+    let frame = v.open_col(key, layout_place(rect))
+    let box = v.open_col(name, ui.Box { h: .Fill, justify: .Center, style: v.style(style) })
+    let text = ui.Style { font: style.font, color: style.color, text_align: .Some(.Center) }
+    v.text_box("value", label, .Fill, .Hug, v.style(text))
+    v.end(move box)
+    v.end(move frame)
 }
 
 priv fn layout_keys(s: State, mut v: ui.View<Msg>) {
@@ -261,24 +430,65 @@ priv fn layout_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'm' }, mods, .Layout(.Move { editor: gmlayout.active(s.layout), whole: false }))
 }
 
+// The keyboard pickers replace the editor area. Pointer previews and
+// docking controls leave the panes and their close decisions visible.
+priv enum LayoutPicker {
+    Menu
+    Targets(Preview)
+}
+
+priv fn layout_picker(s: State) -> Option<LayoutPicker> {
+    if !(s.arrange.panel is .Closed || s.arrange.panel is .Dock(_)) { return .Some(.Menu) }
+    if s.arrange.preview is .Some(p) && !p.pointer { return .Some(.Targets(p)) }
+    .None
+}
+
+priv fn draw_picker(s: State, t: gmstyle.Theme, menu: Option<LayoutPicker>, mut v: ui.View<Msg>) {
+    if menu is .Some(mode) {
+        match mode {
+            .Menu => layout_menu(s, t, mut v)
+            .Targets(p) => layout_targets(s, t, p, mut v)
+        }
+        if s.closeAsked {
+            // Keep the form mounted under Quit, with one active decision.
+            cover_menu_background(mut v)
+        }
+    }
+}
+
 priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
     let surface = layout_surface(mut v, t, .Panel)
     let root = v.open_stack("arrangement", ui.Box.fill().with_style(surface))
     defer v.end(move root)
-    if !(s.arrange.panel is .Closed || s.arrange.panel is .Dock(_)) {
-        layout_menu(s, t, mut v)
+    let menu = layout_picker(s)
+    let covered = menu.is_some()
+    // Keep a private planning canvas in place under the sheet. A live
+    // session, a loss of trust or a pending close still conceals it.
+    let workspace = s.arrange.panel is .Navigation | .Create
+    if covered && (s.askEditor != 0 || (workspace &&
+        (s.table.current.mode != "stopped" || !layout_access(s,s.active)))) {
+        draw_picker(s, t, menu, mut v)
         return
     }
-    if s.arrange.preview is .Some(p) && !p.pointer { layout_targets(s, t, p, mut v); return }
-    if s.tab != .Import { layout_keys(s, mut v) }
+    if !covered && s.tab != .Import { layout_keys(s, mut v) }
     let (area, bar) = layout_regions(s, t)
-    if !s.layout.focus { layout_navigation(s, t, bar, mut v) }
+    if !s.layout.focus {
+        layout_navigation(s, t, bar, mut v)
+        if covered { cover_menu_background(mut v) }
+    }
+    let readout: Option<gmlayout.Rect> = .None
     for tile in gmlayout.visible(s.layout, area, s.arrange.resize) {
-        if tile.divider is .Some(b) { layout_splitter(t, tile, b, mut v); continue }
+        if tile.divider is .Some(b) {
+            layout_splitter(t, tile, b, s.arrange.resize, mut v)
+            if covered { cover_menu_background(mut v) }
+            if tile.id == s.arrange.resize.id { readout = .Some(tile.bounds) }
+            continue
+        }
         for p in s.layout.tree.panes {
             if p.id != tile.id { continue }
-            let body = layout_body(t, tile.bounds)
+            let quiet = canvas_focus(s)
+            let body = if quiet { tile.bounds } else { document_area(s,p.active,layout_body(t, tile.bounds)) }
             let place = v.open_col_at("place", p.active, layout_place(body))
             v.col("editor", ui.Box.fill().with_style(surface)) { mut v =>
                 if p.active == 0 {
@@ -286,15 +496,20 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
                 } else { layout_editor(s, p.active, body.w, body.h, mut v) }
             }
             v.end(move place)
-            layout_tabs(s, t, p, tile.bounds, mut v)
+            if covered { cover_menu_background(mut v) }
+            if !quiet { layout_tabs(s, t, p, tile.bounds, mut v) }
+            if covered { cover_menu_background(mut v) }
         }
     }
     if s.arrange.preview is .Some(p) && p.moved { layout_hint(s, t, p, mut v) }
-    if s.arrange.resize.id != 0 {
-        let ratio = s.arrange.resize.ratio / 100
-        gmstyle.text(mut v, t, "ratio", "$ratio%  /  ${100 - ratio}%", .Status)
-    }
+    if readout is .Some(handle) { resize_label(t, area, handle, s.arrange.resize.ratio, mut v) }
     draw_activity(s, mut v)
+    if covered {
+        if panel(s) { cover_menu_background(mut v) }
+        draw_picker(s, t, menu, mut v)
+        return
+    }
     link_card(s, mut v)
     preview_overlay(s, mut v)
+    if close_visible(s) { close_decision(s, t, mut v) }
 }

@@ -2,28 +2,83 @@ namespace gmforms;
 
 priv fn can_read(f: Form) -> bool {
     let k = kind(f.base.id)
-    !f.deleting && (k == "session" || k == "note" || (k == "encounter" && !f.people.is_empty()))
+    !f.deleting && (k == "session" || k == "note" || (k == "npc" && f.base.body != "null") ||
+        (k == "encounter" && !f.people.is_empty()))
 }
 
 /// A display choice belongs to this parked form. It never replaces the
 /// editable fields, commits their contents or requests a player frame.
 priv fn read_action<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let k = kind(s.form.base.id)
-    let action = if s.form.reading.contains("document") { "Edit $k" }
+    let k = if s.form.base.id.starts_with("npc:") { "record" } else { kind(s.form.base.id) }
+    let action = if s.form.page == .Read { "Edit $k" }
         else if k == "encounter" { "Show initiative" } else { "Read $k" }
-    gmstyle.action(mut v, s.theme, "mode", action, gmstyle.Control { role: .Command, w: .Fill }, send(.Document))
+    let narrow = session_page(s) && detail_width(s) < 215.0 * s.theme.scale
+    let label = if narrow { if reading_page(s) { "Edit" } else { "Read" } } else { action.clone() }
+    let primary = reading_page(s) && detail_width(s) >= 680.0 * s.theme.scale
+    gmstyle.action(mut v, s.theme, "mode", label,
+        gmstyle.Control { role: if primary { .Confirm } else { .Command }, name: action }, send(.Document))
 }
 
-priv fn read_session<M>(s: State, c: client.State, mut v: ui.View<M>) {
-    let t = s.theme
-    if kind(s.form.base.id) == "note" {
-        gmstyle.text(mut v, t, "parent", "Session · ${label(s, c, s.form.session)}", .Status)
+priv fn note_parent<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if !s.form.session.is_empty() {
+        inline_reference(s, c, InlineReference { key: "parent", target: s.form.session.clone(),
+            relation: "session", text: "Session · ${label(s, c, s.form.session)}" }, mut v, send)
     }
-    let notes = value(s.form, "text")
-    gmstyle.text(mut v, t, "section", "Private notes", .Title)
-    gmstyle.text(mut v, t, "notes", if notes.is_empty() { "No notes yet." } else { notes }, .Text)
+}
+
+priv fn read_prose<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = gmstyle.page_theme(s.theme, detail_width(s), s.height)
+    let k = kind(s.form.base.id)
+    if k == "note" { note_parent(s, c, mut v, send) }
+    gmstyle.text(mut v, t, "section", "Private notes", if k == "npc" { .Section } else { .Caption })
+    read_notes(s, t, mut v)
+    // NPC references stay in the same body scope as their editable rows.
+    if k == "npc" {
+        linked(s, c, mut v, send)
+        incoming(s, c, mut v, send)
+    }
     let name = value(s.form, "publicLabel")
+    let alias = value(s.form, "publicAlias")
     let description = value(s.form, "publicDescription")
-    if !name.is_empty() { gmstyle.text(mut v, t, "label", "Public label · $name", .Text) }
-    if !description.is_empty() { gmstyle.text(mut v, t, "description", "Public description · $description", .Text) }
+    if name.is_empty() && alias.is_empty() && description.is_empty() { return }
+    rule(mut v, t, "public-divider")
+    gmstyle.text(mut v, t, "public", "Public fields", .Section)
+    if !name.is_empty() {
+        gmstyle.text(mut v, t, "label", if k == "npc" { "Name · $name" } else { "Label · $name" }, .Reading)
+    }
+    if !alias.is_empty() { gmstyle.text(mut v, t, "alias", "Alias · $alias", .Reading) }
+    if !description.is_empty() { gmstyle.text(mut v, t, "description", "Description · $description", .Reading) }
+}
+
+priv fn has_breaks(lines: Vec<ui.TextField>) -> bool {
+    for i in 1..lines.len() {
+        if i+1 < lines.len() && lines[i].value.trim().is_empty() { return true }
+    }
+    false
+}
+
+// A lead line is part of the original text, even when drawn larger.
+priv fn paragraph_role(lines: Vec<ui.TextField>, i: u64) -> gmstyle.Role {
+    if lines[i].value.trim().is_empty() { return .Caption }
+    let start = i == 0 || lines[i-1].value.trim().is_empty()
+    if start && i+1 < lines.len() && !lines[i+1].value.trim().is_empty() { .Section } else { .Reading }
+}
+
+// Treat blank lines as paragraph breaks in Read. A lead line gets
+// typographic emphasis, never invented metadata, a link or a public
+// annotation. Leave a single paragraph and its accessible name intact.
+priv fn read_notes<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>) {
+    let .Some(lines) = s.form.fields.get_view("text") else { return }
+    if !has_breaks(lines) {
+        let raw = value(s.form, "text")
+        gmstyle.text(mut v, t, "notes", if raw.is_empty() { "No notes yet." } else { raw }, .Reading)
+        return
+    }
+    for i in 0..lines.len() {
+        let key = if i == 0 { "notes" } else { "notes/$i" }
+        let line = lines[i].value
+        let role = paragraph_role(lines,i)
+        if role == .Caption { v.spacer(key, .Fill, .Fixed { pt: t.gap * 0.5 }) }
+        else { v.text_box(key, line, .Fill, .Hug, gmstyle.style(mut v, t, role)) }
+    }
 }

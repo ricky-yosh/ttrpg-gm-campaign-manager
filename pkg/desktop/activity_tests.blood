@@ -1,0 +1,297 @@
+namespace desktop;
+
+priv fn activity_desk(width: f32) -> State fails { contract.Problem } {
+    activity_document(width, 13)?
+}
+
+priv fn activity_document(width: f32, count: u64) -> State fails { contract.Problem } {
+    let s = arranged()?
+    s.width = width
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    let lines = std.text.repeat("At the mill\n", count)
+    s.c.cache.rows.insert("session:s", contract.Row { id:"session:s", version:"1",
+        body: std.json.encode(model.Prep { name:"Inn", text: lines }) })
+    s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1",
+        body: std.json.encode(maps.MapRecord { name:"Mill", width:64, height:64 }) })
+    s.c.cache.rows.insert("pin:p", contract.Row { id:"pin:p", version:"1",
+        body: std.json.encode(maps.Pin { map:"map:m", label:"Mill", x:2, y:3 }) })
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    navigate(mut s, .Records)
+    refresh(mut s)
+    s
+}
+
+/// A committed CLI edit, delivered via the ordinary incremental data path.
+priv fn activity_move(mut s: State, actor: str, x: u64, y: u64) fails { contract.Problem } {
+    let pin = maps.Pin { map:"map:m", label:"Mill", x, y }
+    activity_change(mut s, actor, "pin.move", "pin:p", std.json.encode(pin), "1")?
+}
+
+priv fn activity_change(mut s: State, actor: str, method: str, id: str, body: str, geometry: str)
+    fails { contract.Problem } {
+    let revision = s.c.cache.cursor + 1
+    activity_edit(mut s, actor, "cli", "move-$revision", method, id, body, geometry)?
+}
+
+priv fn activity_edit(mut s: State, actor: str, origin: str, key: str, method: str, id: str, body: str, geometry: str)
+    fails { contract.Problem } {
+    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:s.ctx.generation }
+    let revision = s.c.cache.cursor + 1
+    let after = contract.Row { id:id.clone(), version:"$revision", body:body.clone() }
+    let .Some(before) = s.c.cache.rows.lookup(id) else { fail mismatch() }
+    let oldAccess = audit.classify(before, maps.links(before)?, s.c.cache.rows)?
+    let newAccess = audit.classify(after, maps.links(after)?, s.c.cache.rows)?
+    let group = contract.Group {
+        campaign:"c", epoch:"e", revision:"$revision", key:key.clone(), actor:actor.clone(),
+        origin:origin.clone(), method:method.clone(),
+        changes:[contract.Change { before, after, oldAccess, newAccess, geometry:geometry.clone() }],
+    }
+    let stream = sync.stream()
+    let request = sync.Request { binding:b.clone(), allowed:true, nowMs:revision+100 }
+    let part = sync.start(mut stream, request, false, sync.cursor(s.c.cache), revision, 0, Map.new(), [group], sync.Limits {})?
+    let _ = client.accept(mut s.c, b, part, revision+100, sync.Limits {})?
+    refresh(mut s)
+    editor_refresh(mut s)
+    resize(mut s)
+}
+
+priv fn activity_search(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell) {
+    scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id()
+    scene.input_with(mut s, .Commit { text:"Agent Activity", composed:false }, command_view, command_input)
+    scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.c.panel.open && s.query.value.is_empty()
+}
+
+test "J2-L.9 a scrolled panel keeps a visible keyboard target and its own workspace position" {
+    let s = activity_desk(1380.0)?
+    for i in 0..18 { activity_move(mut s, "agent", i+5, 5)? }
+    let h = hold_display(mut s)?
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let pin = gmactivity.focus_id(activity_parent(s.space))
+    let list = activity_parent(s.space).child("activity")
+    activity_search(mut s, mut scene, mut host)
+    assert scene.focused() == pin
+    scene.input_with(mut s, .Key { key:.Space }, command_view, command_input)
+    scene.input_with(mut s, .Activate(list.child("actors").child("Agent")), command_view, command_input)
+    scene.input_with(mut s, .Activate(list.child("group").index(19).child("inspect")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.panel.selected == 19
+    let .Some(box) = scene.rect_of(list) else { fail mismatch() }
+    scene.input_with(mut s, .Wheel { x:box.x+12.0, y:box.y+12.0, dy:360.0 }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let scrolled = scene.scroll_of(list)
+    assert scrolled > 200.0
+    activity_search(mut s, mut scene, mut host)
+    assert scene.focused() == pin && scene.control(pin).is_some()
+    assert scene.a11y.speak(pin).contains("Pin Activity") && scene.scroll_of(list) == scrolled
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Menu(.Create), mut cmds)
+    s.arrange.name.set("Prep")
+    layout_update(mut s, .Create, mut cmds)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.layout.tree.current != 1 && !s.c.panel.open && !s.c.panel.pinned && scene.control(pin).is_none()
+    activity_search(mut s, mut scene, mut host)
+    assert !s.c.panel.pinned && s.c.panel.actor.is_empty() && s.c.panel.selected == 0
+    let other = activity_parent(s.space).child("activity")
+    assert scene.rect_of(list).is_none() && scene.rect_of(other).is_some() && scene.scroll_of(other) == 0.0
+    let serial = s.serial
+    on(mut s, .Native(ticket(s, 1, 0), .Panel(1, .Close)), mut cmds)
+    assert s.c.panel.open && s.serial == serial
+    layout_update(mut s, .Switch(1), mut cmds)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.layout.tree.current == 1 && s.c.panel.open && s.c.panel.pinned
+    assert s.c.panel.actor == "agent" && s.c.panel.selected == 19 && scene.scroll_of(list) == scrolled
+    assert s.c.cache.cursor == 19 && s.c.drafts.is_empty()
+    assert_held(s, mut h)
+}
+
+priv fn activity_click(mut s: State, mut scene: ui.Scene<Msg>, id: ui.Id) fails { contract.Problem } {
+    let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+}
+
+/// Use the real scroll view and native field route. Never seed a model
+/// selection or scroll offset to stand in for the mounted controls.
+priv fn activity_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, body: ui.Id)
+    -> ui.Id fails { contract.Problem } {
+    activity_record_type(mut s, mut scene, mut host, body, "session:s")?
+}
+
+priv fn activity_record_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, body: ui.Id, id: str)
+    -> ui.Id fails { contract.Problem } {
+    let field = body.child("text").child("line/5")
+    let .Some(view) = scene.rect_of(body) else { fail mismatch() }
+    let .Some(target) = scene.rect_of(field) else { fail mismatch() }
+    let dy = target.y - view.y - 12.0
+    scene.input_with(mut s, .Wheel { x:view.x+5.0, y:view.y+5.0, dy }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(shown) = scene.rect_of(field) else { fail mismatch() }
+    assert shown.y >= view.y && shown.bottom() <= view.bottom() && scene.scroll_of(body) > 0.0
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text:"雪X", composed:false }, command_view, command_input)
+    scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+    let input = client.input(s.c, s.active)
+    assert input.focus == "$id/text/5" && input.anchor == 15 && input.caret == 14
+    assert input.scroll == scene.scroll_of(body).to_u64() && input.scroll > 0
+    assert client.draft(s.c, s.active, id) is .Some(d) && d.local.contains("At the mill雪X")
+    field
+}
+
+test "J2-L.9 a pinned filter updates beside a scrolled composition without moving the caret or camera" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        for width in [940.0f32, 1380.0f32] {
+            let s = activity_desk(width)?
+            let h = hold_display(mut s)?
+            let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            scene.prefer(.Instant)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            activity_click(mut s, mut scene, query_id())?
+            scene.input_with(mut s, .Commit { text:"Agent Activity", composed:false }, command_view, command_input)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            activity_click(mut s, mut scene, cue_id())?
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            let pin = gmactivity.focus_id(activity_parent(s.space))
+            let list = activity_parent(s.space).child("activity")
+            assert scene.focused() == pin
+            activity_click(mut s, mut scene, pin)?
+            activity_click(mut s, mut scene, list.child("actors").child("Agent"))?
+            activity_click(mut s, mut scene, list.child("feedback").child("follow"))?
+            assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.follow
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            let editor = s.active
+            let body = layout_parent(editor).child("workspace").child("forms").child("records").child("session:s").child("body")
+            let field = activity_type(mut s, mut scene, mut host, body)?
+            scene.input_with(mut s, .Preedit { text:"はる", cursor_start:0, cursor_end:6 }, command_view, command_input)
+            assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+            let point = client.input(s.c, editor)
+            let drafts = s.c.drafts.clone()
+            let camera = gmmap.bookmark(s.board)
+            let fieldBox = scene.rect_of(field)
+            let view = scene.rect_of(body)
+            assert point.composition == "はる"
+            // First compare an ordinary no-edit redraw at the same
+            // focus and bounds, then both kinds of committed change.
+            for actor in ["", "human", "agent"] {
+                if !actor.is_empty() { activity_move(mut s, actor, s.c.cache.cursor + 4, 5)? }
+                redraw(mut s, mut runner, s.c.cache.cursor + 100)
+                scene.invalidate()
+                let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+                assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+                assert s.ctx.frame.quiet == !actor.is_empty() && s.ctx.frame.highlights.is_empty()
+                assert scene.rect_of(field) == fieldBox && scene.rect_of(body) == view
+                assert scene.focused() == field && scene.scroll_of(body).to_u64() == point.scroll
+                assert scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
+                assert scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_start == 0 && mark.cursor_end == 6
+                assert s.active == editor && s.c.drafts == drafts && client.input(s.c, editor) == point
+                assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.panel.selected == 0
+                assert scene.a11y.node(list.child("group").index(2).child("inspect")).is_none()
+                let agent = scene.a11y.speak(list.child("group").index(3).child("inspect"))
+                assert agent.contains("Moved pin:p") == (actor == "agent")
+                assert gmmap.bookmark(s.board) == camera && s.back.is_none()
+                assert_held(s, mut h)
+            }
+            scene.input_with(mut s, .Commit { text:"春", composed:true }, command_view, command_input)
+            assert gmforms.capture_input(mut s.forms, mut s.c, scene)
+            assert !client.composing(s.c, editor) && s.c.cache.cursor == 3
+            assert client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains("At the mill雪春")
+            assert_held(s, mut h)
+        }
+    }
+}
+
+test "J2-L.9 command, pin and close stay reachable at minimum size with large high-contrast text" {
+    let s = activity_desk(940.0)?
+    s.height = 600.0
+    appearance_changed(mut s, routing.Preferences { scale:2.0, differentiate:true, reduced:true })
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Reduced)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    activity_search(mut s, mut scene, mut host)
+    let column = activity_parent(s.space)
+    let pin = gmactivity.focus_id(column)
+    let close = column.child("header").child("actions").child("close")
+    let .Some(button) = scene.rect_of(pin) else { fail mismatch() }
+    let .Some(cancel) = scene.rect_of(close) else { fail mismatch() }
+    let .Some(list) = scene.rect_of(column.child("activity")) else { fail mismatch() }
+    assert scene.focused() == pin && scene.control(pin).is_some() && scene.control(close).is_some()
+    assert button.x >= 0.0 && button.right() <= s.width && button.bottom() <= cancel.y
+    assert cancel.right() <= s.width && cancel.bottom() <= list.y && list.h > 0.0
+    scene.input_with(mut s, .Key { key:.Space }, command_view, command_input)
+    assert s.c.panel.pinned
+    activity_click(mut s, mut scene, close)?
+    assert !s.c.panel.open && !s.c.panel.pinned
+}
+
+test "J2-L.6 dismissal of a footer notice cannot consume the private recovery status" {
+    let s = activity_desk(1380.0)?
+    let h = hold_display(mut s)?
+    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+    client.disconnect(mut s.c,b,false)?
+    let next = sync.Binding { connection:2, ..b }
+    let cursor = client.attach(mut s.c,next,200)?
+    let request = sync.Request { binding:next.clone(), allowed:true, nowMs:201 }
+    let rows = s.c.cache.rows.clone()
+    rows.insert("npc:n7",contract.Row { id:"npc:n7", version:"2", body:r#"{"name":"Willow"}"# })
+    let stream = sync.stream()
+    let part = sync.start(mut stream,request,true,cursor,2,0,rows,[],sync.Limits {})?
+    let applied = client.accept(mut s.c,next,part,201,sync.Limits {})?
+    s.ctx.generation = next.connection
+    refresh(mut s)
+    editor_refresh(mut s)
+    resize(mut s)
+    let message = "History gap. Resynced from snapshot at 2"
+    assert applied.quiet && applied.snapshot && client.summary(s.c) == message && !s.c.panel.open
+    let cmds = ui.Cmds.new<Msg>()
+    s.notice = "Separate notice"
+    update(mut s,.Dismiss,mut cmds)?
+    assert s.notice.is_empty() && client.summary(s.c) == message && !s.c.panel.open
+    let scene = ui.Scene.open<Msg>(2048,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let footer = ui.key("root").child("status")
+    assert scene.a11y.node(footer.child("message")).is_none()
+    assert scene.a11y.speak(footer.child("status")).contains("Revision 2")
+    activity_search(mut s,mut scene,mut host)
+    let list = activity_parent(s.space).child("activity")
+    let summary = list.child("recovery")
+    assert scene.a11y.speak(summary).contains(message)
+    assert scene.control(list.child("dismiss-recovery")).is_some()
+    assert gmactivity.update(mut s.activity,mut s.c,s.ctx,.Ask(.Activity))? is .None
+    let effect = gmactivity.update(mut s.activity,mut s.c,s.ctx,.Confirm(.Activity))?
+    assert effect is .Call { method, .. } && method == "history.clearActivity"
+    reply(mut s,.Activity,gmview.Reply { method:"history.clearActivity", value:"{}" })?
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert scene.a11y.node(summary).is_none() && gmactivity.waiting(s.activity,s.c)
+    client.observe(mut s.c,next,sync.head(request,2,2)?)?
+    refresh(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert scene.a11y.speak(summary).contains("Resynced from snapshot") && !scene.a11y.speak(summary).contains("at 2")
+    scene.input_with(mut s,.Activate(list.child("dismiss-recovery")),command_view,command_input)
+    assert client.summary(s.c).is_empty() && s.c.panel.open && s.c.cache.cursor == 2 && !s.c.follow
+    assert_held(s,mut h)
+}

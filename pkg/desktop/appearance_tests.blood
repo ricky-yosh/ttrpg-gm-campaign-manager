@@ -1,0 +1,300 @@
+namespace desktop;
+
+/// In-process Presenter boundary for private UI trials. Send the desktop's
+/// actual requests through the owner and acknowledge the receiver's output.
+/// Only the texture handles are synthetic. Keep the RGB bytes for comparison.
+priv struct HeldDisplay {
+    owner: presenter.Owner = presenter.Owner.new(),
+    player: presenter.Receiver = presenter.Receiver.new(),
+    status: presenter.Status = stopped(),
+}
+
+priv fn display_digest(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text)) }
+
+priv fn hold_display(mut s: State) -> HeldDisplay fails { contract.Problem } {
+    let h = HeldDisplay {}
+    let generation = "00000000000000000000000000000001"
+    let now: u64 = 100
+    presenter.attach(mut h.owner, 7)?
+    s.table.renewAt = now + presenter.RENEW_MS
+    for action in [Action.Start, .Stage("map:m"), .Review, .Publish, .Pause, .Stage("map:m"), .Review] {
+        let request = command(s.table, observed(s.table, action.clone()), now)?
+        let pixels = if s.table.current.frame == 0 { "0000ff0000ff0000ff0000ff" } else { "ffffff0000ff0000ff0000ff" }
+        let image = presenter.Candidate { width: 2, height: 2, pixels }
+        image.dependencies.insert("map:m", "1")
+        let result = presenter.handle(mut h.owner, 7, now, request.method, request.params, generation,
+            image, s.c.cache.rows, display_digest)?
+        response(mut s, gmview.Reply { method: request.method, value: result }, now)?
+        if s.table.current.pending {
+            let frames = presenter.take_output(mut h.owner)
+            assert frames.len() == 1
+            let d = presenter.receive(mut h.player, frames[0], now, display_digest)?
+            assert d.redraw == (action is .Publish)
+            presenter.applied(mut h.player, d.ack, now)?
+            presenter.ack(mut h.owner, d.ack, now)?
+            status_update(mut s.table, "presenter.status", presenter.status(h.owner, s.c.cache.rows))?
+        }
+        if action is .Stage(_) {
+            let .Some(read) = upkeep(s.table, now) else { fail mismatch() }
+            assert read.method == "presenter.preview"
+            let part = presenter.handle(mut h.owner, 7, now, read.method, read.params, "", presenter.Candidate {},
+                s.c.cache.rows, display_digest)?
+            response(mut s, gmview.Reply { method: read.method, value: part }, now)?
+            assert s.table.next.pixels == image.pixels
+            s.table.next.id = ui.ImageId { raw: if s.table.current.frame == 0 { 1 } else { 2 } }
+        }
+    }
+    h.status = presenter.status(h.owner, s.c.cache.rows)
+    assert h.status.mode == "paused" && h.status.reviewed && !h.status.stale && h.status.frame == 1
+    assert s.table.live.pixels == "0000ff0000ff0000ff0000ff"
+    assert s.table.next.pixels == "ffffff0000ff0000ff0000ff"
+    h
+}
+
+priv fn assert_held(s: State, mut h: HeldDisplay) {
+    assert s.table.current == h.status && presenter.status(h.owner, s.c.cache.rows) == h.status
+    assert s.table.live.id.raw == 1 && s.table.next.id.raw == 2
+    assert presenter.image(h.player).pixels == s.table.live.pixels
+    assert presenter.selected(h.owner, "presenter.live").pixels == s.table.live.pixels
+    assert presenter.selected(h.owner, "presenter.preview").pixels == s.table.next.pixels
+    assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none() && s.ctrl.method.is_empty()
+    assert s.hosts.control == Ticket {} && s.hosts.copy == Ticket {}
+    assert s.hosts.intent == Ticket {} && s.table.motion.tool.is_empty() && upkeep(s.table, 100).is_none()
+    assert presenter.take_output(mut h.owner).is_empty() && presenter.pending(h.player).ack.is_empty()
+}
+
+priv fn editor_pair() -> State fails { contract.Problem } { editor_pair_on(.Right)? }
+
+priv fn editor_pair_on(edge: gmlayout.Edge) -> State fails { contract.Problem } {
+    let s = arranged()?
+    s.width = 940.0
+    s.height = 600.0
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    let body = std.json.encode(maps.MapRecord { name: "Mill", width: 64, height: 64 })
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "1", body })
+    refresh(mut s)
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    bind_editor(mut s)
+    let area = layout_area(s)
+    let map = gmlayout.Binding { kind: .Map, target: "map:m" }
+    assert gmlayout.split(mut s.layout, 2, edge, map, area)
+    assert gmlayout.activate(mut s.layout, s.active)
+    materialize(mut s)
+    s
+}
+
+priv fn shown_style(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Style fails { contract.Problem } {
+    let .Some(index) = scene.slab.shown.find(id) else { fail mismatch() }
+    scene.slab.shown.style[index]
+}
+
+test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact paused pixels stay private" {
+    let s = editor_pair()?
+    let h = hold_display(mut s)?
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let editor = s.active
+    let board = gmlayout.editors(s.layout)[1]
+    let stale = ticket(s, 1, editor)
+    remount(mut s.hosts, editor)
+    remount(mut s.hosts, board)
+    let mountedRecord = ticket(s, 1, editor)
+    let mountedMap = ticket(s, 1, board)
+    let records = layout_parent(editor).child("workspace")
+    let record = records.child("forms").child("records").child("session:s")
+    let field = record.child("body").child("name").child("line/0")
+    let actions = record.child("status").child("actions")
+    let save = actions.child("save")
+    let compare = actions.child("compare")
+    let tools = layout_parent(board).child("workspace").child("map").child("panel").child("tools")
+    let more = tools.child("more")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(bounds) = scene.rect_of(records) else { fail mismatch() }
+    let .Some(form) = scene.rect_of(records.child("forms")) else { fail mismatch() }
+    assert form.w == bounds.w && form.y == bounds.y + layout_theme(s).control + 4.0
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: "AB", composed: false }, command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.eph.selection is .Some(range) && range.field == field && range.anchor == 5 && range.head == 4
+    assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+    let input = client.input(s.c, editor)
+    let drafts = s.c.drafts.clone()
+    let layout = s.layout.tree.clone()
+    let serial = s.serial
+    assert input.focus == "session:s/name/0" && input.anchor == 5 && input.caret == 4
+    assert client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains("InnAB")
+    let baseline = shown_style(scene, compare)?
+    let rect = scene.rect_of(field)
+    // One semantic edit with no accessibility preference change. An
+    // already-mounted editor must not keep its previous copy of the bank.
+    let beforeMap = shown_style(scene, more)?
+    let metrics = gmstyle.Metrics { radius: 10 }
+    s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, metrics)
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let original = shown_style(scene, compare)?
+    assert baseline.radius == 6.0 && beforeMap.radius == 6.0
+    assert original == ui.Style { radius: 10.0, ..baseline }
+    assert shown_style(scene, more)? == ui.Style { radius: 10.0, ..beforeMap }
+    assert scene.focused() == field && scene.rect_of(field) == rect
+    assert scene.eph.selection is .Some(range) && range.field == field && range.anchor == 5 && range.head == 4
+    assert s.c.drafts == drafts && s.layout.tree == layout && client.input(s.c, editor) == input
+    assert accepts(s, mountedRecord) && accepts(s, mountedMap) && !accepts(s, stale)
+    assert_held(s, mut h)
+    for prefs in [routing.Preferences {}, routing.Preferences { contrast: true },
+        routing.Preferences { scale: 1.5, differentiate: true, reduced: true }, routing.Preferences {}] {
+        s.changed = false
+        let changed = s.hosts.preferences != prefs
+        appearance_changed(mut s, prefs)
+        assert s.changed == changed
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let a = shown_style(scene, compare)?
+        let b = shown_style(scene, more)?
+        let primary = shown_style(scene, save)?
+        assert a.bg == b.bg && a.color == b.color && a.font == b.font && a.hover_bg == b.hover_bg
+        assert a.focus_for == compare && b.focus_for == more
+        assert a.radius == 10.0 && b.radius == 10.0 && primary.radius == 10.0
+        assert (a.bg != original.bg) == (prefs.contrast || prefs.differentiate)
+        assert a.font.size_pt == original.font.size_pt * prefs.scale
+        assert primary.bg == gmstyle.appearance(layout_theme(s), .Confirm).bg && primary.bg != a.bg
+        if prefs.reduced { assert a.transition is .Snap && b.transition is .Snap }
+        if prefs.scale == 1.0 { assert scene.rect_of(field) == rect }
+        assert scene.a11y.speak(compare).contains("Compare") && scene.a11y.speak(more).contains("More map tools")
+        for id in [compare, more, save] {
+            let .Some(node) = scene.a11y.node(id) else { fail mismatch() }
+            assert node.role is .Button && (node.flags & ui.DISABLED) == 0
+            let .Some(box) = scene.rect_of(id) else { fail mismatch() }
+            assert box.w > 0.0 && box.h > 0.0 && box.right() <= s.width && box.bottom() <= s.height
+        }
+        assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+        assert scene.eph.selection is .Some(range) && range.field == field && range.anchor == 5 && range.head == 4
+        assert scene.focused() == field && gmforms.focused(s.forms, s.c) == field && client.input(s.c, editor) == input
+        assert s.c.drafts == drafts && s.serial == serial && s.active == editor && s.layout.tree == layout
+        assert s.c.cache.cursor == 1 && layout_access(s, editor) && layout_access(s, board)
+        assert accepts(s, mountedRecord) && accepts(s, mountedMap) && !accepts(s, stale)
+        assert_held(s, mut h)
+    }
+    // The app setting also takes effect when the host preferences never change.
+    let cmds = ui.Cmds.new<Msg>()
+    for reduced in [true, false] {
+        on(mut s, .Native(mountedRecord, .Activity(.Reduced(reduced))), mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert layout_theme(s).prefs.reduced == reduced
+        assert (shown_style(scene, compare)?.transition is .Snap) == reduced
+        assert (shown_style(scene, more)?.transition is .Snap) == reduced
+        assert scene.focused() == field && client.input(s.c, editor) == input && s.c.drafts == drafts
+        assert_held(s, mut h)
+    }
+    on(mut s, .Native(stale, .Form(.Discard)), mut cmds)
+    assert cmds.is_empty() && s.c.drafts == drafts && client.input(s.c, editor) == input
+    scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, command_view, command_input)
+    assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+    assert client.input(s.c, editor).composition == "ゆき" && !client.composing(s.c, board)
+    appearance_changed(mut s, routing.Preferences { contrast: true, reduced: true })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.eph.preedit is .Some(p) && p.field == field && p.cursor_start == 0 && p.cursor_end == 6
+    assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+    assert client.input(s.c, editor).composition == "ゆき" && scene.control(save).is_none()
+    assert s.c.drafts == drafts && accepts(s, mountedRecord) && accepts(s, mountedMap)
+    assert_held(s, mut h)
+    scene.input_with(mut s, .Commit { text: "雪", composed: true }, command_view, command_input)
+    assert gmforms.capture_input(mut s.forms, mut s.c, scene)
+    appearance_changed(mut s, routing.Preferences {})
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !client.composing(s.c, editor) && scene.control(save).is_some()
+    assert client.draft(s.c, editor, "session:s") is .Some(after) && after.local.contains("InnA雪")
+    let retained = s.c.drafts.clone()
+    let returned = client.input(s.c, editor)
+    let left = shown_style(scene, save)?
+    let right = shown_style(scene, actions.child("discard"))?
+    let mapStyle = shown_style(scene, more)?
+    let nav = ui.key("root").child("arrangement").child("nav-frame").child("navigation")
+    let rail = scene.rect_of(nav)
+    scene.input_with(mut s, .Focus(save), command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+    assert scene.focused() == compare && scene.focus_visible()
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(compare).contains("Hide comparison")
+    let .Some(opened) = scene.a11y.node(compare) else { fail mismatch() }
+    assert opened.role is .Button && (opened.flags & ui.EXPANDED) != 0 && (opened.flags & ui.SELECTED) == 0
+    let local = shown_style(scene, compare)?
+    assert local.color == gmstyle.appearance(layout_theme(s), .Command).color && local.color != original.color
+    assert local.radius == 10.0 && left.radius == 10.0 && mapStyle.radius == 10.0
+    assert shown_style(scene, save)? == left && shown_style(scene, actions.child("discard"))? == right
+    assert shown_style(scene, more)? == mapStyle && rail.is_some() && scene.rect_of(nav) == rail
+    // Keep the expanded command role. Change just this mounted action
+    // across both palettes, then clear it independently of the role.
+    let one = gmstyle.ActionRadius { id: compare, radius: 4 }
+    s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, gmstyle.Metrics { local: .Some(one), ..metrics })
+    resize(mut s)
+    for high in [true, false] {
+        appearance_changed(mut s, routing.Preferences { contrast: high })
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let t = layout_theme(s)
+        assert shown_style(scene, compare)?.color == gmstyle.appearance(t, .Command).color
+        assert shown_style(scene, compare)?.radius == 4.0
+        for id in [more, save, actions.child("discard")] { assert shown_style(scene, id)?.radius == 10.0 }
+        assert shown_style(scene, more)?.color == gmstyle.appearance(t, .Button).color
+        assert shown_style(scene, save)?.bg == gmstyle.appearance(t, .Confirm).bg
+        assert shown_style(scene, actions.child("discard"))?.color == gmstyle.appearance(t, .Danger).color
+        assert scene.focused() == compare && scene.rect_of(nav) == rail
+        assert scene.a11y.node(compare) is .Some(active) && (active.flags & ui.SELECTED) == 0
+        assert_held(s, mut h)
+    }
+    s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, metrics)
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert shown_style(scene, compare)? == local && scene.focused() == compare
+    scene.input_with(mut s, .Activate(compare), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert shown_style(scene, compare)? == original && scene.a11y.speak(compare).contains("Compare")
+    assert_held(s, mut h)
+    let .Some(button) = scene.rect_of(more) else { fail mismatch() }
+    scene.input_with(mut s, .Down { x: button.x + 4.0, y: button.y + 4.0 }, command_view, command_input)
+    assert scene.pressed() == more
+    scene.input_with(mut s, .Up { x: button.x + 4.0, y: button.y + 4.0 }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.active == board && scene.a11y.speak(more).contains("Less")
+    assert scene.a11y.node(more) is .Some(menu) && (menu.flags & ui.EXPANDED) != 0
+    scene.input_with(mut s, .Activate(more), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.c.drafts == retained && client.input(s.c, editor) == returned
+    assert !scene.a11y.speak(more).contains("Less")
+    assert scene.a11y.node(more) is .Some(closed) && (closed.flags & ui.EXPANDED) == 0
+    assert_held(s, mut h)
+
+    // Recoloring during a data outage cannot put Save or a Map edit back
+    // into traversal or create an accessibility activation route.
+    let before = s.serial
+    s.c.cache.stale = true
+    appearance_changed(mut s, routing.Preferences { contrast: true })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !layout_access(s, editor) && !layout_access(s, board)
+    for id in [save, tools.child("Move")] {
+        let .Some(node) = scene.a11y.node(id) else { fail mismatch() }
+        assert (node.flags & ui.DISABLED) != 0 && scene.control(id).is_none()
+        scene.input_with(mut s, .Activate(id), command_view, command_input)
+    }
+    scene.input_with(mut s, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+    assert s.serial == before && s.c.drafts == retained && s.c.cache.cursor == 1
+    assert_held(s, mut h)
+    s.c.cache.stale = false
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(save).is_some() && scene.control(tools.child("Move")).is_some()
+    assert s.c.drafts == retained && s.active == board && s.c.cache.cursor == 1
+    assert_held(s, mut h)
+}

@@ -132,14 +132,14 @@ test "J2-U.7 two private portrait size changes and Edit preserve draft text, sel
     let scroll = scene.scroll_of(body)
     let .Some(anchor) = scene.rect_of(field_id(a.s, "npc:ash", "text", 0)) else { fail invalid() }
     let photo = root.child("portrait")
-    let .Some(before) = scene.rect_of(photo.child("picture")) else { fail invalid() }
+    let .Some(before) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
     for action in ["size", "size", "edit"] {
         let button = photo.child("actions").child(action)
         assert scene.a11y.speak(button).contains("portrait")
         scene.input_with(mut a, .Activate { id: button }, scene_draw, scene_update)
         scene.invalidate()
         let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
-        let .Some(after) = scene.rect_of(photo.child("picture")) else { fail invalid() }
+        let .Some(after) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
         if a.s.form.expanded || a.s.form.editPortrait { assert after.h > before.h }
         else { assert after.h == before.h }
         let .Some(at) = scene.rect_of(field_id(a.s, "npc:ash", "text", 0)) else { fail invalid() }
@@ -165,7 +165,7 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let root = ui.key("root").child("workspace").child("forms").child("records").child("npc:ash")
     let show = root.child("portrait").child("actions").child("show")
-    primary(mut a.s, true)
+    portrait_host(mut a.s, .Primary)
     let privateNpc = model.Prep { publicPortrait: "", ..npc.clone() }
     feed(mut a, "npc:ash", std.json.encode(privateNpc))?
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
@@ -173,12 +173,14 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     assert a.c.drafts.is_empty() && a.s.form.publicPortrait.is_empty() && !a.sent
     feed(mut a, "npc:ash", std.json.encode(npc))?
     for host in ["secondary", "lost", "main", "dirty"] {
-        primary(mut a.s, host != "secondary")
-        accessible(mut a.s, host != "lost")
+        portrait_host(mut a.s, if host == "secondary" { .Detached } else { .Primary })
+        accessible(mut a.s, if host != "lost" { .Ready } else { .Unavailable })
         if host == "dirty" { local(mut a, type_text("text", "Draft"))? }
         scene.invalidate()
         let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
         assert scene.rect_of(show).is_some() == (host == "main")
+        assert portrait_action(a.s,a.c,"npc:ash") == (host == "main")
+        assert !portrait_action(a.s,a.c,"npc:other")
         if host == "main" { assert scene.a11y.speak(show).contains("Show portrait") }
     }
     assert !a.sent && a.c.cache.cursor == 4
@@ -186,4 +188,319 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     local(mut a, .Compare)?
     let revision = a.c.cache.cursor
     assert (try local(mut a, .Rebase(revision))).is_err()
+}
+
+test "UX-26 and UX-27 put the portrait beside its identity without moving the notes" {
+    for size in [(420.0f32,592.0f32),(578.0f32,840.0f32),(1180.0f32,720.0f32),(1810.0f32,956.0f32)] {
+        let a = fixture()?
+        let hash = std.text.repeat("a",64)
+        let (width,height) = size
+        let long = width == 420.0
+        let npc = model.Prep {
+            name:if long { "Mara Venn, Keeper of the Northern Watermills and the River Gate" } else { "Mara Venn" },
+            portrait:hash.clone(), publicPortrait:hash.clone(),
+            publicAlias:if long { "The Miller of the Lower River and the Ancient Bridge" } else { "The Miller" },
+            text:"Stays by the water.",
+        }
+        feed(mut a,"npc:ash",std.json.encode(npc))?
+        local(mut a,.Open("npc:ash"))?
+        portrait_host(mut a.s,.Primary)
+        let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+        a.s.thumb = Thumbnail { digest:hash.clone(), generation:1, dirty:true }
+        configure(mut a.s,a.s.theme.clone(),width,height)
+        let scene = ui.Scene.open<Msg>(768,width,height)
+        defer scene.close()
+        let w = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+        let root = records_root().child("npc:ash")
+        let photo = root.child("portrait")
+        let actions = photo.child("actions")
+        let show = actions.child("show")
+        let title = photo.child("intro").child("identity").child("title").child("heading")
+        let .Some(waiting) = scene.rect_of(title) else { fail invalid() }
+        let .Some(fields) = scene.rect_of(root.child("body")) else { fail invalid() }
+        assert scene.control(show).is_none() && scene.rect_of(actions.child("loading")).is_some()
+        assert scene.control(actions.child("size")).is_none() && !portrait_action(a.s,a.c,"npc:ash")
+        if long {
+            assert scene.a11y.speak(title).contains(npc.name)
+            assert scene.a11y.speak(photo.child("intro").child("alias")).contains(npc.publicAlias)
+        }
+        a.s.thumb = Thumbnail { digest:hash, generation:1, texture:ui.ImageId.external(slot), width:187, height:256 }
+        scene.invalidate()
+        let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+        assert scene.rect_of(title) == .Some(waiting) && scene.rect_of(root.child("body")) == .Some(fields)
+        let .Some(name) = scene.rect_of(title) else { fail invalid() }
+        let .Some(pic) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
+        let .Some(button) = scene.rect_of(show) else { fail invalid() }
+        let .Some(bar) = scene.rect_of(actions) else { fail invalid() }
+        let .Some(body) = scene.rect_of(root.child("body")) else { fail invalid() }
+        assert pic.h >= 76.0 && pic.right() < name.x && name.right() <= button.x
+        assert name.y < pic.bottom() && name.bottom() > pic.y
+        assert name.x - pic.right() <= 60.0 && body.w <= 828.0
+        if width >= 1180.0 {
+            assert pic.h >= height * 0.28 && pic.h <= height * 0.40
+            assert body.h >= height * 0.36 && body.bottom() <= height
+            assert (pic.w * 256.0 - pic.h * 187.0).abs() < 1.0
+        }
+        assert bar.right() <= width && body.x == pic.x
+        assert button.y >= bar.y && button.bottom() <= bar.bottom() && button.right() <= bar.right()
+        assert scene.a11y.node(show) is .Some(node) && node.role is .Button
+        assert scene.a11y.speak(show).contains("Show portrait")
+        assert scene.control(actions.child("edit").child("remove")).is_none()
+        let notes = field_id(a.s,"npc:ash","text",0)
+        let .Some(anchor) = scene.rect_of(notes) else { fail invalid() }
+        let editor = a.c.editor.clone()
+        for label in ["Expand portrait","Compact portrait","Edit portrait"] {
+            let edit = label == "Edit portrait"
+            let target = actions.child(if edit { "edit" } else { "size" })
+            assert scene.a11y.speak(target).contains(label)
+            let .Some(hit) = scene.rect_of(target) else { fail invalid() }
+            assert hit.x >= bar.x && hit.right() <= bar.right() && hit.y >= bar.y && hit.bottom() <= bar.bottom()
+            let x = hit.x + hit.w * 0.5
+            let y = hit.y + hit.h * 0.5
+            scene.input_with(mut a,.Down { x,y },scene_draw,scene_update)
+            scene.input_with(mut a,.Up { x,y },scene_draw,scene_update)
+            scene.invalidate()
+            let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+            let .Some(next) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
+            assert scene.rect_of(title) == .Some(name) && scene.rect_of(root.child("body")) == .Some(body)
+            assert a.s.form.expanded == (label == "Expand portrait") && a.s.form.editPortrait == edit
+            assert (next.h > pic.h) == (a.s.form.expanded || a.s.form.editPortrait)
+            if label == "Compact portrait" { assert next == pic }
+            assert scene.control(show).is_some() == !edit && scene.rect_of(notes) == .Some(anchor)
+            assert a.c.editor == editor && !a.sent && a.c.drafts.is_empty() && !picking(a.s)
+            assert a.c.cache.cursor == 2 && row(a.c,"npc:ash").body == std.json.encode(npc)
+            assert a.s.form.portrait == npc.portrait && a.s.form.publicPortrait == npc.publicPortrait
+        }
+        assert a.s.form.editPortrait && scene.control(show).is_none()
+        for key in ["select","remove","done"] {
+            let .Some(item) = scene.rect_of(actions.child("edit").child(key)) else { fail invalid() }
+            assert item.y >= bar.y && item.right() <= bar.right() && item.bottom() <= bar.bottom()
+        }
+        assert scene.control(actions.child("eligible")).is_some()
+        if long {
+            accessible(mut a.s,.Unavailable)
+            scene.invalidate()
+            let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+            assert scene.control(actions.child("edit").child("select")).is_none()
+            assert scene.control(actions.child("eligible")).is_none() && scene.control(show).is_none()
+            assert (try pick_portrait(mut a)).is_err() && !picking(a.s)
+            assert (try local(mut a,.PublicPortrait(false))).is_err()
+            accessible(mut a.s,.Ready)
+            pick_portrait(mut a)?
+            scene.invalidate()
+            let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+            assert scene.rect_of(actions.child("loading")).is_some() && scene.control(show).is_none()
+            assert scene.control(actions.child("size")).is_none() && scene.control(actions.child("eligible")).is_none()
+            for key in ["select","remove","done"] {
+                assert scene.control(actions.child("edit").child(key)).is_none()
+            }
+            assert (try local(mut a,.RemovePortrait)).is_err() && picking(a.s)
+            imported(mut a.s,mut a.c,context(),gmview.Reply { method:"image.import",error:"cancelled" })?
+            scene.invalidate()
+            let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+            assert !picking(a.s) && scene.control(actions.child("edit").child("select")).is_some()
+            assert scene.rect_of(notes) == .Some(anchor) && a.c.editor == editor
+            assert a.s.form.portrait == npc.portrait && a.s.form.publicPortrait == npc.publicPortrait
+            assert a.c.cache.cursor == 2 && !a.sent && a.c.drafts.is_empty()
+        }
+    }
+}
+
+test "Q61 a draft of the same NPC in another pane blocks inspection without changing either editor" {
+    let a = fixture()?
+    let hash = std.text.repeat("a",64)
+    let id = "npc:ash"
+    let npc = model.Prep { name:"Mara",portrait:hash.clone(),publicPortrait:hash.clone() }
+    feed(mut a,id,std.json.encode(npc))?
+    a.s = open_for(4)
+    let other = open_for(9)
+    refresh(mut a.s,a.c,context())
+    refresh(mut other,a.c,context())
+    select(mut a.s,a.c,id)?
+    select(mut other,a.c,id)?
+    portrait_host(mut a.s,.Primary)
+    let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+    a.s.thumb = Thumbnail { digest:hash,generation:1,texture:ui.ImageId.external(slot),width:4,height:3 }
+    let scene = ui.Scene.open<Msg>(512,820.0,510.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let show = records_root().child(id).child("portrait").child("actions").child("show")
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.control(show).is_some()
+    assert update(mut other,mut a.c,context(),type_text("text","Unsaved in pane nine"))? is .None
+    let drafts = a.c.drafts.clone()
+    let input = client.input(a.c,9)
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert client.draft(a.c,4,id).is_none() && client.draft(a.c,9,id).is_some()
+    assert !portrait_action(a.s,a.c,id) && scene.control(show).is_none()
+    assert drafts == a.c.drafts && client.input(a.c,9) == input && !a.sent
+    assert update(mut other,mut a.c,context(),.Discard)? is .None
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.control(show).is_some() && a.c.drafts.is_empty() && !a.sent
+}
+
+test "Q05 Read record is local to a saved NPC and waits for marked text" {
+    let a = fixture()?
+    local(mut a,.New("npc"))?
+    assert (try local(mut a,.Document)).is_err()
+    local(mut a,.Discard)?
+    local(mut a,.Open("npc:ash"))?
+    client.set_input(mut a.c,0,client.Editor { composition:"ゆき",focus:"npc:ash/text/0" })
+    assert (try local(mut a,.Document)).is_err()
+    assert a.s.form.page != .Read && client.input(a.c,0).composition == "ゆき"
+    client.set_input(mut a.c,0,client.Editor {})
+    local(mut a,.Document)?
+    assert a.s.form.page == .Read
+    local(mut a,.Document)?
+    assert a.s.form.page != .Read && a.c.drafts.is_empty() && a.c.cache.cursor == 1
+}
+
+test "J2-U.7 Read and Edit record keep the NPC identity, links and unsaved note selection" {
+    for width in [578.0f32,1180.0] {
+        let a = fixture()?
+        let id = "npc:ash"
+        let hash = std.text.repeat("a",64)
+        let npc = model.Prep {
+            name:"Mara Venn",portrait:hash.clone(),publicPortrait:hash.clone(),
+            publicLabel:"Mara",publicAlias:"The Miller",publicDescription:"Wears a blue coat.",
+            links:["faction:oak"],
+        }
+        feed(mut a,id,std.json.encode(npc))?
+        local(mut a,.Open(id.clone()))?
+        portrait_host(mut a.s,.Primary)
+        let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+        a.s.thumb = Thumbnail { digest:hash.clone(),generation:1,texture:ui.ImageId.external(slot),width:187,height:256 }
+        configure(mut a.s,a.s.theme.clone(),width,840.0)
+        let scene = ui.Scene.open<Msg>(768,width,840.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let root = records_root().child(id)
+        let photo = root.child("portrait")
+        let title = photo.child("intro").child("identity").child("title").child("heading")
+        let body = root.child("body")
+        let mode = body.child("mode")
+        let field = field_id(a.s,id,"text",0)
+        let linkedRow = body.child("link/faction:oak")
+        assert scene.control(field).is_some() && scene.control(linkedRow.child("unlink")).is_some()
+        scene.input_with(mut a,.Focus(field),scene_draw,scene_update)
+        scene.input_with(mut a,.Commit { text:"Hides the key.",composed:false },scene_draw,scene_update)
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        scene.input_with(mut a,.Key { key:.Left,mods:ui.Mods { shift:true } },scene_draw,scene_update)
+        let _ = capture_input(mut a.s,mut a.c,scene)
+        let selection = a.s.form.fields.get("text")?[0].selection
+        let draft = a.c.drafts.clone()
+        assert selection.anchor != selection.caret && !draft.is_empty()
+        let .Some(anchor) = scene.rect_of(title) else { fail invalid() }
+        for label in ["Read record","Edit record"] {
+            let reading = label == "Read record"
+            assert scene.a11y.speak(mode).contains(label)
+            let .Some(area) = scene.rect_of(body) else { fail invalid() }
+            let .Some(hit) = scene.rect_of(mode) else { fail invalid() }
+            assert hit.x >= area.x && hit.right() <= area.right() && hit.y >= area.y && hit.bottom() <= area.bottom()
+            let x = hit.x + hit.w * 0.5
+            let y = hit.y + hit.h * 0.5
+            scene.input_with(mut a,.Down { x,y },scene_draw,scene_update)
+            scene.input_with(mut a,.Up { x,y },scene_draw,scene_update)
+            scene.invalidate()
+            let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+            assert (a.s.form.page == .Read) == reading && scene.rect_of(title) == .Some(anchor)
+            let .Some(viewport) = scene.rect_of(body) else { fail invalid() }
+            for target in [
+                field_id(a.s,id,"name",0),field,linkedRow.child("unlink"),body.child("link"),
+                field_id(a.s,id,"publicLabel",0),field_id(a.s,id,"publicAlias",0),
+                field_id(a.s,id,"publicDescription",0),body.child("visibility"),body.child("delete"),
+            ] {
+                if reading {
+                    assert scene.rect_of(target).is_none() && scene.control(target).is_none()
+                } else {
+                    let .Some(before) = scene.rect_of(target) else { fail invalid() }
+                    if before.y < viewport.y || before.bottom() > viewport.bottom() {
+                        reveal(mut scene,mut a,body,target)?
+                    }
+                    let .Some(shown) = scene.rect_of(target) else { fail invalid() }
+                    assert shown.x >= viewport.x && shown.right() <= viewport.right()
+                    assert shown.y >= viewport.y && shown.bottom() <= viewport.bottom()
+                    assert scene.control(target).is_some()
+                }
+            }
+            assert scene.rect_of(title) == .Some(anchor) && scene.rect_of(body) == .Some(viewport)
+            if reading {
+                assert scene.a11y.speak(body.child("section")).contains("Private notes")
+                assert scene.a11y.speak(body.child("notes")).contains("Hides the key.")
+                assert scene.a11y.speak(body.child("label")).contains(npc.publicLabel)
+                assert scene.a11y.speak(body.child("alias")).contains(npc.publicAlias)
+                assert scene.a11y.speak(body.child("description")).contains(npc.publicDescription)
+                let link = linkedRow.child("record").child("action")
+                let source = body.child("from/session:s").child("action")
+                assert scene.control(link).is_some() && scene.a11y.speak(link).contains("faction:oak")
+                assert scene.control(source).is_some() && scene.a11y.speak(source).contains("session:s")
+            }
+            let kept = a.s.form.fields.get("text")?[0].selection
+            assert kept.anchor == selection.anchor && kept.caret == selection.caret
+            assert a.c.drafts == draft && value(a.s.form,"text") == "Hides the key."
+            assert !a.s.form.editPortrait && !picking(a.s) && scene.control(photo.child("actions").child("show")).is_none()
+            assert a.s.form.portrait == hash && a.s.form.publicPortrait == hash
+            assert !a.sent && a.c.cache.cursor == 2 && row(a.c,id).body == std.json.encode(npc)
+        }
+    }
+}
+
+test "J2-U.7 a short private NPC with no notes has a reachable return and no empty sections" {
+    let a = fixture()?
+    local(mut a,.Open("npc:fern"))?
+    configure(mut a.s,a.s.theme.clone(),328.0,400.0)
+    let scene = ui.Scene.open<Msg>(768,328.0,400.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let body = records_root().child("npc:fern").child("body")
+    let mode = body.child("mode")
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    for label in ["Read record","Edit record"] {
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        let .Some(hit) = scene.rect_of(mode) else { fail invalid() }
+        assert scene.a11y.speak(mode).contains(label)
+        assert hit.x >= area.x && hit.right() <= area.right() && hit.right() <= 328.0
+        assert hit.y >= area.y && hit.bottom() <= area.bottom() && hit.bottom() <= 400.0
+        let x = hit.x + hit.w * 0.5
+        let y = hit.y + hit.h * 0.5
+        scene.input_with(mut a,.Down { x,y },scene_draw,scene_update)
+        scene.input_with(mut a,.Up { x,y },scene_draw,scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        if label == "Read record" {
+            assert a.s.form.page == .Read && scene.a11y.speak(body.child("notes")).contains("No notes yet.")
+            for key in ["public","label","alias","description","linked-heading","incoming","link"] {
+                assert scene.rect_of(body.child(key)).is_none()
+            }
+            assert preview_links(a.s).is_empty()
+        }
+        assert !a.sent && a.c.drafts.is_empty() && a.c.cache.cursor == 1
+    }
+    assert a.s.form.page != .Read && scene.control(field_id(a.s,"npc:fern","text",0)).is_some()
+}
+
+test "Q05 reading an NPC draft cannot restore a removed link" {
+    let a = fixture()?
+    feed(mut a,"npc:fern",std.json.encode(model.Prep { name:"Fern",links:["npc:ash"] }))?
+    local(mut a,.Open("npc:fern"))?
+    local(mut a,type_text("text","Keep this draft"))?
+    let link = preview_links(a.s)[0].clone()
+    assert link.target == "npc:ash" && link_request(a.s,a.c,link).is_some()
+    feed(mut a,"npc:fern",std.json.encode(model.Prep { name:"Fern" }))?
+    local(mut a,.Document)?
+    let scene = ui.Scene.open<Msg>(768,420.0,760.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    configure(mut a.s,a.s.theme.clone(),420.0,760.0)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.a11y.speak(link.node).contains("Record unavailable") && !scene.a11y.speak(link.node).contains("Ash")
+    assert link_request(a.s,a.c,link).is_none() && value(a.s.form,"text") == "Keep this draft"
 }

@@ -73,7 +73,7 @@ priv fn valid(spec: J, value: J) -> bool {
     if spec.value.is_bool() { return spec == flag(true) }
     let known: Vec<str> = [r"$schema","description","default","type","enum","const","anyOf","oneOf","if","then",
         "else","required","dependentRequired","properties","additionalProperties","items","minLength","maxLength",
-        "minItems","maxItems","minimum","maximum","pattern"]
+        "minItems","maxItems","minProperties","maxProperties","minimum","maximum","pattern"]
     for k in spec.keys() { assert known.contains(k) }
     if spec.has("type") && !is_type(value,spec.text("type")) { return false }
     if spec.has("enum") && !spec.get("enum").list().contains(value) { return false }
@@ -91,11 +91,13 @@ priv fn valid(spec: J, value: J) -> bool {
     }
     if value.value.is_object() {
         if !required(spec.or("required",array([])),value) { return false }
+        let keys = value.keys()
+        if !within(spec,keys.len(),"minProperties","maxProperties") { return false }
         let deps = spec.or("dependentRequired",obj())
         for k in deps.keys() { if value.has(k) && !required(deps.get(k),value) { return false } }
         let fields = spec.or("properties",obj())
         let extra = spec.or("additionalProperties",obj())
-        for k in value.keys() {
+        for k in keys {
             if !valid(fields.or(k,extra),value.get(k)) { return false }
         }
     } else if value.value.is_str() {

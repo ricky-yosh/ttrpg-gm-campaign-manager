@@ -10,7 +10,7 @@ Apply [distribution exclusions](debug.md#one-named-fault) and
 
 Keep fixture **clue-v1**, test **presenter-v1**, adapter contract **host-v1**
 and protocol **1.0**. Pin the page’s Git blob ID for each fixture and test
-specification revision. Replay historical captures only with their original blob. These names describe contracts. Pin [Blood v0.0.23 and its matching verify sources](../../tests/verification/README.md).
+specification revision. Replay historical captures only with their original blob. These names describe contracts. Pin [Blood v0.0.26 and its matching verify sources](../../tests/verification/README.md).
 
 Refuse execution until an immutable manifest identifies fixture bytes and
 hash, generator and action schema, model and adapter commits and hashes,

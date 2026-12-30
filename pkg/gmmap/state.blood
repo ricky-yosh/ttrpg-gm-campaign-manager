@@ -55,8 +55,9 @@ pub struct State {
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     width: f32 = 560.0,
     height: f32 = 380.0,
-    trusted: bool = true,
+    access: client.EditorAccess = .Ready,
     vertical: bool = false,
+    quietCanvas: bool = false,
     more: bool = false,
     grid: bool = true,
     tool: Tool = .Move,
@@ -77,6 +78,7 @@ pub struct State {
     status: str = "",
     generation: u64 = 0,
     editor: u64 = 0,
+    primaryStrip: Option<bool> = .None,
 }
 
 pub fn open() -> State { State {} }
@@ -118,12 +120,19 @@ pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
     true
 }
 
-pub fn cancel(mut s: State) {
+// A layout or camera change ends a captured stroke, never a layer dialog.
+// An explicit cancel or access loss also discards its private preview.
+priv fn release_capture(mut s: State) {
     s.gesture = Gesture {}
     s.layers.drag = Organizing {}
     s.layers.hover = .None
+    s.layers.choosingTexture = false
+    if s.layers.form.method.is_empty() { discard_preview(mut s.sheet) }
+}
+
+pub fn cancel(mut s: State) {
     s.layers.form = Form {}
-    discard_preview(mut s.sheet)
+    release_capture(mut s)
 }
 pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
@@ -215,6 +224,11 @@ priv fn install(mut s: State, move next: Board) {
     settle_art(mut s)
 }
 
+/// Validate a requested Map before the shell changes the active tab.
+pub fn available(c: client.State, id: str) -> bool {
+    !c.shielded && !c.isolated && !c.cache.stale && (try project(c, id)).is_ok()
+}
+
 pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem } {
     if c.shielded || c.isolated { fail contract.Problem { kind: "access.denied" } }
     let next = project(c, id)?
@@ -265,6 +279,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         }
     }
     if !current(s, c, ctx) { cancel(mut s) }
+    if !client.ready(c) { leave_brush(mut s) }
     install(mut s, move next)
 }
 

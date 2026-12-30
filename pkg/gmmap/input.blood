@@ -71,13 +71,17 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         if e.kind is .Key { key: .Escape, .. } | .Cancel { cancel(mut s) }
         return .None
     }
+    if over_control(s, c, e) {
+        if !s.gesture.keyboard { release_capture(mut s) }
+        return .None
+    }
     let t = transform(s.camera, s.board.map)
     let p = sample(t, e.x, e.y)
     match e.kind {
         .Move if !s.gesture.active && (s.tool is .Paint | .Erase) => {
-            s.layers.hover = if inside(s.board.map, p) { .Some(p) } else { .None }
+            hover_brush(mut s, c, ctx, p)
         }
-        .Leave => s.layers.hover = .None
+        .Leave => leave_brush(mut s)
         .Down { button: .Left, .. } if point_mode(s) => add_point(mut s, c, ctx, p)?
         .Down { button: .Left, .. } => begin(mut s, c, ctx, p, false)?
         .Move if s.gesture.active && !s.gesture.keyboard => {
@@ -99,9 +103,12 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
             }
             return release(mut s, c, ctx, p)?
         }
-        .Wheel { dx, dy, .. } if !s.gesture.active => pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
+        .Wheel { dx, dy, .. } if !s.gesture.active => {
+            leave_brush(mut s)
+            pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
+        }
         .Key { key: k, .. } => return key(mut s, c, ctx, k)?
-        .Blur if point_mode(s) => ()
+        .Blur if point_mode(s) => leave_brush(mut s)
         .Cancel | .Blur => cancel(mut s)
         _ => ()
     }
@@ -109,9 +116,12 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
 }
 
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
-    if (!s.trusted || c.isolated || c.shielded) && (msg is .Input(_) | .Art(_) | .Adjust(_) | .Pick | .Create | .Replace | .AddFog) {
+    if (s.access != .Ready || c.isolated || c.shielded) && (msg is .Input(_) | .Art(_) | .Adjust(_) | .Pick | .Create | .Replace | .AddFog) {
         cancel(mut s)
         fail contract.Problem { kind: "access.denied" }
+    }
+    if !s.layers.form.method.is_empty() && msg is .Choose(_) | .Adjust(_) | .Map(_) | .Pick | .Art(.Pane(_)) {
+        return .None
     }
     match move msg {
         .Art(action) => return art_update(mut s, c, ctx, move action) catch {
@@ -122,7 +132,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
         }
         .Orientation => {
-            cancel(mut s)
+            release_capture(mut s)
             s.vertical = !s.vertical
             s.more = false
             let width = s.width
@@ -131,7 +141,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .More => {
             s.more = !s.more
-            if !s.more { cancel(mut s) }
+            if !s.more { release_capture(mut s) }
         }
         .Adjust(k) => {
             if !s.more || !client.ready(c) || s.board.id.is_empty() ||
@@ -183,7 +193,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .EditMarker if !s.marker.is_empty() => return .Select(s.marker.clone())
         .Zoom(more) => zoom(mut s, more)
         .Fit => {
-            cancel(mut s)
+            release_capture(mut s)
             fit(mut s.camera)
         }
         .Grid => s.grid = !s.grid

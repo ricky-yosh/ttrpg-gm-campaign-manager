@@ -1,0 +1,80 @@
+namespace trial;
+
+// Keep two real channels in flight. Either an erase has committed but
+// its caller has not read the receipt, or the receiver has swapped the
+// reviewed plane but the owner has not received its acknowledgement.
+priv fn seam_order(mut t: Trial, editFirst: bool, lost: bool, paused: bool)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    seam_sources(mut t,false,true,paused,true)
+    let brush = seam_stroke("layer:bank").s("source","source:colors")
+    bridge_art(mut t,"terrain.paint","seam",brush,bank_guards())
+    bank_clearance(mut t,"approve")
+    let saved = t.snapshot()
+    let before = saved.get("tile:bank_0_0")
+    let guards = obj()
+    for id in ["map:mill","stack:mill","layer:bank","tile:bank_0_0","source:colors"] {
+        guards = guards.s(id,saved.get(id).text("version"))
+    }
+    let request = mutation(t.binding,"cut",guards).merge(bank_dab())
+    let relay = interpose(mut t,false)
+    t.begin_view()
+    let _ = t.publish()
+    if paused { t.pause() }
+    let action = if paused { "resume" } else { "publish" }
+    let view = seam_plane(false,true)
+    let proof = t.stage_art("map:mill",view,true,["layer:bank"])
+    let selected = proof.text("digest")
+    let held = ""
+    if !editFirst {
+        relay.command("ack\n")
+        let pending = t.control.call("presenter.$action",proof)
+        assert pending.yes("pending") && pending.num("pendingFrame") == 2 && pending.text("pendingDigest") == selected
+        assert pending.num("frame") == 1 && pending.text("live") == frame_digest(A)
+        // A full 256 × 128 packet and the swap each carry 196,608
+        // digits. Drain the independent observation pipe before waiting
+        // for the receipt. The ordered checker still consumes every line.
+        assert t.ahead.is_empty() && view.pixels.len() == CHUNK
+        t.ahead = render_arrivals(mut t.sink)
+        held = relay.take()
+        let ack = t.token().n("frame",2).s("digest",selected)
+        assert held == "${ack.raw()}\n" && t.status() == pending
+    }
+    let reply = t.editor.send_request("terrain.erase",request,"cut")
+    assert ready(t.editor.fd(),30000)
+    event("edit-reply-ready",word("cut"))
+    if editFirst {
+        mill_stale(mut t,proof,action)
+    } else {
+        assert t.status().yes("pending")
+        t.control.deny("presenter.$action",proof,"presenter.pending")
+    }
+    let receipt = t.editor.response(reply,"")
+    assert receipt.text("key") == "cut"
+    let after = t.body("tile:bank_0_0")
+    assert after.text("digest") != before.get("body").text("digest")
+    assert !t.body("layer:bank").yes("eligible")
+    event("edit-reply-consumed",word("cut"))
+    if !lost {
+        if !editFirst {
+            relay.inject(true,held)
+            let _ = t.expect(view,false)
+            let status = t.status()
+            assert status.text("mode") == "running" && status.num("frame") == 2 && status.text("live") == selected
+        }
+        t.quiet()
+        t.end_view()
+        relay.disconnect()
+        return
+    }
+    relay.disconnect()
+    let events = t.blank()
+    let i = if editFirst { 0u64 } else { check_delivery(events,t.generation,0,view) }
+    assert events.len() == i+1 && events[i] == blank_event()
+    expect_stopped(mut t)
+    t.begin_view()
+    t.control.deny("presenter.$action",proof,"conflict.version")
+    assert t.status() == blank_status(t.token())
+    deny_bank(mut t)
+    let _ = t.publish()
+    t.quiet()
+}

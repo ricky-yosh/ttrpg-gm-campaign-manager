@@ -23,6 +23,7 @@ priv fn edit_input(mut s: State, id: str, change: ui.FieldChange) {
     if change.text.contains("\n") || change.text.contains("\r") || change.text.contains("\t") {
         s.status = "Use a single line without control characters."
     } else if field.apply_change(change) is .Changed {
+        leave_brush(mut s)
         if s.gesture.active && !(point_mode(s) && (id == "X" || id == "Y")) { cancel(mut s) }
         if s.layers.form.previewed {
             discard_preview(mut s.sheet)
@@ -214,7 +215,7 @@ priv fn drag_row(mut s: State, c: client.State, ctx: gmview.Context, id: str, ev
             let first = offset(rows, id)
             let step = event.rect.h
             let y = first.to_f32() * step + event.y
-            let width = if s.vertical { s.width - s.camera.w } else { s.width }
+            let width = inspector_width(s)
             s.layers.drag.valid = step > 0.0 && y >= 0.0 && y < rows.len().to_f32() * step &&
                 event.x >= 0.0 && event.x < width
             if s.layers.drag.valid {

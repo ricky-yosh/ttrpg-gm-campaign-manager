@@ -1,0 +1,128 @@
+namespace trial;
+
+priv const SAMPLE_BRIDGE: str = "WTOOOFFFFFFFFFFF"
+
+priv fn fault_signature(kind: str) -> J {
+    let basis = bridge(BRIDGE,1,true).pixels
+    let pose = bridge(SAMPLE_BRIDGE,2,true).pixels
+    let failure = obj().s("case","J3-T.5").s("class",kind).s("previous",basis)
+    if kind == "retired" {
+        return failure.s("operation","RetiredPacket").s("assertion","no-swap-after-hold")
+            .s("expected",basis).s("actual",pose)
+    }
+    // Only the red byte at x=3,y=3 can differ. It is outside the approved region.
+    assert kind == "outside" && pose.ends_with("112c2d")
+    failure.s("operation","SampleOne").s("assertion","unchanged-outside-scope")
+        .s("expected",pose).s("actual","${pose[0..90]}ff2c2d")
+}
+
+priv fn fault_chunk(generation: str, view: Plane, deadline: u64) -> J needs { OS } {
+    assert deadline > 0 && deadline <= now()+2000
+    header(generation,view,deadline).n("offset",0).s("pixels",view.pixels).put("motion",view.motion)
+}
+
+// Distinguish the exact planted swap from transport failure or a different
+// mismatch. The wire image, digest, order, approval and ACK remain mandatory.
+priv fn observed_swap(t: Trial, rows: Vec<J>, plane: Plane, kind: str) -> J needs { OS } {
+    let end = rows.len()
+    assert (end == 4 || (kind == "retired" && end == 2)) && rows[end-1] == wire(lease(t.generation,t.deadline))
+    let first = fault_chunk(t.generation,plane,rows[0].get("value").num("deadline"))
+    assert rows[0] == wire(first)
+    if end == 2 { return J {} }
+    let rgb = rows[1].text("pixels")
+    assert rows[1] == extent(4,4).s("kind","swap").put("redraw",flag(true)).s("pixels",rgb)
+    assert rows[2] == ack_event(held_motion(t.generation,plane))
+    if kind == "outside" && rgb == plane.pixels { return J {} }
+    let signature = fault_signature(kind)
+    assert rgb == signature.text("actual")
+    signature
+}
+
+priv fn check_hold(mut t: Trial, start: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = t.token().n("sequence",start.num("gesture")+1)
+    let reply = t.control.call("presenter.pause",request)
+    assert reply.yes("pending") && reply.text("action") == "pause" && reply.num("gesture") == 0
+    let seen = t.drain()
+    let fence = fence_reply(t.generation,"pause",1,1,start.text("digest"))
+    let end = check_fence(seen,0,2,fence,false)
+    assert end+1 == seen.len() && seen[end] == wire(lease(t.generation,t.deadline))
+}
+
+priv fn fault_attempt(root: str, label: str, kind: str, saved: J, planted: bool) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let .Some(path) = decode_fault(kind,saved) else { assert false; return J {} }
+    event("fault-walk",saved.s("attempt",label).s("kind",kind).put("planted",flag(planted)))
+    let t = prepare(nested(root,"$kind-$label"),.Lab,false)
+    let program = if planted { kind.clone() } else { "control" }
+    t.lab = probe("$program/campaign-lab-owner")
+    t.launch()
+    assert t.clue().text("revision") == "1"
+    let relay = interpose(mut t,false)
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let view = verification.LiveView {}
+    let steps: Vec<J> = []
+    let failure = J {}
+    t.watch_walk = true
+    let start = motion_input(t,"move","live-move")
+    let sample = motion_point(start,1,1,0)
+    let plane = moving(sample,SAMPLE_BRIDGE,2,false,true)
+    let delayed = ""
+    for action in path {
+        view = verification.live_next(view,action)
+        let step = live_step_record(action,view)
+        match action {
+            .Move => { assert begin_move(mut t) == start }
+            .Note => before = gesture_note(mut t,before,"SECRET-7")
+            .Denied => {
+                t.data.deny("presenter.live.sample",sample,expected_error(view.reply))
+                t.quiet()
+            }
+            .SampleOne => {
+                if kind == "retired" { relay.command("image\n") }
+                let reply = t.control.call("presenter.live.sample",sample)
+                assert reply.num("gesture") == start.num("gesture") && reply.num("frame") == 1
+                if kind == "retired" {
+                    delayed = relay.take()
+                    let limit = json(delayed).num("deadline")
+                    let sealed = fault_chunk(t.generation,plane,limit)
+                    assert delayed == "${sealed.raw()}\n" && t.interval.is_empty() && now() < limit
+                    steps.push(step.put("withheld",sealed.without(["generation","deadline"])))
+                    continue
+                }
+                let rows = t.drain()
+                failure = observed_swap(t,rows,plane,kind)
+            }
+            .Pause => check_hold(mut t,start)
+            .RetiredPacket => {
+                // Quarantine any illegal ACK. The owner must see only the
+                // already acknowledged Pause, even in the planted run.
+                relay.command("ack\n")
+                assert now() < json(delayed).num("deadline")
+                relay.inject(false,delayed)
+                let rows = t.drain()
+                assert rows[0] == wire(json(delayed))
+                failure = observed_swap(t,rows,plane,kind)
+                if !failure.value.is_null() {
+                    assert relay.take() == "${held_motion(t.generation,plane).raw()}\n"
+                }
+                relay.command("forward\n")
+            }
+            _ => { assert false },
+        }
+        let status = t.status()
+        assert status.text("mode") == if view.mode is .Paused { "paused" } else { "running" }
+        assert !status.yes("pending") && status.num("frame") == view.frame && status.text("live") == start.text("digest")
+        assert before.get("head").text("revision") == std.text.show(view.revision)
+        steps.push(captured(mut t,step,status))
+    }
+    unchanged(mut t,before,start)
+    check_live(mut t,BRIDGE,1)
+    assert t.interval.is_empty() && steps.len() == path.len()
+    t.end_view()
+    relay.disconnect()
+    assert t.stop().is_empty()
+    let result = obj().put("failure",failure).put("trace",array(steps))
+    event("fault-result",result.s("attempt",label).s("kind",kind))
+    result
+}

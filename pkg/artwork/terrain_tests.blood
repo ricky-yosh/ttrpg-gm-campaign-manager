@@ -82,7 +82,13 @@ test "terrain tile seam, RGB phase, source over and erase match an independent f
 
 test "retraces, extra vertices and preview batches build once and a new stroke builds again" {
     let brush = shore()
-    let tile = maps.footprint(256, 128, brush)?.tiles[0]
+    let tiles = maps.footprint(256, 128, brush)?.tiles
+    assert tiles.len() == 2
+    for tile in tiles { compare_batches(brush,tile)? }
+}
+
+priv fn compare_batches(simple: maps.PaintStroke, tile: maps.Tile) fails { contract.Problem } {
+    let brush = simple.clone()
     let clear: Vec<u8> = []
     let first = paint_tile(brush, tile, clear, strip())?
     let last = brush.points[1]
@@ -99,11 +105,24 @@ test "retraces, extra vertices and preview batches build once and a new stroke b
     assert blend_tile(brush, tile, clear, strip(), mask)? == first
     assert preview_tile(brush, tile, clear, strip(), mask)? == first
     let second = blend_tile(brush, tile, first, strip(), mask)?
-    assert tile_pixel(first, 8 * 128 + 126).a == 32768
-    assert tile_pixel(second, 8 * 128 + 126).a == 49152
+    // Rebuild a fresh mask for a different input cadence. The second
+    // release must blend once against the result of the first.
+    let other: Vec<u16> = []
+    partial.points = [start, middle]
+    trace(mut other, partial, tile, 0)?
+    partial.points = [start, middle, middle, last, middle]
+    trace(mut other, partial, tile, 2)?
+    trace(mut other, brush, tile, 5)?
+    assert other == mask
+    assert blend_tile(brush, tile, first, strip(), other)? == second
+    assert preview_tile(brush, tile, first, strip(), other)? == second
+    assert paint_tile(simple, tile, first, strip())? == second
+    let column: u64 = if tile.x == 0 { 126 } else { 0 }
+    assert tile_pixel(first, 8 * 128 + column).a == 32768
+    assert tile_pixel(second, 8 * 128 + column).a == 49152
     brush.softness = 0
     let sharp = paint_tile(brush, tile, clear, strip())?
-    for y in 8..12 { assert tile_pixel(sharp, y * 128 + 126).a == 65535 }
+    for y in 8..12 { assert tile_pixel(sharp, y * 128 + column).a == 65535 }
 }
 
 test "terrain resolves half coverage and the nearest representable paths on either side" {

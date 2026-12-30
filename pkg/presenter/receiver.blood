@@ -8,6 +8,17 @@ priv struct Plane {
     priv digest: str = "",
 }
 
+// Build exactly the hash input as validated chunks arrive. The wire
+// offset counts pixel digits only. A fence drops the header with the body.
+priv struct Incoming {
+    width: u64 = 0,
+    height: u64 = 0,
+    header: u64 = 0,
+    encoded: str = "",
+}
+
+priv fn Incoming.digits(i: Incoming) -> u64 { i.encoded.len() - i.header }
+
 /// One verified route and one dedicated inherited channel per Receiver.
 /// Only applied() can replace the retained publication after a real swap.
 pub struct Receiver {
@@ -24,7 +35,7 @@ pub struct Receiver {
     priv sample: Plane = Plane {},
     priv gesture: u64 = 0,
     priv step: u64 = 0,
-    priv incoming: Image = Image {},
+    priv incoming: Incoming = Incoming {},
     priv hash: str = "",
     priv motion: Option<Motion> = .None,
     priv decoded: Plane = Plane {},
@@ -133,7 +144,7 @@ priv fn receive_fence(mut r: Receiver, f: Fence, now: u64) -> Display fails { co
     if (f.fence != "pause" && f.fence != "cancel" && f.fence != "blank") ||
         f.deadline <= now || f.deadline - now > ACK_MS || f.sequence == 0 ||
         f.through < r.number || f.through - r.number > 1 ||
-        (f.through == r.number && (r.decoded.frame != 0 || !r.incoming.pixels.is_empty())) ||
+        (f.through == r.number && (r.decoded.frame != 0 || r.incoming.digits() != 0)) ||
         (f.fence == "cancel" && r.publication.frame == 0) {
         fail delivery()
     }
@@ -141,7 +152,7 @@ priv fn receive_fence(mut r: Receiver, f: Fence, now: u64) -> Display fails { co
     r.number = f.through
     r.sequence = f.sequence
     r.lastFence = line(f)
-    r.incoming = Image {}
+    r.incoming = Incoming {}
     r.decoded = Plane {}
     r.motion = .None
     r.hash = ""
@@ -173,7 +184,7 @@ priv fn receive_chunk(
     let n = length(c.width, c.height)?
     if !r.pending.ack.is_empty() || r.number == std.u64.MAX || c.frame != r.number + 1 ||
         c.deadline <= now || c.deadline - now > ACK_MS ||
-        c.offset != r.incoming.pixels.len() || c.offset >= n ||
+        c.offset != r.incoming.digits() || c.offset >= n ||
         !hex(c.pixels, std.num.min(CHUNK, n - c.offset)) || !hex(c.digest, 64) {
         fail delivery()
     }
@@ -182,16 +193,21 @@ priv fn receive_chunk(
         r.deadline = c.deadline
         r.hash = c.digest.clone()
         r.motion = c.motion
-        r.incoming = Image { width: c.width, height: c.height }
+        let prefix = rgb_header(c.width, c.height)
+        let encoded = std.text.with_capacity(prefix.len() + n)
+        encoded.push(prefix)
+        r.incoming = Incoming { width: c.width, height: c.height, header: prefix.len(), encoded: move encoded }
     } else if c.width != r.incoming.width || c.height != r.incoming.height ||
               c.digest != r.hash || c.deadline != r.deadline || c.motion != r.motion {
         fail delivery()
     }
-    r.incoming.pixels.push(c.pixels)
-    if r.incoming.pixels.len() < n { return Display {} }
-    if fingerprint(c.width, c.height, r.incoming.pixels, digest) != r.hash { fail delivery() }
-    let bytes = std.text.from_hex(r.incoming.pixels) catch { std.Malformed { .. } => fail delivery() }
-    r.incoming = Image {}
+    r.incoming.encoded.push(c.pixels)
+    if r.incoming.digits() < n { return Display {} }
+    if digest(r.incoming.encoded) != r.hash { fail delivery() }
+    let bytes = std.text.from_hex(r.incoming.encoded[r.incoming.header..r.incoming.encoded.len()]) catch {
+        std.Malformed { .. } => fail delivery()
+    }
+    r.incoming = Incoming {}
     let old = visible(r)
     let redraw = c.width != old.width || c.height != old.height || bytes != old.rgb
     r.decoded = Plane { width: c.width, height: c.height, rgb: move bytes, frame: c.frame, digest: c.digest.clone() }

@@ -1,6 +1,6 @@
 # How does the GM paint a meadow?
 
-[Q55](matrix.md#q55) · [Acceptance](map-art-checks.md#stroke-oracle) · **Accepted, implementation and verification pending.**
+[Q55](matrix.md#q55) · [Acceptance](map-art-checks.md#stroke-oracle) · **Accepted.** [Linux owner and receiver checks](../../PROGRESS/seam25.md) cover part of the [implementation](../../pkg/engine/terrain.blood). Visible painting remains open.
 
 In [design 13](../design/README.md#d13)
 the GM paints a meadow, then narrows the brush near the river at 6–9 seconds.

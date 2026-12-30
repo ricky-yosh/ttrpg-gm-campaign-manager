@@ -1,6 +1,6 @@
 # What may reach the projector?
 
-[Architecture](README.md) · **The GM alone publishes.** Only the [player process](../../cmd/player/main.blood) owns the native fullscreen audience surface. It receives flattened approved results, with no database, campaign feed or GM window capture. See the [still-only beta](../audit/presentation.md), [Live Play target](live-play.md) and [physical limits](display.md).
+[Architecture](README.md) · **The GM alone publishes.** Only the [player process](../../cmd/player/main.blood) owns the native fullscreen audience surface. It receives flattened approved results, with no database, campaign feed or GM window capture. See the [earlier still-only audit](../audit/presentation.md), [Live Play target](live-play.md) and [physical limits](display.md).
 
 ## Private construction
 

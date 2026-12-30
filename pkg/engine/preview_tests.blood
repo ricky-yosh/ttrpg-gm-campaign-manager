@@ -181,3 +181,118 @@ test "J2-C.1 a direct NPC link to a location requires its own visible edge and n
         assert resolve_preview(rows, 2, peer, query).summary == "GM only · Location\nOld Watermill\nMara Venn"
     }
 }
+
+test "J2-C.1 inline note parents and encounter actors require the exact committed readable edge" {
+    provide { vault.Native } {
+        let rows = preview_rows()
+        let peer = preview_peer()
+        let cases: Vec<(str,str,str,str)> = [
+            ("note:one","session","session:crossing","Session\nThe Midnight Crossing"),
+            ("encounter:bridge","participants","npc:nell","NPC\nNell"),
+        ]
+        for item in cases {
+            let (source, relation, id, saved) = item.clone()
+            let req = contract.PreviewRequest { source, relation, target: id, expected: "1" }
+            let accepted = resolve_preview(rows,1,peer,req)
+            assert accepted.validity.is_some() && accepted.summary.starts_with("GM only · $saved")
+            assert !accepted.summary.contains("hidden stats") && !accepted.summary.contains("hidden condition")
+            let wrong = req.clone()
+            wrong.relation = "links"
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            wrong = req.clone()
+            wrong.expected = "2"
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            wrong = req.clone()
+            wrong.target = "npc:twin"
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            wrong.source = req.target.clone()
+            wrong.target = req.source.clone()
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            let scoped = preview_peer()
+            scoped.scope = wire.Scope { restricted: true, policy: "read" }
+            scoped.scope.rules.push(wire.Rule { operation: "record.preview", target: req.target.clone(), version: "1" })
+            scoped.scope.rules.push(wire.Rule { operation: "record.read", target: req.target.clone(), version: "1" })
+            scoped.scope.rules.push(wire.Rule { operation: "record.read", target: req.source.clone(), field: "id", version: "1" })
+            assert resolve_preview(rows,1,scoped,req) == contract.Preview {}
+            scoped.scope.rules.push(wire.Rule {
+                operation: "record.read", target: req.source.clone(), field: req.relation.clone(), version: "1",
+            })
+            assert resolve_preview(rows,1,scoped,req).validity.is_some()
+        }
+    }
+}
+
+priv fn saved_card(mut owner: Owner, peer: wire.Session, req: contract.PreviewRequest) -> contract.Preview
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let reply = route(mut owner, peer, "record.preview", std.json.encode(req), 1) { _key => .None }?
+    decode<contract.Preview>(reply)?
+}
+
+test "J2-C.1 two GM connections cannot carry a saved link across lost reads or reused campaign IDs" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-preview-cut-")?
+        defer tmp.close()?
+        let last: Option<wire.Session> = .None
+        let previous = contract.Preview {}
+        for word in ["Miller", "Sailor"] {
+            let path = tmp.join("$word.campaign")?
+            lifecycle.create(path)?
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let local = test_client(owner)
+            let _ = submit(mut owner, local, test_edit(local, "seed", [
+                contract.Put { id: "npc:mara", body: std.json.encode(model.Prep { name: "Mara", text: word.clone() }) },
+                contract.Put { id: "session:crossing", body: r#"{"name":"Crossing","links":["npc:mara"]}"# },
+            ]))?
+            let gm = gm_authority(mut owner)?
+            let data = linked_data(owner, gm)?
+            data.capabilities.push("record.preview")
+            connected(mut owner, data)?
+            let rows = owner.state.rows.clone()
+            let undo = history.keys(owner.stack, false)
+            let query = crossing("npc:mara")
+            let card = saved_card(mut owner, data, query)?
+            assert card.summary == "GM only · NPC\nMara\n$word"
+            assert card.validity.is_some() && card.validity != previous.validity
+            if last is .Some(stale) {
+                assert stale.campaign != data.campaign && stale.id == data.id
+                let .Err(problem) = try saved_card(mut owner, stale, query) else { fail denied() }
+                assert problem.kind == "access.denied"
+            }
+            let scoped = data.clone()
+            scoped.id = 92
+            scoped.scope.restricted = true
+            for field in ["id", "links"] {
+                scoped.scope.rules.push(wire.Rule { operation: "record.read", target: "session:crossing", field: field.clone() })
+            }
+            for field in ["id", "name"] {
+                scoped.scope.rules.push(wire.Rule { operation: "record.read", target: "npc:mara", field: field.clone() })
+            }
+            scoped.scope.rules.push(wire.Rule { operation: "record.preview", target: "npc:mara" })
+            connected(mut owner, scoped)?
+            let narrow = saved_card(mut owner, scoped, query)?
+            assert narrow.summary == "GM only · NPC\nMara"
+            assert narrow.validity is .Some(stamp) && stamp.revision.is_empty() && narrow.validity != card.validity
+            // Remove one right at a time. An earlier session with the same id
+            // must not authorize the read after the binding has changed.
+            for deniedRule in scoped.scope.rules {
+                let less = scoped.clone()
+                less.scope.rules.retain { rule => rule != deniedRule }
+                connected(mut owner, less)?
+                let .Err(problem) = try saved_card(mut owner, scoped, query) else { fail denied() }
+                assert problem.kind == "access.denied"
+                assert saved_card(mut owner, less, query)? == contract.Preview {}
+            }
+            disconnect(mut owner, gm)
+            let .Err(gone) = try saved_card(mut owner, data, query) else { fail denied() }
+            assert gone.kind == "access.denied"
+            assert owner.state.rows == rows && revision(owner) == 1 && owner.state.journal.len() == 1
+            assert undo == history.keys(owner.stack, false) && history.keys(owner.stack, true).is_empty()
+            assert storage.lookup(mut owner.db, "seed")?.is_some() && take_output(mut owner).is_empty()
+            previous = card
+            last = .Some(data)
+        }
+    }
+}

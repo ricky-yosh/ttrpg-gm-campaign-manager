@@ -1,0 +1,274 @@
+namespace desktop;
+
+// The note lives in editor 7. Never address it through the active
+// editor once Map takes focus in the other pane.
+priv fn note_pane() -> ui.Id {
+    layout_parent(7).child("workspace").child("forms").child("records")
+}
+
+priv fn split_note() -> ui.Id {
+    note_pane().child("session:twelve").child("body").child("text").child("line/0")
+}
+
+priv fn maximize_walk() -> Vec<WalkPhase> {
+    let root = ui.key("root").child("arrangement")
+    let panel = activity_parent(1)
+    let axis = layout_parent(4).child("workspace").child("map").child("panel")
+        .child("dock").child("tools").child("orientation").child("action")
+    let zoom = layout_parent(4).child("workspace").child("map").child("panel")
+        .child("zoom").child("actions").child("in").child("action")
+    [
+        WalkPhase { name:"max-start", actions:[
+            .Until(1), .Key('k',1), .Type("Agent Activity"), .Key(13,0),
+            .Click(panel.child("activity").child("feedback").child("follow")),
+            .Click(panel.child("header").child("actions").child("close")),
+            .Key('k',1), .Type("Map"), .Key(13,0), .Click(zoom), .Click(zoom),
+            .Key('k',1), .Type("Split right"), .Key(13,0),
+            .Click(root.child("move").child("actions").child("accept")),
+            .Key('k',1), .Type("Records"), .Key(13,0),
+            .Click(note_pane().child("browser").child("index").child("session:twelve").child("action")),
+            .Click(split_note()), .Type("Keep this draft."), .Capture("max-note"),
+            .Resize(960,660), .Capture("max-compact-note"), .Resize(1180,760), .Capture("max-note-back"),
+            // Shift-Left selects the final character. Deliver marked
+            // input to the mounted field and resize before canceling it.
+            .Key(63234,2), .Preedit("ゆき"), .Capture("max-mark"),
+            .Resize(960,660), .Capture("max-mark-small"), .Resize(1180,760), .Capture("max-mark-back"),
+            .Preedit(""), .Capture("max-range"), .Key(63235,0), .Capture("max-unmarked"),
+            .Click(axis), .Capture("max-vertical"), .Click(axis), .Capture("max-horizontal"),
+            .Click(root.child("heading").index(2).child("tabs").child("tab-3")), .Capture("max-split"),
+            .Key('k',1), .Type("Maximize"), .Capture("max-search"), .Key(13,0),
+            .TabTo(zoom), .Capture("max-held"),
+        ] },
+        WalkPhase { name:"max-peer", actions:[
+            .Until(2), .Capture("max-observed"),
+            .Key(13,5), .Capture("max-restored"), .Key(13,5), .Capture("max-key"),
+            .Resize(960,660), .Capture("max-small"), .Key(13,5), .Capture("max-resized"),
+            .Resize(1180,760), .Capture("max-again"),
+            .Key('f',5), .Capture("max-focus"), .Key(13,5), .Capture("max-both"),
+            .Key(13,5), .Capture("max-focus-back"), .Key(13,5), .Key('f',5), .Capture("max-only"),
+            .Key('k',1), .Type("Restore Layout"), .Key(13,0), .Capture("max-by-name"),
+            .Key('k',1), .Type("Agent Activity"), .Key(13,0),
+            .Press(panel.child("activity").child("feedback").child("motion")),
+            .Click(panel.child("header").child("actions").child("close")),
+            .Key('k',1), .Type("Maximize"), .Key(13,0), .TabTo(zoom), .Capture("max-reduced"),
+            .Key(13,5), .Capture("max-still"),
+            .Click(root.child("heading").index(5).child("tabs").child("tab-6")), .Capture("max-input"),
+        ] },
+    ]
+}
+
+priv fn covers_note(name: str) -> bool {
+    name == "max-held" || name == "max-observed" || name == "max-key" || name == "max-small" ||
+        name == "max-both" || name == "max-only" || name == "max-reduced"
+}
+
+priv fn hides_rail(name: str) -> bool {
+    name == "max-focus" || name == "max-both" || name == "max-focus-back"
+}
+
+priv fn maximize_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = ui.key("root").child("arrangement")
+    let rail = root.child("nav-frame").child("navigation")
+    if scene.rect_of(rail).is_some() == hides_rail(name) { fail issue("probe.max-chrome-$name") }
+    let sibling = root.child("heading").index(5).child("tabs").child("tab-6")
+    let handle = root.child("divider").index(8).child("resize")
+    for id in [split_note(),sibling,handle] {
+        let hidden = covers_note(name)
+        if hidden && (scene.rect_of(id).is_some() || scene.control(id).is_some() ||
+            scene.a11y.node(id).is_some()) { fail issue("probe.covered-$name") }
+        if !hidden && (scene.rect_of(id).is_none() || scene.control(id).is_none() ||
+            scene.a11y.node(id).is_none()) { fail issue("probe.missing-$name-${id.bits}") }
+    }
+    if writing_split(name) || rotating_split(name) { editor_fit(scene,name)? }
+    if writing_split(name) || name == "max-input" {
+        if scene.focused() != split_note() { fail issue("probe.note-focus-$name") }
+    }
+    if covers_note(name) {
+        let action = root.child("heading").index(2).child("tabs").child("max").child("action")
+        if !scene.a11y.speak(action).contains("Restore Layout") || scene.control(action).is_none() {
+            fail issue("probe.restore-$name")
+        }
+    }
+    if name == "max-observed" && !scene.a11y.speak(cue_id()).contains("Recent changes") {
+        fail issue("probe.max-cue")
+    }
+}
+
+priv fn writing_split(name: str) -> bool {
+    name == "max-note" || name == "max-compact-note" || name == "max-note-back" ||
+        name.starts_with("max-mark") || name == "max-range" || name == "max-unmarked"
+}
+
+priv fn rotating_split(name: str) -> bool { name == "max-vertical" || name == "max-horizontal" }
+
+priv fn editor_fit(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let panel = layout_parent(4).child("workspace").child("map").child("panel")
+    let tools = panel.child("dock").child("tools")
+    let axis = tools.child("orientation").child("action")
+    let more = tools.child("more")
+    if rotating_split(name) && scene.focused() != axis { fail issue("probe.tool-focus-$name") }
+    let vertical = name == "max-vertical"
+    let .Some(canvas) = scene.rect_of(panel.child("canvas")) else { fail issue("probe.no-board") }
+    let .Some(bar) = scene.rect_of(tools) else { fail issue("probe.no-tools") }
+    let .Some(note) = scene.rect_of(split_note()) else { fail issue("probe.no-note") }
+    let compact = name == "max-compact-note" || name == "max-mark-small"
+    let width: f32 = if compact { 960.0 } else { 1180.0 }
+    let height: f32 = if compact { 660.0 } else { 760.0 }
+    let label = if vertical { "Use Horizontal tools" } else { "Use Vertical tools" }
+    if (bar.h > bar.w) != vertical || bar.x < canvas.x || bar.y < canvas.y ||
+        bar.right() > canvas.right() || bar.bottom() > canvas.bottom() ||
+        !scene.a11y.speak(axis).contains(label) || !scene.a11y.speak(more).contains("More map tools") {
+        fail issue("probe.tools-$name")
+    }
+    for id in [axis,more] {
+        let .Some(b) = scene.rect_of(id) else { fail issue("probe.tool-missing") }
+        if b.w <= 0.0 || b.h <= 0.0 || b.x < bar.x || b.y < bar.y || b.right() > bar.right() ||
+            b.bottom() > bar.bottom() || scene.control(id).is_none() { fail issue("probe.controls-$name") }
+    }
+    let save = note_pane().child("session:twelve").child("status").child("actions").child("save")
+    let .Some(button) = scene.rect_of(save) else { fail issue("probe.no-save") }
+    let .Some(node) = scene.a11y.node(save) else { fail issue("probe.no-save-node") }
+    if !scene.a11y.speak(save).contains("Save") { fail issue("probe.save-label") }
+    if name.starts_with("max-mark") {
+        if scene.control(save).is_some() || (node.flags & ui.DISABLED) == 0 ||
+            !scene.a11y.speak(save).contains("Finish entering text before saving.") {
+            fail issue("probe.composing-save")
+        }
+    } else if scene.control(save).is_none() || (node.flags & ui.DISABLED) != 0 {
+        fail issue("probe.enabled-save")
+    }
+    for b in [note,button] {
+        if b.x <= canvas.right() || b.y < 0.0 || b.w <= 0.0 || b.h <= 0.0 || b.right() > width ||
+            b.bottom() > height { fail issue("probe.edit-bounds-$name") }
+    }
+}
+
+priv fn maximize_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    let small = name == "max-small" || name == "max-resized" ||
+        name == "max-compact-note" || name == "max-mark-small"
+    let width = if small { 960u64 } else { 1180u64 }
+    let height = if small { 660u64 } else { 760u64 }
+    // The visible Mac walk can have two backing pixels per point.
+    if sample.width != width || sample.height != height || sample.scaleMilli == 0 ||
+        1000*sample.pixelWidth != width*sample.scaleMilli ||
+        1000*sample.pixelHeight != height*sample.scaleMilli { return false }
+    if !sample.windowFocused || sample.player != "stopped" || sample.draftCount != 1 ||
+        sample.replay || s.table.inspect.is_some() || !s.table.current.stage.is_empty() ||
+        s.privateCall.is_some() || !s.c.follow || s.c.panel.open || s.layout.focus != hides_rail(name) ||
+        s.c.reduced != (name == "max-reduced" || name == "max-still" || name == "max-input") ||
+        s.layout.tree.splits.len() != 1 || s.layout.tree.panes.len() != 2 { return false }
+    if writing_split(name) || name == "max-input" {
+        let expected = if name.starts_with("max-mark") || name == "max-range" { 15u64 } else { 16u64 }
+        return s.active == 7 && s.tab == .Records && s.typing && sample.caret == expected && sample.anchor == 16 &&
+            sample.revision == (if writing_split(name) { 1u64 } else { 2u64 })
+    }
+    if s.active != 4 || s.tab != .Map || gmmap.selected(s.board) != "map:ford" ||
+        gmmap.view(s.board,s.c).left <= 24.0 || s.layout.maximized != (if covers_note(name) { 2u64 } else { 0u64 }) ||
+        !s.ctx.frame.highlights.is_empty() { return false }
+    let old = rotating_split(name) || name == "max-split" || name == "max-search" || name == "max-held"
+    if name == "max-observed" && !sample.quiet { return false }
+    let .Some(row) = s.c.cache.rows.get_view("pin:mill") else { return false }
+    let pin = std.json.decode<maps.Pin>(row.body) catch { std.json.Bad { .. } => return false }
+    pin.map == "map:ford" && (if old {
+        sample.revision == 1 && row.version == "1" && pin.x == 24 && pin.y == 40
+    } else { sample.revision == 2 && row.version == "2" && pin.x == 12 && pin.y == 56 })
+}
+
+priv struct SplitWitness {
+    drafts: Map<str,client.Draft>,
+    editor: client.Editor,
+    tree: gmlayout.Tree,
+    map: gmlayout.Rect,
+    notes: gmlayout.Rect,
+    camera: Option<gmmap.Bookmark> = .None,
+    held: Option<gmmap.Bookmark> = .None,
+    focus: u64 = 0,
+    voice: u64 = 0,
+}
+
+priv fn compare_split(mut saved: Option<SplitWitness>, s: State, sample: WalkObservation)
+    needs { std.sys.Env, std.os.Libc } fails { contract.Problem } {
+    let name = sample.frame
+    let map = layout_bounds(s,4) ?? fail issue("probe.missing-map")
+    if name == "max-note" {
+        let .Some(draft) = client.draft(s.c,7,"session:twelve") else { fail issue("probe.note") }
+        if draft.base.version != "1" || draft.incoming.is_some() || !draft.local.contains("Keep this draft.") {
+            fail issue("probe.note-content")
+        }
+        let notes = layout_bounds(s,7) ?? fail issue("probe.missing-note")
+        let .Some(peer) = s.editors.get_view(4) else { fail issue("probe.note-peer") }
+        saved = .Some(SplitWitness { drafts:s.c.drafts.clone(), editor:client.input(s.c,7),
+            tree:s.layout.tree.clone(), map, notes, camera:.Some(gmmap.bookmark(peer.board)) })
+        return
+    }
+    let .Some(base) = saved.take() else { fail issue("probe.missing-split") }
+    let expected = base.editor.clone()
+    if name.starts_with("max-mark") { expected.composition = "ゆき" }
+    if name.starts_with("max-mark") || name == "max-range" { expected.caret = 15 }
+    if base.drafts != s.c.drafts || expected != client.input(s.c,7) { fail issue("probe.note-$name") }
+    if name == "max-input" { return }
+    if writing_split(name) || rotating_split(name) {
+        let notes = layout_bounds(s,7) ?? fail issue("probe.note-geometry-$name")
+        if rotating_split(name) {
+            if base.map != map || base.notes != notes || base.camera != .Some(gmmap.bookmark(s.board)) {
+                fail issue("probe.tool-camera-$name")
+            }
+        } else {
+            let .Some(peer) = s.editors.get_view(4) else { fail issue("probe.note-peer") }
+            if s.focus != split_note() || gmmap.selected(peer.board) != "map:ford" ||
+                gmmap.view(peer.board,s.c).left <= 24.0 { fail issue("probe.note-camera-$name") }
+            let tree = base.tree.clone()
+            if name == "max-compact-note" || name == "max-mark-small" {
+                if map.w >= base.map.w || notes.w >= base.notes.w { fail issue("probe.note-compact") }
+                tree.main = s.layout.tree.main.clone()
+            } else if map != base.map || notes != base.notes || base.camera != .Some(gmmap.bookmark(peer.board)) {
+                fail issue("probe.note-restore")
+            }
+            if tree != s.layout.tree { fail issue("probe.note-layout-$name") }
+        }
+        saved = .Some(move base)
+        return
+    }
+    if name == "max-split" {
+        base.tree = s.layout.tree.clone()
+        base.camera = .Some(gmmap.bookmark(s.board))
+    }
+    // Resizing the host may persist its own new bounds. Pane placement,
+    // active tabs and ratios must be identical throughout.
+    let disk = layout_read(diagnostics.state_root(),s.layoutScope) catch {
+        std.os.Errno { .. } => fail issue("probe.max-layout-$name")
+    }
+    let expected = base.tree.clone()
+    let small = name == "max-small" || name == "max-resized"
+    if small { expected.main = s.layout.tree.main.clone() }
+    if expected != s.layout.tree || disk.tree != expected { fail issue("probe.split-saved-$name") }
+    if name != "max-split" && name != "max-search" && name != "max-held" && name != "max-by-name" &&
+        (sample.focus == ui.Id.none().bits || !sample.focusVisible ||
+        sample.focus != base.focus || sample.voice != base.voice) { fail issue("probe.focus-$name") }
+    if name == "max-by-name" && sample.focus != query_id().bits { fail issue("probe.restore-search") }
+    if covers_note(name) {
+        if map.w <= base.map.w || layout_bounds(s,7).is_some() { fail issue("probe.coverage-$name") }
+        if name == "max-held" {
+            if !sample.focusVisible || sample.focus == ui.Id.none().bits || sample.focus == query_id().bits {
+                fail issue("probe.map-focus")
+            }
+            base.held = .Some(gmmap.bookmark(s.board))
+            base.focus = sample.focus
+            base.voice = sample.voice
+        }
+        if !small && !s.layout.focus && base.held != .Some(gmmap.bookmark(s.board)) {
+            fail issue("probe.zoom-$name")
+        }
+    } else if small || s.layout.focus {
+        let next = layout_bounds(s,7) ?? fail issue("probe.note-geometry-$name")
+        if map.x+map.w >= next.x || std.f32.abs(map.w-next.w) > 1.0 ||
+            (small && map.w >= base.map.w) || (s.layout.focus && map.w <= base.map.w) {
+            fail issue("probe.split-ratio-$name")
+        }
+    } else {
+        if map != base.map || layout_bounds(s,7) != .Some(base.notes) { fail issue("probe.split-geometry-$name") }
+        if base.camera != .Some(gmmap.bookmark(s.board)) { fail issue("probe.split-camera-$name") }
+    }
+    saved = .Some(move base)
+}

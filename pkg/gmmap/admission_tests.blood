@@ -170,6 +170,6 @@ test "shared artwork allowance frees idle bytes, pins active input and refuses e
     budget(mut f.s, size)
     reply(mut f.s, result)?
     assert bytes(f.s) == size && usable(f.s.board.art, f.s.sheet, "source:red")
-    accessible(mut f.s, false)
+    accessible(mut f.s, .Unavailable)
     assert bytes(f.s) == 0 && f.s.sheet.assets.is_empty() && f.s.art.canonical.is_empty()
 }

@@ -1,0 +1,155 @@
+namespace gmdata;
+
+// Only staged inside the disposable GM probe. Queue on the worker that
+// owns the data socket. Its next normal remote.poll must discover the loss.
+pub fn drop_subscription(mut link: Link, c: client.State) fails { contract.Problem } {
+    if !ready(link,c) || link.state.refresh || !link.state.attached { fail problem("watch.busy") }
+    let drop = Work { generation: link.state.binding.connection, method: "trial.drop-subscription" }
+    if link.input.try_send(move drop).is_err() { fail problem("watch.send") }
+}
+
+pub fn subscription_idle(link: Link, c: client.State) -> bool {
+    ready(link,c) && !link.state.refresh && !link.state.needHead && link.state.continuation.is_empty()
+}
+
+// Deliver an obsolete failure to the normal event consumer. A current
+// failure of this kind would make a still healthy replacement go offline.
+pub fn late_subscription(mut link: Link, mut c: client.State, old: u64, now: u64)
+    fails { contract.Problem } {
+    let stale = Event { generation: old, method: "state.changed", error: "ipc.closed" }
+    if old == 0 || link.state.binding.connection != old+1 || receive(mut link,mut c,stale,now)? ||
+        !subscription_idle(link,c) { fail problem("watch.obsolete") }
+}
+
+// Keep one authentic response on this side of the real watch boundary.
+// Before: hello completed, so this generation has no watch yet.
+// After: the owner's reply has arrived, but the GM cannot install it yet.
+pub struct WatchGate {
+    priv response: Event,
+}
+
+pub fn watch_barrier(mut link: Link, mut c: client.State, after: bool, now: u64) -> WatchGate
+    fails { contract.Problem } {
+    let binding = link.state.binding.clone()
+    if binding.connection != 2 || !link.state.active || link.state.attached ||
+        link.state.waiting != "hello" || !c.cache.stale || c.cache.cursor != 21 { fail problem("watch.early") }
+    let .Ok(hello) = link.output.recv_timeout(1000000000) else { fail problem("watch.no-hello") }
+    if hello.generation != 2 || hello.method != "hello" || !hello.error.is_empty() || hello.nonce.is_empty() {
+        fail problem("watch.hello")
+    }
+    if !after { return WatchGate { response: move hello } }
+    // Production receive checks the nonce and attaches from the old cursor.
+    if !receive(mut link,mut c,hello,now)? || link.state.waiting != "state.watch" { fail problem("watch.attach") }
+    let .Ok(ready) = link.output.recv_timeout(1000000000) else { fail problem("watch.no-watch") }
+    if ready.generation != 2 || ready.method != "state.watch" || !ready.error.is_empty() {
+        fail problem("watch.bad-watch")
+    }
+    let part = decode<sync.Part>(ready.value)?
+    if part.revision != "23" || part.campaign != binding.campaign || part.epoch != binding.epoch ||
+        part.pages != 1 || part.resyncRequired || !c.cache.stale || c.cache.cursor != 21 {
+        fail problem("watch.cut")
+    }
+    WatchGate { response: move ready }
+}
+
+// The owner has completed the commit while the GM is held. An already
+// registered watcher must have received a real notification behind its
+// earlier reply. Preserve both, in order, for the foreground pump.
+pub fn release_watch(mut link: Link, c: client.State, move gate: WatchGate)
+    fails { contract.Problem } {
+    if c.cache.cursor != 21 || !c.cache.stale || link.state.waiting != gate.response.method {
+        fail problem("watch.installed-early")
+    }
+    let WatchGate { response } = move gate
+    if response.method == "state.watch" {
+        let hint = real_hint(mut link,"24")?
+        if link.output.try_send(move response).is_err() || link.output.try_send(move hint).is_err() {
+            fail problem("watch.release")
+        }
+    } else if link.output.try_send(move response).is_err() { fail problem("watch.release") }
+}
+
+priv fn real_hint(mut link: Link, revision: str) -> Event fails { contract.Problem } {
+    let .Ok(event) = link.output.recv_timeout(1000000000) else { fail problem("watch.missing") }
+    let binding = link.state.binding
+    if event.generation != binding.connection ||
+        event.method != "state.changed" || !event.error.is_empty() { fail problem("watch.unexpected") }
+    let head = decode<sync.Head>(event.value)?
+    if head.campaign != binding.campaign || head.epoch != binding.epoch || head.revision != revision {
+        fail problem("watch.head")
+    }
+    event
+}
+
+// Lose or duplicate exactly the authentic final wakeup at the mailbox boundary.
+// Never discard a command response or invent a newer revision.
+pub fn final_wakeup(mut link: Link, c: client.State, duplicate: bool) fails { contract.Problem } {
+    if !subscription_idle(link,c) { fail problem("watch.wakeup") }
+    let response = real_hint(mut link,"24")?
+    if duplicate {
+        if link.output.try_send(response.clone()).is_err() || link.output.try_send(move response).is_err() {
+            fail problem("watch.duplicate")
+        }
+    }
+}
+
+// Read-only observation of the actual scheduled operation.
+pub fn probe_waiting(link: Link) -> str { link.state.waiting.clone() }
+
+// Hold the actual replacement snapshot, then cut only its data socket.
+// Generation three must still start at 21. Do not inject a failure or
+// advance the cache with the otherwise valid old reply.
+pub fn interrupt_snapshot(mut link: Link, mut c: client.State, move gate: WatchGate, now: u64) -> WatchGate
+    fails { contract.Problem } {
+    let WatchGate { response } = move gate
+    let binding = link.state.binding.clone()
+    if response.method != "hello" || !receive(mut link,mut c,response,now)? ||
+        link.state.waiting != "state.watch" { fail problem("gap.hello") }
+    let .Ok(reply) = link.output.recv_timeout(1000000000) else { fail problem("gap.missing") }
+    if reply.generation != 2 || reply.method != "state.watch" || !reply.error.is_empty() { fail problem("gap.watch") }
+    let part = decode<sync.Part>(reply.value)?
+    if part.campaign != binding.campaign || part.epoch != binding.epoch || part.revision != "1022" ||
+        part.pages != 1 || !part.resyncRequired || !c.cache.stale || c.cache.cursor != 21 {
+        fail problem("gap.snapshot")
+    }
+    let item = Work { generation: reply.generation, method: "trial.drop-subscription" }
+    if link.input.try_send(move item).is_err() { fail problem("gap.send") }
+    WatchGate { response: move reply }
+}
+
+pub fn obsolete_snapshot(mut link: Link, mut c: client.State, move gate: WatchGate, now: u64)
+    fails { contract.Problem } {
+    let WatchGate { response } = move gate
+    if response.generation != 2 || link.state.binding.connection != 3 || !subscription_idle(link,c) ||
+        receive(mut link,mut c,response,now)? || !subscription_idle(link,c) || c.cache.cursor != 1023 {
+        fail problem("gap.obsolete")
+    }
+}
+
+// Hold a genuine reply at the foreground mailbox and cut the socket on
+// the same worker. No state changes or counterfeit denial in the probe.
+pub fn interrupt_card(mut link: Link, c: client.State) -> WatchGate fails { contract.Problem } {
+    let .Some(read) = link.state.preview else { fail problem("card.no-read") }
+    if link.state.waiting != "record.preview" || !link.state.attached || c.cache.cursor != 1 ||
+        c.cache.stale || read.request.target != "npc:mara" { fail problem("card.source") }
+    let .Ok(reply) = link.output.recv_timeout(1000000000) else { fail problem("card.no-reply") }
+    if reply.generation != link.state.binding.connection || reply.method != "record.preview" ||
+        !reply.error.is_empty() { fail problem("card.no-summary") }
+    let value = decode<contract.Preview>(reply.value)?
+    let .Some(v) = value.validity else { fail problem("card.no-validity") }
+    if v.revision != "1" || v.token.len() != 64 ||
+        value.summary != "GM only · NPC\nMara Venn\nOld Watermill\nMiller" { fail problem("card.summary") }
+    let drop = Work { generation: reply.generation, method: "trial.drop-subscription" }
+    if link.input.try_send(move drop).is_err() { fail problem("card.drop") }
+    WatchGate { response: move reply }
+}
+
+pub fn obsolete_card(mut link: Link, mut c: client.State, move gate: WatchGate, now: u64)
+    fails { contract.Problem } {
+    let WatchGate { response } = move gate
+    if response.generation == 0 || response.generation+1 != link.state.binding.connection ||
+        !subscription_idle(link,c) || link.state.preview.is_some() || c.cache.cursor != 1 ||
+        receive(mut link,mut c,response,now)? || !subscription_idle(link,c) || link.state.preview.is_some() {
+        fail problem("card.obsolete")
+    }
+}

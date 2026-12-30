@@ -1,0 +1,253 @@
+namespace trial;
+
+// Check every byte and ACK up to the lease issued by the real GM after
+// each mounted input or explicit burst, before the next checkpoint.
+priv fn bridge_renewals(events: Vec<J>, generation: str, start: u64, mut prior: u64) -> u64 {
+    let i = start
+    while i < events.len() && events[i].text("kind") == "wire" {
+        let packet = events[i].get("value")
+        if packet.has("pixels") || packet.has("fence") { break }
+        let next = packet.num("deadline")
+        assert next > prior && events[i] == wire(lease(generation,next))
+        prior = next
+        i += 1
+    }
+    i
+}
+
+// Reveal alone grants neither the selected token nor the private marker
+// underneath the first stroke. Independently enumerate every player plane.
+priv const FOG_BASIS: str = "OOOOOFFFFFFFFFFF"
+priv fn gesture_plane(phase: str, gesture: u64, reveal: bool) -> Plane {
+    let changed = phase == "terminal"
+    if reveal {
+        let (number, pixels) = match phase {
+            "pressed" => (0u64,FOG_BASIS)
+            "first" => (1u64,"OOOOOOFFFFFFFFFF")
+            "second" => (2u64,"OOOOOOOFFFFFFFFF")
+            "third" => (3u64,"OOOOOOOFFFOFFFFF")
+            _ => { assert changed; (4u64,"OOOOOOOFFFOFFFFF") }
+        }
+        let req = obj().n("frame",1).n("gesture",gesture).n("number",number)
+        return moving(req,pixels,number+2,changed,number != 0 && !changed)
+    }
+    let number: u64 = if phase == "first" { 1 } else if phase == "second" { 2 } else { 3 }
+    let req = obj().n("frame",1).n("gesture",gesture).n("number",number)
+    let pixels = if number == 1 { "WTOOOFFFFFFFFFFF" } else if number == 2 { "WWTOOFFFFFFFFFFF" } else { MOVED }
+    moving(req,pixels,number+1,changed,true)
+}
+
+// The same world coordinates at both zooms, independently of the GM
+// camera. Down is motion 1, including Move's unsent stationary sample.
+priv fn snap_plane(phase: str, gesture: u64, reveal: bool) -> Plane {
+    let number: u64 = match phase {
+        "pressed" => { assert reveal; 0 }
+        "first" => 1
+        "second" => 2
+        _ => { assert phase == "terminal"; 3 }
+    }
+    let req = obj().n("frame",1).n("gesture",gesture).n("number",number)
+    let end = number == 3
+    if reveal {
+        let width: u64 = if end { 16 } else { 8 + 4*number }
+        return in_motion(req,edge_plane(width,width,"",number+2,!end),end)
+    }
+    let line = if end { "OOOOOOOTFFFFFFFF" } else if number == 2 { "OOOWWWWTFFFFFFFF" } else { "OOOTOOOOFFFFFFFF" }
+    in_motion(req,edge_plane(8,0,line,number+1,number > 1),end)
+}
+
+priv fn safety_trial(name: str) -> str {
+    if name == "live-reveal-pause" { return "pause" }
+    if name == "live-reveal-blank" { return "blank" }
+    "cancel"
+}
+
+priv fn gesture_delivery(mut t: Trial, phase: str, checkpoint: J, name: str, mut gesture: u64)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let edge = name == "live-reveal-edge"
+    let reveal = name.starts_with("live-reveal")
+    let fence = safety_trial(name)
+    let cancel = edge || name.ends_with("-escape") || fence != "cancel"
+    let generation = checkpoint.text("generation")
+    let barrier = checkpoint.num("deadline")
+    assert generation.len() == 32 && lowercase_hex(generation) && barrier > t.deadline
+    let starting = phase == "reviewed"
+    if starting { t.generation = generation.clone() }
+    assert t.generation == generation
+    let marker = lease(generation,barrier)
+    let events = t.capture(marker)
+    let i: u64 = 0
+    let terminal = phase == "terminal"
+    let changed = terminal && !cancel
+    let held = phase == "first" || phase == "second" || phase == "third" || phase == "pressed"
+    let snap = name.contains("-snap-")
+    let basis = if snap && reveal { edge_plane(0,0,"",1,true) }
+        else if snap { edge_plane(8,0,"OOOTOOOOFFFFFFFF",1,true) }
+        else { bridge(if edge { "FFFFFFFFFFFFFFFF" } else if reveal { FOG_BASIS } else { BRIDGE },1,true) }
+    assert checkpoint.num("revision") == (if changed { 3 } else { 2 })
+    assert checkpoint.num("frame") == (if starting || (terminal && fence == "blank") { 0 } else if !changed { 1 } else if snap && reveal { 5 } else if reveal { 6 } else { 4 })
+    let burst = name.ends_with("-burst")
+    if phase == (if burst { "second" } else if reveal { "pressed" } else { "first" }) {
+        gesture = checkpoint.num("gesture")
+        assert gesture > 0
+    }
+    assert checkpoint.num("gesture") == (if held { gesture } else { 0 })
+    if starting {
+        t.deadline = events[0].get("value").num("deadline")
+        assert t.deadline > 0 && events[0] == wire(lease(generation,t.deadline).s("route",display_route()))
+        i = check_ready(events,generation,1)
+    }
+    i = bridge_renewals(events,generation,i,mut t.deadline)
+    if phase == "published" {
+        i = check_delivery(events,generation,i,basis)
+    } else if burst && held {
+        assert snap && phase == "second"
+        // Renewals may be interleaved, but no sample may be elided
+        // or reordered because both arrived before the next redraw.
+        for step in ["pressed","first","second"] {
+            if step == "pressed" && !reveal { continue }
+            i = check_delivery(events,generation,i,snap_plane(step,gesture,reveal))
+            i = bridge_renewals(events,generation,i,mut t.deadline)
+        }
+    } else if snap && (held || changed) {
+        i = check_delivery(events,generation,i,snap_plane(phase,gesture,reveal))
+    } else if edge && held {
+        // Press on concealed (1,1), then sample (2,1). The queued
+        // (2,2) must never reach the receiver after the invalid Up.
+        let number: u64 = if phase == "pressed" { 0 } else { 1 }
+        let pixels = if number == 0 { "FFFFFOFFFFFFFFFF" } else { "FFFFFOOFFFFFFFFF" }
+        let req = obj().n("frame",1).n("gesture",gesture).n("number",number)
+        i = check_delivery(events,generation,i,moving(req,pixels,number+2,false,true))
+    } else if held || changed {
+        i = check_delivery(events,generation,i,gesture_plane(phase,gesture,reveal))
+    } else if terminal {
+        let reply = if fence == "blank" { fence_reply(generation,"blank",1,0,"") }
+            else { fence_reply(generation,fence,1,1,bridge_digest(basis)) }
+        if fence != "blank" {
+            let effect = events[i+1]
+            assert effect.num("width") == 4 && effect.num("height") == 4
+            assert effect.text("rgbHash") == sha(unhex(basis.pixels))
+        }
+        i = check_fence(events,i,if reveal && !edge { 5 } else { 3 },reply,true)
+    } else { assert starting }
+    assert bridge_renewals(events,generation,i,mut t.deadline) == events.len()
+    assert t.deadline == barrier && events[events.len()-1] == wire(marker)
+    event("gesture-observed",checkpoint.without(["generation"]).s("phase",phase).n("observations",events.len()))
+}
+
+priv fn gesture_commit(mut t: Trial, before: J, after: J, reveal: bool, snap: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let target = if reveal { "fog:f" } else { "token:t" }
+    let prior = before.get("rows").get(target)
+    let body = if reveal { prior.get("body").s("cells",if snap { "ff00" } else { "fe20" }) }
+        else { prior.get("body").n("x",if snap { 7 } else { 3 }) }
+    let changed = prior.s("version","3").put("body",body)
+    assert after.get("head") == before.get("head").s("revision","3")
+    assert after.get("rows") == before.get("rows").put(target,changed)
+    let entries = after.get("activity").get("groups").list()
+    let n = entries.len()-1
+    assert array(entries.slice(0,n)) == before.get("activity").get("groups")
+    let saved = entries[n]
+    let key = saved.text("key")
+    assert !key.is_empty() && saved.text("origin") == "gm" && saved.text("method") == (if reveal { "fog.edit" } else { "token.move" })
+    assert saved.text("revision") == "3" && saved.get("changes").len() == 1
+    let change = saved.get("changes").at(0)
+    assert change.get("before") == prior && change.get("after") == changed
+    assert after.get("stacks") == stacks([key.clone()],[])
+    assert journal_since(mut t,2,3,false) == array([saved.clone()])
+    // A regular caller cannot claim the mounted GM's saved operation.
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+    event("gesture-write",saved.only(["origin","method","revision"]))
+}
+
+priv fn gesture_lost(mut t: Trial, before: J, gesture: u64, reveal: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let proof = t.control.get("window.terminal")
+    let plane = gesture_plane("terminal",gesture,reveal)
+    let delivery = capture_through(mut t,plane.motion,true)
+    let start = bridge_renewals(delivery,t.generation,0,mut t.deadline)
+    assert check_delivery(delivery,t.generation,start,plane) == delivery.len()
+    let after = t.state()
+    gesture_commit(mut t,before,after,reveal,false)
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 3 && proof == word(sha(groups.at(2).text("key")))
+    assert t.control.get("window.disconnect") == obj()
+    assert t.stop() == [blank_event()]
+    // A fresh control grant and a new watched GM may reconcile the
+    // receipt. Neither can re-arm the previous player route.
+    t.launch()
+    t.attach_receiver()
+    let cold = after.put("stacks",empty_history())
+    let verify = if reveal { "window.recovered-reveal" } else { "window.recovered" }
+    assert t.state() == cold && t.control.get(verify) == proof
+    assert t.state() == cold && t.stop() == [blank_event()]
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == cold && t.stop().is_empty()
+    event("gesture-receipt",word("recovered"))
+}
+
+priv fn gesture_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let edge = name == "live-reveal-edge"
+    let cancel = edge || name.ends_with("-escape") || safety_trial(name) != "cancel"
+    let reveal = name.starts_with("live-reveal")
+    let t = start_trial(root,.Lab,false)
+    let _ = t.clue()
+    let snap = name.contains("-snap-")
+    if snap { edge_seed(mut t,reveal) } else { bridge_fixture(mut t,false) }
+    let rows = t.snapshot()
+    assert t.stop().is_empty()
+    t.window_probe = true
+    t.launch()
+    let before = t.state()
+    assert before.get("rows") == rows && before.get("stacks") == empty_history()
+    t.attach_receiver()
+    t.deadline = 0
+    let gesture: u64 = 0
+    let phases: Vec<str> = if edge { ["reviewed","published","pressed","first","terminal"] }
+        else if name.ends_with("-burst") { ["reviewed","published","second","terminal"] }
+        else if snap && reveal { ["reviewed","published","pressed","first","second","terminal"] }
+        else if reveal { ["reviewed","published","pressed","first","second","third","terminal"] }
+        else { ["reviewed","published","first","second","terminal"] }
+    for phase in phases {
+        if phase == "terminal" && name.ends_with("-lost") {
+            gesture_lost(mut t,before,gesture,reveal)
+            return
+        }
+        let checkpoint = if phase == "reviewed" { t.control.get("window.$name") }
+            else if phase == "published" { t.control.get("window.publish") }
+            else { t.control.get("window.$phase") }
+        gesture_delivery(mut t,phase,checkpoint,name,mut gesture)
+        let current = t.state()
+        if phase == "terminal" && !cancel { gesture_commit(mut t,before,current,reveal,snap) }
+        else { assert current == before }
+        if phase == "reviewed" {
+            for step in ["preview","initial","exposure"] {
+                event("gm-interaction",gm_frame(obj().s("frame","$name-$step").s("revision","2")
+                    .n("pixelWidth",1180).n("pixelHeight",760)))
+            }
+        }
+        let revision = if phase == "terminal" && !cancel { "3" } else { "2" }
+        event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision",revision)
+            .n("pixelWidth",1180).n("pixelHeight",760)))
+    }
+    let final = t.state()
+    let proof = t.control.get("window.stop")
+    if cancel { assert proof == word("absent") }
+    else {
+        let groups = final.get("activity").get("groups")
+        assert groups.len() == 3
+        let key = groups.at(2).text("key")
+        assert proof == word(sha(key))
+    }
+    event("gesture-receipt",word(if cancel { "absent" } else { "matched" }))
+    let tail = t.blank()
+    let end = bridge_renewals(tail,t.generation,0,mut t.deadline)
+    assert end+1 == tail.len() && tail[end] == blank_event()
+    assert t.state() == final && t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == final.put("stacks",empty_history())
+    assert t.stop().is_empty()
+}

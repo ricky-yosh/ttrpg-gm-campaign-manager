@@ -1,0 +1,101 @@
+namespace trial;
+
+// Keep each transport barrier and caption choice independently reachable.
+// Generation supplies complete action histories, not an index into a list
+// of prior passing runs.
+priv fn live_walk(mut tape: std.Tape) -> Option<Vec<verification.LiveStep>> {
+    tape.set_draw_limit(PRIVATE_LIMIT)
+    let path: Vec<verification.LiveStep> = []
+    loop {
+        let choices = verification.live_choices(path)
+        if choices.is_empty() { break }
+        if tape.draw_limit_hit() || tape.rejected { return .None }
+        let at = tape.at
+        let i = tape.pick(choices.len())
+        if tape.rejected || i >= choices.len() { return .None }
+        match choices[i] {
+            .Move | .Reveal => { let _ = tape.pick(3) }
+            .Note | .Stale => { let _ = tape.pick(2) }
+            _ => {}
+        }
+        tape.mark(0,at)
+        path.push(choices[i])
+    }
+    if tape.rejected || tape.draw_limit_triggered || std.tape.check_exact(tape).is_some() { return .None }
+    .Some(path)
+}
+
+priv fn live_record(seed: u64, tape: std.Tape, path: Vec<verification.LiveStep>) -> J {
+    let names: Vec<str> = []
+    let args = obj()
+    for i in 0..path.len() {
+        let step = path[i]
+        names.push(std.text.show(step))
+        let arg = tape.draws[tape.spans[i].end-1]
+        match step {
+            .Move | .Reveal => args = args.s("fraction",if arg == 0 { "25" } else if arg == 1 { "5" } else { "75" })
+            .Note => args = args.s("note",if arg == 0 { "Private rehearsal" } else { "SECRET-7" })
+            .Stale => args = args.s("stale",if arg == 0 { "last" } else { "start" })
+            _ => {}
+        }
+    }
+    private_record(verification.LIVE_SUITE,seed,tape,names).put("args",args)
+}
+
+priv fn decode_live(saved: J) -> Option<Vec<verification.LiveStep>> {
+    let .Some(tape) = private_replay(saved,verification.LIVE_SUITE) else { return .None }
+    let .Some(path) = live_walk(mut tape) else { return .None }
+    if live_record(saved.num("seed"),tape,path) != saved { return .None }
+    .Some(path)
+}
+
+priv fn live_site(path: Vec<verification.LiveStep>) -> str {
+    if path[0] is .Fence {
+        let mode = if path.contains(.Pause) { "pause" } else { "blank" }
+        let barrier = if path.contains(.HoldImage) { "unswapped" } else if path.contains(.HoldAck) { "applied" } else { "before" }
+        return "$mode/$barrier"
+    }
+    if path[0] is .Portrait { return if path.contains(.Name) { "portrait/name" } else { "portrait/alias" } }
+    let tool = if path[0] is .Move { "move" } else { "reveal" }
+    let outcome = if path.contains(.Cancel) { "cancel" } else { "release" }
+    let timing = if path[1] is .Note || (path[1] is .Denied && path[2] is .Note) { "early" } else { "late" }
+    "$tool/$outcome/$timing"
+}
+
+priv fn live_sites() -> Vec<str> {
+    let required: Vec<str> = ["portrait/name","portrait/alias"]
+    for mode in ["pause","blank"] {
+        for order in ["before","unswapped","applied"] { required.push("$mode/$order") }
+    }
+    for tool in ["move","reveal"] {
+        for outcome in ["cancel","release"] {
+            for timing in ["early","late"] { required.push("$tool/$outcome/$timing") }
+        }
+    }
+    required
+}
+
+priv fn live_plan() -> J {
+    let selected: Vec<J> = []
+    let sites: Vec<str> = []
+    let required = live_sites()
+    let scanned: u64 = 0
+    for seed in 0..SEARCH_BOUND {
+        scanned += 1
+        let tape = std.tape.fresh(seed)
+        let .Some(path) = live_walk(mut tape) else { assert false; return J {} }
+        let site = live_site(path)
+        assert required.contains(site)
+        if sites.contains(site) { continue }
+        let record = live_record(seed,tape,path)
+        assert decode_live(record) == .Some(path)
+        sites.push(site.clone())
+        selected.push(obj().s("site",site).put("walk",record))
+        if sites.len() == required.len() { break }
+    }
+    assert sites.len() == required.len()
+    let fixture = obj().s("scope",bridge_scope()).s("published",BRIDGE).s("eligible",EXPOSED)
+        .s("release",MOVED).s("reveal",REVEALED).s("portrait","ecb167").s("caption","Mara Venn/The Miller")
+    obj().s("schema",verification.LIVE_SUITE).n("scanned",scanned).n("filtered",scanned-selected.len())
+        .put("fixture",fixture).put("required",words(required)).put("selected",array(selected))
+}

@@ -112,6 +112,7 @@ priv fn access_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.control.call("access.restrict",obj().put("restricted",flag(false)))
     assert t.machine(["head"],"").text("revision") == "25"
     event("scoped-map-access",obj().n("effects",23).n("flatActions",20).put("restart",flag(true)))
+    grouped_links(mut t)
 }
 
 // One scoped caller per operation. A matching CLI command and direct RPC
@@ -145,7 +146,8 @@ priv fn flat_case(mut t: Trial, method: str, id: str, body: J) needs { OS, std.s
             rules.push(access_rule(method,id))
             if link { rules.push(access_rule(method,"map:z")) }
         }
-        let grant = t.control.call("access.grant",obj().put("capabilities",words(grants)).put("rules",array(rules)))
+        let request = obj().put("capabilities",words(grants)).put("rules",array(rules))
+        let grant = t.control.call("access.grant",request)
         let peer = t.ordinary()
         let binding = grant.get("binding")
         let _ = peer.call("hello",binding)
@@ -166,14 +168,37 @@ priv fn flat_case(mut t: Trial, method: str, id: str, body: J) needs { OS, std.s
             assert valid(spec.get("params"),value)
             let args = method.split(".")
             args.push(value.raw())
+            if link {
+                for operation in ["record.read",method.clone()] {
+                    for target in [id.clone(),"map:z"] {
+                        deny_missing_child(mut t,request,operation,target,args)
+                        assert t.editor.get("state.head") == baseline
+                    }
+                }
+                let changed = row(id,body.s("name","Unexpected"))
+                peer.deny(method,value.put("rows",array([changed])),"access.denied")
+                // Restricted callers cannot inspect conflicting current values.
+                let stale = value.put("expected",expected.s("map:z","1"))
+                peer.deny(method,stale,"access.denied")
+                t.editor.deny(method,stale,"conflict.version")
+                assert t.editor.get("state.head") == baseline
+            }
+            event("scoped-call",obj().s("method",method))
             let result = audit_cli(t,args,binding.raw(),grants,"")
             assert valid(spec.get("result"),result) && peer.call(method,value) == result
             assert result.text("revision") == t.editor.get("state.head").text("revision")
         }
         peer.close()
         let _ = t.control.call("access.revoke",grant.only(["caller"]))
+        if link && omitted.is_empty() {
+            let committed = t.editor.get("state.head")
+            let args = method.split(".")
+            args.push(value.raw())
+            let _ = audit_cli(t,args,binding.raw(),grants,"access.denied")
+            assert t.editor.get("state.head") == committed
+        }
     }
-    event("scoped-action",obj().s("method",method).n("refusals",4))
+    event("scoped-action",obj().s("method",method).n("refusals",if link { 11 } else { 4 }))
 }
 
 priv fn flat_actions(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -203,4 +228,55 @@ priv fn flat_actions(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     flat_case(mut t,"fog.conceal","fog:z",obj())
     flat_case(mut t,"fog.delete","fog:z",J {})
     flat_case(mut t,"map.delete","map:z",J {})
+}
+
+
+// A grouped write cannot use record.write to bypass a link action on
+// either endpoint. Moving retained maps in the list requires both directions.
+priv fn grouped_links(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(true)))
+    let grants: Vec<str> = ["state.read","state.write","record.read","record.write","map.link","map.unlink"]
+    let rules: Vec<J> = [access_rule("record.write","location:z").s("field","links")]
+    for target in ["location:z","map:a","map:b"] {
+        rules.push(access_rule("record.read",target))
+        for action in ["map.link","map.unlink"] {
+            let rule = access_rule(action,target)
+            if target == "location:z" { rule = rule.s("field","links") }
+            rules.push(rule)
+        }
+    }
+    let request = obj().put("capabilities",words(grants)).put("rules",array(rules))
+    let grant = t.control.call("access.grant",request)
+    let binding = grant.get("binding")
+    let peer = t.ordinary()
+    let _ = peer.call("hello",binding)
+    let version = t.editor.call("record.version",by_id("location:z")).text("version")
+    let expected = guards(["map:a","map:b"],"1")
+    for op in ["add","reorder","remove"] {
+        let links: Vec<str> = if op == "add" { ["map:a","map:b"] }
+            else if op == "remove" { [] } else { ["map:b","map:a"] }
+        let place = obj().s("name","Gate").put("links",words(links))
+        let value = edit(t.binding,"group-$op",expected.s("location:z",version),obj().put("location:z",place))
+        let args: Vec<str> = ["rpc","campaign.edit",value.raw()]
+        let baseline = t.editor.get("state.head")
+        for direction in ["map.link","map.unlink"] {
+            if (op == "add" && direction == "map.unlink") || (op == "remove" && direction == "map.link") { continue }
+            for target in ["location:z","map:a","map:b"] {
+                event("link-scope",obj().s("step",op).s("omit",direction).s("at",if target == "location:z" { "record" } else { "map" }))
+                deny_missing_child(mut t,request,direction,target,args)
+                assert t.editor.get("state.head") == baseline
+            }
+        }
+        let receipt = audit_cli(t,args,binding.raw(),grants,"")
+        assert peer.call("campaign.edit",value) == receipt
+        version = receipt.text("revision")
+        let confirmed = t.editor.call("record.get",by_id("location:z"))
+        assert confirmed.text("version") == version && confirmed.get("body").get("links") == words(links)
+        assert t.editor.get("state.head").text("revision") == version
+    }
+    peer.close()
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(false)))
+    assert t.machine(["head"],"").text("revision") == "28"
+    event("group-link-scope",obj().n("effects",3).n("refusals",12))
 }

@@ -130,7 +130,11 @@ test "J2-C.3 one deadline during repeated commits and no stale card after IME or
     a.c.editor.composition = "よみ"
     assert inspecting(mut a, 3014, "npc:ash", false)
     let link = preview_links(a.s)[0].clone()
+    let input = a.c.editor.clone()
     local(mut a, .Follow(link))?
+    local(mut a, .ReturnLink)?
+    local(mut a, .ResumeLink(7))?
+    assert a.c.editor == input && a.s.inspect.back.is_none() && !awaiting_visit(a.s)
     assert !dismiss_preview(mut a.s) && a.c.editor.composition == "よみ" && selected(a.s) == "session:s"
     a.c.editor.composition = ""
     let _ = inspecting(mut a, 3015, "npc:ash", false)
@@ -169,6 +173,37 @@ test "J2-C.2 activation rechecks before opening a dirty target and Back restores
     assert !restore_link_scroll(mut a.s) && a.c.cache.cursor == 1
 }
 
+test "J2-C.2 keyboard Open lands on Back only after the matching saved reply" {
+    for step in 0..4 {
+        let key = step == 1 || step == 2
+        let a = fixture()?
+        local(mut a, .Open("session:s"))?
+        local(mut a, type_text("text","Keep writing"))?
+        let drafts = a.c.drafts.clone()
+        let text = a.c.editor.clone()
+        let link = preview_links(a.s)[0].clone()
+        let input = preview_input(a,1)
+        input.focus = link.node
+        input.keyboard = key
+        assert inspect_links(mut a.s,a.c,input)
+        let preview = issue_card(mut a)?
+        assert reply_card(mut a,preview,"Ash",2)? && take_focus(mut a.s).is_none()
+        local(mut a, .Follow(link))?
+        input.keyboard = step == 1 || step == 3
+        input.now = 3
+        assert inspect_links(mut a.s,a.c,input)
+        let read = issue_card(mut a)?
+        assert selected(a.s) == "session:s" && take_focus(mut a.s).is_none()
+        assert !reply_card(mut a,preview,"Stale",3)? && take_focus(mut a.s).is_none()
+        assert reply_card(mut a,read,"Ash",4)? && selected(a.s) == "npc:ash"
+        let back = a.s.scope.child("records").child("npc:ash").child("return-link")
+        assert take_focus(mut a.s) == (if key && input.keyboard { .Some(back) } else { .None })
+        assert take_focus(mut a.s).is_none() && a.c.drafts == drafts && a.c.editor == text
+        local(mut a,.ReturnLink)?
+        assert take_focus(mut a.s) == .Some(input.focus) && a.c.editor == text && a.c.drafts == drafts
+    }
+}
+
 priv struct LinkScene {
     fixture: Fixture,
     place: Placement = Placement {},
@@ -198,7 +233,7 @@ test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
     let body = link_body(state.fixture.s)
-    let link = body.child("link/npc:ash").child("record")
+    let link = body.child("link/npc:ash").child("record").child("action")
     let .Some(rect) = scene.rect_of(link) else { assert false; return }
     let .Some(area) = scene.rect_of(ui.key("root")) else { assert false; return }
     let scroll = scene.scroll_of(body)
@@ -211,7 +246,7 @@ test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share
     assert scene.a11y.speak(link).contains("Loading") && scene.focused() == link
     let issued = issue_card(mut state.fixture)?
     assert reply_card(mut state.fixture, issued, text, 20)?
-    state.place = Placement { area, anchor: rect, focus: rect, center: rect.right() }
+    state.place = Placement { area, pane:area, anchor: rect, focus: rect, center: rect.right() }
     scene.invalidate()
     let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
     let key = ui.key("root").child("link-layer").child("card")
@@ -219,6 +254,7 @@ test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share
     assert card.bottom() <= rect.y - 4.0 || card.y >= rect.bottom() + 4.0
     assert card.x >= area.x && card.right() <= area.right() && card.bottom() <= area.bottom()
     assert scene.a11y.node(key).is_none() && scene.a11y.node(key.child("line/1")).is_none()
+    assert scene.a11y.node(link) is .Some(named) && named.label_len > 0 && named.value_len > 0
     assert scene.a11y.speak(link).contains("Keeper of the mill")
     assert scene.a11y.speak(link).contains("npc:ash") && scene.focused() == link
     assert scene.rect_of(link) == .Some(rect) && scene.scroll_of(body) == scroll
@@ -248,10 +284,10 @@ test "J2-C.2 enlarged edge placement protects the origin and focused input" {
     let area = ui.Rect.new(16.0, 76.0, 440.0, 670.0)
     let field = ui.Rect.new(44.0, 470.0, 390.0, 38.0)
     let trigger = ui.Rect.new(350.0, 399.0, 80.0, 56.0)
-    let (above, flip) = card_space(Placement { area, focus: field, anchor: trigger, center: 429.0 }, 2.0)
+    let (above, flip) = card_space(Placement { area, pane:area, focus: field, anchor: trigger, center: 429.0 }, 2.0)
     assert flip && above.w <= area.w && above.right() <= area.right() && above.bottom() < trigger.y
     let (below, flipped) = card_space(Placement {
-        area, focus: field, anchor: ui.Rect.new(22.0, 100.0, 172.0, 42.0), center: 25.0,
+        area, pane:area, focus: field, anchor: ui.Rect.new(22.0, 100.0, 172.0, 42.0), center: 25.0,
     }, 2.0)
     assert !flipped && below.x >= area.x && below.bottom() < field.y && below.y > 142.0
 }
@@ -321,7 +357,12 @@ test "J2-C.3 a saved unlink cannot become local through a lingering dirty source
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(link.node).contains("Record unavailable") && !scene.a11y.speak(link.node).contains("Ash")
+    assert scene.a11y.node(link.node) is .Some(off) && (off.flags & ui.DISABLED) != 0
+    assert scene.control(link.node).is_none()
+    let .Some(rect) = scene.rect_of(link.node) else { fail invalid() }
     scene.input_with(mut a, .Activate(link.node), scene_draw, scene_update)
+    scene.input_with(mut a, .Down { x: rect.x + 4.0, y: rect.y + 4.0 }, scene_draw, scene_update)
+    scene.input_with(mut a, .Up { x: rect.x + 4.0, y: rect.y + 4.0 }, scene_draw, scene_update)
     assert selected(a.s) == "session:s" && a.s.inspect.card.is_none()
     assert client.draft(a.c, a.s.editor, "session:s") is .Some(d) && d.local.contains("Draft source")
 }
@@ -329,15 +370,17 @@ test "J2-C.3 a saved unlink cannot become local through a lingering dirty source
 test "J2-C.2 reading a session keeps the saved link and omits link editing actions" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
-    a.s.form.reading.push("document")
+    local(mut a, .Document)?
     let scene = ui.Scene.open<Msg>(512, 940.0, 900.0)
     defer scene.close()
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     let body = link_body(a.s)
-    let link = body.child("link/npc:ash")
-    assert scene.a11y.node(link.child("record")) is .Some(button) && button.role is .Button
+    let rail = body.child("page").child("references")
+    let link = rail.child("link/npc:ash")
+    assert scene.a11y.node(link.child("record").child("action")) is .Some(button) && button.role is .Button
     assert scene.rect_of(link.child("unlink")).is_none() && scene.rect_of(body.child("link")).is_none()
+    assert scene.rect_of(rail.child("link")).is_none()
     assert inspecting(mut a, 10, "npc:ash", false)
     assert issue_card(mut a)?.request.source == "session:s" && a.c.drafts.is_empty()
 }
@@ -356,4 +399,165 @@ test "J2-C.3 an opaque scoped handle cannot activate or populate an editor bound
     assert preview_reply(mut a.s, mut a.c, context(), host, read.ticket, read.request, hidden)?
     assert card_text(a.s, a.c) == "Record unavailable" && !a.s.inspect.denied.is_empty()
     assert selected(a.s) == "session:s" && a.s.inspect.back.is_none() && !awaiting_visit(a.s)
+}
+
+test "J2-C.2 inline note parents and actors expose a saved Preview without changing focus or editing the relationship" {
+    for reading in [false, true] {
+        for encounter in [false, true] {
+            let a = fixture()?
+            let source = if encounter { "encounter:ford" } else { "note:one" }
+            let target = if encounter { "npc:ash" } else { "session:s" }
+            let relation = if encounter { "participants" } else { "session" }
+            let body = if encounter { r#"{"name":"Ford","participants":[{"actor":"npc:ash"},{"actor":"npc:fern"}],"turn":0}"# }
+                else { r#"{"text":"Private note","session":"session:s"}"# }
+            feed(mut a,source,body)?
+            local(mut a,.Open(source.clone()))?
+            if reading { local(mut a,.Document)? }
+            let scene = ui.Scene.open<Msg>(1024,940.0,1000.0)
+            defer scene.close()
+            let window = ui.Window.headless(ui.tokens.Theme.Dark)
+            let _ = scene.step_with(a,mut window,ui.OutlineText {},scene_draw)
+            let bodyNode = link_body(a.s)
+            let root = if reading && !encounter { bodyNode.child("page").child("prose") } else { bodyNode }
+            let node = root.child(if encounter { "actor/npc:ash" } else { "parent" }).child("action")
+            assert scene.a11y.node(node) is .Some(button) && button.role is .Button
+            if encounter {
+                assert scene.a11y.node(root.child("current").child("action")) is .Some(current) && current.role is .Button
+            } else if !reading {
+                assert scene.a11y.node(root.child("session")) is .Some(change) && change.role is .Button
+            }
+            let input = preview_input(a,10)
+            input.focus = node
+            assert inspect_links(mut a.s,a.c,input)
+            let read = issue_card(mut a)?
+            assert read.request == contract.PreviewRequest { source: source.clone(), target, relation, expected: "2" }
+            assert reply_card(mut a,read,"GM only · Saved",11)?
+            assert card_node(a.s) == node && a.c.drafts.is_empty() && a.s.picker.is_none()
+            assert selected(a.s) == source && (a.s.form.page == .Read) == reading
+            assert dismiss_preview(mut a.s)
+        }
+    }
+}
+
+test "J2-C.3 inline note parents and actors lose a revoked edge without releasing a private draft" {
+    for encounter in [false, true] {
+        let a = fixture()?
+        let source = if encounter { "encounter:ford" } else { "note:one" }
+        let target = if encounter { "npc:ash" } else { "session:s" }
+        feed(mut a, "session:other", r#"{"name":"Second"}"#)?
+        let initial = if encounter { r#"{"name":"Ford","participants":[{"actor":"npc:ash"},{"actor":"npc:fern"}],"turn":0}"# }
+            else { r#"{"text":"A line","session":"session:s"}"# }
+        feed(mut a, source, initial)?
+        local(mut a, .Open(source.clone()))?
+        local(mut a, type_text(if encounter { "name" } else { "text" }, "Private draft"))?
+        assert inspecting(mut a, 1, target, false)
+        let read = issue_card(mut a)?
+        let remote = if encounter { r#"{"name":"Ford","participants":[{"actor":"npc:fern"}],"turn":0}"# }
+            else { r#"{"text":"A line","session":"session:other"}"# }
+        feed(mut a, source, remote)?
+        let _ = reply_card(mut a, read, "Old link", 2)?
+        let stale = preview_links(a.s)[0].clone()
+        assert stale.target == target && link_request(a.s, a.c, stale).is_none()
+        assert card_text(a.s, a.c).is_empty()
+        let scene = ui.Scene.open<Msg>(1024, 940.0, 1000.0)
+        defer scene.close()
+        let window = ui.Window.headless(ui.tokens.Theme.Dark)
+        let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+        assert scene.a11y.speak(stale.node).contains("Record unavailable")
+        scene.input_with(mut a, .Activate(stale.node), scene_draw, scene_update)
+        assert selected(a.s) == source && !has_preview(a.s)
+        assert client.draft(a.c, a.s.editor, source) is .Some(draft) && draft.local.contains("Private draft")
+    }
+}
+
+test "J2-C.2 inline note parents and actors use target only for a new draft relationship" {
+    for encounter in [false, true] {
+        let a = fixture()?
+        local(mut a, .New(if encounter { "encounter" } else { "note" }))?
+        let id = if encounter { "npc:fern" } else { "session:s" }
+        local(mut a, .Pick(if encounter { .Actor } else { .Session }))?
+        local(mut a, .Choose(id.clone()))?
+        assert inspecting(mut a, 1, id, false)
+        let read = issue_card(mut a)?
+        let expected = contract.PreviewRequest { target: id.clone() }
+        assert read.request == expected && std.json.encode(read.request) == std.json.encode(expected)
+        if encounter {
+            local(mut a, .RemoveActor(id.clone()))?
+            let _ = reply_card(mut a, read, "Late card", 2)?
+            assert card_text(a.s, a.c).is_empty()
+        }
+    }
+}
+
+test "J2-C.2 a saved caret line and a separate focus ring constrain both sides of the link" {
+    let area = ui.Rect.new(0.0,0.0,360.0,600.0)
+    let anchor = ui.Rect.new(22.0,360.0,300.0,36.0)
+    let caret = ui.Rect.new(16.0,280.0,328.0,32.0)
+    let p = Placement { area, pane:area, anchor, caretLine:caret, focus:anchor, center:172.0 }
+    let (below, first) = card_space(p,1.8)
+    assert !first && below.y > anchor.bottom() && below.bottom() <= area.bottom()
+    assert below.x >= area.x && below.right() <= area.right()
+    p.focus = ui.Rect.new(16.0,548.0,328.0,32.0)
+    let (limited, second) = card_space(p,1.8)
+    assert !second && limited.y > anchor.bottom() && limited.bottom() < p.focus.y
+    p.caretLine = ui.Rect.new(16.0,120.0,328.0,32.0)
+    let (above, third) = card_space(p,1.8)
+    assert third && above.bottom() < anchor.y && above.y > p.caretLine.bottom()
+}
+
+test "J2-C.2 leave the reading line visible when the whole card fits below a saved link" {
+    let area = ui.Rect.new(0.0,0.0,520.0,600.0)
+    let anchor = ui.Rect.new(22.0,360.0,400.0,36.0)
+    let text = ui.Rect.new(16.0,280.0,410.0,32.0)
+    let p = Placement { area, pane:area,anchor,prose:text,center:190.0 }
+    let (space,above) = card_space(p,1.0)
+    assert above
+    let y = card_y(p,1.0,space,above,118.0)
+    assert y > anchor.bottom() && y+118.0 <= area.bottom()
+    // Do not move an already clear card. An enlarged summary still
+    // fits above, so it need not truncate in the smaller space below.
+    assert card_y(p,1.0,space,above,34.0)+34.0 == space.bottom()
+    assert card_y(p,1.0,space,above,225.0)+225.0 == space.bottom()
+    p.focus = ui.Rect.new(16.0,480.0,410.0,32.0)
+    let (limited,flip) = card_space(p,1.0)
+    assert flip && card_y(p,1.0,limited,flip,118.0) < anchor.y
+    p.caretLine = text
+    let (tight,caret) = card_space(p,1.0)
+    assert !caret && tight.bottom() < p.focus.y
+    assert card_y(p,1.0,tight,caret,68.0) > anchor.bottom()
+}
+
+test "J2-C.2 a wide reading card stays to the right of both links and yields to input" {
+    let pane = ui.Rect.new(400.0,210.0,784.0,470.0)
+    let p = Placement { area:ui.Rect.new(0.0,0.0,1200.0,700.0),pane,
+        anchor:ui.Rect.new(400.0,380.0,362.0,34.0),prose:ui.Rect.new(400.0,295.0,784.0,47.0) }
+    p.focus = p.anchor
+    let .Some(card) = beside_link(p,1.0) else { assert false; return }
+    assert card.x > p.anchor.right() && card.y == p.anchor.y && card.y > p.prose.bottom()
+    assert card.right() <= pane.right() && card.bottom() <= pane.bottom()
+    assert beside_link(p,1.75).is_none()
+    p.focus = ui.Rect.new(880.0,460.0,120.0,40.0)
+    assert beside_link(p,1.0).is_none()
+    p.focus = ui.Rect.zero()
+    p.caretLine = ui.Rect.new(400.0,490.0,760.0,30.0)
+    assert beside_link(p,1.0).is_none()
+    p.caretLine = ui.Rect.zero()
+    p.anchor.y = 558.0
+    assert beside_link(p,1.0).is_none()
+}
+
+test "J2-C.2 a vertical preview stays within its split even at large text" {
+    let area = ui.Rect.new(0.0,60.0,1480.0,840.0)
+    let pane = ui.Rect.new(182.0,280.0,416.0,340.0)
+    let anchor = ui.Rect.new(220.0,388.0,368.0,38.0)
+    let place = Placement { area,pane,anchor,focus:anchor,center:580.0 }
+    for scale in [1.0f32,1.8f32] {
+        let (below,flip) = card_space(place,scale)
+        assert !flip && below.x >= pane.x && below.right() <= pane.right()
+        assert below.y > anchor.bottom() && below.bottom() <= pane.bottom()
+        let second = Placement { caretLine:ui.Rect.new(220.0,474.0,368.0,36.0),..place }
+        let (above,again) = card_space(second,scale)
+        assert again && above.y >= pane.y && above.bottom() < anchor.y
+        assert above.x >= pane.x && above.right() <= pane.right()
+    }
 }

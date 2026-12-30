@@ -12,6 +12,7 @@ priv struct Point {
 priv struct Motion {
     tool: str = "",
     token: str = "",
+    bounds: Vec<Vec<u64>> = [],
     board: str = "",
     data: u64 = 0,
     editor: u64 = 0,
@@ -43,7 +44,8 @@ priv fn readable_scope(raw: str) -> bool {
 
 priv fn available(s: State, tool: str) -> bool {
     let x = s.table.current
-    if s.tab != .Map || !s.ctrl.trusted || !s.safe || !client.ready(s.c) || s.ctx.generation == 0 ||
+    if release_busy(s) || s.tab != .Map || !gmmap.can_arm(s.board) || !s.ctrl.trusted || !s.safe || !client.ready(s.c) ||
+        s.ctx.generation == 0 ||
         !settled(x) || x.mode != "running" || x.liveScope.is_empty() || s.table.stop ||
         s.writing || s.ordinary.is_some() || s.table.inspect.is_some() || s.table.check { return false }
     let approved = reviewed_scope(x.liveScope)
@@ -52,6 +54,8 @@ priv fn available(s: State, tool: str) -> bool {
     tool == "reveal" && approved.reveal && gmmap.can_reveal(s.board)
 }
 
+priv const LIVE_INSTRUCTION: str = "Live for one gesture. Drag or press Space on the map. Escape cancels."
+
 priv fn arm(mut s: State, tool: str) fails { contract.Problem } {
     if !available(s, tool) || !s.table.motion.tool.is_empty() || s.hosts.dispatch.host != 1 || !s.focused { fail blocked() }
     let approved = reviewed_scope(s.table.current.liveScope)
@@ -59,15 +63,17 @@ priv fn arm(mut s: State, tool: str) fails { contract.Problem } {
     if host.is_empty() { fail blocked() }
     gmmap.authorize(mut s.board, tool)
     s.table.motion = Motion {
-        tool: tool.clone(), board: approved.map, token: approved.token, host, data: s.ctx.generation, editor: s.active,
+        tool: tool.clone(), board: approved.map, token: approved.token, bounds: move approved.bounds,
+        host, data: s.ctx.generation, editor: s.active,
     }
-    s.notice = "Live for one gesture. Drag or press Space on the map. Escape cancels."
+    s.notice = LIVE_INSTRUCTION
 }
 
 priv fn clear_motion(mut s: State) {
     if s.table.motion.tool.is_empty() { return }
     if s.table.motion.editor == s.active { gmmap.cancel(mut s.board) }
     s.table.motion = Motion {}
+    if s.notice == LIVE_INSTRUCTION { s.notice = "" }
     s.changed = true
 }
 
@@ -98,8 +104,16 @@ priv fn live_input(mut s: State, msg: gmmap.Msg) -> bool fails { contract.Proble
         cancel_motion(mut s)
         return true
     }
-    let p = gmmap.contact(mut s.board, s.c, s.ctx, s.table.motion.token, e) catch {
-        err => { cancel_motion(mut s); fail err }
+    let p = gmmap.contact(mut s.board, s.c, s.ctx, s.table.motion.token, s.table.motion.bounds, e) catch {
+        err => {
+            let outside = s.table.motion.tool == "reveal" && err.kind == "access.denied"
+            cancel_motion(mut s)
+            if outside {
+                s.notice = "Outside the reviewed area. Live reveal cancelled."
+                return true
+            }
+            fail err
+        }
     }
     if p is .Ignore { return true }
     if p is .Cancel { cancel_motion(mut s); return true }

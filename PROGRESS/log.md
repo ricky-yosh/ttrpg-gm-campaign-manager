@@ -1,5 +1,11 @@
 # Integration log
 
+[Blood 0.0.26](blood26.md) · [Private views](frames26.md) · [Debian integration](joined26.md) · [Acceptance gaps](scope26.md) · [Offscreen comparisons](windows26.md)
+
+[Blood 0.0.25](blood25.md) · [Debian and Ubuntu](joined25.md) · [Earlier replay](qualification25.md) · [Private UI comparisons](sea-glass25.md) · [Live CLI and GM](observation25.md) · [Mounted reconnect](reconnect25.md)
+
+[Recovered dev workspaces and Linux runs](dev-linux.md) · [Combined checks](dev-linux.md#combined-run) · [Private editors and generated walks](dev-interactions.md)
+
 [Queue](queue.md) · [Requirements](../docs/architecture/matrix.md) · [Evidence rules](../docs/architecture/verification.md#what-counts)
 
 **Historical runs.** Each result applies to its recorded revision and target.
@@ -8,6 +14,27 @@ their current equivalents. For new runs, use the [native trial index](../tests/n
 and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
+
+## Blood 0.0.26 combined run
+
+On 2026-12-29 UTC, Debian 13 build 56723926 at `a3545220` joined the
+[private views](frames26.md) with the application below. Follow the
+[headless results and earlier CLI failure](finish26.md), [offscreen GM
+and receiver comparisons](gallery26.md) and [open checks](scope26.md).
+
+## Private editors and Map
+
+On 2026-12-29 UTC `b6d4667b` joined the [launcher and private host changes](arrival26.md),
+[Map setup and inspectors](inspectors26.md) and [scoped checks](scope26.md).
+These focused results distinguish owner, CLI, Linux Rune and manual checks.
+`d830f6f2` remains the [earlier matched build](joined26.md).
+
+## Mounted input and recovery
+
+On Debian 13 the [combined retake](reconnect25.md#combined-run)
+covers a lost snapshot and conflict actions beside Activity. Compare
+the [nearby ruler](motion25.md#held-ruler) with the earlier held Move.
+These offscreen results leave native and physical qualification open.
 
 ## Apple Silicon integration
 
@@ -51,7 +78,7 @@ guide. Its full integrated run is still pending.
 | --- | --- |
 | Q09, Q14, Q54–55 | Joined v2 admission and copy-only restore, scoped editing, PNG alpha, layers, painting and reversal. An intermediate owner run passed 151/152. Reimport failed with a direct fixture write. The updated case uses the multipart owner upload and needs a rerun. Recheck media retention, cross-editor cache pressure, CLI grants, retries, and the [watermill fixture](../docs/architecture/map-art-checks.md#watermill-fixture). |
 | Q05, Q10, Q21, Q56–59 | Joined editor-specific state, Records and Map, Activity, linked previews, proposal review and receipts, reusable controls and private hosts. Recheck mounted control IDs, accessibility, focus, composition, detached return and draft recovery. Validate scoped previews and approval once across restart. Run the shared-token and local-override comparison with dirty input, paused Live and reviewed Next. |
-| Q26, Q35, Q38, Q60–61 | Joined ordered delivery, intentional movement, ruler and fog, private portraits and explicit return. Check the last private inspection and Stage changes, dependency loss, Blank and cancellation against actual player pixels. [Live trials](../tests/native/README.md#future-live-trials) still need paired builds. A dev-only motion attempt stopped at lab attachment before gestures. |
+| Q26, Q35, Q38, Q60–61 | Joined ordered delivery, intentional movement, ruler and fog, private portraits and explicit return. Check the last private inspection and Stage changes, dependency loss, Blank and cancellation against actual player pixels. [Live trials](../tests/native/README.md#live-trials) still need paired builds. A dev-only motion attempt stopped at lab attachment before gestures. |
 | Q27–28, Q30–31, Q48 and other accepted rows | Generated process/replay qualification, shared puzzle input across hosts, launcher recovery, distribution exclusions and diagnostics need follow-through. Keep the existing [gates](../docs/architecture/gates.md) and all earlier pending rows open. |
 
 **Failure evidence.** Matching dev and release builds of `ffb2755a` passed

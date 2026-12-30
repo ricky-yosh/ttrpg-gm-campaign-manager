@@ -8,7 +8,7 @@ priv fn lose(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client) needs
     gmdata.lost_control(mut link)
     s.ctrl.trusted = false
     proposal_data(mut s, false)
-    if s.ctrl.method == "presenter.live.release" { s.notice = explain("write.uncertain") }
+    if s.release.awaiting { s.notice = "Live edit unconfirmed. Reopen to check the saved result." }
     s.reverse = .None
     if !s.ctrl.method.is_empty() && s.ctrl.port != .Table && !eligibility_method(s.ctrl.method) {
         let method = s.ctrl.method.clone()
@@ -59,7 +59,7 @@ priv fn disarm(mut s: State, mut channel: ipc.Client) needs { ipc.Native } fails
 priv struct RoutedStart { deadline: u64, route: str }
 
 priv fn transmit(mut s: State, mut channel: ipc.Client, move request: Request, now: u64)
-    needs { ipc.Native, routing.Native } fails { contract.Problem } {
+    needs { ipc.Native, routing.Native, std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } fails { contract.Problem } {
     let method = request.method
     if method == "presenter.start" {
         s.table.route = routing.preflight()
@@ -84,6 +84,21 @@ priv fn transmit(mut s: State, mut channel: ipc.Client, move request: Request, n
     }
     if method == "presenter.start" || method == "presenter.renew" {
         s.table.renewAt = now + presenter.RENEW_MS
+    }
+    if method == "presenter.live.release" {
+        if !reserve_release(mut s, request.params) {
+            release_problem(mut s)
+            disarm(mut s, mut channel)?
+            return
+        }
+        // The marker flush can take time. Fail closed if the approved
+        // route or original lease no longer holds. Nothing was sent.
+        if !routed(s.table) || ipc.now_ms() >= s.table.renewAt + presenter.LEASE_MS - presenter.RENEW_MS {
+            s.release.awaiting = false
+            s.notice = explain("display.unsafe")
+            disarm(mut s, mut channel)?
+            return
+        }
     }
     send(mut s.ctrl, mut channel, move request)?
 }
@@ -129,7 +144,6 @@ priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.
         s.notice = explain(result.error)
         return
     }
-    if method == "presenter.live.release" { s.checking = true }
     let moving = !s.table.motion.tool.is_empty() && s.table.motion.editor == s.active
     let rechecking = s.table.recheck
     apply_status(mut s.table, result, now)?
@@ -140,11 +154,11 @@ priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.
     }
     if moving && s.table.current.mode == "stopped" { gmmap.cancel(mut s.board) }
     if s.table.motion.sent && s.table.current.gesture == 0 { clear_motion(mut s) }
-    if method == "presenter.live.cancel" || method == "presenter.live.release" {
-        s.notice = if method == "presenter.live.cancel" { "Live gesture cancelled." } else { "Checking the saved result…" }
-    } else if s.table.current.mode == "paused" && !s.table.current.canContinue {
+    // Cancellation already explained the reason at input time. A
+    // successful fence must not replace that notice or a newer warning.
+    if method != "presenter.live.cancel" && s.table.current.mode == "paused" && !s.table.current.canContinue {
         s.notice = "A saved move may differ from the held frame. Review a new scene before resuming."
-    } else if s.notice == "Checking the saved result…" && !s.table.current.pending { s.notice = "" }
+    }
 }
 
 priv fn idle_call(mut s: State, now: u64) -> Option<Request> {
@@ -162,14 +176,53 @@ priv fn eligibility_method(method: str) -> bool {
     method == "record.eligibility" || method == "art.eligibility"
 }
 
+/// Native Close enters Returning before the editor moves. A busy control
+/// channel may also defer this request past the actual remount.
+priv fn puzzle_moved(s: State, origin: Ticket, req: Request) -> bool {
+    if req.port != .Puzzle || origin.host == 0 || origin.editor == 0 || origin.editor != req.editor ||
+        !s.safe || !s.ctrl.trusted || s.ctx.generation == 0 || s.c.shielded || s.c.isolated ||
+        s.c.cache.stale || s.c.cache.blocked {
+        return false
+    }
+    let host = gmlayout.host(s.layout, req.editor)
+    let .Some(h) = host_at(s.hosts, host) else { return false }
+    if host != 1 && h.editor != req.editor { return false }
+    let mount = s.hosts.mounts.get(req.editor) ?? 0
+    if mount > origin.mount { return h.phase == .Mounted || h.phase == .Returning }
+    mount == origin.mount && host == origin.host && h.generation == origin.generation &&
+        h.editor == req.editor && h.phase == .Returning
+}
+
+priv fn take_private(mut s: State, available: bool) -> Option<Request> fails { contract.Problem } {
+    let .Some(req) = s.privateCall.take() else { return .None }
+    let origin = std.mem.replace(mut s.hosts.control, Ticket {})
+    if req.port == .Puzzle { gmpuzzle.refresh(mut s.puzzle, s.c, s.ctx) }
+    if !available {
+        if puzzle_moved(s, origin, req) && gmpuzzle.cancel_unsent(mut s.puzzle, req.editor, req.method) {
+            s.changed = true
+        } else { reject_request(mut s, req, "access.denied") }
+        return .None
+    }
+    if !privileged(req.port, req.method) { fail issue("access.denied") }
+    // A startup poll or campaign refresh can retire the action on a
+    // still valid mount. Clear only an unsent action the page still owns.
+    if req.port == .Puzzle && !gmpuzzle.dispatchable(s.puzzle, req.editor, req.method) {
+        let _ = gmpuzzle.cancel_unsent(mut s.puzzle, req.editor, req.method)
+        s.changed = true
+        return .None
+    }
+    .Some(move req)
+}
+
 priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, now: u64)
-    needs { ipc.Native, routing.Native } fails { contract.Problem } {
+    needs { ipc.Native, routing.Native, std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } fails { contract.Problem } {
     if !s.ctrl.trusted { return }
     if !s.safe && (s.table.inspect.is_some() || s.table.check) { dismiss(mut s.table) }
     if s.table.stop || (s.table.route.is_some() && (!s.safe || !routed(s.table))) {
         disarm(mut s, mut channel)?
     }
     if poll(mut s.ctrl, mut channel, now)? is .Some(result) {
+        if result.method == "presenter.live.release" { release_answer(mut s, result.error)? }
         if eligibility_method(result.method) {
             gmdata.settle_control(mut link, mut s.c, result)?
         } else if !s.ctrl.stopQueued || s.ctrl.port != .Table { response(mut s, result, now)? }
@@ -211,11 +264,6 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
             s.changed = true
             return
         }
-        // A safety press can race the reply for an already submitted
-        // publication or sample. Only carry it within that same generation.
-        if intent.action is .Pause | .Blank && intent.seen.generation == s.table.current.generation {
-            intent.seen = s.table.current.clone()
-        }
         let next = command(s.table, intent, now) catch {
             e => {
                 if intent.action is .Inspect(_) { dismiss(mut s.table) }
@@ -236,13 +284,9 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
         transmit(mut s, mut channel, move req, now)?
         return
     }
-    if s.privateCall.take() is .Some(req) {
-        let origin = std.mem.replace(mut s.hosts.control, Ticket {})
-        if origin.host != 0 && !origin_available(s, origin) {
-            reject_request(mut s, req, "access.denied")
-            return
-        }
-        if !privileged(req.port, req.method) { fail issue("access.denied") }
+    if s.privateCall.is_some() {
+        let available = s.hosts.control.host == 0 || origin_available(s, s.hosts.control)
+        let .Some(req) = take_private(mut s, available)? else { return }
         if (req.port == .Activity || req.port == .History) &&
             (req.space != s.space || req.editor != s.active) {
             reject_request(mut s, req, "conflict.version")
@@ -314,7 +358,8 @@ priv fn submit(mut s: State, mut link: gmdata.Link, move outgoing: Outgoing) {
     s.changed = true
 }
 
-priv fn data(mut s: State, mut link: gmdata.Link, now: u64) {
+priv fn data(mut s: State, mut link: gmdata.Link, now: u64)
+    needs { std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } {
     let incoming = gmdata.pump(mut link, mut s.c, now, s.checking)
     s.checking = false
     s.ready = incoming.ready
@@ -335,8 +380,14 @@ priv fn data(mut s: State, mut link: gmdata.Link, now: u64) {
         s.writing = false
         editor_reply(mut s, incoming.editor, s.destinationSpace, s.destination, result)
     }
+    release_data(mut s, mut link, binding, incoming.release)
     preview_data(mut s, mut link, std.json.encode(binding))
-    if !incoming.error.is_empty() { s.notice = explain(incoming.error); s.changed = true }
+    // A reconnecting subscription already has a live status. Do not
+    // leave an interruption notice over the restored view or clear
+    // another operation's warning when the subscription comes back.
+    let retrying = s.c.cache.stale && s.ctrl.trusted &&
+        (incoming.error == "ipc.closed" || incoming.error == "ipc.timeout")
+    if !incoming.error.is_empty() && !retrying { s.notice = explain(incoming.error); s.changed = true }
     if !s.ctrl.trusted { return }
     if s.ordinary is .Some(queued) {
         if !s.ready && !s.c.cache.stale && !s.c.isolated { return }

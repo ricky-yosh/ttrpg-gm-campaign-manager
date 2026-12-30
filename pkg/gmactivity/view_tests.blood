@@ -88,10 +88,10 @@ test "pinned movement feedback uses reserved space only and hidden data cannot r
     assert ctx.view.reserved.is_empty() && row_text(c, ctx, entries[0]) == first
     let _ = update(mut s, mut c, ctx, .Inspect { revision: 2, id: "pin:a" })?
     let _ = update(mut s, mut c, ctx, .Replay { revision: 2, id: "pin:a" })?
-    ctx.view.right = 5
+    ctx.view.right = 5.0
     let .Some(text) = detail(s, c, ctx.view) else { assert false; return }
     assert !text.overlay && text.movement.is_some()
-    ctx.view.right = 64
+    ctx.view.right = 64.0
     ctx.view.geometry = ""
     let .Some(missing) = detail(s, c, ctx.view) else { assert false; return }
     assert !missing.overlay && missing.movement.is_some()
@@ -186,4 +186,66 @@ test "a delayed Clear Activity reply hides covered cues without erasing later fe
     let fresh = frame(s, mut c, mut ctx.view, true, 6)
     assert fresh.quiet && fresh.inlineRows == [4] && c.follow && c.panel.pinned
     assert client.entries(c).len() == 1 && client.entries(c)[0].revision == 4
+}
+
+test "the reconnect result is dismissible inside private Activity with Follow off" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    let editor = w.c.editor.clone()
+    client.disconnect(mut w.c,binding(),false)?
+    let newer = binding()
+    newer.connection += 1
+    let cursor = client.attach(mut w.c,newer,10)?
+    let stream = sync.stream()
+    let rows = w.c.cache.rows.clone()
+    rows.insert("location:b",contract.Row { id:"location:b", version:"3", body:r#"{"name":"Hill"}"# })
+    let request = sync.Request { binding:newer.clone(), allowed:true, nowMs:11 }
+    let part = sync.start(mut stream,request,true,cursor,3,0,rows,[],sync.Limits {})?
+    let applied = client.accept(mut w.c,newer,part,12,sync.Limits {})?
+    w.ctx.generation = newer.connection
+    let label = "History gap. Resynced from snapshot at 3"
+    assert !w.c.follow && applied.snapshot && applied.quiet && client.summary(w.c) == label
+    let scene = ui.Scene.open<Msg>(256,320.0,600.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let panel = ui.key("history").child("activity")
+    let message = panel.child("recovery")
+    let dismiss = panel.child("dismiss-recovery")
+    let _ = scene.step_with(w,mut shell,ui.OutlineText {},view)
+    assert scene.a11y.speak(message).contains(label)
+    assert scene.a11y.speak(dismiss).contains("Dismiss recovery")
+    let absent = Msg.DismissRecovery { generation: 0, key: client.recovery_key(w.c) }
+    assert update(mut w.state,mut w.c,gmview.Context {},absent)? is .None
+    let prior = Msg.DismissRecovery { generation: 1, key: client.recovery_key(w.c) }
+    assert update(mut w.state,mut w.c,w.ctx,prior)? is .None
+    assert client.summary(w.c) == label
+    // The historical range may no longer be revealed. Keep neither its
+    // button nor text visible while the clear is waiting for its cutoff.
+    w.state.awaitingCutoff = .Some(intent(.Activity,w.c,w.ctx))
+    scene.invalidate()
+    let _ = scene.step_with(w,mut shell,ui.OutlineText {},view)
+    assert scene.a11y.node(message).is_none() && scene.control(dismiss).is_none()
+    let late = Msg.DismissRecovery { generation: 2, key: client.recovery_key(w.c) }
+    assert update(mut w.state,mut w.c,w.ctx,late.clone())? is .None && client.summary(w.c) == label
+    client.observe(mut w.c,newer,sync.head(request,3,3)?)?
+    refresh(mut w.state,w.c,w.ctx)
+    scene.invalidate()
+    let _ = scene.step_with(w,mut shell,ui.OutlineText {},view)
+    assert scene.a11y.speak(message).contains("Resynced from snapshot")
+    assert !scene.a11y.speak(message).contains("at 3")
+    assert update(mut w.state,mut w.c,w.ctx,late)? is .None
+    assert client.summary(w.c) == "Resynced from snapshot"
+    // A delayed click after another clear must be refused even if its
+    // generic label still matches on the very same connection.
+    let old = Msg.DismissRecovery { generation: 2, key: client.recovery_key(w.c) }
+    client.observe(mut w.c,newer,sync.head(request,4,4)?)?
+    assert update(mut w.state,mut w.c,w.ctx,old)? is .None
+    assert client.summary(w.c) == "Resynced from snapshot"
+    scene.invalidate()
+    let _ = scene.step_with(w,mut shell,ui.OutlineText {},view)
+    scene.input_with(mut w,.Focus(dismiss),view,input)
+    scene.input_with(mut w,.Key { key:.Enter },view,input)
+    let _ = scene.step_with(w,mut shell,ui.OutlineText {},view)
+    assert !w.rejected && client.summary(w.c).is_empty() && scene.a11y.node(message).is_none()
+    assert scene.control(dismiss).is_none() && w.c.panel.open && w.c.editor == editor
+    assert !w.c.follow && w.shown.is_empty() && w.c.cache.cursor == 3
 }

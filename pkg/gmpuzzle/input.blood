@@ -37,6 +37,11 @@ pub fn focused(s: State, editor: u64, scope: ui.Id) -> ui.Id {
     scope.child(panel_key(p)).child(p.input.field)
 }
 
+priv fn sample_selection<M>(scene: ui.Scene<M>, id: ui.Id, mut field: ui.TextField) -> ui.doc.Selection {
+    if gmstyle.field_selection(scene, id, field) is .Some(sel) { field.select(sel.anchor, sel.caret) }
+    field.selection
+}
+
 /// Native preedit belongs to the scene until Commit. A hidden sibling must
 /// never absorb the current field's composition or overwrite its own scroll.
 pub fn capture_input<M>(mut s: State, mut c: client.State, editor: u64, scope: ui.Id, scene: ui.Scene<M>) -> bool {
@@ -54,10 +59,10 @@ pub fn capture_input<M>(mut s: State, mut c: client.State, editor: u64, scope: u
     if !key.is_empty() {
         s.pages[i].input.field = key.clone()
         let selection = match key {
-            "name" => s.pages[i].setup.name.selection
-            "clue" => s.pages[i].setup.clue.selection
-            "answer" => s.pages[i].setup.answer.selection
-            _ => s.pages[i].text.selection
+            "name" => sample_selection(scene, id, mut s.pages[i].setup.name)
+            "clue" => sample_selection(scene, id, mut s.pages[i].setup.clue)
+            "answer" => sample_selection(scene, id, mut s.pages[i].setup.answer)
+            _ => sample_selection(scene, id, mut s.pages[i].text)
         }
         let base = s.pages[i].setup.base.id
         input.focus = if base.is_empty() { "puzzle/$key" } else { "$base/$key" }

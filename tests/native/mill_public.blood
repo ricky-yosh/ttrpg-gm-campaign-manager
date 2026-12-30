@@ -1,0 +1,160 @@
+namespace trial;
+
+// J3-M.3. Only the red and blue placements and white ground are public.
+// Keep the oracle independent of the owner's tree, sampling and fog code.
+priv fn mill_pixels(red: bool) -> Plane {
+    let white = repeat("ffffff",256)
+    let blue = repeat("0000ff",8)
+    let edge = repeat("ffffff",8)
+    let face = repeat("ff0000",16)
+    let crossing = "${repeat(blue,4)}${repeat("ffffff",224)}"
+    let mill = "$edge$face${repeat("ffffff",232)}"
+    let overlap = "$blue$face$blue${repeat("ffffff",224)}"
+    // Static publication uses the opaque blue cover from J3. Gesture
+    // candidates use their own Live basis and are tested separately.
+    let masked = "${repeat("ffffff",128)}${repeat("0000ff",128)}"
+    let pixels = repeat(white,8)
+    pixels.push(repeat(if red { mill } else { white },4))
+    pixels.push(repeat(if red { overlap } else { crossing },4))
+    pixels.push(repeat(if red { mill } else { white },8))
+    pixels.push(repeat(white,40))
+    pixels.push(repeat(masked,64))
+    Plane { width:256,height:128,frame:2,pixels }
+}
+
+priv fn mill_permit(mut t: Trial, color: str, layer: str, key: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let permit = on_mill("placement:$color").put("eligible",flag(true))
+    bridge_art(mut t,"art.eligibility",key,permit,
+        ["map:mill","stack:mill","layer:$layer","source:$color","placement:$color"])
+}
+
+priv fn mill_public_seed(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let white = asset(256,128,"ffffff")
+    white.upload(mut t.data)
+    let map = extent(256,128).s("name",if twin { "Ferry" } else { "Ford" }).s("image",white.digest)
+        .put("publicImage",flag(true)).n("fogWidth",2).n("fogHeight",2)
+    let pin = point(75,60).s("map","map:mill")
+    let seed = obj().put("map:mill",map).put("pin:mill",pin).put("token:mill",pin.n("x",90))
+        .put("fog:mill",obj().s("map","map:mill").s("cells","e"))
+    let versions = t.control.call("record.eligibility",seed_edit(t.binding,"town",seed)).get("versions")
+    mill_source(mut t,mut versions,"source:red",asset(16,16,"ff0000"),16,16)
+    mill_source(mut t,mut versions,"source:blue",asset(32,4,"0000ff"),32,4)
+    mill_source(mut t,mut versions,"source:secret",asset(16,16,if twin { "ff00ff" } else { "00ffff" }),16,16)
+    let secret = mill_layer("layer:secret","artwork",if twin { "Sign" } else { "Track" })
+    if twin { mill_commit(mut t,mut versions,"layer.create","secret",secret) }
+    mill_commit(mut t,mut versions,"layer.create","roads",mill_layer("layer:roads","artwork","Roads"))
+    mill_commit(mut t,mut versions,"layer.create","mill",mill_layer("layer:mill","artwork","Watermill"))
+    if !twin { mill_commit(mut t,mut versions,"layer.create","secret",secret) }
+    for (color,layer,x,y) in [("red","mill",8u64,8u64),("blue","roads",0,12),
+        ("secret","secret",if twin { 201 } else { 8 },if twin { 35 } else { 8 })] {
+        let item = on_mill("placement:$color").s("parent","layer:$layer").s("source","source:$color").merge(point(x,y))
+        mill_commit(mut t,mut versions,"placement.place","place-$color",item)
+    }
+    mill_commit(mut t,mut versions,"layer.lock","roads-lock",on_mill("layer:roads"))
+    mill_commit(mut t,mut versions,"layer.hide","secret-hide",on_mill("layer:secret"))
+    mill_permit(mut t,"red","mill","public-red")
+    mill_permit(mut t,"blue","roads","public-blue")
+}
+
+priv fn mill_stale(mut t: Trial, proof: J, action: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let held = t.status()
+    assert held.yes("stale") && !held.yes("reviewed") && held.text("stage") == proof.text("stage")
+    assert held.num("frame") == 1 && held.text("live") == frame_digest(A)
+    assert held.text("mode") == (if action == "resume" { "paused" } else { "running" })
+    t.control.deny("presenter.$action",proof,"conflict.version")
+    assert t.status() == held
+    t.quiet()
+}
+
+priv fn mill_public(mut t: Trial, paused: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    mill_public_seed(mut t,paused)
+    t.begin_view()
+    let _ = t.publish()
+    if paused { t.pause() }
+    let action = if paused { "resume" } else { "publish" }
+    let initial = t.status()
+    let view = mill_pixels(true)
+    let selection: Vec<str> = ["placement:blue","placement:red"]
+    let mill = on_mill("layer:mill")
+    let layer: Vec<str> = ["map:mill","stack:mill","layer:mill"]
+    let secret: Vec<str> = ["map:mill","stack:mill","layer:secret"]
+    let red: Vec<str> = ["map:mill","stack:mill","layer:mill","source:red","placement:red"]
+    let first = t.stage_art("map:mill",view,true,selection)
+    let _ = t.control.call("presenter.discard",t.token())
+    t.quiet()
+    bridge_art(mut t,"layer.show","secret-show",on_mill("layer:secret"),secret)
+    t.quiet()
+    bridge_art(mut t,"layer.hide","hide-mill",mill,layer)
+    t.quiet()
+    assert t.status() == initial.n("sequence",initial.num("sequence")+3)
+    assert t.body("placement:red").yes("eligible") && !t.body("placement:secret").yes("eligible")
+    let proof = t.stage_art("map:mill",view,true,selection)
+    assert proof.text("digest") == first.text("digest")
+    let reviewed = t.status()
+    // Neither the private drawing nor its source belongs to the
+    // public selection, even when it overlaps the witness pixel.
+    let hidden = on_mill("placement:secret").merge(if paused { point(10,12) } else { point(200,90) })
+    bridge_art(mut t,"placement.move","move-secret",hidden,
+        ["map:mill","stack:mill","layer:secret","placement:secret","source:secret"])
+    assert t.status() == reviewed
+    t.quiet()
+    bridge_art(mut t,"layer.rename","rename-private",on_mill("layer:secret").s("name","Oak"),secret)
+    assert t.status() == reviewed
+    t.quiet()
+    if paused {
+        bridge_art(mut t,"layer.lock","lock-private",on_mill("layer:secret"),secret)
+        assert t.status() == reviewed
+        t.quiet()
+    }
+    bridge_art(mut t,"layer.lock","lock-mill",mill,layer)
+    mill_stale(mut t,proof,action)
+    bridge_art(mut t,"layer.unlock","unlock-mill",mill,layer)
+    t.quiet()
+    bridge_art(mut t,"layer.show","show-mill",mill,layer)
+    t.quiet()
+    let ordered = t.stage_art("map:mill",view,true,selection)
+    let rows = t.snapshot()
+    let above = if paused { words(["layer:mill","layer:roads","layer:secret"]) }
+        else { words(["layer:secret","layer:mill","layer:roads"]) }
+    let below = if paused { words(["layer:roads","layer:mill","layer:secret"]) }
+        else { words(["layer:secret","layer:roads","layer:mill"]) }
+    assert rows.get("stack:mill").get("body").get("children") == above
+    bridge_art(mut t,"layer.reorder","under-road",mill.s("after","layer:roads"),
+        ["map:mill","stack:mill","layer:mill","layer:roads"])
+    mill_stale(mut t,ordered,action)
+    let request = reversal(t,"undo-mill","under-road")
+    let before = t.data.get("state.head")
+    assert t.snapshot() == mill_snapshot(rows,before.text("revision"),below)
+    t.editor.deny("history.undo",request,"access.denied")
+    assert t.data.get("state.head") == before
+    t.quiet()
+    t.control.deny("history.undo",request,"conflict.version")
+    assert t.data.get("state.head") == before
+    t.quiet()
+    request = request.s("reviewedHead",before.text("revision"))
+    let undo = t.control.call("history.undo",request)
+    assert undo.text("key") == "undo-mill"
+    assert t.snapshot() == mill_snapshot(rows,undo.text("revision"),above)
+    t.quiet()
+    assert t.control.call("history.undo",request) == undo
+    assert decimal(t.data.get("state.head").text("revision")) == decimal(before.text("revision"))+1
+    assert t.snapshot() == mill_snapshot(rows,undo.text("revision"),above)
+    mill_stale(mut t,ordered,action)
+    let placed = on_mill("placement:red")
+    bridge_art(mut t,"placement.move","shift",placed.merge(point(12,8)),red)
+    t.quiet()
+    assert !t.body("placement:red").yes("eligible") && t.body("placement:blue").yes("eligible")
+    let forbidden = t.token().s("source","map:mill").put("art",words(selection))
+    t.control.deny("presenter.stage",forbidden,"access.denied")
+    t.quiet()
+    let _ = t.stage_art("map:mill",mill_pixels(false),true,["placement:blue"])
+    bridge_art(mut t,"placement.move","replace",placed.merge(point(8,8)),red)
+    t.quiet()
+    assert !t.body("placement:red").yes("eligible")
+    mill_permit(mut t,"red","mill","permit-again")
+    t.quiet()
+    let fresh = t.stage_art("map:mill",view,true,selection)
+    assert fresh.text("stage") != ordered.text("stage")
+    let _ = t.show(action,fresh,view)
+    t.quiet()
+}

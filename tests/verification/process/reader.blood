@@ -1,0 +1,81 @@
+namespace trial;
+
+// A scoped ordinary reader can inspect a granted field, never request a GM
+// card. Revoke the reader and replay the same proof. An independent unlink
+// challenges the saved GM card against both source versions.
+priv fn ferry_reader(root: str, entry: J, steps: Vec<PrivateStep>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let paused = steps[0] is .Pause
+    let t = ferry_start(root,paused)
+    let proof = t.stage("map:b",B)
+    let held = t.status()
+    let saved = ferry_card()
+    let request = by_id("npc:mara").put("fields",words(["name"]))
+    let rights: Vec<str> = ["catalog","state.read","record.read","record.inspect"]
+    let rules: Vec<J> = [access_rule("record.read","npc:mara"),access_rule("record.inspect","npc:mara").s("field","name")]
+    let grant = obj()
+    let reader = Peer {}
+    let trace: Vec<J> = []
+    let revision: u64 = 2
+    let frame: u64 = 1
+    for step in steps {
+        let name = std.text.show(step)
+        event("ferry-step",word(name))
+        let expected = "held"
+        match step {
+            .Run | .Pause | .Readers => {}
+            .Preview => { let _ = read_card(mut t,saved,MARA_CARD) }
+            .Missing => { let _ = read_card(mut t,saved.s("target","npc:missing"),"Record unavailable") }
+            .Deny => { let _ = t.refuse("record.preview",saved,"access.denied") }
+            .Unlink => {
+                let body = obj().put("session:ferry",named("The Last Ferry"))
+                let removed = t.change("unlink",body,guards(ferry_rows().keys(),"2"),false)
+                revision += 1
+                assert removed.text("revision") == "$revision"
+            }
+            .StaleLink => {
+                for value in [saved.clone(),saved.s("expected","$revision")] {
+                    let _ = read_card(mut t,value,"Record unavailable")
+                    t.quiet()
+                }
+            }
+            .Grant => {
+                t.disconnect()
+                t.ensure_editor()
+                assert t.control.call("access.restrict",obj().put("restricted",flag(true))).yes("restricted")
+                grant = t.control.call("access.grant",obj().put("capabilities",words(rights)).put("rules",array(rules)))
+                reader = t.ordinary()
+                let _ = reader.call("hello",grant.get("binding"))
+            }
+            .Inspect => { assert reader.call("record.inspect",request).get("body") == obj().s("name","Mara Venn") }
+            .DeniedCard => reader.deny("record.preview",saved,"access.denied"),
+            .Revoke => {
+                let _ = t.control.call("access.revoke",grant.only(["caller"]))
+                expect_closed(reader,"\n")
+                reader.close()
+            }
+            .RetryReader => {
+                let args: Vec<str> = ["rpc","record.inspect",request.raw()]
+                let _ = audit_cli(t,args,grant.get("binding").raw(),rights,"access.denied")
+            }
+            .Reveal => {
+                t.preview(proof,plane(B,0))
+                t.quiet()
+                frame += 1
+                let _ = t.show(if paused { "resume" } else { "publish" },proof,plane(B,frame))
+                expected = "published"
+            }
+            _ => { assert false }
+        }
+        let status = t.status()
+        if frame == 1 { assert status == held }
+        else { assert status.text("live") == frame_digest(B) && status.num("frame") == 2 }
+        assert t.editor.get("state.head").text("revision") == "$revision"
+        t.quiet()
+        trace.push(obj().s("action",name).n("revision",revision).n("frame",frame)
+            .s("live",status.text("live")).s("outcome",expected))
+    }
+    assert frame == 2 && revision == 3
+    t.end_view()
+    assert t.stop().is_empty()
+    obj().put("entry",entry).put("trace",array(trace))
+}

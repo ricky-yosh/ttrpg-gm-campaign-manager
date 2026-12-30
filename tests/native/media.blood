@@ -243,6 +243,41 @@ priv fn media_sample(name: str) -> (Vec<u8>, Vec<u8>, u64) {
     (ppm.clone(), ppm, 1)
 }
 
+@derive(Copy)
+priv enum ArtworkCopy { Backup, Restore }
+
+// Bound only the release CLI child. The vault trial independently
+// targets the individual syscalls.
+priv fn artwork_copy(root: str, action: ArtworkCopy, source: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let (operation,dest) = match action {
+        .Backup => ("backup","$root/backup.campaign"),
+        .Restore => ("restore","$root/restored.campaign"),
+    }
+    let occupied = "$root/existing-$operation.campaign"
+    let neighbor = "$root/.campaign-stage-other-$operation"
+    for path in [occupied.clone(),neighbor.clone()] { dir(path); write("$path/keep","unrelated") }
+    let before = snapshot_files(source)
+    let kept = snapshot_files(occupied)
+    let staged = snapshot_files(neighbor)
+    let entries = names(root)
+    assert !exists(dest) && stat("$source/campaign.db").len > 1024
+    for attempt in 0..2 {
+        offline(root,operation,[source.clone(),occupied.clone()],"storage.write_failed")
+        assert names(root) == entries && snapshot_files(source) == before
+        assert snapshot_files(occupied) == kept && snapshot_files(neighbor) == staged
+        let cmd = offline_command(root,[binary(),"--json",operation.clone(),source.clone(),dest.clone()])
+        cmd.limit = 1024
+        let result = cmd.run()
+        let _ = result.machine("storage.write_failed")
+        assert result.err.is_empty() && !exists(dest) && names(root) == entries
+        assert snapshot_files(source) == before && snapshot_files(occupied) == kept && snapshot_files(neighbor) == staged
+        event("artwork-copy-refusal",obj().s("operation",operation).n("attempt",attempt).n("limit",cmd.limit))
+    }
+    offline(root,operation,[source.clone(),dest.clone()],"")
+    assert snapshot_files(source) == before && snapshot_files(occupied) == kept && snapshot_files(neighbor) == staged
+    dest
+}
+
 priv fn media_roundtrip(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let (source, canonical, width) = media_sample(name)
     let digest = sha(canonical)
@@ -262,6 +297,14 @@ priv fn media_roundtrip(root: str, name: str) needs { OS, std.sys.Fs, std.sys.En
         "--epoch",t.binding.text("epoch"),"--key","attach","--expect","0"]
     let receipt = cli.call(create)
     assert receipt.text("revision") == "1" && cli.call(create) == receipt
+    let changed = create.clone()
+    changed[2] = map.s("name","Different").raw()
+    cli.deny(changed,"conflict.key")
+    let stale = create.clone()
+    stale[8] = "fresh-key"
+    cli.deny(stale,"conflict.version")
+    assert cli.call(["receipt","fresh-key"]).get("receipt").value.is_null()
+    assert cli.call(["receipt","attach"]).get("receipt") == receipt
     let saved = cli.call(["get",HARBOR])
     assert saved.get("body").text("image") == digest
     let export_args: Vec<str> = ["media","export",digest.clone(),output.clone()]
@@ -272,20 +315,26 @@ priv fn media_roundtrip(root: str, name: str) needs { OS, std.sys.Fs, std.sys.En
         assert file.text("format") == "png" && hex(original.view_of()[0..8]) == "89504e470d0a1a0a"
         assert cli.call(["media","import",output.clone()]) == info
     } else { assert original == canonical }
+    let addressed = "$root/addressed-$name"
+    cli.deny(["--capability","state.read","--capability","record.read","--capability","media.read",
+        "media","export",digest.clone(),HARBOR,"1",addressed.clone()],"access.denied")
+    assert !exists(addressed)
+    assert cli.call(["--capability","state.read","--capability","record.read","--capability","media.export",
+        "media","export",digest.clone(),HARBOR,"1",addressed.clone()]) == file
+    assert read_bytes(addressed) == original && permissions(addressed) == 384
     cli.deny(export_args,"media.destination_exists")
     assert read_bytes(output) == original && read_bytes(input) == source
     assert inventory(t.path) == obj().n(digest,canonical.len())
     t.restart()
+    assert cli.call(create) == receipt
     assert cli.call(["get",HARBOR]) == saved && read_bytes("${t.path}/assets/$digest") == canonical
     assert t.stop().is_empty()
 
     let before = snapshot_files(t.path)
-    let backup = "$root/backup.campaign"
-    let restored = "$root/restored.campaign"
-    offline(root,"backup",[t.path.clone(),backup.clone()],"")
+    let backup = artwork_copy(root,.Backup,t.path)
     let copy = snapshot_files(backup)
     separate_copy(before,copy)
-    offline(root,"restore",[backup.clone(),restored.clone()],"")
+    let restored = artwork_copy(root,.Restore,backup)
     let owner = live(root,restored)
     assert owner.head.text("campaign") == t.binding.text("campaign") && owner.head.text("epoch") != t.binding.text("epoch")
     let fresh = Cli { root: root.clone(), path: restored.clone() }
@@ -301,6 +350,9 @@ priv fn media_roundtrip(root: str, name: str) needs { OS, std.sys.Fs, std.sys.En
 }
 
 priv fn media_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    if name == "png-identity" { png_identity(root); return }
+    if name == "alpha-overlap" { overlap_trial(root); return }
+    if name == "asset-uses" { placement_uses_trial(root); return }
     if name == "png" || name == "jpeg" || name == "ppm" {
         media_roundtrip(root,name)
         return

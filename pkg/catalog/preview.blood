@@ -4,7 +4,7 @@ priv fn preview() -> Spec {
     let target = typed_id("npc|faction|location|item|thread|session|note|encounter")
     let request = object([
         field("target", target), optional("source", ID),
-        optional("relation", r#"{"enum":["links","incoming","member"]}"#),
+        optional("relation", r#"{"enum":["links","incoming","member","session","participants"]}"#),
         optional("expected", VERSION),
     ], true, r#","dependentRequired":{"source":["expected","relation"],"expected":["source","relation"],"relation":["source","expected"]}"#)
     let validity = result([field("token", DIGEST), optional("revision", VERSION)])

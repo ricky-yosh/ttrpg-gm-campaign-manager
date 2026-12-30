@@ -1,0 +1,180 @@
+namespace desktop;
+
+test "J2-U.5 restart revalidates two detached editors and recovers an unavailable window without moving its peer" {
+    provide { std.sys.Host, std.os.Libc, vault.Native, ui.WindowHost } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "layout-pair")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("private")?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR",root.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let first = chrome_fixture(1180.0,760.0,1.0)?
+            layout_service(mut first)
+            gmlayout.navigation(mut first.layout,.Bottom,false)
+            let pane = gmlayout.current_pane(first.layout)
+            assert gmlayout.add(mut first.layout,pane,gmlayout.Binding { target:"session:s" })
+            let session = gmlayout.active(first.layout)
+            assert gmlayout.detach(mut first.layout,session,2)
+            assert gmlayout.add(mut first.layout,pane,gmlayout.Binding { target:"npc:mara" })
+            let npc = gmlayout.active(first.layout)
+            assert gmlayout.detach(mut first.layout,npc,3)
+            let left = gmlayout.Placement {
+                screen:"00000009-0000-000a-0000-000b0000000c",x:-950,y:30,width:680,height:680,
+            }
+            let right = gmlayout.Placement {
+                screen:"00000001-0000-0002-0000-000300000004",x:100,y:55,width:490,height:600,
+            }
+            gmlayout.place(mut first.layout,2,left.clone())
+            gmlayout.place(mut first.layout,3,right.clone())
+            first.query.set("Do not serialize this search")
+            first.table.current.mode = "paused"
+            first.table.current.stage = "next-review"
+            layout_service(mut first)
+            let path = std.path.join(root,layout_file(first.layoutScope)?)
+            let bytes = std.sys.Fs.read_text(path)?
+            assert bytes.contains("npc:mara") && bytes.contains("session:s") && !bytes.contains("Inn")
+            assert !bytes.contains("Do not serialize") && !bytes.contains("paused") && !bytes.contains("next-review")
+
+            for livePeer in [false,true] {
+                if livePeer { layout_save(root,first.layoutScope,first.layout.tree)? }
+                let s = chrome_fixture(1180.0,760.0,1.0)?
+                let body = if livePeer { std.json.encode(model.Prep { name:"Mara Venn",text:"At the mill" }) }
+                    else { "null" }
+                s.c.cache.rows.insert("npc:mara",contract.Row { id:"npc:mara",version:"2",body })
+                s.c.isolated = true
+                layout_service(mut s)
+                assert s.layoutScope.is_empty() && gmlayout.detached(s.layout).is_empty()
+                s.c.isolated = false
+                layout_service(mut s)
+                assert s.layout.tree == first.layout.tree && s.layoutScope == first.layoutScope
+                assert s.hosts.entries.len() == 1 && s.hosts.queries.is_empty() && s.query.value.is_empty()
+                assert place(s,2).screen == left.screen && place(s,2).x == left.x && place(s,3).screen == right.screen
+                assert layout_access(s,session) && layout_access(s,npc) == livePeer
+                assert s.editors.get_view(session) is .Some(e) && gmforms.selected(e.forms) == "session:s"
+                let label = tab_item(s,npc,110.0,true,true)
+                if livePeer {
+                    assert label.name == "Mara Venn"
+                    assert s.editors.get_view(npc) is .Some(e) && !e.unavailable && gmforms.selected(e.forms) == "npc:mara"
+                } else {
+                    assert s.editors.get_view(npc) is .Some(e) && e.unavailable && gmforms.selected(e.forms).is_empty()
+                    assert label.name == "Unavailable" && !label.meaning.contains("npc:mara")
+                }
+
+                // Headless failure after declaration and before binding a native handle.
+                let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+                defer runner.close()
+                runner.set_idle_wait_ms(0)
+                for item in s.layout.tree.detached {
+                    declare(mut s.hosts,item.host,item.tab.editor,.Restoring)
+                }
+                let pending = ticket(s,2,session)
+                let peer = ticket(s,3,npc)
+                assert !accepts(s,pending) && !accepts(s,peer)
+                if livePeer {
+                    s.hosts.entries[2].phase = .Mounted
+                    let cmds = ui.Cmds.new<Msg>()
+                    on(mut s,.Host(.Changed(peer,ui.WindowInfo { w:640.0,h:680.0 })),mut cmds)
+                }
+                sibling_frame(mut s,mut runner)
+                let input = client.input(s.c,npc)
+                if livePeer {
+                    s.hosts.entries[2].handle = runner.window_handle(3)
+                    assert s.hosts.entries[2].handle != 0 && accepts(s,peer)
+                    input = write_sibling(mut s,mut runner,peer,"Peer draft","Ag")?
+                }
+                let drafts = s.c.drafts.clone()
+                assert s.hosts.entries[1].id == 2 && s.hosts.entries[1].handle == 0
+                // Native retirement precedes the portable recovery step.
+                let previous = s.hosts.entries[1].phase
+                assert previous == .Restoring
+                s.hosts.entries[1].phase = .Retired
+                recover_window(mut s,mut runner,1,previous)
+                sibling_frame(mut s,mut runner)
+                assert gmlayout.host(s.layout,session) == 1 && gmlayout.pane(s.layout,session) == pane
+                assert s.active == session && gmforms.selected(s.forms) == "session:s"
+                assert !accepts(s,pending) && accepts(s,ticket(s,1,session)) && s.hosts.entries[1].phase == .Retired
+                assert ticket(s,3,npc) == peer && accepts(s,peer) == livePeer && gmlayout.host(s.layout,npc) == 3
+                assert s.layout.tree.detached.len() == 1 && gmlayout.placement(s.layout,3) == right
+                assert s.c.drafts == drafts && client.input(s.c,npc) == input
+                if livePeer {
+                    assert s.hosts.queries.get_view(npc) is .Some(q) && q.value == "Ag"
+                    let .Some(index) = runner.find_slot(3) else { fail mismatch() }
+                    let slot = runner.take_slot(index)
+                    let .Some(w) = move slot else { fail mismatch() }
+                    assert w.session.scene.focused() == query_id()
+                    runner.restore_slot(index,move w)
+                } else {
+                    assert !layout_access(s,npc) && !tab_item(s,npc,110.0,true,true).meaning.contains("npc:mara")
+                }
+                assert s.table.current == stopped() && s.table.route.is_none() && s.press.is_none()
+                assert s.privateCall.is_none() && s.ordinary.is_none() && s.c.cache.cursor == 1
+                assert std.sys.Fs.read_text(path)? == bytes
+                layout_service(mut s)
+                assert layout_read(root,s.layoutScope)?.tree == s.layout.tree
+                let saved = std.sys.Fs.read_text(path)?
+                assert !saved.contains("Peer draft") && !saved.contains("Mara Venn") && !saved.contains("At the mill")
+            }
+        }
+    }
+}
+
+test "J2-U.5 a lost return slot keeps the restored editor private until the GM chooses a new destination" {
+    provide { ui.WindowHost } {
+        let s = chrome_fixture(1180.0,760.0,1.0)?
+        let pane = gmlayout.current_pane(s.layout)
+        let first = gmlayout.active(s.layout)
+        assert gmlayout.add(mut s.layout,pane,gmlayout.Binding { target:"session:s" })
+        let editor = gmlayout.active(s.layout)
+        assert gmlayout.detach(mut s.layout,editor,2)
+        // No surviving neighbour identifies the old tab slot.
+        assert gmlayout.add(mut s.layout,pane,gmlayout.Binding {})
+        let other = gmlayout.active(s.layout)
+        assert gmlayout.close(mut s.layout,first)
+        materialize(mut s)
+        let original = s.layout.tree.clone()
+        let seen = s.layout.generation
+        declare(mut s.hosts,2,editor,.Restoring)
+        let closed = ticket(s,2,editor)
+        let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        sibling_frame(mut s,mut runner)
+        s.hosts.entries[1].phase = .Retired
+        recover_window(mut s,mut runner,1,.Restoring)
+        sibling_frame(mut s,mut runner)
+        assert s.hosts.entries[1].phase == .Unavailable && recovery_host(s).is_some()
+        assert s.layout.tree == original && s.active == other && !accepts(s,closed)
+        assert gmlayout.host(s.layout,editor) == 2 && !runner.is_open(2)
+        let dock = ui.key("root").child("recover-2").child("dock")
+        let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+        defer scene.close()
+        let shellHost = ui.FakeShell {}
+        let _ = scene.step_with(s,mut shellHost,ui.OutlineText {},command_view)
+        assert scene.a11y.speak(dock).contains("Dock in selected pane")
+        let pending: Option<Msg> = .None
+        scene.input_with(mut pending,.Activate(dock),{ _,mut v => command_view(s,mut v) },hold_prompt)
+        let .Some(stale) = pending.take() else { fail mismatch() }
+        assert gmlayout.create(mut s.layout,"Prep",.Book)
+        let target = gmlayout.current_pane(s.layout)
+        let selected = gmlayout.active(s.layout)
+        materialize(mut s)
+        assert target != pane && s.layout.generation != seen
+        let current = s.layout.tree.clone()
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s,move stale,mut cmds)
+        assert s.layout.tree == current && s.active == selected && cmds.is_empty()
+        assert recovery_host(s).is_some() && !accepts(s,closed)
+        scene.invalidate()
+        let _ = scene.step_with(s,mut shellHost,ui.OutlineText {},command_view)
+        assert scene.a11y.speak(dock).contains("Dock in selected pane")
+        scene.input_with(mut s,.Activate(dock),command_view,command_input)
+        let _ = scene.step_with(s,mut shellHost,ui.OutlineText {},command_view)
+        assert scene.rect_of(dock).is_none() && recovery_host(s).is_none()
+        assert s.hosts.entries[1].phase == .Retired && !accepts(s,closed)
+        assert gmlayout.pane(s.layout,editor) == target && gmlayout.host(s.layout,editor) == 1
+        assert gmlayout.pane(s.layout,other) == pane && gmlayout.pane(s.layout,selected) == target
+        assert s.active == editor && gmforms.selected(s.forms) == "session:s" && s.layout.tree.detached.is_empty()
+        assert s.c.cache.cursor == 1 && s.privateCall.is_none() && s.ordinary.is_none() && s.press.is_none()
+        assert s.table.current == stopped() && s.table.route.is_none()
+    }
+}

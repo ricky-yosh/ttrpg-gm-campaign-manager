@@ -8,25 +8,47 @@ pub fn live_token(s: State) -> str {
     s.marker.clone()
 }
 
-pub fn can_reveal(s: State) -> bool { !s.board.fog.is_empty() }
+pub fn can_reveal(s: State) -> bool { !s.board.fog.is_empty() && !s.fog.failed }
 
 pub fn public_base(s: State) -> bool { s.board.map.publicImage && !s.board.map.image.is_empty() }
 
+/// Arming must never discard a private drawing or a pending layer decision.
+pub fn can_arm(s: State) -> bool {
+    !s.gesture.active && s.layers.form.method.is_empty() && s.layers.drag.id.is_empty() &&
+        s.pending.method.is_empty() && s.author.is_none()
+}
+
 pub fn authorize(mut s: State, tool: str) {
+    if !can_arm(s) { return }
     choose(mut s, if tool == "move" { .Move } else { .Reveal })
 }
 
 pub fn capturing(s: State) -> bool { s.gesture.active && s.gesture.presenting }
 
-pub fn live_distance(s: State) -> Option<u64> {
-    if !capturing(s) { return .None }
+@derive(Copy)
+priv struct Measurement {
+    start: maps.Point,
+    end: maps.Point,
+    pixels: u64,
+}
+
+// The private ruler and the accessible session status use one snapped
+// displacement. Only the owner can produce the separate player plane.
+priv fn measurement(s: State) -> Option<Measurement> {
+    if s.tool != .Move || !capturing(s) || s.marker != s.gesture.id { return .None }
     let .Some(i) = find(s.board, s.gesture.id) else { return .None }
+    if s.board.markers[i].hidden { return .None }
     let .Some(drag) = s.gesture.drag else { return .None }
-    let .Some(point) = drag.ghost() else { return .None }
-    let origin = s.board.markers[i].point
-    let dx = point.x.to_f64() - origin.x.to_f64()
-    let dy = point.y.to_f64() - origin.y.to_f64()
-    .Some(((dx * dx + dy * dy).sqrt() + 0.5).to_u64())
+    let .Some(end) = drag.ghost() else { return .None }
+    let start = s.board.markers[i].point
+    let dx = end.x.to_f64() - start.x.to_f64()
+    let dy = end.y.to_f64() - start.y.to_f64()
+    .Some(Measurement { start, end, pixels: ((dx * dx + dy * dy).sqrt() + 0.5).to_u64() })
+}
+
+pub fn live_distance(s: State) -> Option<u64> {
+    let .Some(span) = measurement(s) else { return .None }
+    .Some(span.pixels)
 }
 
 /// Selecting this option freezes only whole fog cells inside the current
@@ -35,10 +57,16 @@ pub fn live_bounds(s: State, c: client.State) -> Vec<Vec<u64>> {
     let m = s.board.map
     let area = view(s, c)
     if area.map.is_empty() || !can_reveal(s) || m.width == 0 || m.height == 0 { return [] }
-    let first = (area.left * m.fogWidth + m.width - 1) / m.width
-    let end = area.right * m.fogWidth / m.width
-    let top = (area.top * m.fogHeight + m.height - 1) / m.height
-    let bottom = area.bottom * m.fogHeight / m.height
+    // Comparison paint uses fractional edges. Keep the Live grant
+    // restricted to whole map units, then to whole fog cells as before.
+    let left = area.left.ceil().to_u64()
+    let right = area.right.to_u64()
+    let upper = area.top.ceil().to_u64()
+    let lower = area.bottom.to_u64()
+    let first = (left * m.fogWidth + m.width - 1) / m.width
+    let end = right * m.fogWidth / m.width
+    let top = (upper * m.fogHeight + m.height - 1) / m.height
+    let bottom = lower * m.fogHeight / m.height
     if first >= end || top >= bottom { return [] }
     if first == 0 && top == 0 && end == m.fogWidth && bottom == m.fogHeight { return [] }
     let bounds: Vec<Vec<u64>> = []
@@ -57,11 +85,13 @@ pub enum Contact {
 
 /// Reuse private geometry and preview, but never call the ordinary edit
 /// release. Only the trusted Live release may save this gesture.
-pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str, e: ui.InputEvent) -> Contact
+pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str,
+    bounds: Vec<Vec<u64>>, e: ui.InputEvent) -> Contact
     fails { contract.Problem } {
     let m = s.board.map
-    if !current(s, c, ctx) || !client.ready(c) ||
+    if !current(s, c, ctx) || !client.ready(c) || !s.layers.form.method.is_empty() ||
         (s.tool != .Move && s.tool != .Reveal) { return .Cancel }
+    if !s.gesture.keyboard && over_control(s, c, e) { return .Cancel }
     let keys = e.kind is .Key { .. }
     let insideCanvas = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
     let at = sample(transform(s.camera, m), e.x, e.y)
@@ -79,7 +109,10 @@ pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str, e
             }
             _ => return .Ignore
         }
-        begin(mut s, c, ctx, at, keys)?
+        // Freeze the same whole-cell mask as the owner at press. Never
+        // resample it from the private camera while a stroke is held.
+        let approvedCells: Option<maps.Fog> = if s.tool == .Reveal { .Some(maps.bounds(m, s.board.id, bounds)?) } else { .None }
+        begin_gesture(mut s, c, ctx, at, keys, approvedCells)?
         if !s.gesture.active || (s.tool == .Move && (s.gesture.id != token || live_token(s) != token)) {
             return .Cancel
         }

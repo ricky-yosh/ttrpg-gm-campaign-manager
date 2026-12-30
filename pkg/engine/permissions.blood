@@ -43,6 +43,8 @@ priv fn require_guards(session: wire.Session, rows: Map<str, contract.Row>, guar
 priv struct Guards { expected: Map<str, str> }
 
 priv fn retained_access(owner: Owner, session: wire.Session, key: str, method: str) -> bool {
+    // Full object scope does not supply a missing history capability.
+    if !session.capabilities.contains(method) { return false }
     let operation = history.operation(owner.stack, key)
     if operation == "record.eligibility" || operation == "art.eligibility" { return false }
     if wire.full(session) { return true }
@@ -143,19 +145,53 @@ priv fn field_operation(kind: str, field: str) -> str {
     "$kind.update"
 }
 
+// Position is relative to references present in both versions. Adding or
+// removing a sibling does not itself move every map that follows it.
+priv fn map_changes(before: Vec<str>, after: Vec<str>) -> Vec<str> {
+    let known: Set<str> = Set.new()
+    let has_map = false
+    for id in before {
+        if id.starts_with("map:") { has_map = true }
+        let _ = known.insert(id.clone())
+    }
+    if !has_map { return [] }
+    let kept: Map<str, u64> = Map.new()
+    for id in after {
+        if known.contains(id) {
+            let position = kept.len()
+            kept.insert(id.clone(), position)
+        }
+    }
+    let result: Vec<str> = []
+    let index: u64 = 0
+    for id in before {
+        let position = kept.lookup(id)
+        if id.starts_with("map:") && position != .Some(index) { result.push(id.clone()) }
+        if position.is_some() { index += 1 }
+    }
+    result
+}
+
 priv fn map_links(owner: Owner, session: wire.Session, old: contract.Row, next: contract.Row,
     mut actions: Set<str>) fails { contract.Problem } {
-    let before = if old.body == "null" { [] } else { model.references(old)? }
-    let after = if next.body == "null" { [] } else { model.references(next)? }
-    for id in before {
-        if !id.starts_with("map:") || after.contains(id) { continue }
-        wire.require_access(session, "map.unlink", id, "", version_of(owner.state.rows, id))?
-        let _ = actions.insert("map.unlink")
-    }
-    for id in after {
-        if !id.starts_with("map:") || before.contains(id) { continue }
-        wire.require_access(session, "map.link", id, "", version_of(owner.state.rows, id))?
-        let _ = actions.insert("map.link")
+    let prior = model.links(old)?
+    let proposed = model.links(next)?
+    let fields: Set<str> = Set.new()
+    for field in prior.keys_view() { let _ = fields.insert(field.clone()) }
+    for field in proposed.keys_view() { let _ = fields.insert(field.clone()) }
+    for field in fields.items_view() {
+        let before = prior.lookup(field) ?? []
+        let after = proposed.lookup(field) ?? []
+        if before == after { continue }
+        for action in ["map.unlink", "map.link"] {
+            let targets = if action == "map.unlink" { map_changes(before, after) } else { map_changes(after, before) }
+            if targets.is_empty() { continue }
+            wire.require_access(session, action, old.id, field, old.version)?
+            for id in targets {
+                wire.require_access(session, action, id, "", version_of(owner.state.rows, id))?
+            }
+            let _ = actions.insert(action.clone())
+        }
     }
 }
 
@@ -209,9 +245,6 @@ priv fn row_rights(owner: Owner, session: wire.Session, method: str, original: s
                     a.retain { ref => !ref.starts_with("map:") }
                     b.retain { ref => !ref.starts_with("map:") }
                     if a != b { fail denied() }
-                }
-                for action in actions.items_view() {
-                    wire.require_access(session, action, id, field, old.version)?
                 }
             }
             continue

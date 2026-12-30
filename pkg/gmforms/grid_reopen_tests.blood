@@ -1,0 +1,114 @@
+namespace gmforms;
+
+// Feed the submitted rows to a new client through a full snapshot. The
+// fixture substitutes for durable storage and never retains a draft or camera.
+priv fn reopen_grid(a: Fixture, edit: contract.Edit) -> Surfaces fails { contract.Problem } {
+    let rows = a.c.cache.rows.clone()
+    let revision = a.c.cache.cursor + 1
+    for entry in edit.rows {
+        rows.insert(entry.id.clone(), contract.Row {
+            id: entry.id.clone(), version: "$revision", body: entry.body.clone(),
+        })
+    }
+    let c = client.open()
+    let cursor = client.attach(mut c, binding(), 1)?
+    let stream = sync.stream()
+    let part = sync.start(mut stream, request(), true, cursor, revision, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, binding(), part, revision, sync.Limits {})?
+    let s = open()
+    refresh(mut s, c, context())
+    let board = gmmap.open()
+    gmmap.refresh(mut board, c, context())
+    Surfaces { records: Fixture { s, c }, board }
+}
+
+priv fn pick_grid_image(mut s: Surfaces, digest: str, width: u64) fails { contract.Problem } {
+    assert gmmap.update(mut s.board, mut s.records.c, context(), .Pick)? is .PickImage
+    gmmap.reply(mut s.board, gmview.Reply {
+        method: "image.import", value: "{\"digest\":\"$digest\",\"width\":$width,\"height\":26}",
+    })?
+}
+
+priv fn grid_scene(s: Surfaces, mut v: ui.View<SurfaceMsg>) {
+    gmmap.draw(s.board, s.records.c, context(), mut v) { move msg => .Board(move msg) }
+}
+
+test "J1-G.3 imported image keeps its offset grid and linked markers across a fresh snapshot" {
+    let initial = Surfaces { records: fixture()?, board: gmmap.open() }
+    gmmap.refresh(mut initial.board, initial.records.c, context())
+    let pixels = std.text.repeat("rgb", 56 * 26)
+    let bytes = std.bytes.of_str("P6\n56 26\n255\n$pixels")
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    pick_grid_image(mut initial, digest, 56)?
+    let create_ctx = context()
+    create_ctx.key = "import"
+    let .Save(create) = gmmap.update(mut initial.board, mut initial.records.c, create_ctx, .Create)? else { fail invalid() }
+    let imported = model.edit(std.json.encode(create), initial.records.c.cache.rows)?
+    client.submit(mut initial.records.c, imported)?
+    let s = reopen_grid(initial.records, imported)?
+    let map = gmmap.selected(s.board)
+    assert map == imported.rows[0].id
+
+    // Isolate the dimension guard while the private map is still empty.
+    let other = std.text.repeat("b", 64)
+    pick_grid_image(mut s, other, 55)?
+    assert (try gmmap.update(mut s.board, mut s.records.c, context(), .Replace)).is_err()
+    pick_grid_image(mut s, other, 56)?
+    assert gmmap.update(mut s.board, mut s.records.c, context(), .Replace)? is .Call { method: "map.replaceImage", .. }
+    let _ = gmmap.update(mut s.board, mut s.records.c, context(), .Discard)?
+    assert s.records.c.cache.cursor == 2 && s.records.c.drafts.is_empty()
+
+    from_map(mut s.records, mut s.board, .EditMap)?
+    replace_text(mut s.records, "gridSize", "8")?
+    replace_text(mut s.records, "originX", "2")?
+    replace_text(mut s.records, "originY", "1")?
+    local(mut s.records, .Snap(true))?
+    local(mut s.records, .Include)?
+    local(mut s.records, .New("pin"))?
+    let pin = selected(s.records.s)
+    pick(mut s.records, .MarkerMap, map)?
+    pick(mut s.records, .MarkerTarget, "faction:oak")?
+    replace_text(mut s.records, "x", "38")?
+    replace_text(mut s.records, "y", "17")?
+    local(mut s.records, .Include)?
+    local(mut s.records, .New("token"))?
+    let token = selected(s.records.s)
+    pick(mut s.records, .MarkerMap, map)?
+    pick(mut s.records, .MarkerTarget, "npc:ash")?
+    replace_text(mut s.records, "x", "14")?
+    replace_text(mut s.records, "y", "13")?
+    local(mut s.records, .Include)?
+    let edit = command(mut s.records, .SaveGroup)?
+    assert edit.rows.len() == 3 && edit.expected.get(map)? == "2"
+    client.submit(mut s.records.c, edit)?
+    let fresh = reopen_grid(s.records, edit)?
+    assert gmmap.selected(fresh.board) == map && fresh.records.c.cache.cursor == 3
+    let p = decode<maps.Pin>(row(fresh.records.c, pin).body)?
+    let t = decode<maps.Token>(row(fresh.records.c, token).body)?
+    assert p.map == map && p.hidden && p.target == "faction:oak"
+    assert t.map == map && t.hidden && t.target == "npc:ash"
+    let .Call { method, params, .. } = gmmap.media(mut fresh.board, fresh.records.c) else { fail invalid() }
+    assert method == "media.getPart" && params.contains(digest)
+    let hex = std.enc.hex_str(bytes)
+    gmmap.reply(mut fresh.board, gmview.Reply {
+        method, value: "{\"digest\":\"$digest\",\"offset\":0,\"size\":${bytes.len()},\"hex\":\"$hex\"}",
+    })?
+
+    // Default 560 x 260 canvas gives ten points per source pixel. The
+    // snapped token is centered between grid lines. Pins use pixel centers.
+    let scene = ui.Scene.open<SurfaceMsg>(1024, 560.0, 380.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(fresh, mut host, ui.OutlineText {}, grid_scene)
+    let figures = ui.key("panel").child("canvas").child("figures")
+    let marks: Vec<ui.Rect> = []
+    for paint in scene.slab.v.decl.paints {
+        if scene.slab.v.decl.id[paint.node.to_u64()] == figures { marks.push(paint.mark.at) }
+    }
+    assert marks.contains(ui.Rect.new(100.0, 0.0, 1.0, 260.0))
+    assert marks.contains(ui.Rect.new(180.0, 0.0, 1.0, 260.0))
+    assert marks.contains(ui.Rect.new(0.0, 90.0, 560.0, 1.0))
+    assert marks.contains(ui.Rect.new(0.0, 170.0, 560.0, 1.0))
+    assert marks.contains(ui.Rect.new(131.0, 121.0, 18.0, 18.0))
+    assert marks.contains(ui.Rect.new(376.0, 166.0, 18.0, 18.0))
+}

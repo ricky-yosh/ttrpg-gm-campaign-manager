@@ -1,0 +1,823 @@
+namespace desktop;
+
+// Compiled only in a disposable GM workspace. Nothing outside this list can
+// be requested by the driver. In particular no driver input can select a
+// campaign, operate the player, read the desktop or dispatch arbitrary events.
+priv enum Interaction {
+    Click(ui.Id)
+    Save(ui.Id,u64)
+    Reverse(ui.Id,Direction,u64)
+    PlanButton(str)
+    Press(ui.Id)
+    Confirm(ui.Id,u64)
+    ConfirmKey(ui.Id,u64)
+    Hover(ui.Id)
+    DragTab(bool)
+    DockTab(bool)
+    ReconnectCard(ui.Id)
+    VisitCard(ui.Id,bool)
+    TabTo(ui.Id)
+    ReviewTo(ui.Id)
+    ReviewBack(ui.Id)
+    Type(str)
+    Preedit(str)
+    Key(i32,u32)
+    Resize(u32,u32)
+    Scale(u64)
+    Close
+    Until(u64)
+    Delay(u64)
+    Capture(str)
+}
+
+priv fn private_walk() -> Vec<WalkPhase> {
+    let records = records_root()
+    let index = records.child("browser").child("index")
+    let npc = records.child("npc:n7")
+    let actions = npc.child("status").child("actions")
+    let panel = activity_parent(1).child("activity")
+    let status = ui.key("root").child("status")
+    let note = records.child("session:twelve").child("body").child("text").child("line/0")
+    let group = panel.child("group").index(2)
+    let show = group.child("show")
+    [
+        // The synthetic bootstrap is an ordinary edit too. Fence it
+        // through the same GM confirmation as a user before the three edits.
+        WalkPhase { name: "seed-activity", actions: [
+            .Until(1), .Key('k',1), .Type("Settings"), .Key(13,0),
+            .PlanButton("Clear Activity"), .PlanButton("Confirm Clear Activity"), .Capture("seed-cleared"),
+            .Key('k',1), .Type("Records"), .Key(13,0),
+        ] },
+        WalkPhase { name: "draft", actions: [
+            .Until(1), .Click(index.child("npc:n7").child("action")), .Hover(records.child("browser").child("heading").child("new")),
+            .Capture("records"), .Key('k',1), .Type("Map"), .Key(13,0),
+            .Click(layout_parent(4).child("workspace").child("map").child("panel").child("dock").child("tools").child("more")),
+            .Hover(layout_parent(4).child("workspace").child("map").child("panel").child("inspector")
+                .child("options").child("picker").child("import")), .Capture("map-tools"),
+            .Click(layout_parent(4).child("workspace").child("map").child("panel").child("dock").child("tools").child("more")),
+            .Capture("map"),
+            .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
+            .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve").child("action")),
+            .Click(query_id()), .Type("Agent Activity"), .Capture("search"), .Click(cue_id()), .Capture("activity"),
+            .Key('k',1), .Type("Agent Activity"), .Key(13,0), .Capture("again"),
+            .Click(panel.child("feedback").child("follow")), .Click(gmactivity.focus_id(activity_parent(1))),
+            .Press(panel.child("actors").child("Agent")), .Click(note), .Type("Meet Mara before dawn."),
+            .Capture("notes"), .Resize(960,660), .Capture("narrow"), .Resize(1180,760),
+            .Scale(1250), .Capture("scaled"), .Scale(1000), .Capture("restored"),
+        ] },
+        WalkPhase { name: "cue", actions: [
+            .Until(2), .Capture("quiet"), .Hover(cue_id()), .Delay(2250), .Capture("held"),
+            .Hover(note), .Delay(1000), .Capture("released"), .Delay(1250), .Capture("expired"),
+        ] },
+        WalkPhase { name: "replay", actions: [
+            .Until(4), .Capture("filtered"), .Press(panel.child("feedback").child("motion")), .Capture("reduced"),
+            .Press(panel.child("actors").child("All")), .Capture("three"),
+            .Press(panel.child("actors").child("Human")), .Capture("human"),
+            .Press(panel.child("actors").child("Agent")),
+            .Click(group.child("inspect")), .Capture("movement"),
+            .Click(group.child("dismiss")), .Capture("dismissed"),
+            .Click(group.child("inspect")), .Click(show), .Capture("replay-first"),
+            .Click(show), .Capture("replay"),
+            .Click(group.child("back")), .Capture("back"),
+            .Click(activity_parent(1).child("header").child("actions").child("close")), .Click(index.child("npc:n7").child("action")),
+            .Click(npc.child("body").child("text").child("line/0")), .Key('a',1), .Type("East Ferry"),
+            .Capture("npc-draft"),
+        ] },
+        WalkPhase { name: "conflict", actions: [
+            .Until(5), .Key('s',1), .Capture("blocked"), .Click(actions.child("compare")), .Capture("comparison"),
+            .Click(npc.child("body").child("decisions").child("rebase")), .Capture("resolved"),
+        ] },
+        WalkPhase { name: "save", actions: [
+            .Save(actions.child("save"),6), .Capture("saved"), .Close, .Capture("close"),
+            .Click(status.child("keep")), .Capture("cancel"),
+        ] },
+    ]
+}
+
+priv struct WalkPhase {
+    name: str,
+    actions: Vec<Interaction>,
+}
+
+priv fn records_root() -> ui.Id {
+    layout_parent(4).child("workspace").child("forms").child("records")
+}
+
+priv fn handshake_step(mut driver: ipc.Client, method: str) -> str needs { ipc.Native } fails { contract.Problem } {
+    let request = wire.parse_request(ipc.read(mut driver, 20000)?)?
+    if request.id.is_empty() || request.method != method { fail issue("probe.sequence") }
+    request.id
+}
+
+// The native inbox belongs only to the current synthetic window. Rune passes
+// these through its normal input, hit testing, focus and render paths.
+priv fn post(sh: ui.Window, kind: u32, mods: u32, a: i32, b: i32)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    if !sh.post_event(kind, mods, a, b) { fail issue("probe.input") }
+}
+
+priv fn accessible(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    if id.is_none() { return "" }
+    let .Some(node) = scene.a11y.node(id) else { return "" }
+    let start = node.label_at.to_u64()
+    std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+node.label_len.to_u64()]) ?? ""
+}
+
+priv fn pointer(w: ui.app.WindowSlot<u64, Msg>, id: ui.Id, click: bool) -> str
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let .Some(rect) = w.session.scene.rect_of(id) else { fail issue("probe.missing-${id.bits}") }
+    let label = accessible(w.session.scene, id)
+    if label.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 { fail issue("probe.unavailable-${id.bits}") }
+    let x = ((rect.x + rect.w / 2.0) * 16.0).to_i32()
+    let y = ((rect.y + rect.h / 2.0) * 16.0).to_i32()
+    post(w.sh, ui.engine.EV_MOVE, 0, x, y)?
+    if click {
+        post(w.sh, ui.engine.EV_DOWN, 0, x, y)?
+        post(w.sh, ui.engine.EV_UP, 0, x, y)?
+    }
+    let verb = if click { "Click" } else { "Hover" }
+    "$verb $label ($x,$y in 1/16 pt)"
+}
+
+priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interaction) -> str
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("probe.slot") }
+    defer r.restore_slot(index, move w)
+    match action {
+        .Click(id) => pointer(w, id, true)?
+        .DragTab(release) => drag_workspace_tab(w,release,false)?
+        .DockTab(release) => drag_workspace_tab(w,release,true)?
+        .PlanButton(label) => {
+            let button = plan_button(w.session.scene,label)?
+            if button.is_none() { fail issue("probe.plan-missing-$label") }
+            pointer(w,button,true)?
+        }
+        .Save(id,_) | .Reverse(id,_,_) => pointer(w, id, true)?
+        .ConfirmKey(id,_) => {
+            if w.session.scene.focused() != id || w.session.scene.control(id).is_none() {
+                fail issue("probe.confirm-key")
+            }
+            post(w.sh, ui.engine.EV_KEY, 0, 13, 0)?
+            "Confirm by Return"
+        }
+        .Press(id) | .Confirm(id,_) => {
+            let label = accessible(w.session.scene, id)
+            if label.is_empty() { fail issue("probe.action") }
+            post(w.sh, ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS,
+                id.bits.to_u32().to_i32(), (id.bits >> 32).to_u32().to_i32())?
+            "Accessibility press $label"
+        }
+        .Hover(id) | .ReconnectCard(id) => pointer(w, id, false)?
+        .VisitCard(id,inside) => {
+            let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+            let .Some(body) = w.session.scene.rect_of(card) else { fail issue("probe.visit-card") }
+            let .Some(anchor) = w.session.scene.rect_of(id) else { fail issue("probe.visit-link") }
+            let x = anchor.x + anchor.w / 2.0
+            let y = anchor.y + anchor.h / 2.0
+            if body.x > anchor.right() || body.right() < anchor.x {
+                if y < body.y || y >= body.bottom() { fail issue("probe.visit-path") }
+                x = if inside { body.x + body.w / 2.0 }
+                    else if body.x > anchor.right() { (body.x + anchor.right()) / 2.0 }
+                    else { (body.right() + anchor.x) / 2.0 }
+            } else {
+                if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
+                let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }
+                    else { (body.bottom() + anchor.y) / 2.0 }
+                y = if inside { body.y + body.h / 2.0 } else { gap }
+            }
+            if body.contains(x,y) != inside || anchor.contains(x,y) { fail issue("probe.visit-point") }
+            post(w.sh, ui.engine.EV_MOVE, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
+            if inside { "Enter linked preview" } else { "Cross preview gap" }
+        }
+        .ReviewBack(_) => {
+            post(w.sh, ui.engine.EV_KEY, 2, 9, 0)?
+            "Shift+Tab"
+        }
+        .TabTo(_) | .ReviewTo(_) => {
+            post(w.sh, ui.engine.EV_KEY, 0, 9, 0)?
+            "Tab"
+        }
+        .Type(text) => {
+            for c in text.chars() { post(w.sh, ui.engine.EV_TEXT, 0, 0, c.to_i32())? }
+            "Type $text"
+        }
+        .Preedit(text) => {
+            // Rune's raw host event expects the OS to supply preedit
+            // bytes. Exercise the same decoded input without a fake IME.
+            w.session.scene.input_with(mut s,.Preedit { text:text.clone(), cursor_start:0,
+                cursor_end:text.len().to_u32() },render,handle)
+            "Preedit ${text.len()} bytes"
+        }
+        .Key(ch,mods) => {
+            post(w.sh, ui.engine.EV_KEY, mods, ch, 0)?
+            "Key $ch modifiers $mods"
+        }
+        .Resize(width,height) => {
+            w.sh.set_logical_size(width,height)
+            // A headless shell resizes its backing surface without an OS
+            // notification. Post the matching viewport size in 1/16 pt.
+            if w.sh.mode is .Headless {
+                post(w.sh,ui.engine.EV_RESIZE,0,width.to_i32()*16,height.to_i32()*16)?
+            }
+            "Resize $width × $height"
+        }
+        .Scale(milli) => {
+            let backing = w.sh.pixel_size()
+            if !w.sh.set_ui_scale(milli) { fail issue("probe.scale") }
+            if w.sh.mode is .Headless {
+                // The native Mac document window zooms inside its frame.
+                // A headless shell grows its backing store instead. Keep
+                // the same pixels and send its new point-sized viewport.
+                let width = (backing.w.to_u64()*1000/milli).to_u32()
+                let height = (backing.h.to_u64()*1000/milli).to_u32()
+                w.sh.set_logical_size(width,height)
+                post(w.sh,ui.engine.EV_RESIZE,0,width.to_i32()*16,height.to_i32()*16)?
+                let size = w.sh.pixel_size()
+                if size.w != backing.w || size.h != backing.h { fail issue("probe.scale-backing") }
+            }
+            "Set GM window UI scale $milli/1000"
+        }
+        .Close => {
+            post(w.sh, ui.engine.EV_QUIT, 0, 0, 0)?
+            "Close GM window"
+        }
+        .Until(revision) => "Wait for revision $revision"
+        .Delay(ms) => "Wait $ms ms"
+        .Capture(name) => "Capture $name"
+    }
+}
+
+@derive(std.Json)
+priv struct WalkObservation {
+    input: str,
+    frame: str,
+    atMs: u64,
+    revision: u64,
+    width: u64,
+    height: u64,
+    scaleMilli: u64,
+    uiScaleMilli: u64,
+    pixelWidth: u64,
+    pixelHeight: u64,
+    windowFocused: bool,
+    focus: u64,
+    focusName: str,
+    focusVisible: bool,
+    voice: u64,
+    semanticNodes: u64,
+    editor: str,
+    caret: u64,
+    anchor: u64,
+    draftCount: u64,
+    @std.Json(omit_empty: true) paneBounds: Vec<u64> = [],
+    quiet: bool,
+    pinned: bool,
+    filter: str,
+    replay: bool,
+    closeAsked: bool,
+    player: str,
+}
+
+priv fn link_rgb(bytes: [u8], x: u64, y: u64) -> u32 {
+    let i = 4 * (y * 1180 + x)
+    (bytes[i+2].to_u32() << 16) | (bytes[i+1].to_u32() << 8) | bytes[i].to_u32()
+}
+
+// The semantic label can survive even when focus paints white type on
+// the unpainted surface of a wrapping text node. Sample actual BGRA8
+// pixels inside the first name, clear of borders and the focus ring.
+priv fn link_ink(w: ui.Window, area: ui.Rect, keyboard: bool) needs { ui.WindowHost } fails { contract.Problem } {
+    let size = w.pixel_size()
+    if size.w != 1180 || size.h != 760 || area.w < 220.0 || area.h < 16.0 ||
+        area.x < 0.0 || area.y < 0.0 || area.right() > 1180.0 || area.bottom() > 760.0 {
+        fail issue("probe.link-size")
+    }
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("probe.link-pixels") }
+    let left = area.x.to_u64()
+    let top = area.y.to_u64()
+    let bg = link_rgb(bytes,area.right().to_u64()-16,top + area.h.to_u64()/2)
+    let ink: u64 = 0
+    for y in top+4..area.bottom().to_u64()-4 {
+        for x in left+6..left+96 {
+            if ui.tokens.meets_aa(link_rgb(bytes,x,y),bg) { ink += 1 }
+        }
+    }
+    if ink < 24 { fail issue("probe.link-ink") }
+    if keyboard {
+        // Sample the horizontal ring above the target against the panel.
+        // A tint alone can leave a light native ring nearly invisible.
+        if top < 8 { fail issue("probe.link-ring-area") }
+        let marked: u64 = 0
+        for x in left+28..left+188 {
+            let surface = link_rgb(bytes,x,top-7)
+            for y in top-5..top {
+                if ui.tokens.meets_aa_large(link_rgb(bytes,x,y),surface) {
+                    marked += 1
+                    break
+                }
+            }
+        }
+        if marked < 150 { fail issue("probe.link-ring") }
+    }
+}
+
+// The old turquoise outline disappeared against either pale path or
+// green grass. Probe the inside and outside rims at both midpoints
+// using the 192 x 128 Briar Glen fixture and independent fit geometry.
+priv fn replay_ink(w: ui.Window, scene: ui.Scene<Msg>, board: ui.Id)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let size = w.pixel_size()
+    let .Some(area) = scene.rect_of(board) else { fail issue("probe.replay-canvas") }
+    if size.w != 1180 || size.h != 760 || area.w < 620.0 || area.h < 400.0 {
+        fail issue("probe.replay-size")
+    }
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("probe.replay-pixels") }
+    let scale = std.f32.min(area.w/192.0,area.h/128.0)
+    let layer = board.child("comparison-pin:mill")
+    for before in [true,false] {
+        let name = if before { "before" } else { "after" }
+        let radius: f32 = if before { 10.0 } else { 13.0 }
+        let x = area.x+area.w*0.5+(if before { -71.5 } else { -23.5 })*scale
+        let y = area.y+area.h*0.5+(if before { -23.5 } else { 8.5 })*scale
+        if x < radius || x+radius >= 1180.0 || y < radius || y+radius >= 760.0 {
+            fail issue("probe.replay-position")
+        }
+        for sign in [-1.0f32,1.0f32] {
+            let edge = link_rgb(bytes,(x+sign*(radius-1.0)).to_u64(),y.to_u64())
+            let rim = link_rgb(bytes,(x+sign*(radius-3.0)).to_u64(),y.to_u64())
+            if !ui.tokens.meets_aa_large(edge,rim) { fail issue("probe.replay-contrast-$name") }
+        }
+        let .Some(rect) = scene.rect_of(layer.child(name).child("label")) else { fail issue("probe.replay-label") }
+        if rect.x >= x || rect.right() <= x || (if before { rect.y <= y+radius } else { rect.bottom() >= y-radius }) {
+            fail issue("probe.replay-anchor-$name")
+        }
+    }
+}
+
+priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str, directory: str) -> WalkObservation
+    needs { ui.WindowHost, ipc.Native, routing.Native } fails { contract.Problem } {
+    let .Some(info) = r.window(1) else { fail issue("probe.info") }
+    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("probe.slot") }
+    defer r.restore_slot(index, move w)
+    let size = w.sh.pixel_size()
+    let scene = w.session.scene
+    let focus = scene.focused()
+    let result = WalkObservation {
+        input: input.clone(), frame: name.clone(), atMs: ipc.now_ms(), revision: s.c.cache.cursor,
+        width: info.w.to_u64(), height: info.h.to_u64(), scaleMilli: (info.scale * 1000.0).to_u64(),
+        uiScaleMilli: (w.sh.ui_scale() * 1000.0).to_u64(),
+        pixelWidth: size.w.to_u64(), pixelHeight: size.h.to_u64(),
+        windowFocused: info.focused, focus: focus.bits,
+        focusName: accessible(scene, focus), focusVisible: scene.focus_visible(), voice: scene.a11y.voice.bits,
+        semanticNodes: scene.a11y_count(), editor: client.input(s.c, s.active).focus.clone(),
+        caret: client.input(s.c, s.active).caret, anchor: client.input(s.c, s.active).anchor, draftCount: s.c.drafts.len(),
+        quiet: s.ctx.frame.quiet, pinned: s.c.panel.pinned, filter: s.c.panel.actor.clone(),
+        replay: s.back.is_some(), closeAsked: s.closeAsked, player: s.table.current.mode.clone(),
+    }
+    if !name.is_empty() {
+        if !walk_surface(w.sh) || result.semanticNodes == 0 || !routing.guard() ||
+            !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
+        if (name == "replay-first" || name == "replay") && (w.sh.mode is .Headless) {
+            let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+            replay_ink(w.sh,scene,canvas)?
+        }
+        if name.starts_with("link-") { revise_scene(scene,name)? }
+        if name.starts_with("visit-") { visit_scene(scene,name)? }
+        if name.starts_with("group-") { group_scene(scene,name)? }
+        if name.starts_with("fields-") { fields_scene(scene,name)? }
+        if name.starts_with("notebook-") { map_note_scene(scene,name)? }
+        if name.starts_with("turn-") { initiative_scene(scene,name)? }
+        if name.starts_with("space-") { workspace_scene(s,scene,name)? }
+        if name.starts_with("restore-") { restart_scene(scene,name)? }
+        if name == "space-dock-done" || name == "restore-prep" || name == "restore-back" {
+            result.paneBounds = restore_geometry(scene)?
+        }
+        if name.starts_with("max-") {
+            if scene.slab.v.vw != s.width || scene.slab.v.vh != s.height ||
+                info.w != s.width || info.h != s.height { fail issue("probe.viewport-$name") }
+            maximize_scene(scene,name)?
+        }
+        if name.starts_with("art-") { artwork_scene(scene,name)? }
+        if name.starts_with("history-") { history_scene(scene,name)? }
+        if name.starts_with("plan-") { plan_scene(scene,name)? }
+        if name == "record-overlap" || name == "record-accepted" {
+            let outcome = if name == "record-overlap" { "Finish the overlapping draft, then review again." }
+                else { "Change accepted · Saved" }
+            // Access.speak substitutes a '?' for each non-ASCII byte.
+            // Compare the exact UTF-8 value passed to the native bridge.
+            let .Some(n) = scene.a11y.node(focus) else { fail issue("probe.proposal-node") }
+            let at = n.value_at.to_u64()
+            let value = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[at..at+n.value_len.to_u64()]) ?? ""
+            if !value.contains(outcome) { fail issue("probe.proposal-outcome") }
+        }
+        if name == "record-rejoined" || name == "record-card" || name == "record-parked" || name == "record-dismissed" ||
+            name == "record-key-card" || name == "record-key-dismissed" {
+            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
+            if w.sh.mode is .Headless {
+                let .Some(trigger) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
+                let keyboard = name == "record-key-card" || name == "record-key-dismissed"
+                if keyboard && (focus != node || !scene.focus_visible()) { fail issue("probe.link-focus") }
+                link_ink(w.sh,trigger,keyboard)?
+            }
+            let shown = scene.a11y.speak(node).contains("Miller")
+            let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+            if shown != (name == "record-card" || name == "record-parked" || name == "record-key-card") || scene.rect_of(card).is_some() != shown {
+                fail issue("probe.link-description")
+            }
+            if shown {
+                let .Some(panel) = scene.rect_of(card) else { fail issue("probe.link-card") }
+                let .Some(link) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
+                let note = gmforms.link_body(s.forms).child("text").child("line/0")
+                let .Some(line) = scene.rect_of(note) else { fail issue("probe.link-note") }
+                for field in [link,line] {
+                    if panel.x < field.right() && panel.right() > field.x &&
+                        panel.y < field.bottom() && panel.bottom() > field.y {
+                        fail issue("probe.link-overlap-$name")
+                    }
+                }
+            }
+        }
+        if ferry_frame(name) { check_ferry_card(scene,s,name)? }
+        if name == "map" || name == "map-tools" || name == "map-narrow" {
+            let root = layout_parent(4).child("workspace").child("map").child("panel")
+            let more = root.child("dock").child("tools").child("more")
+            let options = root.child("inspector").child("options")
+            if !scene.a11y.speak(more).contains("More map tools") ||
+                scene.rect_of(options).is_some() != (name == "map-tools") ||
+                scene.rect_of(root.child("canvas")) != scene.rect_of(root) { fail issue("probe.palette") }
+        }
+        if name == "comparison" {
+            let cards = records_root().child("npc:n7").child("body").child("comparison")
+            for side in ["original", "draft", "incoming"] {
+                let field = cards.child(side).child("field/text")
+                let expected = if side == "draft" { "East Ferry" } else if side == "incoming" { "North Bridge" } else { "Old Watermill" }
+                if scene.rect_of(field).is_none() || !scene.a11y.speak(field).contains(expected) {
+                    fail issue("probe.comparison-$side")
+                }
+            }
+        }
+    }
+    result
+}
+
+@derive(Copy)
+priv enum Witness { None, Group, Reverse(Direction) }
+
+priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.Link, mut channel: ipc.Client,
+    revision: u64, duration: u64, capture: str, witness: Witness)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let key = ""
+    let sent = false
+    let cut: Option<CardCut> = .None
+    if capture == "record-rejoined" {
+        cut = .Some(CardCut { editor: s.active, focus: s.focus, input: client.input(s.c,s.active),
+            drafts: s.c.drafts.clone() })
+    }
+    let target = ipc.now_ms() + duration
+    let ready = false
+    r.invalidate(1)
+    r.wake_now()
+    while ipc.now_ms() < target + 8000 {
+        guard(mut s, mut link, mut channel)
+        if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
+        guard(mut s, mut link, mut channel)
+        if witness is .Group && s.ordinary is .Some(item) && item.effect is .Save(save) {
+            if item.editor != s.active || item.port != .Records || save.rows.len() != 3 ||
+                (!key.is_empty() && key != save.key) { fail issue("probe.group-request") }
+            key = save.key.clone()
+        }
+        let serial = s.ctrl.serial
+        let submitting = false
+        if witness is .Reverse(direction) && s.privateCall is .Some(request) {
+            if sent || s.c.cache.cursor + 1 != revision || request.port != .History ||
+                request.method != reversal_method(direction) || !history_ready(s,request) {
+                fail issue("probe.history-request")
+            }
+            submitting = true
+        }
+        service(mut s, mut r, mut link, mut channel)
+        let dwelling = false
+        if cut.take() is .Some(step) {
+            card_turn(mut step,mut s,mut link,ipc.now_ms())?
+            dwelling = step.released == 0 || ipc.now_ms() < step.released + 350
+            cut = .Some(move step)
+        }
+        if submitting {
+            if s.ctrl.serial != serial+1 || s.ctrl.port != .History || s.ctrl.method.is_empty() ||
+                s.privateCall.is_some() { fail issue("probe.history-wire") }
+            sent = true
+        }
+        if !s.safe || !s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() ||
+            s.table.route.is_some() { fail issue("probe.control") }
+        // A commit may arrive in service after drawing. Require another
+        // native turn at the same cursor before observing the new scene.
+        if dwelling || !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
+            (witness is .Reverse(_) && (!s.ctrl.method.is_empty() || s.reverse.is_some())) ||
+            s.ordinary.is_some() || !record_ready(s, capture) || ipc.now_ms() < target { ready = false; continue }
+        if ready {
+            if witness is .Group { gmdata.group_receipt(mut link,s.c,key)? }
+            if witness is .Reverse(_) && !sent { fail issue("probe.history-no-request") }
+            return
+        }
+        ready = true
+        r.invalidate(1)
+        r.wake_now()
+    }
+    if !capture.is_empty() { fail issue("probe.timeout-$capture") }
+    fail issue("probe.timeout-$revision")
+}
+
+priv fn check_frame(s: State, observation: WalkObservation) -> bool {
+    let name = observation.frame
+    if name.starts_with("link-") { return revise_frame(s,observation) }
+    if name.starts_with("visit-") { return visit_frame(s,observation) }
+    if name.starts_with("group-") { return linked_frame(s,observation) }
+    if name.starts_with("fields-") { return fields_frame(s,observation) }
+    if name.starts_with("notebook-") { return map_note_frame(s,observation) }
+    if name.starts_with("turn-") { return initiative_frame(s,observation) }
+    if name.starts_with("max-") { return maximize_frame(s,observation) }
+    if name.starts_with("space-") { return workspace_frame(s,observation) }
+    if name.starts_with("restore-") { return restart_frame(s,observation) }
+    if name.starts_with("art-") {
+        return s.tab == .Settings && s.active == 4 && observation.windowFocused &&
+            observation.draftCount == 0 && observation.player == "stopped"
+    }
+    if name.starts_with("history-") { return history_frame(s,observation) }
+    if name.starts_with("plan-") { return plan_frame(s,observation) }
+    if name.starts_with("record-") { return check_record(s, observation) }
+    if name == "seed-cleared" {
+        return s.tab == .Settings && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && client.entries(s.c).is_empty()
+    }
+    if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
+    if name == "map" || name == "map-tools" || name == "map-narrow" {
+        return s.tab == .Map && s.ctx.map == "map:ford" && (name != "map-narrow" || observation.width == 960)
+    }
+    if name == "search" { return s.focus == query_id() && s.query.value == "Agent Activity" }
+    if name == "activity" || name == "again" {
+        let pin = gmactivity.focus_id(activity_parent(s.space))
+        return s.c.panel.open && !s.c.follow && observation.windowFocused &&
+            observation.focus == pin.bits && s.focus == pin && !observation.focusName.is_empty()
+    }
+    // The source draft stays in its Records editor while the private
+    // comparison uses a distinct Map tab.
+    let replay = name == "replay" || name == "replay-first"
+    let origin = if replay {
+        let .Some(point) = s.back else { return false }
+        if point.origin.host != 1 || point.space != s.space || point.origin.editor == s.active ||
+            point.destination.editor != s.active { return false }
+        point.origin.editor
+    } else { s.active }
+    let .Some(note) = client.draft(s.c, origin, "session:twelve") else { return false }
+    if !note.local.contains("Meet Mara before dawn.") || note.base.version != "1" || note.incoming.is_some() {
+        return false
+    }
+    if name == "notes" || name == "narrow" || name == "scaled" || name == "restored" ||
+        name == "quiet" || name == "held" || name == "released" || name == "expired" ||
+        name == "filtered" || name == "back" {
+        if !s.c.follow || !observation.pinned || observation.filter != "agent" || !s.typing ||
+            observation.focus == 0 || observation.caret != 22 || observation.anchor != 22 ||
+            gmforms.selected(s.forms) != "session:twelve" { return false }
+        if name == "quiet" || name == "held" || name == "released" {
+            return observation.quiet && s.ctx.frame.highlights.is_empty()
+        }
+        if name == "expired" { return !observation.quiet }
+        if name == "narrow" { return observation.width == 960 }
+        if name == "scaled" { return observation.uiScaleMilli == 1250 && observation.width < 1180 }
+        if name == "restored" { return observation.width == 1180 && observation.uiScaleMilli == 1000 }
+        if name == "filtered" {
+            let rows = client.entries(s.c)
+            return rows.len() == 1 && rows[0].revision == 2 && rows[0].actor == "agent"
+        }
+        return true
+    }
+    if name == "reduced" { return s.c.reduced && !s.ctx.frame.animated }
+    if name == "three" || name == "human" || name == "dismissed" {
+        let rows = client.entries(s.c)
+        if !s.c.panel.open || !observation.pinned || s.c.panel.selected != 0 || s.ctx.detail.is_some() { return false }
+        if name == "three" {
+            return observation.filter.is_empty() && rows.len() == 3 &&
+                rows[0].revision == 4 && rows[0].actor == "human" &&
+                rows[1].revision == 3 && rows[1].actor == "unknown" &&
+                rows[2].revision == 2 && rows[2].actor == "agent"
+        }
+        let actor = if name == "human" { "human" } else { "agent" }
+        return observation.filter == actor && rows.len() == 1 && rows[0].actor == actor &&
+            rows[0].revision == (if name == "human" { 4u64 } else { 2u64 })
+    }
+    if name == "movement" || replay {
+        let .Some(detail) = s.ctx.detail else { return false }
+        let .Some(path) = detail.movement else { return false }
+        if detail.revision != 2 || detail.id != "pin:mill" || path.before.x != 24 || path.before.y != 40 ||
+            path.after.x != 72 || path.after.y != 72 || !observation.pinned { return false }
+        if !replay { return true }
+        let count: u64 = 0
+        for pane in s.layout.tree.panes {
+            if gmlayout.home(s.layout,pane.id) != s.space { continue }
+            for tab in pane.tabs { if tab.binding.kind == .Map { count += 1 } }
+        }
+        let .Some(row) = s.c.cache.rows.get_view("pin:mill") else { return false }
+        let pin = std.json.decode<maps.Pin>(row.body) catch { std.json.Bad { .. } => return false }
+        return count == 1 && observation.replay && s.tab == .Map && detail.overlay &&
+            gmmap.selected(s.board) == "map:ford" && row.version == "4" &&
+            pin.map == "map:ford" && pin.x == 88 && pin.y == 88
+    }
+    if name == "saved" || name == "close" || name == "cancel" {
+        return client.draft(s.c, s.active, "npc:n7").is_none() && observation.closeAsked == (name == "close") && dirty(s)
+    }
+    let .Some(npc) = client.draft(s.c, s.active, "npc:n7") else { return false }
+    if !npc.local.contains("East Ferry") { return false }
+    if name == "resolved" { return npc.base.version == "5" && npc.incoming.is_none() }
+    if npc.base.version != "1" || !npc.base.body.contains("Old Watermill") { return false }
+    if name == "npc-draft" { return npc.incoming.is_none() }
+    let .Some(incoming) = npc.incoming else { return false }
+    (name == "blocked" || name == "comparison") && incoming.version == "5" && incoming.body.contains("North Bridge")
+}
+
+// The sequence, target IDs, input and checks are fixed at build time.
+// Each host supplies its own surface guard. No adapter can select a host.
+priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link,
+    mut r: ui.app.Runner<u64, Msg>, mut s: State, directory: str, move first: wire.Request, phases: Vec<WalkPhase>)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let revision: u64 = 0
+    let saved: Option<client.Editor> = .None
+    let drafts: Map<str,client.Draft> = Map.new()
+    let original = ui.Id.none()
+    let reading: Option<WalkObservation> = .None
+    let camera: Option<gmmap.Bookmark> = .None
+    let split: Option<SplitWitness> = .None
+    let nested: Option<gmlayout.Tree> = .None
+    let overflow: Option<gmlayout.Tree> = .None
+    let dock: Option<gmlayout.Tree> = .None
+    for i in 0..phases.len() {
+        let phase = phases[i]
+        let method = "window.${phase.name}"
+        let id = if i == 0 {
+            if first.id.is_empty() || first.method != method { fail issue("probe.sequence") }
+            std.mem.take(mut first.id)
+        } else { handshake_step(mut driver, method)? }
+        let steps: Vec<WalkObservation> = []
+        for action in phase.actions {
+            let tab: Option<ui.Id> = match action {
+                .TabTo(id) | .ReviewTo(id) | .ReviewBack(id) => .Some(id)
+                _ => .None
+            }
+            if tab is .Some(target) {
+                // Drive normal keyboard traversal. The recorded node cannot
+                // be focused directly by the test or supplied by the driver.
+                let order: Vec<u64> = []
+                loop {
+                    let previous = client.input(s.c, s.active)
+                    let input = send_input(mut r, mut s, action)?
+                    advance(mut r, mut s, mut link, mut channel, revision, 0, "", .None)?
+                    let sample = observe(mut r, s, input, "", directory)?
+                    if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
+                        order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
+                    if action is .ReviewTo(_) | .ReviewBack(_) {
+                        if !review_tab(s, previous, sample) { fail issue("probe.review-tab") }
+                        review_visible(mut r)?
+                    } else if saved != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
+                        fail issue("probe.tab-input")
+                    }
+                    let reached = sample.focus == target.bits
+                    order.push(sample.focus)
+                    steps.push(move sample)
+                    if reached { break }
+                }
+                continue
+            }
+            let input = send_input(mut r, mut s, action)?
+            if action is .Until(target) { revision = target }
+            let witness = Witness.None
+            if action is .Save(_,target) {
+                revision = target
+                if phase.name == "group-save" { witness = .Group }
+            }
+            if action is .Reverse(_,direction,target) { revision = target; witness = .Reverse(direction) }
+            if action is .Confirm(_,target) { revision = target }
+            if action is .ConfirmKey(_,target) { revision = target }
+            if action is .PlanButton("Apply to campaign") { revision += 1 }
+            let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
+            let name = if action is .Capture(shot) { shot.clone() }
+                else if action is .ReconnectCard(_) { "record-rejoined" } else { "" }
+            advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
+            let sample = observe(mut r, s, input, name, directory)?
+            if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
+            if name == "history-draft" || name == "plan-draft" || name == "group-note" || name == "max-split" {
+                drafts = s.c.drafts.clone()
+                saved = .Some(client.input(s.c,s.active))
+            }
+            if name.starts_with("history-") || name.starts_with("plan-") {
+                let .Some(expected) = saved.clone() else { fail issue("probe.missing-input") }
+                // Explicit command search changes only the route. Compare
+                // the full parked editor including its exact destination.
+                if name.starts_with("plan-") { expected.route = plan_route(name) }
+                if drafts != s.c.drafts || expected != client.input(s.c,s.active) {
+                    fail issue("probe.draft-$name")
+                }
+            }
+            if name.starts_with("max-") { compare_split(mut split,s,sample)? }
+            if name == "space-dock-done" || name.starts_with("restore-") { check_saved_tree(s)? }
+            if name == "space-note" {
+                saved = .Some(client.input(s.c,4))
+                drafts = s.c.drafts.clone()
+            }
+            if name.starts_with("space-") {
+                if saved != .Some(client.input(s.c,4)) || drafts != s.c.drafts { fail issue("probe.workspace-input-$name") }
+                if name == "space-map" { camera = .Some(gmmap.bookmark(s.board)) }
+                if name == "space-again" && camera != .Some(gmmap.bookmark(s.board)) { fail issue("probe.workspace-camera") }
+                if name == "space-nest-tab" { nested = .Some(s.layout.tree.clone()) }
+                if name.starts_with("space-move-") { expect_transfer(s,sample,nested)? }
+                if name == "space-over-hidden" { overflow = .Some(s.layout.tree.clone()) }
+                if name.starts_with("space-over-") { check_overflow(s,name,overflow)? }
+                if name == "space-dock-ready" { dock = .Some(s.layout.tree.clone()) }
+                if name.starts_with("space-dock-") { check_dock(s,name,dock)? }
+                if (name == "space-nest-across" || name == "space-nest-cancel" || name.starts_with("space-drag-")) &&
+                    nested != .Some(s.layout.tree.clone()) { fail issue("probe.workspace-moved-$name") }
+            }
+            if name.starts_with("link-") {
+                if name.ends_with("-note") {
+                    saved = .Some(client.input(s.c,4))
+                    drafts = s.c.drafts.clone()
+                }
+                let .Some(now) = client.draft(s.c,4,"session:twelve") else { fail issue("probe.local-$name") }
+                if drafts.len() != 1 || drafts.values_view()[0].base != now.base { fail issue("probe.base-$name") }
+                let local = drafts.values_view()[0].local
+                if name.ends_with("-typed") {
+                    if local.replace("Wait here","Wait here.") != now.local { fail issue("probe.typed-$name") }
+                } else if local != now.local || saved != .Some(client.input(s.c,4)) { fail issue("probe.parked-$name") }
+            }
+            if name == "visit-writing" {
+                saved = .Some(client.input(s.c,s.active))
+                drafts = s.c.drafts.clone()
+            }
+            if name.starts_with("visit-") && name != "visit-target" {
+                if drafts != s.c.drafts { fail issue("probe.visit-drafts-$name") }
+                if !name.starts_with("visit-open-") && saved != .Some(client.input(s.c,s.active)) {
+                    fail issue("probe.visit-input-$name")
+                }
+            }
+            if name == "turn-again" { drafts = s.c.drafts.clone() }
+            if (name == "turn-conflict" || name == "turn-retained") && drafts != s.c.drafts {
+                fail issue("probe.draft-$name")
+            }
+            if name == "group-incomplete" && saved != .Some(client.input(s.c,s.active)) { fail issue("probe.group-input") }
+            if (name == "group-incomplete" || name == "group-item" || name == "group-resume") && drafts != s.c.drafts {
+                fail issue("probe.draft-$name")
+            }
+            if name == "notes" || name == "record-writing" {
+                saved = .Some(client.input(s.c, s.active))
+                original = s.focus
+                drafts = s.c.drafts.clone()
+            }
+            if name == "record-unrelated" {
+                drafts = s.c.drafts.clone()
+                saved = .Some(client.input(s.c, s.active))
+            }
+            if name == "record-overlap" || name == "record-comparison" || name == "record-accepted" || name == "record-return" {
+                if drafts != s.c.drafts { fail issue("probe.draft-$name") }
+            }
+            if ferry_frame(name) {
+                if name == "record-ferry" { reading = .Some(sample.clone()) }
+                let .Some(held) = reading else { fail issue("probe.ferry-start") }
+                if sample.focus != held.focus || sample.editor != held.editor || sample.caret != held.caret ||
+                    sample.anchor != held.anchor || s.c.drafts != drafts { fail issue("probe.input-$name") }
+            }
+            if name == "record-key-card" || name == "record-key-dismissed" || name == "record-back" ||
+                name == "record-comparison" || name == "record-accepted" || name == "record-return" {
+                let .Some(editor) = saved else { fail issue("probe.no-input") }
+                if editor != client.input(s.c, s.active) || sample.editor != editor.focus ||
+                    sample.caret != editor.caret || sample.anchor != editor.anchor || drafts != s.c.drafts {
+                    fail issue("probe.input-$name")
+                }
+            }
+            if name == "record-rejoined" || name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" {
+                if s.focus != original || sample.focus != original.bits || drafts != s.c.drafts ||
+                    saved != .Some(client.input(s.c, s.active)) {
+                    fail issue("probe.input-$name")
+                }
+            }
+            if name == "narrow" || name == "scaled" || name == "restored" || name == "quiet" ||
+                name == "filtered" || name == "back" {
+                if s.focus != original || saved != .Some(client.input(s.c, s.active)) { fail issue("probe.input-$name") }
+            }
+            if name == "replay" || name == "replay-first" {
+                let .Some(point) = s.back else { fail issue("probe.navigation") }
+                if saved != .Some(client.input(s.c, point.origin.editor)) { fail issue("probe.input-replay") }
+            }
+            if name == "filtered" { camera = .Some(gmmap.bookmark(s.board)) }
+            if name == "back" && (s.back.is_some() || camera != .Some(gmmap.bookmark(s.board))) {
+                fail issue("probe.camera")
+            }
+            steps.push(move sample)
+        }
+        ipc.write(mut driver, wire.result(id, std.json.encode(steps))?, 2000)?
+    }
+}

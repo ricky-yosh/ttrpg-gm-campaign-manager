@@ -1,6 +1,9 @@
 namespace gmmap;
 
-priv const RADIUS: f64 = 11.0
+// Pointer tolerance stays independent of historical comparison paint.
+priv const HIT_RADIUS: f64 = 11.0
+priv const BEFORE_RADIUS: f64 = 10.0
+priv const AFTER_RADIUS: f64 = 13.0
 
 @derive(Copy, std.Eq)
 priv struct Camera {
@@ -19,17 +22,17 @@ priv struct Transform {
 }
 
 pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
-    if s.theme.prefs != theme.prefs { s.theme = theme.clone() }
+    gmstyle.sync(mut s.theme, theme)
     resize(mut s, width, height)
 }
 
-pub fn accessible(mut s: State, trusted: bool) {
-    if !trusted && s.trusted {
+pub fn accessible(mut s: State, access: client.EditorAccess) {
+    if access != .Ready && s.access == .Ready {
         cancel(mut s)
         clear_sheet(mut s)
         reset_art(mut s.art, s.board.map.image)
     }
-    s.trusted = trusted
+    s.access = access
 }
 
 /// Tools and hit testing use the same rectangle. Changing axis or scale
@@ -42,10 +45,11 @@ pub fn resize(mut s: State, w: f32, h: f32) {
         else { std.f32.clamp(h * 0.42, s.theme.control * 2.0, s.theme.control * 4.0) }
     let rail = if editing { std.f32.min(w * 0.54, 318.0 * s.theme.scale) }
         else { std.f32.min(w * 0.4, 148.0 * s.theme.scale) }
-    let width = if s.vertical { std.f32.max(1.0, w - rail) } else { s.width }
-    let height = if s.vertical { s.height } else { std.f32.max(1.0, h - controls) }
+    let full = over_map(s)
+    let width = if s.vertical && !full { std.f32.max(1.0, w - rail) } else { s.width }
+    let height = if s.vertical || full { s.height } else { std.f32.max(1.0, h - controls) }
     if s.camera.w == width && s.camera.h == height { return }
-    cancel(mut s)
+    release_capture(mut s)
     s.camera.w = width
     s.camera.h = height
 }
@@ -77,7 +81,7 @@ priv fn pan(mut c: Camera, m: maps.MapRecord, dx: f64, dy: f64) {
 }
 
 priv fn zoom(mut s: State, more: bool) {
-    cancel(mut s)
+    release_capture(mut s)
     let old = s.camera.zoom
     s.camera.zoom = std.f64.clamp(if more { old * 2.0 } else { old / 2.0 }, 1.0, 128.0)
     s.camera.dx *= s.camera.zoom / old
@@ -93,14 +97,18 @@ priv fn inside(m: maps.MapRecord, p: maps.Sample) -> bool {
     p.x >= 0.0 && p.y >= 0.0 && p.x < m.width.to_f64() && p.y < m.height.to_f64()
 }
 
+priv fn marker_offset(m: maps.MapRecord, token: bool) -> f64 {
+    if token && m.snap && m.gridSize % 2 == 0 { 0.0 } else { 0.5 }
+}
+
 priv fn center(m: maps.MapRecord, token: bool, p: maps.Point) -> maps.Sample {
-    let extra: f64 = if token && m.snap && m.gridSize % 2 == 0 { 0.0 } else { 0.5 }
+    let extra = marker_offset(m, token)
     maps.Sample { x: p.x.to_f64() + extra, y: p.y.to_f64() + extra }
 }
 
 priv fn hit(b: Board, p: maps.Sample, t: Transform) -> Option<u64> {
     let best: Option<u64> = .None
-    let dist = RADIUS * RADIUS
+    let dist = HIT_RADIUS * HIT_RADIUS
     for i in 0..b.markers.len() {
         let a = b.markers[i]
         let at = center(b.map, a.id.starts_with("token:"), a.point)
@@ -116,15 +124,27 @@ priv fn hit(b: Board, p: maps.Sample, t: Transform) -> Option<u64> {
 }
 
 pub fn view(s: State, c: client.State) -> client.View {
-    if s.board.id.is_empty() || c.cache.stale || c.shielded { return client.View { editor: s.editor } }
+    if s.access != .Ready || c.isolated || c.shielded || c.cache.stale || s.board.id.is_empty() {
+        return client.View { editor: s.editor }
+    }
     let m = s.board.map
     let t = transform(s.camera, m)
     let lo = sample(t, 0.0, 0.0)
     let hi = sample(t, s.camera.w, s.camera.h)
+    let covers: Vec<client.Cover> = []
+    for r in overlay_rects(s, c) {
+        if r.w <= 0.0 { continue }
+        let start = sample(t, r.x, r.y)
+        let end = sample(t, r.right(), r.bottom())
+        covers.push(client.Cover { left: start.x, top: start.y, right: end.x, bottom: end.y })
+    }
     client.View {
+        covers: move covers,
         editor: s.editor, map: s.board.id.clone(), geometry: s.board.version.clone(),
-        left: std.f64.max(0.0, lo.x.ceil()).to_u64(), top: std.f64.max(0.0, lo.y.ceil()).to_u64(),
-        right: std.num.min(m.width, hi.x.to_u64()), bottom: std.num.min(m.height, hi.y.to_u64()),
-        radius: (RADIUS / t.scale).ceil().to_u64(), typing: client.composing(c, s.editor),
+        left: std.f64.max(0.0, lo.x), top: std.f64.max(0.0, lo.y),
+        right: std.f64.min(m.width.to_f64(), hi.x), bottom: std.f64.min(m.height.to_f64(), hi.y),
+        pinOffset: marker_offset(m, false), tokenOffset: marker_offset(m, true),
+        beforeRadius: BEFORE_RADIUS / t.scale, afterRadius: AFTER_RADIUS / t.scale,
+        typing: client.composing(c, s.editor),
     }
 }

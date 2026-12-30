@@ -1,0 +1,118 @@
+namespace trial;
+
+// J1-M.14. Independent PNG chunks from zlib level 9, filter 0. Change
+// one thing at a time from media_sample: tEXt, stored DEFLATE, hidden
+// RGB, half-red alpha, red channel, or scanline shape.
+priv fn png_version(name: str) -> (Vec<u8>, Vec<u8>, u64, u64) {
+    let (input,canonical,width) = media_sample("png")
+    if name == "base" { return (input,canonical,width,1) }
+    let chunk = match name {
+        "metadata" => "0000001174455874436f6d6d656e740073796e746865746963f780bf96000000154944415478da6310e56565f8cfc0d0c0c1c6f21f000d7b02b83023218c",
+        "stored" => "00000018494441547801010d00f2ff00150d0500ff000080080604ff0d7b02b8475b1f6f",
+        "hidden" => "000000154944415478da63484c4a66f8cfc0d0c0c1c6f21f00185e03b71e88a77f",
+        "alpha" => "000000154944415478da6310e56565f8cfc050cfc1c6f21f000d7602b72eaec15c",
+        "color" => "000000154944415478da6310e56565f8c7c0d0c0c1c6f21f000d7302b7f48cbec8",
+        "shape" => "000000174944415478da6310e5656560f8cfc0d0c0c0c1c6f21f000f4a02b8a847b9bd",
+        _ => { assert false; "" },
+    }
+    let header = if name == "shape" { "0000000d494844520000000100000003080600000052dd6582" }
+        else { "0000000d49484452000000030000000108060000001be014b4" }
+    let png = unhex("89504e470d0a1a0a$header${chunk}0000000049454e44ae426082")
+    match name {
+        "alpha" => (png,unhex("43474d5247424131000000030000000100000000ff00007f080604ff"),3,1),
+        "color" => (png,unhex("43474d5247424131000000030000000100000000fe000080080604ff"),3,1),
+        "shape" => (png,unhex("43474d5247424131000000010000000300000000ff000080080604ff"),1,3),
+        _ => (png,canonical,width,1),
+    }
+}
+
+priv fn png_refusals(mut t: Trial, cli: Cli, params: J, path: str, input: Vec<u8>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let before = t.state()
+    let files = inventory(t.path)
+    let stale = params.put("expected",params.get("expected").s(params.text("source"),"0"))
+    write_bytes(path,input)
+    cli.deny(["source","reimport",stale.raw(),path.clone()],"conflict.version")
+    assert t.state() == before && inventory(t.path) == files
+    assert cli.call(["receipt",params.text("key")]).get("receipt").value.is_null()
+    write_bytes(path,input.slice(0,input.len()-13))
+    cli.deny(["source","reimport",params.raw(),path.clone()],"media.import_failed")
+    assert t.state() == before && inventory(t.path) == files
+    assert cli.call(["receipt",params.text("key")]).get("receipt").value.is_null()
+}
+
+priv fn png_identity(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,.Release,false)
+    let cli = Cli { root: root.clone(), path: t.path.clone() }
+    let names: Vec<str> = ["base","metadata","stored","hidden","alpha","color","shape"]
+    let previous = ""
+    let versions = obj()
+    let files = obj()
+    let records = obj()
+    let retry: Vec<str> = []
+    let accepted = obj()
+    for i in 0..names.len() {
+        let name = names[i]
+        let id = "source:$name"
+        let (input,canonical,width,height) = png_version(name)
+        let digest = sha(canonical)
+        if i < 4 { assert digest == "33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1" }
+        else { assert !files.has(digest) }
+        let target = by_id(id)
+        if i > 0 { target = target.s("source",previous) }
+        let params = art_request(t,versions,name,target,[])
+        let path = "$root/$name.png"
+        if name == "alpha" { png_refusals(mut t,cli,params,path,input) }
+        write_bytes(path,input)
+        let operation = if i == 0 { "import" } else { "reimport" }
+        let args: Vec<str> = ["source",operation,params.raw(),path.clone()]
+        let receipt = cli.call(args)
+        assert receipt.text("revision") == "${i+1}" && receipt.get("versions").text(id) == "${i+1}"
+        assert cli.call(args) == receipt && cli.call(["receipt",name.clone()]).get("receipt") == receipt
+        if name == "alpha" {
+            retry = args.clone()
+            accepted = receipt.clone()
+        }
+        let saved = cli.call(["get",id.clone()])
+        let body = obj().s("digest",digest).n("width",width).n("height",height).s("previous",previous).put("eligible",flag(false))
+        assert saved.get("body") == body
+        records = records.put(id,saved)
+        versions = versions.merge(receipt.get("versions"))
+        files = files.n(digest,canonical.len())
+        assert inventory(t.path) == files && read_bytes("${t.path}/assets/$digest") == canonical
+        event("png-version",body.s("id",id).s("input",sha(input)).put("receipt",receipt))
+        previous = id.clone()
+    }
+    assert files.len() == 4
+    let before = t.state()
+    let reopened = t.reopen(before,false)
+    // Each CLI call connects afresh. Keep the exact original guards and
+    // source file, even though two later versions have since committed.
+    assert inventory(t.path) == files
+    assert cli.call(retry) == accepted && cli.call(["receipt","alpha"]).get("receipt") == accepted
+    assert t.state() == reopened && inventory(t.path) == files
+    for name in names {
+        assert cli.call(["get","source:$name"]) == records.get("source:$name")
+        assert cli.call(["receipt",name.clone()]).get("receipt").text("key") == name
+    }
+    assert t.stop().is_empty()
+    let backup = "$root/backup.campaign"
+    let restored = "$root/restored.campaign"
+    offline(root,"backup",[t.path.clone(),backup.clone()],"")
+    offline(root,"restore",[backup.clone(),restored.clone()],"")
+    let owner = live(root,restored)
+    assert owner.head.text("campaign") == t.binding.text("campaign") && owner.head.text("epoch") != t.binding.text("epoch")
+    let copy = Cli { root: root.clone(), path: restored.clone() }
+    assert inventory(restored) == files
+    copy.deny(retry,"binding.mismatch")
+    assert owner.rpc.get("state.head") == owner.head
+    for name in names {
+        assert copy.call(["get","source:$name"]) == records.get("source:$name")
+        let (_,canonical,_,_) = png_version(name)
+        for path in [t.path.clone(),backup.clone(),restored.clone()] {
+            assert read_bytes("$path/assets/${sha(canonical)}") == canonical
+        }
+    }
+    assert inventory(restored) == files
+    owner.stop()
+    event("png-restored",files)
+}

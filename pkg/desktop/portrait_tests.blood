@@ -1,7 +1,8 @@
 namespace desktop
 
 test "Q61 Records owns its image picker and cancellation, Map cannot consume the result" {
-    let s = connected()?
+    let s = arranged()?
+    resize(mut s)
     let cmds = ui.Cmds.new<Msg>()
     assert (try act(mut s, .Records, .PickImage, mut cmds)).is_err()
     assert (try act(mut s, .Map, .PickImage, mut cmds)).is_err()
@@ -15,6 +16,14 @@ test "Q61 Records owns its image picker and cancellation, Map cannot consume the
     update(mut s, .Cancel, mut cmds)?
     assert s.tab == .Records && !gmforms.picking(s.forms) && gmforms.selected(s.forms) == selectedId
     assert s.c.drafts == drafts && s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
+    // Cancellation returns to the editor. Recompute its current display
+    // access before a second chooser request, including a denied retry.
+    s.safe = false
+    resize(mut s)
+    assert (try update(mut s, .Form(.PickPortrait), mut cmds)) is .Err(e) && e.kind == "access.denied"
+    assert s.tab == .Records && s.importPort.is_none() && !gmforms.picking(s.forms) && s.c.drafts == drafts
+    s.safe = true
+    resize(mut s)
     update(mut s, .Form(.PickPortrait), mut cmds)?
     navigate(mut s, .Map)
     assert !gmforms.picking(s.forms) && s.importPort.is_none() && s.c.drafts == drafts
@@ -27,9 +36,11 @@ test "Q61 Records owns its image picker and cancellation, Map cannot consume the
 
 test "Q61 the Records file chooser returns the image to an unsaved NPC and never stages a portrait" {
     provide { std.sys.MemFs } {
-        let s = connected()?
+        let s = arranged()?
+        resize(mut s)
+        let editor = s.active
+        assert editor != 0 && editor == gmlayout.active(s.layout)
         let cmds = ui.Cmds.new<Msg>()
-        s.ctrl.trusted = true
         s.files = launchpad.open("/GM", true)
         std.sys.Fs.make_dir_all("/GM")?
         std.sys.write_text("/GM/Secret name.ppm", "P6\n1 1\n255\nabc")?
@@ -50,7 +61,8 @@ test "Q61 the Records file chooser returns the image to an unsaved NPC and never
         reply(mut s, out.port, gmview.Reply {
             method: out.method, value: "{\"digest\":\"$hash\",\"width\":1,\"height\":1}",
         })?
-        let .Some(draft) = s.c.drafts.get_view(id) else { fail issue("missing.draft") }
+        assert s.active == editor && client.draft(s.c, 0, id).is_none()
+        let .Some(draft) = client.draft(s.c, editor, id) else { fail issue("missing.draft") }
         assert draft.local.contains(hash) && !draft.local.contains("Secret") && !draft.local.contains("publicPortrait")
         assert !gmforms.picking(s.forms) && gmforms.selected(s.forms) == id && s.c.cache.cursor == 1
         assert s.table.current == stopped() && s.press.is_none() && s.privateCall.is_none()

@@ -4,7 +4,7 @@ namespace gmforms;
 /// intact, including empty lines, CRLF, tabs and a final newline.
 priv fn field(value: str) -> ui.TextField {
     let end = value.len()
-    ui.TextField { value: value.clone(), selection: ui.FieldSelection { anchor: end, caret: end } }
+    ui.TextField { value: value.clone(), selection: ui.doc.Selection { anchor: end, caret: end } }
 }
 
 priv fn lines(value: str) -> Vec<ui.TextField> {
@@ -31,8 +31,10 @@ priv fn value(f: Form, key: str) -> str {
 }
 
 priv fn field_id(s: State, id: str, key: str, line: u64) -> ui.Id {
-    s.scope.child("records").child(id)
-        .child("body").child(key).child("line/$line")
+    if id == selected(s) && (key == "name" || key == "text") {
+        return page_prose(s).child(key).child("line/$line")
+    }
+    s.scope.child("records").child(id).child("body").child(key).child("line/$line")
 }
 
 /// A committed sibling edit can change a clean row under the caret.
@@ -53,6 +55,7 @@ priv fn reload(previous: Form, current: contract.Row) -> Form fails { contract.P
         }
         next.fields.insert(key.clone(), items)
     }
+    next.page = previous.page
     next.reading = previous.reading.clone()
     next
 }
@@ -162,6 +165,8 @@ pub fn capture_scroll<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) 
     let body = body_id(s)
     if scene.rect_of(body).is_none() { return }
     let offset = scene.scroll_of(body)
+    // The scroll target may change before Rune presents its geometry.
+    if !scene.scroll_moved { s.form.anchor = reading_point(s, scene, offset) }
     if s.scroll.lookup(s.form.base.id) != .Some(offset) { s.scroll.insert(selected(s), offset) }
     let input = client.input(c, s.editor)
     let scroll = std.f32.max(0.0, offset).to_u64()
@@ -187,33 +192,52 @@ pub fn restore_scroll<M>(s: State, c: client.State, mut scene: ui.Scene<M>, nowN
     scene.eph.scroll_by(body, target - current, target, nowNs) || restored
 }
 
-priv fn identify(s: State, id: ui.Id, mut input: client.Editor) -> bool {
-    if id.is_none() { return false }
-    if id == s.scope.child("records").child("browser").child("filter") {
-        input.focus = "records/search"
-        input.search = s.search.value.clone()
-        input.caret = s.search.selection.caret
-        input.anchor = s.search.selection.anchor
-        return true
-    }
+priv enum FieldTarget {
+    Search
+    Line { key: str, line: u64 }
+}
+
+priv fn identify(s: State, id: ui.Id) -> Option<FieldTarget> {
+    if id.is_none() { return .None }
+    if id == s.scope.child("records").child("browser").child("filter") { return .Some(.Search) }
     for key in s.form.fields.keys_view() {
         let .Some(items) = s.form.fields.get_view(key) else { continue }
         for line in 0..items.len() {
-            if field_id(s, s.form.base.id, key, line) != id { continue }
-            input.focus = "${s.form.base.id}/$key/$line"
-            input.caret = items[line].selection.caret
-            input.anchor = items[line].selection.anchor
-            return true
+            if field_id(s, s.form.base.id, key, line) == id { return .Some(.Line { key: key.clone(), line }) }
         }
     }
-    false
+    .None
 }
 
 pub fn owns_focus(s: State, c: client.State, id: ui.Id) -> bool {
     if c.shielded || id.is_none() { return false }
-    if id == focused(s, c) { return true }
-    let input = client.Editor {}
-    identify(s, id, mut input)
+    id == focused(s, c) || identify(s, id).is_some()
+}
+
+/// Keep the actual directional selection in both the next scene's field
+/// declaration and the editor-local return point without changing the draft.
+priv fn sample_selection<M>(mut s: State, scene: ui.Scene<M>, id: ui.Id, target: FieldTarget, mut input: client.Editor) {
+    match target {
+        .Search => {
+            if gmstyle.field_selection(scene, id, s.search) is .Some(sel) { s.search.select(sel.anchor, sel.caret) }
+            input.focus = "records/search"
+            input.search = s.search.value.clone()
+            input.caret = s.search.selection.caret
+            input.anchor = s.search.selection.anchor
+        }
+        .Line { key, line } => {
+            let .Some(current) = s.form.fields.get_view(key) else { return }
+            input.focus = "${s.form.base.id}/$key/$line"
+            input.caret = current[line].selection.caret
+            input.anchor = current[line].selection.anchor
+            let .Some(sel) = gmstyle.field_selection(scene, id, current[line]) else { return }
+            let .Some(items) = s.form.fields.remove(key) else { return }
+            items[line].select(sel.anchor, sel.caret)
+            input.caret = items[line].selection.caret
+            input.anchor = items[line].selection.anchor
+            s.form.fields.insert(key.clone(), move items)
+        }
+    }
 }
 
 /// Sample only this editor’s mounted controls. A hidden pane has no native
@@ -225,7 +249,11 @@ pub fn capture_input<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) -
     let input = client.input(c, s.editor)
     let was = !input.composition.is_empty()
     let active = focused(s, c)
-    if !id.is_none() && scene.rect_of(id).is_some() && identify(s, id, mut input) {
+    if !id.is_none() && scene.rect_of(id).is_some() && identify(s, id) is .Some(target) {
+        // A focused field can have marked text before its first change.
+        // Preserve the visible side if a two-column form becomes one.
+        s.directory = target is .Search
+        sample_selection(mut s, scene, id, target, mut input)
         input.composition = if scene.eph.preedit is .Some(marked) && marked.field == id {
             std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
         } else { "" }

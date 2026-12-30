@@ -27,11 +27,11 @@ priv fn lift(s: State, id: str) -> Vec<structure.Part> fails { contract.Problem 
     structure.gm_parts(rows, s.map)?
 }
 
-priv fn pieces<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn pieces<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let .Some(scene) = s.scene else { return }
     let id = text(s.draft, "Run")
     let .Some(run) = scene.roads.runs.get_view(id) else {
-        v.label("Enter a road ID to pick a piece.")
+        caption(mut v, t, "Enter a road ID to pick a piece.")
         return
     }
     let index: u64 = 0
@@ -39,29 +39,29 @@ priv fn pieces<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         for p in leg.pieces {
             if index >= s.pieceStart && index < s.pieceStart + 6 {
                 let title = "${p.kind}  ${p.start.x},${p.start.y} → ${p.last.x},${p.last.y}"
-                button(mut v, "piece-$index", title, send(.Choose { id: "Piece", value: p.id.clone() }))
+                button(mut v, t, "piece-$index", title, send(.Choose { id: "Piece", value: p.id.clone() }))
             }
             index += 1
         }
     }
-    if index == 0 { v.label("No pieces on this road.") }
-    v.row("pieces", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-        if s.pieceStart > 0 { button(mut v, "prev", "Earlier pieces", send(.Pieces(false))) }
-        if index > s.pieceStart + 6 { button(mut v, "more", "More pieces", send(.Pieces(true))) }
+    if index == 0 { caption(mut v, t, "No pieces on this road.") }
+    v.row("pieces", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
+        if s.pieceStart > 0 { button(mut v, t, "prev", "Earlier pieces", send(.Pieces(false))) }
+        if index > s.pieceStart + 6 { button(mut v, t, "more", "More pieces", send(.Pieces(true))) }
     }
 }
 
-priv fn route<M>(s: State, mut v: ui.View<M>) {
+priv fn route<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>) {
     let .Some(scene) = s.scene else { return }
     let a = text(s.draft, "Start node")
     let b = text(s.draft, "End node")
     if !scene.roads.nodes.contains(a) || !scene.roads.nodes.contains(b) {
-        v.label("Enter two existing junction IDs.")
+        caption(mut v, t, "Enter two existing junction IDs.")
         return
     }
     for mode in ["foot","cart"] {
         let allowed = roads.passage(scene.roads, a, b, mode)
-        v.label(if allowed { "$mode · passage open" } else { "$mode · no confirmed passage" })
+        caption(mut v, t, if allowed { "$mode · passage open" } else { "$mode · no confirmed passage" })
     }
-    v.label("Vehicle clearance is unmeasured.")
+    caption(mut v, t, "Vehicle clearance is unmeasured.")
 }

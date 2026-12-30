@@ -1,24 +1,75 @@
 namespace desktop;
 
-priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64) -> bool needs { routing.Native } {
+// Each visible pane owns its own field and marked text. Identify the owner
+// before the host's generic field fallback can copy input into a sibling.
+priv fn capture_editors(mut s: State, host: Host, scene: ui.Scene<Msg>) -> (bool, u64) {
     let refreshNeeded = false
     let focused: u64 = 0
     for editor in gmlayout.editors(s.layout) {
         if gmlayout.host(s.layout, editor) != host.id || s.hosts.focus.contains(editor) { continue }
-        if editor == s.active {
+        if puzzle_editor(s, editor) {
+            let scope = puzzle_scope(editor)
+            if gmpuzzle.capture_input(mut s.puzzle, mut s.c, editor, scope, scene) { refreshNeeded = true }
+            if gmpuzzle.owns_focus(s.puzzle, editor, scope, scene.focused()) { focused = editor }
+        } else if editor == s.active {
             if gmforms.capture_input(mut s.forms, mut s.c, scene) { refreshNeeded = true }
         } else if s.editors.remove(editor) is .Some(e) {
             if gmforms.capture_input(mut e.forms, mut s.c, scene) { refreshNeeded = true }
-            if host.info.focused && gmforms.owns_focus(e.forms, s.c, scene.focused()) { focused = editor }
+            if gmforms.owns_focus(e.forms, s.c, scene.focused()) { focused = editor }
             s.editors.insert(editor, move e)
         }
     }
-    if focused != 0 && accepts(s, ticket(s, host.id, focused)) && editor_activate(mut s, focused) {
+    if focused != 0 && focused != s.active && host.info.focused &&
+        accepts(s, ticket(s, host.id, focused)) && editor_activate(mut s, focused) {
         if host.id == 1 { let _ = gmlayout.activate(mut s.layout, focused) }
         s.changed = true
     }
+    (refreshNeeded, focused)
+}
+
+// Rune stores preedit on the scene, not the declared TextField. A
+// workspace name or tab search must never mark a record draft.
+priv fn capture_picker_input(mut s: State, scene: ui.Scene<Msg>) -> bool {
+    let sheet = ui.key("root").child("arrangement").child("choices")
+    let name = if s.arrange.panel is .Create { sheet.child("list").child("name") } else { sheet.child("filter") }
+    let composing = scene.eph.preedit is .Some(mark) && mark.field == name
+    let changed = s.arrange.composing != composing
+    if changed { s.layoutVisit += 1 }
+    s.arrange.composing = composing
+    s.focus = scene.focused()
+    s.typing = s.focus == name
+    let .Some(request) = s.arrange.submit.take() else { return changed }
+    if layout_composing(s) || s.closeAsked || scene.rect_of(name).is_none() ||
+        !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated || !client.ready(s.c) { return true }
+    let cmds = ui.Cmds.new<Msg>()
+    match request {
+        .Workspace(visit) => if s.arrange.panel is .Create && visit == layout_visit(s) {
+            dispatch(mut s, .Layout(.Create), mut cmds)
+        }
+        .Tab { visit, tab, editor } => {
+            let .Tabs(pane) = s.arrange.panel else { return true }
+            if visit != layout_visit(s) || gmlayout.pane(s.layout, editor) != pane ||
+                scene.control(sheet.child("list").child("tab-$tab")).is_none() { return true }
+            let item = tab_item(s, editor, 0.0, false, false)
+            if !caption_matches(item.name, std.text.lower(s.arrange.filter.value.trim())) { return true }
+            dispatch(mut s, .Layout(.Select(editor)), mut cmds)
+            // The delayed dispatch has no runner command sink. Restore focus
+            // only once the chosen editor has actually mounted.
+            if !layout_pending(s) && s.active == editor && !s.hosts.focus.contains(editor) {
+                let field = editor_focus(s, editor)
+                if !field.is_none() { s.hosts.focus.insert(editor, Input { editor, field }) }
+            }
+        }
+    }
+    true
+}
+
+priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64) -> bool needs { routing.Native } {
+    if host.id == 1 && (s.arrange.panel is .Create | .Tabs(_)) { return capture_picker_input(mut s, scene) }
+    let (refreshNeeded, focused) = capture_editors(mut s, host, scene)
     preview_feedback(mut s, scene, host.handle, host.id, host.generation, now)
-    if gmlayout.host(s.layout, s.active) != host.id || s.hosts.focus.contains(s.active) { return refreshNeeded }
+    if gmlayout.host(s.layout, s.active) != host.id || s.hosts.focus.contains(s.active) ||
+        (focused != 0 && focused != s.active) { return refreshNeeded }
     s.focus = scene.focused()
     s.typing = false
     for field in scene.slab.v.fields {
@@ -27,7 +78,7 @@ priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64)
         if (s.tab == .Records || notes(s)) && s.focus != query_id() { s.lastField = s.focus }
         break
     }
-    if !gmforms.owns_focus(s.forms, s.c, s.focus) {
+    if focused == 0 && !gmforms.owns_focus(s.forms, s.c, s.focus) {
         let input = client.input(s.c, s.active)
         let composing = !input.composition.is_empty()
         input.composition = if scene.eph.preedit is .Some(mark) && mark.field == s.focus {
@@ -53,14 +104,37 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             if s.active != 0 && gmlayout.host(s.layout, s.active) == host.id && gmforms.restore_link_scroll(mut s.forms) {
                 if gmforms.restore_scroll(s.forms, s.c, mut w.session.scene, r.now_ns()) { w.session.dirty = true }
             }
+            if host.id == 1 && inspecting_editor(s) != 0 && gmstyle.reveal_stop(mut w.session.scene,preview_id(),s.focus) {
+                w.session.dirty = true
+            }
+            if plans(s) && host.id == gmlayout.host(s.layout,s.active) &&
+                gmstyle.reveal_stop(mut w.session.scene,plans_content(s),s.focus) {
+                w.session.dirty = true
+            }
             if s.pageOrigin.host == host.id && s.page is .Some(down) {
                 let origin = std.mem.replace(mut s.pageOrigin, Ticket {})
                 s.page = .None
                 if accepts(s, origin) && gmstyle.page(mut w.session.scene, down) { w.session.dirty = true }
             }
+            if s.safe && s.ctrl.trusted && !s.c.shielded && !s.c.isolated {
+                for editor in gmlayout.editors(s.layout) {
+                    if gmlayout.host(s.layout, editor) != host.id || s.hosts.focus.contains(editor) { continue }
+                    let moved = if editor == s.active {
+                        gmforms.restore_reading(mut s.forms, s.c, mut w.session.scene)
+                    } else {
+                        let .Some(view) = s.editors.get_view(editor) else { continue }
+                        if !gmforms.reading_resized(view.forms, w.session.scene) { continue }
+                        let .Some(e) = s.editors.remove(editor) else { continue }
+                        let adjusted = gmforms.restore_reading(mut e.forms, s.c, mut w.session.scene)
+                        s.editors.insert(editor, move e)
+                        adjusted
+                    }
+                    if moved { w.session.dirty = true }
+                }
+            }
             let scene = w.session.scene
             if capture_fields(mut s, host, scene, now) { update = true }
-            if host.id == 1 { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
+            if host.id == command_host(s) { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
         }
     }
     if update { refresh(mut s) }
@@ -68,6 +142,12 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
 }
 
 priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
+    // Owner responses may start or stop a session outside a UI event.
+    // Reflow before publishing the next set of private pointer targets.
+    if s.safe && (s.measuredChrome != workspace_insets(s) || s.measuredPortrait != inspecting_editor(s)) {
+        resize(mut s)
+        s.changed = true
+    }
     let last = s.ctx.frame
     if !s.changed && !last.quiet && last.highlights.is_empty() { return }
     s.ctx.view = match s.tab {
@@ -76,7 +156,7 @@ priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
         _ => client.View {}
     }
     if s.typing || s.focus == query_id() { s.ctx.view.typing = true }
-    let visible = panel(s)
+    let visible = panel(s) || (s.panelOwner.host > 1 && has_panel(s, s.panelOwner))
     s.ctx.frame = gmactivity.frame(s.activity, mut s.c, mut s.ctx.view, visible, now)
     s.ctx.detail = gmactivity.detail(s.activity, s.c, s.ctx.view)
     s.changed = false
@@ -140,6 +220,7 @@ priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
         s.hosts.control = Ticket {}
         s.hosts.intent = Ticket {}
         s.hosts.copy = Ticket {}
+        s.hosts.activityFocus = .None
         cancel_hosts(mut s)
         if s.privateCall.take() is .Some(req) { reject_request(mut s, req, "display.unsafe") }
         if s.ordinary.take() is .Some(req) { reject_outgoing(mut s, req, "display.unsafe") }
@@ -172,7 +253,9 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
     data(mut s, mut link, now)
     if s.safe { layout_service(mut s); proposal_service(mut s) }
     host_service(mut s, mut r)
-    if s.safe { dispatch_link(mut s, mut r) }
+    proposal_restore(mut s, mut r)
+    visit_plan(mut s, mut r)
+    if s.safe { dispatch_link(mut s, mut r); focus_activity(mut s, mut r) }
     if s.safe {
         if s.tab == .Import && s.files.pending { launchpad.load(mut s.files); s.changed = true }
         if gmactivity.service(mut s.activity, true) { s.changed = true }
@@ -189,11 +272,13 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
     r.set_idle_wait_ms(if !s.ctrl.method.is_empty() { 4 } else { 40 })
 }
 
-priv fn window(mut channel: ipc.Client, mut link: gmdata.Link)
+priv fn window(mut channel: ipc.Client, mut link: gmdata.Link, title: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let s = initial(std.sys.Env.var("HOME") ?? "/", vault.nonce())
+    s.campaignTitle = title.clone()
     let r = ui.app.Runner.open<u64, Msg>()
+    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer r.close()
     defer { routing.close() }
     defer {
@@ -225,6 +310,6 @@ pub fn run(path: str)
     let hello = handshake(mut channel)?
     let owner = ipc.sibling("campaign-owner")?
     gmdata.run(path, owner, hello) { mut link =>
-        window(mut channel, mut link)?
+        window(mut channel, mut link, package_title(path))?
     }
 }

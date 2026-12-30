@@ -1,0 +1,76 @@
+namespace gmmap;
+
+test "J2-M.7 nested Watermill keeps its hit through folding and never redirects a blocked drag to Roads" {
+    let f = watermill()?
+    put(mut f.c.cache.rows, "layer:inner", maps.Layer {
+        map: "map:m", name: "Buildings", kind: "group", children: ["layer:mill"],
+    })
+    put(mut f.c.cache.rows, "layer:outer", maps.Layer {
+        map: "map:m", name: "Town", kind: "group", children: ["layer:inner"],
+    })
+    put(mut f.c.cache.rows, "stack:m", maps.Stack {
+        map: "map:m", children: ["layer:outer", "layer:road", "layer:paint"],
+    })
+    refresh(mut f.s, f.c, f.ctx)
+    client.edit(mut f.c, "note:local", "private")?
+    let drafts = f.c.drafts.clone()
+    let overlap = maps.Sample { x: 10.5, y: 13.5 }
+    let destination = maps.Sample { x: 50.5, y: 33.5 }
+    let at: u64 = 4 * (13 * 128 + 10)
+    let original = region_pixels(f.s, 0, false)?
+    assert original[at] == 255 && original[at + 2] == 0
+
+    // Prove the drawing underneath can actually be grabbed at the same point.
+    perform(mut f, .Toggle { id: "layer:road", lock: true })?
+    perform(mut f, .Toggle { id: "layer:outer", lock: false })?
+    let exposed = region_pixels(f.s, 0, false)?
+    assert exposed[at] == 0 && exposed[at + 2] == 255
+    let _ = art_action(mut f, .Select("layer:road"))?
+    begin(mut f.s, f.c, f.ctx, overlap, false)?
+    assert f.s.gesture.active && f.s.gesture.id == "placement:road"
+    cancel(mut f.s)
+
+    for locked in [false, true] {
+        if locked {
+            perform(mut f, .Toggle { id: "layer:outer", lock: false })?
+            perform(mut f, .Toggle { id: "layer:inner", lock: true })?
+            assert region_pixels(f.s, 0, false)? == original
+        }
+        let reason = if locked { "Locked by 1. Town / 1. Buildings. Unlock that row to edit." }
+            else { "Hidden by 1. Town. Show that row to edit." }
+        let _ = art_action(mut f, .Select("layer:mill"))?
+        assert f.s.status == reason && visible_rows(f.s).contains("layer:mill")
+        let before = f.c.cache.rows.clone()
+        begin(mut f.s, f.c, f.ctx, overlap, false)?
+        assert !f.s.gesture.active && f.s.status == reason
+        assert release(mut f.s, f.c, f.ctx, destination)? is .None
+        assert f.s.layers.layer == "layer:mill" && f.s.layers.copy.is_empty()
+        assert f.s.pending.method.is_empty() && f.c.cache.rows == before && f.c.drafts == drafts
+    }
+
+    let unlock = art_action(mut f, .Toggle { id: "layer:inner", lock: true })?
+    assert f.s.pending.method == "layer.unlock"
+    committed(mut f, unlock)?
+    let saved = f.c.cache.rows.clone()
+    for folded in [true, false] {
+        assert art_action(mut f, .Fold("layer:outer"))? is .None
+        assert visible_rows(f.s).contains("layer:mill") != folded
+        assert region_pixels(f.s, 0, false)? == original
+        begin(mut f.s, f.c, f.ctx, overlap, false)?
+        assert f.s.gesture.active && f.s.gesture.id == "placement:mill"
+        assert f.s.layers.layer == "layer:mill" && f.s.layers.copy == "placement:mill"
+        assert release(mut f.s, f.c, f.ctx, overlap)? is .None && f.c.cache.rows == saved
+    }
+    begin(mut f.s, f.c, f.ctx, overlap, false)?
+    let effect = release(mut f.s, f.c, f.ctx, destination)?
+    assert f.s.pending.method == "placement.move" && f.s.pending.id == "placement:mill"
+    committed(mut f, effect)?
+    let moved = f.s.board.art.tree.placements.get("placement:mill")?
+    assert moved.x == 48 && moved.y == 28 && moved.source == "source:red"
+    let pixels = region_pixels(f.s, 0, false)?
+    let to: u64 = 4 * (33 * 128 + 50)
+    assert pixels[at] == 0 && pixels[at + 2] == 255 && pixels[to] == 255 && pixels[to + 1] == 0
+    assert f.c.cache.rows.get("placement:road")? == saved.get("placement:road")?
+    assert f.c.cache.rows.get("layer:road")? == saved.get("layer:road")?
+    assert f.c.drafts == drafts && f.s.layers.copy == "placement:mill"
+}

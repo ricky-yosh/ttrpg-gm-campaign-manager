@@ -1,0 +1,58 @@
+namespace desktop;
+
+test "J2.5 Escape resumes the same selection and Leave quits without submitting unsent typing" {
+    for leave in [false, true] {
+        let s = editor_pair()?
+        let held = hold_display(mut s)?
+        let editor = s.active
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let field = type_before_move(mut s, mut scene, mut sh)
+        provide { routing.Native } { remember_origin(mut s, scene, field) }
+        let input = client.input(s.c, editor)
+        let drafts = s.c.drafts.clone()
+        let serial = s.serial
+        let row = s.c.cache.rows.lookup("session:s")
+        assert input.anchor == 5 && input.caret == 4 && drafts.len() == 1
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Close, mut cmds)
+        assert s.closeAsked && cmds.is_empty()
+        // update counts accepted UI messages, independently of campaign revisions.
+        assert s.serial == serial + 1
+        assert s.c.cache.cursor == 1
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+        let status = ui.key("root").child("status")
+        let close = status.child("close")
+        assert scene.control(close).is_some() && scene.control(status.child("keep")).is_some()
+        assert_held(s, mut held)
+        if leave {
+            // Inspect the command before Rune consumes it at teardown.
+            let saved: Option<Msg> = .None
+            scene.input_with(mut saved, .Activate(close), { _, mut v => command_view(s, mut v) }, hold_prompt)
+            let .Some(reply) = saved.take() else { fail mismatch() }
+            on(mut s, move reply, mut cmds)
+            assert cmds.pop() is .Some(.Quit) && cmds.is_empty()
+            assert s.serial == serial + 2
+            assert s.c.drafts == drafts
+        } else {
+            scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+            assert s.serial == serial + 2
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+            assert scene.control(close).is_none() && scene.focused() == field
+            assert scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 5 && sel.head == 4
+            provide { routing.Native } { remember_origin(mut s, scene, field) }
+            assert s.active == editor && client.input(s.c, editor) == input && s.c.drafts == drafts
+            scene.input_with(mut s, .Commit { text: "X", composed: false }, command_view, command_input)
+            assert s.serial == serial + 3
+            assert client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains("InnAX")
+        }
+        assert !s.closeAsked
+        assert s.c.cache.cursor == 1
+        assert s.c.cache.rows.lookup("session:s") == row
+        assert !client.pending_for(s.c, editor)
+        assert_held(s, mut held)
+    }
+}

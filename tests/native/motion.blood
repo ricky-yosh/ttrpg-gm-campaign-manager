@@ -43,21 +43,25 @@ priv fn approved_bridge(mut t: Trial, pattern: str) -> J needs { OS, std.sys.Fs,
     approved_selection(mut t,pattern,[])
 }
 priv fn approved_selection(mut t: Trial, pattern: str, art: Vec<str>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
-    let stage = t.token().s("source","map:m").s("scope",bridge_scope())
+    approve_map(mut t,bridge_scope(),bridge(pattern,1,true),bridge(EXPOSED,1,true),art)
+}
+priv fn approve_map(mut t: Trial, scope: str, image: Plane, ground: Plane, art: Vec<str>) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let stage = t.token().s("source","map:m").s("scope",scope)
     if !art.is_empty() { stage = stage.put("art",words(art)) }
     let staged = t.control.call("presenter.stage",stage)
-    let image = bridge(pattern,1,true)
-    let ground = bridge(EXPOSED,1,true)
-    assert staged.text("scope") == bridge_scope() && !staged.yes("reviewed")
-    assert staged.text("digest") == bridge_digest(image) && staged.text("exposedDigest") == bridge_digest(ground)
+    let initial = fingerprint(image.pixels,image.width,image.height)
+    let possible = fingerprint(ground.pixels,ground.width,ground.height)
+    assert staged.text("scope") == scope && !staged.yes("reviewed")
+    assert staged.text("digest") == initial && staged.text("exposedDigest") == possible
     let proof = staged.only(["generation","stage","digest","scopeDigest"])
     assert proof.text("scopeDigest").len() == 64 && !proof.text("stage").is_empty()
     t.preview(proof.without(["scopeDigest"]),image)
     t.control.deny("presenter.review",proof,"presenter.state")
     let read = proof.only(["generation","stage"]).n("offset",0)
     let exposed = t.control.call("presenter.preview",read.put("exposed",flag(true)))
-    assert exposed == read.n("width",4).n("height",4).s("pixels",ground.pixels).s("digest",bridge_digest(ground))
-    t.control.deny("presenter.review",proof.s("scopeDigest",bridge_digest(image)),"conflict.version")
+    assert exposed == read.n("width",ground.width).n("height",ground.height).s("pixels",ground.pixels).s("digest",possible)
+    t.control.deny("presenter.review",proof.s("scopeDigest",initial),"conflict.version")
     let reviewed = t.control.call("presenter.review",proof)
     assert reviewed == staged.n("sequence",staged.num("sequence")+1).put("reviewed",flag(true))
     t.quiet()
@@ -84,22 +88,32 @@ priv fn publish_bridge(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys
     check_live(mut t,BRIDGE,1)
 }
 priv fn moving(req: J, pattern: str, frame: u64, terminal: bool, redraw: bool) -> Plane {
-    let view = bridge(pattern,frame,redraw)
+    in_motion(req,bridge(pattern,frame,redraw),terminal)
+}
+priv fn in_motion(req: J, move view: Plane, terminal: bool) -> Plane {
     view.motion = obj().n("basis",req.num("frame")).n("gesture",req.num("gesture"))
         .n("number",req.num("number")+1).put("terminal",flag(terminal))
-    view
+    move view
 }
 
 priv fn unchanged(mut t: Trial, before: J, req: J) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.state() == before
     assert t.gm_data("receipt.get",req.only(["key"])) == obj().put("receipt",J {})
 }
-priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body: J, history: J)
+@derive(Copy)
+priv enum Writer { Gm, Cli }
+priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body: J, history: J, writer: Writer)
     -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let after = t.state()
     let revision = "${decimal(before.get("head").text("revision"))+1}"
     let expected = receipt_expected(key,revision,[id.clone()])
-    assert t.gm_data("receipt.get",by_key(key)) == obj().put("receipt",expected)
+    let receipt = if writer is .Cli {
+        // A linked GM editor and an ordinary CLI have distinct receipt
+        // authority even when they can both read the resulting journal.
+        t.editor.deny("receipt.get",by_key(key),"access.denied")
+        t.cli("receipt.get",by_key(key))
+    } else { t.gm_data("receipt.get",by_key(key)) }
+    assert receipt == obj().put("receipt",expected)
     assert after.get("head") == before.get("head").s("revision",revision) && after.get("stacks") == history
     let changed = row(id,body).s("version",revision)
     assert after.get("rows") == before.get("rows").put(id,changed)
@@ -108,6 +122,7 @@ priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body:
     assert array(groups.slice(0,n)) == before.get("activity").get("groups")
     let last = groups[n]
     assert last.text("revision") == revision && last.text("key") == key && last.text("method") == method
+    assert last.text("origin") == (if writer is .Cli { "cli" } else { "gm" })
     assert last.get("changes").len() == 1
     let change = last.get("changes").at(0)
     assert change.get("before") == before.get("rows").get(id) && change.get("after") == changed
@@ -124,7 +139,7 @@ priv fn saved_motion(mut t: Trial, before: J, req: J) -> J needs { OS, std.sys.F
     let body = if moveToken { prior.n("x",3) } else { prior.s("cells","fe20") }
     let key = req.text("key")
     let history = stacks(["bridge",key.clone()],[])
-    one_group(mut t,before,key,if moveToken { "token.move" } else { "fog.edit" },id,body,history)
+    one_group(mut t,before,key,if moveToken { "token.move" } else { "fog.edit" },id,body,history,.Gm)
 }
 priv fn motion_sample(mut t: Trial, req: J, pattern: str, frame: u64, redraw: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let method = if req.num("number") == 0 { "presenter.live.begin" } else { "presenter.live.sample" }
@@ -180,7 +195,7 @@ priv fn motion_history(mut t: Trial, saved: J, req: J, frame: u64) needs { OS, s
         lose_motion_reply(mut t.control,method,request)
         let history = if undo { stacks(["bridge"],["undo"]) } else { stacks(["bridge","redo"],[]) }
         let expected = previous.get("rows").get("fog:f").get("body").s("cells",cells)
-        let after = one_group(mut t,previous,key,method,"fog:f",expected,history)
+        let after = one_group(mut t,previous,key,method,"fog:f",expected,history,.Gm)
         let receipt = t.gm_data("receipt.get",by_key(key)).get("receipt")
         assert t.control.call(method,request) == receipt && t.state() == after
         previous = after
@@ -272,7 +287,13 @@ priv fn saturated_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 
 // Fence the release at each distinct ordering point. "applied" withholds
 // the ACK after the receiver swap. "unswapped" withholds the actual frame.
-priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.Fs, std.sys.Env } {
+priv struct FenceWitness {
+    rows: Vec<J> = [],
+    status: J = J {},
+    packet: J = J {},
+}
+
+priv fn fenced_gesture(mut t: Trial, action: str, order: str) -> (Relay,J,J,FenceWitness) needs { OS, std.sys.Fs, std.sys.Env } {
     let relay = interpose(mut t,false)
     publish_bridge(mut t,false)
     let before = t.state()
@@ -280,6 +301,11 @@ priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.
     motion_sample(mut t,motion_point(start,1,1,0),"WTOOOFFFFFFFFFFF",2,true)
     let finish = motion_point(start,2,3,0)
     let terminal = moving(finish,MOVED,3,true,true)
+    let probe = FenceWitness {}
+    if t.watch_walk {
+        probe.rows = std.mem.take(mut t.interval)
+        probe.status = t.status()
+    }
     let submitted = order != "before"
     let applied = order == "applied"
     let packet = ""
@@ -334,6 +360,12 @@ priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.
     t.quiet()
     assert t.status() == held
     if !blank { check_live(mut t,if applied { MOVED } else { BRIDGE },heldFrame) }
+    if submitted { probe.packet = json(packet).without(["generation","deadline"]) }
+    (move relay,held,start,move probe)
+}
+
+priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let (relay,_,_,_) = fenced_gesture(mut t,action,order)
     t.end_view()
     relay.disconnect()
 }
@@ -430,8 +462,10 @@ priv fn private_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         .s("id","fog:f").s("map","map:m").n("value",1).s("actor","agent").put("runs",json("[[1,1,2]]"))
     let _ = t.cli("fog.edit",reveal)
     let fog = moved.get("rows").get("fog:f").get("body").s("cells","fc00")
-    let history = stacks(["clue-v1","bridge","private-move","private-reveal"],[])
-    let _ = one_group(mut t,moved,"private-reveal","fog.edit","fog:f",fog,history)
+    // Eligibility setup is deliberately not reversible. The first two
+    // entries are the same guarded entries checked by saved_motion above.
+    let history = stacks(["bridge","private-move","private-reveal"],[])
+    let _ = one_group(mut t,moved,"private-reveal","fog.edit","fog:f",fog,history,.Cli)
     t.quiet()
     check_live(mut t,BRIDGE,1)
     let stale = motion_input(t,"move","stale")
@@ -458,7 +492,8 @@ priv fn motion_race(mut t: Trial, subject: str) needs { OS, std.sys.Fs, std.sys.
         let _ = t.change("hide",obj().put("token:t",token),guards(["token:t","map:m"],"2"),false)
     } else {
         let map = t.body("map:m").n("originX",1)
-        let _ = t.change("geometry",obj().put("map:m",map),guards(["map:m"],"2"),false)
+        let dependencies = guards(["map:m","linksmap:m","fog:f","token:t","token:trap"],"2")
+        let _ = t.change("geometry",obj().put("map:m",map),dependencies,false)
     }
     expect_revert(mut t,3,true)
     assert t.status().text("liveScope").is_empty()

@@ -32,30 +32,13 @@ priv fn trial(actions: Vec<Action>, plant: bool, mut hits: verify.ReachTracker) 
         if out.view.pending {
             if compare_action(mut r, .Ack) is .Some(f) { return .Some(f) }
         }
-        if a is .Resume && i >= 4 {
-            let recent = actions.slice(i - 4, i + 1)
-            if recent == [.Pause, .StageB, .Review, .CliNote, .Resume] && out.delivery is .B {
-                hits.reachable("unrelated")
-            }
-            if recent == [.Pause, .StageB, .Review, .CliDependency, .Resume] && out.reply is .Conflict {
-                hits.reachable("dependent")
-            }
-        }
-        if a is .Pause && before.mode is .Paused && out.reply is .Ok { hits.reachable("repeat") }
-        if a is .StageA | .StageB && before.next != .Blank && out.reply is .Ok { hits.reachable("replacement") }
-        if a is .Publish && out.reply is .Ok { hits.reachable("publish") }
-        if a is .Continue && out.reply is .Ok { hits.reachable("continue") }
-        if a is .WrongLive && out.reply is .Conflict { hits.reachable("wrong live") }
-        if a is .AgentStage && out.reply is .Denied { hits.reachable("agent stage") }
-        if a is .AgentReveal && out.reply is .Denied { hits.reachable("agent reveal") }
-        if a is .GmDependency && out.view.stale { hits.reachable("GM dependency") }
+        for path in covered(actions,i,before,out) { hits.reachable(path) }
     }
     .None
 }
 
 test "Generated Presenter histories reproduce and match the implementation" {
-    let required = ["unrelated", "dependent", "repeat", "replacement", "publish", "continue",
-        "wrong live", "agent stage", "agent reveal", "GM dependency"]
+    let required = expected_paths()
     let hits = verify.ReachTracker.new()
     for name in required { hits.expect(.Reachable, name) }
     for seed in 0..1024 {

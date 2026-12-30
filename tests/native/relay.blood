@@ -29,6 +29,12 @@ priv fn relay_child() needs { OS } {
             if command == "ack\n" { hold_ack = true }
             else if command == "tail\n" { hold_tail = true }
             else if command == "image\n" { hold_image = true }
+            else if command == "forward\n" {
+                assert from_player.is_empty() && from_owner.is_empty()
+                hold_ack = false
+                hold_tail = false
+                hold_image = false
+            }
             else {
                 assert command.starts_with("O") || command.starts_with("P")
                 send(if command.starts_with("O") { 3 } else { 4 }, command[1..command.len()])

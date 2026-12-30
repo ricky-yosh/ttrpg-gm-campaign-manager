@@ -1,0 +1,59 @@
+namespace gmforms;
+
+// A reading spread is local to one form. Keep its child scopes and
+// single scroll owner stable when it folds into a narrow pane.
+priv fn session_page(s: State) -> bool {
+    // Delete suspends the fields, not the page. Cancel restores them
+    // without opening the directory or replacing the current form.
+    let k = kind(s.form.base.id)
+    s.form.page != .Fields && (k == "session" || k == "note")
+}
+
+priv fn reading_page(s: State) -> bool {
+    session_page(s) && can_read(s.form) && s.form.page == .Read
+}
+
+priv fn page_type(s: State) -> gmstyle.Theme {
+    if !session_page(s) { return s.theme.clone() }
+    gmstyle.page_theme(s.theme, detail_width(s), s.height)
+}
+
+priv fn spread(s: State) -> bool {
+    session_page(s) && detail_width(s) >= 780.0*s.theme.scale &&
+        (!s.form.links.is_empty() || s.catalog.incoming.get_view(selected(s)).is_some())
+}
+
+priv fn page_prose(s: State) -> ui.Id {
+    let body = body_id(s)
+    if session_page(s) { body.child("page").child("prose") } else { body }
+}
+
+priv fn page_references(s: State) -> ui.Id {
+    let body = body_id(s)
+    if session_page(s) && !s.form.deleting { body.child("page").child("references") } else { body }
+}
+
+priv fn draw_page<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let gap = gmstyle.page_gap(page_type(s))
+    let across = spread(s)
+    let inset = gap*2.0
+    let flow = if across { v.open_row("page",ui.Box { gap:inset }) }
+        else { v.open_col("page",ui.Box { gap:gap*1.5 }) }
+    defer v.end(move flow)
+    let prose = v.open_col("prose",ui.Box { gap:gap*1.5 })
+    if reading_page(s) { read_prose(s,c,mut v,send) }
+    else {
+        input(s, "name", "Name", mut v, send)
+        edit_notes(s, c, mut v, send)
+    }
+    v.end(move prose)
+    let width = if across { ui.Sizing.Fixed { pt:detail_width(s)*0.36 } } else { ui.Sizing.Fill }
+    if across {
+        v.rect("gutter",ui.Box { w:.Fixed { pt:1.0 },h:.Fill,style:gmstyle.style(mut v,s.theme,.Rule) })
+        v.decorative()
+    }
+    let rail = v.open_col("references",ui.Box { w:width,gap:gap*1.5 })
+    defer v.end(move rail)
+    linked(s,c,mut v,send)
+    incoming(s,c,mut v,send)
+}

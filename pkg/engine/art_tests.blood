@@ -3,7 +3,7 @@ namespace engine
 priv fn art_peer(owner: Owner) -> wire.Session {
     let peer = test_client(owner)
     for grant in ["record.read", "record.write", "media.use", "media.read", "media.upload", "media.attach",
-        "map.create", "layer.create", "layer.rename", "layer.lock", "layer.hide", "source.import",
+        "map.create", "layer.create", "layer.remove", "layer.rename", "layer.lock", "layer.hide", "source.import",
         "source.reimport", "placement.place", "placement.move", "placement.detach", "history.undo", "history.redo"] {
         if !peer.capabilities.contains(grant) { peer.capabilities.push(grant.clone()) }
     }
@@ -83,8 +83,14 @@ test "J1-M.11 rollback, exact retry, missing action, stale inverse and map prote
         resize.expected.insert("map:m", "1")
         assert (try submit(mut owner, peer, resize)).is_err()
         assert (try reverse_key(mut owner, missing, "history.undo", "no", "mill")).is_err()
+        let noUndo = peer.clone()
+        noUndo.capabilities.retain { grant => grant != "history.undo" }
+        assert (try reverse_key(mut owner, noUndo, "history.undo", "undo", "mill")).is_err()
         assert reverse_key(mut owner, peer, "history.undo", "undo", "mill")?.revision == "3"
         assert owner.state.rows.get("stack:m")?.body == "null"
+        let noRedo = peer.clone()
+        noRedo.capabilities.retain { grant => grant != "history.redo" }
+        assert (try reverse_key(mut owner, noRedo, "history.redo", "redo", "undo")).is_err()
         assert reverse_key(mut owner, peer, "history.redo", "redo", "undo")?.revision == "4"
         let _ = save_art(mut owner, peer, "layer.lock", mill_cmd(peer, "lock", "layer:mill"))?
         assert (try reverse_key(mut owner, peer, "history.undo", "stale", "redo")).is_err()
@@ -244,17 +250,88 @@ priv fn art_inventory(owner: Owner) -> Map<str, str> {
     values
 }
 
+priv fn check_art_storage(mut owner: Owner) needs { std.sys.Fs } fails { contract.Problem } {
+    let disk = storage.load(mut owner.db)?
+    assert disk.head == revision(owner) && disk.rows == owner.state.rows && disk.journal == owner.state.journal
+}
+
+priv fn reject_layer(mut owner: Owner, peer: wire.Session, method: str, key: str, raw: str, kind: str)
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let rows = owner.state.rows.clone()
+    let journal = owner.state.journal.clone()
+    let head = revision(owner)
+    let undo = history.keys(owner.stack, false)
+    let redo = history.keys(owner.stack, true)
+    let result = try route(mut owner, peer, method, raw, 1) { pending =>
+        if pending == key && kind == "storage.write_failed" {
+            .Some(contract.Problem { kind: "storage.write_failed" })
+        } else { .Some(contract.Problem { kind: "unexpected.commit" }) }
+    }
+    let .Err(problem) = result else { assert false; return }
+    assert problem.kind == kind && revision(owner) == head
+    assert owner.state.rows == rows && owner.state.journal == journal
+    assert history.keys(owner.stack, false) == undo && history.keys(owner.stack, true) == redo
+    assert storage.lookup(mut owner.db, key)?.is_none() && take_output(mut owner).is_empty()
+    check_art_storage(mut owner)?
+}
+
+priv fn recover_layer(mut owner: Owner, peer: wire.Session, method: str, key: str, raw: str, altered: str)
+    -> contract.Receipt needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    reject_layer(mut owner, peer, method, key, raw, "storage.write_failed")?
+    let count = owner.state.journal.len()
+    // Discard the committed reply. Compare the retry to the durable receipt.
+    let _ = route(mut owner, peer, method, raw, 1) { _key => .None }?
+    let .Some(saved) = storage.lookup(mut owner.db, key)? else { fail contract.Problem { kind: "missing.receipt" } }
+    assert owner.state.journal.len() == count + 1
+    let group = owner.state.journal[count].clone()
+    assert group.method == method && group.key == key && group.revision == saved.receipt.revision
+    assert !group.changes.is_empty()
+    for change in group.changes { assert owner.state.rows.lookup(change.after.id) == .Some(change.after.clone()) }
+    let rows = owner.state.rows.clone()
+    let undo = history.keys(owner.stack, false)
+    let redo = history.keys(owner.stack, true)
+    let reply = route(mut owner, peer, method, raw, 1, { _key => .None })?
+    assert reply == std.json.encode(saved.receipt)
+    let conflict = try route(mut owner, peer, method, altered, 1) { _key => .None }
+    let .Err(problem) = conflict else { fail contract.Problem { kind: "unexpected.retry" } }
+    assert problem.kind == "conflict.key"
+    assert owner.state.rows == rows && owner.state.journal.len() == count + 1 && owner.state.journal[count] == group
+    assert history.keys(owner.stack, false) == undo && history.keys(owner.stack, true) == redo
+    let .Some(current) = storage.lookup(mut owner.db, key)? else { fail contract.Problem { kind: "missing.receipt" } }
+    assert current.digest == saved.digest && std.json.encode(current.receipt) == reply
+    check_art_storage(mut owner)?
+    decode<contract.Receipt>(reply)?
+}
+
 priv fn reversible_art(mut owner: Owner, peer: wire.Session, method: str, cmd: maps.ArtEdit)
     needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
     let old = art_inventory(owner)
     let head = revision(owner)
-    let receipt = save_art(mut owner, peer, method, cmd)?
+    let layer = method.starts_with("layer.")
+    let receipt = if layer {
+        let draft = cmd.clone()
+        draft.expected = maps.art_guards(method, draft, owner.state.rows)?
+        let raw = std.json.encode(draft)
+        draft.actor = "human"
+        recover_layer(mut owner, peer, method, cmd.key, raw, std.json.encode(draft))?
+    } else { save_art(mut owner, peer, method, cmd)? }
     let changed = art_inventory(owner)
     assert receipt.undoable && receipt.revision == "${head + 1}" && old != changed
     let undo = "undo-${cmd.key}"
-    let undone = reverse_key(mut owner, peer, "history.undo", undo, cmd.key)?
+    let undone = if layer {
+        let request = history.Request { campaign: campaign(owner), epoch: epoch(owner), key: undo.clone(), target: cmd.key.clone() }
+        let raw = std.json.encode(request)
+        request.target = "start"
+        recover_layer(mut owner, peer, "history.undo", undo, raw, std.json.encode(request))?
+    } else { reverse_key(mut owner, peer, "history.undo", undo, cmd.key)? }
     assert undone.revision == "${head + 2}" && art_inventory(owner) == old
-    let redone = reverse_key(mut owner, peer, "history.redo", "redo-${cmd.key}", undo)?
+    let redo = "redo-${cmd.key}"
+    let redone = if layer {
+        let request = history.Request { campaign: campaign(owner), epoch: epoch(owner), key: redo.clone(), target: undo.clone() }
+        let raw = std.json.encode(request)
+        request.target = "start"
+        recover_layer(mut owner, peer, "history.redo", redo, raw, std.json.encode(request))?
+    } else { reverse_key(mut owner, peer, "history.redo", redo, undo)? }
     assert redone.revision == "${head + 3}" && art_inventory(owner) == changed
     assert take_output(mut owner).is_empty()
 }
@@ -271,7 +348,7 @@ test "J1-M.11 each named art command restores exact logical rows once in each di
         defer close(move owner)?
         let peer = art_peer(owner)
         peer.capabilities.append_cloned(["layer.reorder", "layer.reparent", "layer.group", "layer.ungroup",
-            "layer.remove", "layer.unlock", "layer.show", "placement.duplicate", "placement.adopt", "placement.transfer"])
+            "layer.unlock", "layer.show", "placement.duplicate", "placement.adopt", "placement.transfer"])
         mill_map(mut owner, peer)?
         let bytes = "P6\n1 1\n255\nabc"
         let digest = vault.digest(bytes)
@@ -448,5 +525,163 @@ test "J1-M.10 identical drawings and row IDs on two maps in each of two campaign
             let _ = collect(owner)?
             assert vault.digest(vault.read(path, hash)?) == hash && take_output(mut owner).is_empty()
         }
+    }
+}
+
+test "J2-S.11 a lock grant cannot unlock through Undo or recover a revoked inverse receipt" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-art-rights-")?
+        defer tmp.close()?
+        let path = tmp.join("watermill.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let local = art_peer(owner)
+        mill_map(mut owner, local)?
+        let create = mill_cmd(local, "mill", "layer:mill")
+        create.name = "Watermill"
+        create.kind = "artwork"
+        let _ = save_art(mut owner, local, "layer.create", create)?
+        let gm = gm_authority(mut owner)?
+        set_restricted(mut owner, gm, true)?
+        let forward = test_client(owner)
+        forward.id = 3
+        forward.caller = "delegate-lock"
+        forward.scope.restricted = true
+        forward.capabilities = ["state.read", "state.write", "record.read", "layer.lock", "history.undo", "history.redo", "receipt.get"]
+        for id in ["map:m", "stack:m", "layer:mill"] {
+            forward.scope.rules.push(wire.Rule { operation: "record.read", target: id.clone() })
+        }
+        for action in ["history.undo", "history.redo", "receipt.get"] {
+            forward.scope.rules.push(wire.Rule { operation: action.clone(), target: "layer:mill" })
+        }
+        forward.scope.rules.push(wire.Rule { operation: "layer.lock", target: "layer:mill", field: "locked" })
+        connected(mut owner, forward)?
+        let _ = save_art(mut owner, forward, "layer.lock", mill_cmd(forward, "lock", "layer:mill"))?
+        let locked = owner.state.rows.clone()
+        let both = forward.clone()
+        both.id = 4
+        both.caller = "delegate-both"
+        both.capabilities.push("layer.unlock")
+        both.scope.rules.push(wire.Rule { operation: "layer.unlock", target: "layer:mill", field: "locked", version: "3" })
+        connected(mut owner, both)?
+        for missing in ["layer.unlock", "layer.lock", "field", "version", "history.undo"] {
+            let peer = both.clone()
+            peer.id = 5
+            peer.caller = "delegate-$missing"
+            if missing == "field" || missing == "version" {
+                let index = peer.scope.rules.len() - 1
+                if missing == "field" { peer.scope.rules[index].field = "shown" }
+                else { peer.scope.rules[index].version = "2" }
+            } else {
+                peer.capabilities.retain { grant => grant != missing }
+                peer.scope.rules.retain { rule => rule.operation != missing }
+            }
+            connected(mut owner, peer)?
+            let .Err(refusal) = try reverse_key(mut owner, peer, "history.undo", "u", "lock") else { assert false; return }
+            assert refusal.kind == "access.denied" && refusal.current.is_empty() && refusal.affected.is_empty()
+            assert revision(owner) == 3 && owner.state.rows == locked && storage.lookup(mut owner.db, "u")?.is_none()
+            assert history.keys(owner.stack, false).contains("lock") && history.keys(owner.stack, true).is_empty()
+            disconnect(mut owner, peer)
+            forget_author(mut owner, peer.caller)
+        }
+        let saved = reverse_key(mut owner, both, "history.undo", "u", "lock")?
+        assert saved.revision == "4" && !maps.tree(owner.state.rows, "map:m")?.layers.get("layer:mill")?.locked
+        assert std.json.encode(reverse_key(mut owner, both, "history.undo", "u", "lock")?) == std.json.encode(saved)
+        assert reverse_key(mut owner, forward, "history.redo", "r", "u")?.revision == "5"
+        assert maps.tree(owner.state.rows, "map:m")?.layers.get("layer:mill")?.locked
+        assert (try reverse_key(mut owner, forward, "history.undo", "again", "r")).is_err()
+        assert (try reverse_key(mut owner, both, "history.undo", "again", "r")).is_err()
+        assert std.json.encode(reverse_key(mut owner, both, "history.undo", "u", "lock")?) == std.json.encode(saved)
+        forget_author(mut owner, both.caller)
+        assert (try reverse_key(mut owner, both, "history.undo", "u", "lock")).is_err()
+        assert (try access_call(mut owner, both, "receipt.get", r#"{"key":"u"}"#)).is_err()
+        assert revision(owner) == 5 && take_output(mut owner).is_empty()
+    }
+}
+
+priv fn malformed_layer(mut owner: Owner, peer: wire.Session, method: str, cmd: maps.ArtEdit, kind: str)
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    // A missing guard alone would also reject the RPC. Require the planner
+    // to refuse the operation before checking the supplied guard set.
+    let .Err(problem) = try maps.art_guards(method, cmd, owner.state.rows) else { assert false; return }
+    assert problem.kind == kind
+    reject_layer(mut owner, peer, method, cmd.key, std.json.encode(cmd), kind)?
+}
+
+test "J1-M.11 invalid trees, locked descendants and stale parent versions leave no owner or stored changes" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-invalid-layers-")?
+        defer tmp.close()?
+        let path = tmp.join("mill.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = art_peer(owner)
+        peer.capabilities.append_cloned(["layer.group", "layer.reparent", "layer.ungroup", "layer.unlock", "layer.reorder"])
+        mill_map(mut owner, peer)?
+        let outer = mill_cmd(peer, "outer", "layer:outer")
+        outer.name = "Village"
+        outer.kind = "group"
+        let _ = save_art(mut owner, peer, "layer.create", outer)?
+        let inner = mill_cmd(peer, "inner", "layer:inner")
+        inner.name = "Mill"
+        inner.kind = "group"
+        inner.parent = outer.id.clone()
+        let _ = save_art(mut owner, peer, "layer.create", inner)?
+        let leaf = mill_cmd(peer, "leaf", "layer:leaf")
+        leaf.kind = "artwork"
+        leaf.name = "Roads"
+        let _ = save_art(mut owner, peer, "layer.create", leaf)?
+        let cycle = mill_cmd(peer, "cycle", outer.id)
+        cycle.parent = inner.id.clone()
+        malformed_layer(mut owner, peer, "layer.reparent", cycle, "invalid.params")?
+        let repeated = mill_cmd(peer, "repeat", "layer:both")
+        repeated.name = "Both"
+        repeated.children = [leaf.id.clone(), leaf.id.clone()]
+        malformed_layer(mut owner, peer, "layer.group", repeated, "invalid.params")?
+        malformed_layer(mut owner, peer, "layer.remove", mill_cmd(peer, "nonempty", outer.id), "access.denied")?
+        let rename = mill_cmd(peer, "bad-name", leaf.id)
+        for name in ["   ", "a\nb", std.text.repeat("a", 129)] {
+            rename.name = name.clone()
+            let reason = if name.len() > 128 { "limit.exceeded" } else { "invalid.params" }
+            malformed_layer(mut owner, peer, "layer.rename", rename, reason)?
+        }
+        let insert = mill_cmd(peer, "insert", "layer:new")
+        insert.kind = "unknown"
+        insert.name = "New"
+        malformed_layer(mut owner, peer, "layer.create", insert, "invalid.params")?
+        insert.kind = "terrain"
+        let other = maps.MapRecord { name: "Coast", width: 256, height: 128 }
+        let _ = submit(mut owner, peer, test_edit(peer, "coast", [contract.Put { id: "map:coast", body: std.json.encode(other) }]))?
+        let foreign = maps.ArtEdit { map: "map:coast", key: "foreign", id: "layer:foreign", ..outer.clone() }
+        let _ = save_art(mut owner, peer, "layer.create", foreign)?
+        insert.parent = foreign.id.clone()
+        malformed_layer(mut owner, peer, "layer.create", insert, "invalid.params")?
+        insert.parent = outer.id.clone()
+        insert.expected = maps.art_guards("layer.create", insert, owner.state.rows)?
+        let _ = save_art(mut owner, peer, "layer.lock", mill_cmd(peer, "lock", outer.id))?
+        reject_layer(mut owner, peer, "layer.create", insert.key, std.json.encode(insert), "conflict.version")?
+        malformed_layer(mut owner, peer, "layer.create", maps.ArtEdit { expected: Map.new(), ..insert.clone() }, "access.denied")?
+        let _ = save_art(mut owner, peer, "layer.unlock", mill_cmd(peer, "unlock", outer.id))?
+        reject_layer(mut owner, peer, "layer.create", insert.key, std.json.encode(insert), "conflict.version")?
+        insert.expected = maps.art_guards("layer.create", insert, owner.state.rows)?
+        let _ = save_art(mut owner, peer, "layer.reorder", mill_cmd(peer, "front", outer.id))?
+        reject_layer(mut owner, peer, "layer.create", insert.key, std.json.encode(insert), "conflict.version")?
+        let _ = reverse_key(mut owner, peer, "history.undo", "restore-order", "front")?
+        assert maps.tree(owner.state.rows, "map:m")?.root.children == [leaf.id.clone(), outer.id.clone()]
+        reject_layer(mut owner, peer, "layer.create", insert.key, std.json.encode(insert), "conflict.version")?
+        let _ = save_art(mut owner, peer, "layer.lock", mill_cmd(peer, "child-lock", inner.id))?
+        malformed_layer(mut owner, peer, "layer.ungroup", mill_cmd(peer, "carry", outer.id), "access.denied")?
+        malformed_layer(mut owner, peer, "layer.reorder", mill_cmd(peer, "move", outer.id), "access.denied")?
+        let _ = save_art(mut owner, peer, "layer.unlock", mill_cmd(peer, "child-unlock", inner.id))?
+        insert.parent = inner.id.clone()
+        insert.expected = maps.art_guards("layer.create", insert, owner.state.rows)?
+        let _ = save_art(mut owner, peer, "layer.remove", mill_cmd(peer, "delete", inner.id))?
+        reject_layer(mut owner, peer, "layer.create", insert.key, std.json.encode(insert), "conflict.version")?
     }
 }

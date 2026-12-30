@@ -45,7 +45,7 @@ pub fn set_restricted(mut owner: Owner, session: wire.Session, restricted: bool)
 
 pub fn forget_author(mut owner: Owner, caller: str) {
     let _ = owner.authors.remove(caller)
-    audit.invalidate(mut owner.registry)
+    audit.forget_caller(mut owner.registry, caller)
 }
 
 priv fn same_rights(a: wire.Session, b: wire.Session) -> bool {

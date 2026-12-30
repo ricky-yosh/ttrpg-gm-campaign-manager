@@ -1,6 +1,6 @@
 # How does the GM review a proposed record edit?
 
-[Q57](matrix.md#q57) · [Design 16](../design/README.md#d16) · [Acceptance](record-checks.md#submit-and-decide) · **Accepted scope. Implementation and verification pending.**
+[Q57](matrix.md#q57) · [Design 16](../design/README.md#d16) · [Acceptance](record-checks.md#submit-and-decide) · **Accepted.** [Linux checks](../../PROGRESS/review25.md) cover part of the workflow. Mac verification remains open.
 
 An agent can offer a private edit for the GM to decide later. In Records on Mac,
 open Mara Venn and choose **Review agent proposal**. Compare **Current** “Miller”
@@ -22,6 +22,10 @@ values on its guarded base. Show an explicit empty string or empty list as a cle
 | NPC, faction, location, item, thread or session | Name, text and the complete ordered links list, each independently. |
 | Session note | Text, session reference and complete links list. Require a session. |
 | Affiliation | The complete NPC, faction, kind and role together. Show the resulting roster change. |
+
+A links replacement covers the [ordinary record types](../../pkg/catalog/proposals.blood).
+If either list includes a map, use the [guarded map operations](map-access.md)
+instead. Other proposal fields still preserve the entire saved list.
 
 Apply [model](model.md) and [link checks](../../pkg/model/links.blood) to the entire result.
 Reject blank names, repeated or foreign links, missing or mistyped endpoints and duplicate

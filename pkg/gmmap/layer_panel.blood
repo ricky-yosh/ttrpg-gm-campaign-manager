@@ -33,15 +33,19 @@ priv fn row_label(tree: maps.Tree, id: str, item: maps.Layer) -> str {
 
 priv fn layer_row<M>(s: State, mut v: ui.View<M>, id: str, item: maps.Layer, send: |move Msg| -> M) {
     let t = s.theme
-    let size = t.control + 4.0
+    let size = stack_step(s)
     let selected = s.layers.layer == id
     let target = s.layers.drag.valid && s.layers.drag.over == id
-    let style = gmstyle.appearance(t, if target { .Active } else { .Panel })
+    let style = gmstyle.appearance(t, if selected || target { .Inset } else { .Chrome })
+    if target {
+        style.border = gmstyle.appearance(t, .Active).bg
+        style.border_w = 2.0
+    }
     let row = v.open_row(id, ui.Box {
         style: v.style(style), h: .Fixed { pt: size }, align: .Center,
     })
     defer v.end(move row)
-    let compact = (if s.vertical { s.width - s.camera.w } else { s.width }) < 235.0 * t.scale
+    let compact = inspector_width(s) < 235.0 * t.scale
     let position = s.board.art.tree.parents.get(id) ?? ""
     let indent: u64 = 0
     while !position.is_empty() {
@@ -51,6 +55,12 @@ priv fn layer_row<M>(s: State, mut v: ui.View<M>, id: str, item: maps.Layer, sen
     let name = row_label(s.board.art.tree, id, item)
     if !compact {
         let style = gmstyle.appearance(t, .Tab).with_focus_for(v.scope_id().child("drag"))
+        style.bg = .Some(ui.Color.clear())
+        style.pad = ui.Insets.zero()
+        if wide_layers(s) {
+            style.font = gmstyle.appearance(t, .Brand).font
+            style.text_trim = .Cap
+        }
         let grip = if target { if s.layers.drag.below { "↓" } else { "↑" } } else { "⠿" }
         v.text_box("drag", grip, .Fixed { pt: size }, .Fixed { pt: size }, v.style(style))
         v.describe(0, "Move $name. Use Up or Down to reorder.")
@@ -74,7 +84,10 @@ priv fn layer_row<M>(s: State, mut v: ui.View<M>, id: str, item: maps.Layer, sen
         }
     }
     let label = if compact { short(item.name, 14) } else { item.name.clone() }
-    gmstyle.action(mut v, t, "row", label, gmstyle.Control {
+    // Use the same checked title and full path as other selectable lists.
+    // The background on the parent also covers the grip and both icons.
+    let cell = gmstyle.chrome_list(t, wide_layers(s))
+    gmstyle.action(mut v, cell, "row", label, gmstyle.Control {
         role: .List, selected, name: name.clone(), w: .Fill, h: .Fixed { pt: size },
     }, send(.Art(.Select(id.clone()))))
     if !compact {
@@ -86,11 +99,13 @@ priv fn layer_row<M>(s: State, mut v: ui.View<M>, id: str, item: maps.Layer, sen
 
 priv fn stack_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let tree = s.board.art.tree
-    let create = group(s, "new", mut v)
-    art_button(s, mut v, "artwork", "New artwork", .Create("artwork"), send)
-    art_button(s, mut v, "terrain", "New terrain", .Create("terrain"), send)
-    art_button(s, mut v, "group", "New group", .Create("group"), send)
-    v.end(move create)
+    if s.layers.menu == .Add {
+        let create = group(s, "new", mut v)
+        art_button(s, mut v, "artwork", "New artwork", .Create("artwork"), send)
+        art_button(s, mut v, "terrain", "New terrain", .Create("terrain"), send)
+        art_button(s, mut v, "group", "New group", .Create("group"), send)
+        v.end(move create)
+    }
     if tree.order.is_empty() {
         gmstyle.text(mut v, s.theme, "empty", "Add your first layer above the fixed map. New artwork starts private.", .Status)
         return
@@ -104,29 +119,36 @@ priv fn stack_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         let at = if s.layers.drag.below { "Below" } else { "Above" }
         gmstyle.text(mut v, s.theme, "drop", "$at ${full_name(tree, s.layers.drag.over)}", .Pending)
     }
+    if !(s.layers.menu is .Quick | .Actions) { return }
     let id = s.layers.layer
     let .Some(layer) = tree.layers.get_view(id) else { return }
     gmstyle.text(mut v, s.theme, "target", full_name(tree, id), .Text)
     gmstyle.text(mut v, s.theme, "effective", layer_state(tree, id), .Status)
     let state = group(s, "state", mut v)
-    art_button(s, mut v, "show", if layer.shown { "Hide" } else { "Show" }, .Toggle { id: id.clone(), lock: false }, send)
-    art_button(s, mut v, "lock", if layer.locked { "Unlock" } else { "Lock" }, .Toggle { id: id.clone(), lock: true }, send)
+    if s.layers.menu == .Actions {
+        art_button(s, mut v, "show", if layer.shown { "Hide" } else { "Show" }, .Toggle { id: id.clone(), lock: false }, send)
+        art_button(s, mut v, "lock", if layer.locked { "Unlock" } else { "Lock" }, .Toggle { id: id.clone(), lock: true }, send)
+    }
     if layer.kind == "group" {
         art_button(s, mut v, "fold", if s.layers.collapsed.contains(id) { "Expand" } else { "Collapse" }, .Fold(id.clone()), send)
     } else if layer.kind == "artwork" {
         art_button(s, mut v, "edit", "Edit artwork", .Pane(.Drawing), send)
     } else { art_button(s, mut v, "edit", "Paint terrain", .Pane(.Brush), send) }
     v.end(move state)
-    let position = group(s, "position", mut v)
-    art_button(s, mut v, "up", "Move up", .Shift { id: id.clone(), up: true }, send)
-    art_button(s, mut v, "down", "Move down", .Shift { id: id.clone(), up: false }, send)
-    art_button(s, mut v, "move", "Move to…", .Move, send)
-    v.end(move position)
+    if s.layers.menu == .Actions {
+        let position = group(s, "position", mut v)
+        art_button(s, mut v, "up", "Move up", .Shift { id: id.clone(), up: true }, send)
+        art_button(s, mut v, "down", "Move down", .Shift { id: id.clone(), up: false }, send)
+        art_button(s, mut v, "move", "Move to…", .Move, send)
+        v.end(move position)
+    }
     let actions = group(s, "organize", mut v)
     art_button(s, mut v, "rename", "Rename", .Rename, send)
-    art_button(s, mut v, "group", "Group rows", .Group, send)
-    if layer.kind == "group" && !layer.children.is_empty() { art_button(s, mut v, "ungroup", "Ungroup", .Ungroup, send) }
-    art_button(s, mut v, "remove", "Remove", .Remove, send)
+    if s.layers.menu == .Actions {
+        art_button(s, mut v, "group", "Group rows", .Group, send)
+        if layer.kind == "group" && !layer.children.is_empty() { art_button(s, mut v, "ungroup", "Ungroup", .Ungroup, send) }
+        art_button(s, mut v, "remove", "Remove", .Remove, send)
+    }
     v.end(move actions)
 }
 
@@ -144,7 +166,7 @@ priv fn source_view<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let .Some(row) = s.board.art.rows.get_view(id) else { return }
     gmstyle.text(mut v, s.theme, "source", "$id · v${row.version} · ${source.width} × ${source.height} px", .Text)
     if s.sheet.swatchId != "$id/${row.version}" { return }
-    let width = if s.vertical { s.width - s.camera.w } else { s.width }
+    let width = inspector_width(s)
     if s.layers.pane == .Brush {
         let w = std.f32.max(1.0, std.f32.min(width - 12.0, 128.0 * s.theme.scale))
         v.image("repeat", ui.Size { w, h: w / 2.0 }, s.sheet.swatch)
@@ -166,11 +188,15 @@ priv fn sources_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         eligibility(s, mut v, s.layers.source, source.eligible, send)
         gmstyle.text(mut v, s.theme, "private", "Texture eligibility applies only to paint. Each placement needs its own review.", .Status)
     }
+    source_choices(s, mut v, send)
+}
+
+priv fn source_choices<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     for id in s.board.art.sourceIds {
         let .Some(src) = s.board.art.sources.get_view(id) else { continue }
         gmstyle.action(mut v, s.theme, id, "$id · ${src.width} × ${src.height}", gmstyle.Control {
             role: .List, selected: id == s.layers.source, w: .Fill,
-        }, send(.Art(.SelectSource(id.clone()))))
+        }, send(.Art(if s.layers.choosingTexture { .Texture(id.clone()) } else { .SelectSource(id.clone()) })))
     }
 }
 
@@ -199,19 +225,28 @@ priv fn drawing_panel<M>(s: State, layer: maps.Layer, mut v: ui.View<M>, send: |
 }
 
 priv fn terrain_panel<M>(s: State, layer: maps.Layer, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let row = group(s, "brush", mut v)
+    if inspector_width(s) < 240.0 * s.theme.scale || s.layers.menu == .Actions {
+        let sizes = terrain_row(s, "sizes", 170.0, mut v)
+        for n in [144u64, 72u64] {
+            gmstyle.action(mut v, s.theme, "$n", "$n px", gmstyle.Control {
+                role: .Tab, selected: input_text(s.layers, "Diameter") == "$n", w: .Fill,
+            }, send(.Art(.Size(n))))
+        }
+        v.end(move sizes)
+        eligibility(s, mut v, s.layers.layer, layer.eligible, send)
+    }
+    if s.tool == .Paint { terrain_texture(s, mut v, send) }
+    let row = terrain_row(s, "brush", 260.0, mut v)
     for tool in [Tool.Paint, Tool.Erase] {
         let name = tool_name(tool)
-        gmstyle.action(mut v, s.theme, name, name, gmstyle.Control { role: .Tab, selected: s.tool == tool }, send(.Choose(tool)))
+        gmstyle.action(mut v, s.theme, name, name, gmstyle.Control {
+            role: .Tab, selected: s.tool == tool, w: .Fill,
+        }, send(.Choose(tool)))
     }
     art_button(s, mut v, "points", if s.layers.points { "Use drags" } else { "Use points" }, .Points, send)
     v.end(move row)
-    if s.tool == .Paint { source_view(s, mut v, send) }
-    art_field(s, mut v, "Diameter", "Diameter · 1–512 map pixels", send)
-    let sizes = group(s, "sizes", mut v)
-    for n in [144u64, 72u64] { art_button(s, mut v, "$n", "$n px", .Size(n), send) }
-    v.end(move sizes)
-    art_field(s, mut v, "Softness", "Edge softness · 0–100%", send)
+    terrain_range(s, mut v, "Diameter", "Size", "Diameter · 1–512 map pixels", send)
+    terrain_range(s, mut v, "Softness", "Softness", "Edge softness · 0–100%", send)
     if point_mode(s) {
         art_field(s, mut v, "X", "Map X", send)
         art_field(s, mut v, "Y", "Map Y", send)
@@ -223,5 +258,4 @@ priv fn terrain_panel<M>(s: State, layer: maps.Layer, mut v: ui.View<M>, send: |
         }
         v.end(move points)
     }
-    eligibility(s, mut v, s.layers.layer, layer.eligible, send)
 }
