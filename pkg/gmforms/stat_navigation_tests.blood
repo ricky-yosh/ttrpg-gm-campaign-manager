@@ -1,0 +1,69 @@
+namespace gmforms;
+
+priv fn navigation_record() -> str {
+    let block = model.new_statblock()
+    block.values.insert("type", "Fey")
+    block.values.insert("hp", "16")
+    std.json.encode(model.Prep {
+        name: "Ash",
+        text: std.text.repeat("The old ferry carries one lantern past the reeds. ", 120),
+        statblock: .Some(block),
+    })
+}
+
+priv fn navigation_reveal(mut scene: ui.Scene<Msg>, mut a: Fixture, body: ui.Id, target: ui.Id)
+    fails { contract.Problem } {
+    let .Some(view) = scene.rect_of(body) else { fail invalid() }
+    let .Some(before) = scene.rect_of(target) else { fail invalid() }
+    scene.input_with(mut a, .Wheel { x:view.x+3.0, y:view.y+3.0, dy:before.y-view.y-4.0 }, scene_draw, scene_update)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let .Some(after) = scene.rect_of(target) else { fail invalid() }
+    assert after.y >= view.y && after.bottom() <= view.bottom() && scene.control(target).is_some()
+}
+
+test "a narrow scrolled stat Edit and Cancel reveal their own target and keep note drafts" {
+    let a = fixture()?
+    feed(mut a, "npc:ash", navigation_record())?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, type_text("text", "Keep this note."))?
+    let note = value(a.s.form, "text")
+    let scene = ui.Scene.open<Msg>(1536, 344.0, 420.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced:true }), 344.0, 420.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let body = body_id(a.s)
+    let start = body.child("dossier").child("references").child("stat-start")
+    assert stat_origin(a.s, .Edit) == start
+    navigation_reveal(mut scene, mut a, body, start)?
+
+    // Pointer activation of the off-document control starts the editor. Its
+    // first field replaces the clicked control and may initially be clipped.
+    let .Some(at) = scene.rect_of(start) else { fail invalid() }
+    scene.input_with(mut a, .Down { x:at.x+3.0, y:at.y+3.0 }, scene_draw, scene_update)
+    scene.input_with(mut a, .Up { x:at.x+3.0, y:at.y+3.0 }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.form.stats.editing && value(a.s.form, "text") == note
+    let size = field_id(a.s, "npc:ash", "stat/size", 0)
+    assert gmstyle.reveal_row(mut scene, body, size, start)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.control(size).is_some()
+    scene.input_with(mut a, .Focus(size), scene_draw, scene_update)
+    scene.input_with(mut a, .Commit { text:"Large", composed:false }, scene_draw, scene_update)
+    assert value(a.s.form, "stat/size") == "Large" && value(a.s.form, "text") == note
+
+    let cancel = body.child("stat-editor").child("header").child("cancel")
+    assert stat_origin(a.s, .Cancel) == cancel
+    navigation_reveal(mut scene, mut a, body, cancel)?
+    assert scene.control(cancel).is_some()
+    scene.input_with(mut a, .Activate(cancel), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert !a.s.form.stats.editing && value(a.s.form, "text") == note
+    assert gmstyle.reveal_row(mut scene, body, start, cancel)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.control(start).is_some()
+    scene.input_with(mut a, .Focus(start), scene_draw, scene_update)
+    assert scene.focused() == start && value(a.s.form, "text") == note
+}

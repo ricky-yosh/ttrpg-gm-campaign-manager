@@ -72,6 +72,18 @@ priv fn stat_input(body: ui.Id, key: str, line: u64) -> ui.Id {
     group.child(key).child("line/$line")
 }
 
+/// Capture the actual control before replacing Read with Edit (or back).
+/// A narrow record can have a long stretch of notes before this target.
+pub fn stat_origin(s: State, action: StatAction) -> ui.Id {
+    let editor = body_id(s).child("stat-editor")
+    match action {
+        .Edit => stat_start(s)
+        .Cancel => editor.child("header").child("cancel")
+        .Add(group) => editor.child("add/$group")
+        _ => ui.Id.none()
+    }
+}
+
 pub enum StatAction {
     Edit
     Cancel
