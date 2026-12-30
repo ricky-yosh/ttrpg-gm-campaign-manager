@@ -21,8 +21,8 @@ priv fn presenter_inputs(inputs: J, puzzle: bool, hashes: J) -> J needs { std.sy
     // version bump and explicit review, even if both sides still render.
     assert digest == "4afe36021905fc18cd99de83081238b2ac5dbff1a23741bea8182ee4ce091d40"
     let compiler = env("TRIAL_COMPILER")
-    let spec = if puzzle { "puzzles" } else { "presenter-checks" }
-    let path = "${base()}/docs/architecture/$spec.md"
+    let spec = if puzzle { "puzzles" } else { "reveal" }
+    let path = "${base()}/tests/native/$spec.blood"
     let blob = if puzzle { env("TRIAL_PUZZLE_BLOB") } else { env("TRIAL_PRESENTER_BLOB") }
     assert compiler != "" && blob != "" && hashes.has("dev/campaign-lab-owner")
     let result = inputs.s("fixture","clue-v1").s(r"test","presenter-v1").s("adapter","host-v1").s("protocol","1.0")
@@ -68,15 +68,6 @@ pub fn Trial.record_player(mut t: Trial, packet: J) needs { OS, std.sys.Fs, std.
 // Release source identity lives separately in the product manifest.
 priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, std.sys.Env } {
     let paths: Vec<str> = ["scripts/test.sh","scripts/trial.sh","scripts/trial-probe.sh","scripts/blood","workspace.blood","package.lock","tests/package.lock"]
-    let introduction = selected.contains("portrait-live") || selected.contains("portrait-caption")
-    if introduction { paths.push("docs/architecture/npc-projection.md") }
-    for name in selected {
-        if name.starts_with("J3-V.") || name.starts_with("live-") || name == "portraits" || introduction || name == "live" {
-            paths.append_cloned(["docs/architecture/live-checks.md","docs/architecture/live-delivery.md",
-                "docs/architecture/live-play.md"])
-            break
-        }
-    }
     // All three GM probes copy pkg/ in full before adding test adapters.
     // The lock binds external source hashes, revisions and approved permissions.
     let gm = suite == "gm" || suite == "gm-offscreen" || suite == "gm-visible"
@@ -93,7 +84,6 @@ priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, s
         paths.append_cloned(["tests/gm/queue_witness.blood","cmd/labowner"])
     }
     if suite == "debug" { paths.push("scripts/test-debug.sh") }
-    if suite == "reveal" || suite == "puzzle" { paths.push("docs/architecture/journeys.md") }
     if suite == "puzzle" || suite == "gate-h" || suite == "gm" {
         paths.append_cloned(["scripts/puzzles.py","scripts/puzzles.lock.json","cmd/puzzle"])
         if !gm { paths.append_cloned(["pkg/puzzlekit","pkg/puzzle","pkg/puzzlehost","pkg/puzzlerun"]) }

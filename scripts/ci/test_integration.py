@@ -1,5 +1,6 @@
 """Protect the evidence boundary without starting an owner or a window."""
 import json
+import subprocess
 import os
 from pathlib import Path
 import tempfile
@@ -27,6 +28,26 @@ class Evidence(unittest.TestCase):
                                     value=dict(fixture=label, captureSha256=integration.digest(path))))
         self.inputs = dict(suite="render", cases=["lanes", "fog", "cards"], complete=False, revision="a")
         (self.folder / "inputs.json").write_text(json.dumps(self.inputs))
+
+    def test_replay_requires_matching_executable_contract(self):
+        for suite, name in (("reveal", "reveal"), ("generated", "reveal"), ("puzzle", "puzzles")):
+            with self.subTest(suite=suite):
+                os.environ["TRIAL_SUITE"] = suite
+                path = Path(__file__).resolve().parents[2] / "tests/native" / f"{name}.blood"
+                blob = subprocess.check_output(["git", "hash-object", path], text=True).strip()
+                self.inputs.update(suite=suite, specification=name, specificationBlob=blob,
+                                   specificationSha256=integration.digest(path))
+                for field in (None, "specification", "specificationBlob", "specificationSha256"):
+                    data = self.inputs.copy()
+                    if field:
+                        data[field] = "stale"
+                    (self.folder / "inputs.json").write_text(json.dumps(data))
+                    self.write_report(**({field: "stale"} if field else {}))
+                    if field:
+                        with self.assertRaisesRegex(SystemExit, "Wrong replay contract"):
+                            integration.verify()
+                    else:
+                        integration.verify()
 
     def write_report(self, **changes):
         self.trace.write_text("".join(json.dumps(event) + "\n" for event in self.events))

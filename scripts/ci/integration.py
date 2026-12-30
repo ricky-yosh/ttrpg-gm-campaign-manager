@@ -32,6 +32,13 @@ def verify():
             or report["complete"] is not True
             or report != dict(inputs, complete=True, passed=cases, traceSha256=digest(events))):
         raise SystemExit(f"Incomplete or inconsistent native evidence for {suite}")
+    if suite in {"reveal", "generated", "puzzle"}:
+        name = "puzzles" if suite == "puzzle" else "reveal"
+        contract = Path(__file__).resolve().parents[2] / "tests/native" / f"{name}.blood"
+        blob = subprocess.check_output(["git", "hash-object", contract], text=True).strip()
+        if (inputs.get("specification") != name or inputs.get("specificationBlob") != blob
+                or inputs.get("specificationSha256") != digest(contract)):
+            raise SystemExit(f"Wrong replay contract for {suite}")
     if suite == "render":
         pending = {"west", "east", "fog", "cards"}
         pending.update({"portraits", "offer-label"}.intersection(cases))

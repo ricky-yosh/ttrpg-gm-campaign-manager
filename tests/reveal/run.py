@@ -70,23 +70,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev", type=Path, default=ROOT / "build/dev")
     parser.add_argument("--release", type=Path, default=ROOT / "build/release")
-    parser.add_argument("--specification", type=Path)
     parser.add_argument("--case", choices=["J3-P.2"], default="J3-P.2")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("the confined Blood helper requires macOS")
     suite = {"J3-P.2": steps.lanterns}
-    if not args.specification:
-        args.specification = ROOT / "docs/architecture/puzzles.md"
+    specification = ROOT / "tests/reveal/steps.py"
     compiler = Path(subprocess.check_output([ROOT / "scripts/blood", "--compiler-path"], text=True).strip())
     version = subprocess.check_output([ROOT / "scripts/blood", "--version"], text=True).strip()
-    spec = subprocess.check_output(["git", "hash-object", args.specification], text=True).strip()
+    spec = subprocess.check_output(["git", "hash-object", specification], text=True).strip()
     artifacts = [args.dev / "campaign-lab-owner", args.release / "campaign",
-                 args.release / "campaign-owner", Path(sys.executable), compiler, args.specification,
+                 args.release / "campaign-owner", Path(sys.executable), compiler,
                  Path(host.__file__), *Path(__file__).parent.glob("*.py")]
     release = args.release / "manifest.json"
-    artifacts.extend([args.dev / "campaign-puzzle", ROOT / "scripts/puzzles.lock.json",
-                      ROOT / "docs/architecture/puzzles.md"])
+    artifacts.extend([args.dev / "campaign-puzzle", ROOT / "scripts/puzzles.lock.json"])
     if release.exists():
         artifacts.append(release)
     hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}

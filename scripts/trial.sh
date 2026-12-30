@@ -61,8 +61,8 @@ esac
 export TRIAL_BIN="$TRIAL_BASE/build/trials"
 mkdir -p "$TRIAL_BIN" build/evidence/native
 TRIAL_COMPILER=$(scripts/blood --compiler-path)
-TRIAL_PRESENTER_BLOB=$(git hash-object docs/architecture/presenter-checks.md)
-TRIAL_PUZZLE_BLOB=$(git hash-object docs/architecture/puzzles.md)
+TRIAL_PRESENTER_BLOB=$(git hash-object tests/native/reveal.blood)
+TRIAL_PUZZLE_BLOB=$(git hash-object tests/native/puzzles.blood)
 TRIAL_BLOOD=$(scripts/blood --version)
 TRIAL_PLATFORM=$(uname -smr)
 TRIAL_REVISION=archive
