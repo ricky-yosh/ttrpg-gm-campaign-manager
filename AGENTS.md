@@ -34,6 +34,12 @@ Campaign GM is an offline Mac app. The GM works privately. Players see only appr
 - Default to `scripts/test.sh pkg/contract` with the affected package or test file. It already runs focused `scripts/blood check` and `scripts/blood lint`, then dev-mode tests with eligible verdict reuse. Run those static commands separately only when stopping before tests. After fixes, rerun affected checks.
 - Assign each check to one agent. Share the revision, target, command and result. Reviewers inspect the diff and existing evidence first. Repeat only for changed inputs, failures or coverage gaps. Build during iteration only when the change needs a running binary.
 
+## Build native UI
+
+- Before adding or changing a component, inspect the locked Blood `ui.kit` and `ui` APIs. Prefer their controls, behavior, layout, keyboard handling and accessibility. Consolidate duplicates when the existing behavior and appearance can be preserved.
+- Keep Sea Glass editable in [gmstyle](pkg/gmstyle/theme.blood). If a stock component forces its own theme or loses a required interaction, wrap the native primitives thinly in `gmstyle`. Reserve custom interaction code for engine-specific surfaces such as map viewports and gizmos. Avoid parallel frameworks and mechanical replacements.
+- Compare the running result with the [approved references](docs/design/revisions.md). Verify pointer, keyboard, focus, accessible names and layout at narrow and wide sizes before adopting a change across surfaces.
+
 ## Verify and hand off
 
 - At integrated milestones the parent runs full uncached `scripts/test.sh`, builds changed targets and owns [all qualification gates](docs/builds.md#reproduce-the-checks), including models, matching dev and release builds, [process trials](tests/native/README.md) and release checks. Resolve failures before claiming readiness. Cached passes give no fresh execution evidence.
