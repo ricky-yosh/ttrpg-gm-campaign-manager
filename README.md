@@ -21,7 +21,7 @@ you look up what’s waiting on the other side.
 
 ## Build from source
 
-On an Apple Silicon Mac with Xcode Command Line Tools, Git and Python 3,
+On an Apple Silicon Mac with Xcode Command Line Tools, Git and `jq`,
 run these commands from the repository root.
 
 ```sh

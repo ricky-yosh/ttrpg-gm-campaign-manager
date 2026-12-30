@@ -3,7 +3,7 @@
 ## Local development
 
 Build from the repository root. The supported application toolchain is Blood
-v0.0.28, Python 3, Git and the native platform tools. On macOS, use Apple
+v0.0.28, Git, `jq`, OpenSSL and the native platform tools. On macOS, use Apple
 Silicon with Xcode Command Line Tools. Linux builds are headless.
 
 ```sh
@@ -103,9 +103,9 @@ Record the exact revision, compiler, build hashes, target and results on the rel
 GitHub issue. Keep raw traces private. Use matching synthetic fixtures.
 
 - On an awake Mac, check both CLI and GUI launch orders, private control loss,
-  reconnect, stale callbacks, editor teardown and draft recovery. Before retiring
-  reference drivers, complete the
-  [paired Mac comparisons](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/62).
+  reconnect, stale callbacks, editor teardown and draft recovery. The hidden GM
+  Continue timeout remains open in [Mac comparisons](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/62).
+  The retired reference drivers are available in Git at `cc248596`.
 - With a separate observer on [physical displays](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/61), check Pause during CLI edits,
   Live gestures, portrait return, emergency blanking and blank reconnect. Confirm
   that no private pixels appear during route changes. Ricky reviews UI designs manually.
@@ -125,4 +125,4 @@ downloaded bytes, manifest, target architecture, dependencies and signature
 or executable behavior on clean runners. Only a matching, approved version
 tag publishes assets, and both platform verifications must pass.
 
-Local builds use ad hoc signing. See the [Mac quick start](../README.md#build-from-source).
+macOS builds use an ad hoc signature. They do not use a Developer ID or notarization. See the [Mac quick start](../README.md#build-from-source).
