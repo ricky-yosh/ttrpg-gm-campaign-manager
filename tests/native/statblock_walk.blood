@@ -1,0 +1,54 @@
+namespace trial;
+
+priv fn statblock_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let id = "npc:ash"
+    let ash = named("Ash")
+    let (before,_,_) = t.seed(obj().put(id,ash).put("npc:river",named("River")),[])
+    visible_steps(mut t,"stat-start",["stat-draft"])
+    assert t.state() == before
+
+    visible_steps(mut t,"stat-save",["stat-saved","stat-changed"])
+    let after = t.state()
+    let stats = obj().s("fieldSet","dnd-2024").n("version",1)
+        .put("values",obj().s("size","Small").s("hp","16")).put("features",array([]))
+    let saved = ash.put("statblock",stats)
+    let expected = row(id,saved).s("version","2")
+    let rows = before.get("rows")
+    assert after.get("rows") == rows.put(id,expected) && after.get("head") == before.get("head").s("revision","2")
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let group = groups.at(1)
+    let key = group.text("key")
+    assert !key.is_empty() && key != "seed" && group.text("revision") == "2" && group.text("actor") == "human"
+    assert group.text("method") == "campaign.edit" && group.text("origin") == "gm"
+    let changes = group.get("changes")
+    assert changes.len() == 1 && changes.at(0).get("before") == rows.get(id) && changes.at(0).get("after") == expected
+    assert after.get("stacks") == stacks(["seed",key.clone()],[])
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+
+    visible_steps(mut t,"stat-cancel",["stat-restored","stat-other","stat-return"])
+    assert t.state() == after
+    assert t.stop().is_empty()
+    // The Linux release launcher creates its isolated executables once.
+    // As in workspace_trial, remount the GM under a fresh lab grant.
+    let prior = t.binding.clone()
+    let cold = after.put("stacks",empty_history())
+    t.mode = .Lab
+    t.launch()
+    let keys: Vec<str> = ["campaign","epoch","packageId"]
+    assert t.binding.only(keys) == prior.only(keys) && t.binding.text("nonce") != prior.text("nonce")
+    assert t.state() == cold
+    visible_steps(mut t,"stat-reopen",["stat-reopened"])
+    assert t.state() == cold && t.stop().is_empty()
+
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    assert t.state() == after.put("stacks",empty_history())
+    assert t.cli("record.get",by_id(id)).get("body") == saved
+    event("statblock-window",obj().put("visible",flag(visible)).s("group",key).s("reopened","2"))
+    assert t.stop().is_empty()
+}
