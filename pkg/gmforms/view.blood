@@ -1,18 +1,5 @@
 namespace gmforms;
 
-/// Leave selection, caret and marked text with the native field. Neighboring
-/// lines share one writing surface, with a lighter field under the pointer.
-priv fn note_spec<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, empty: bool) -> ui.FieldSpec {
-    let st = gmstyle.appearance(t, .Field).with_focus_for(v.scope_id().child(key))
-    st.font = gmstyle.appearance(t, .Reading).font
-    st.pad = ui.Insets.xy(4.0, 2.0)
-    st.border_w = 0.0
-    if empty { st.color = gmstyle.appearance(t, .Caption).color }
-    else { st.bg = gmstyle.appearance(t, .Inset).bg }
-    let height = std.f32.max(t.control,st.font.size_pt*1.45)
-    ui.FieldSpec { style: v.style(st), font: .Some(st.font), h: .Fixed { pt: height } }
-}
-
 /// Keep one keyboard and accessibility target per break. The return mark
 /// shares its box with the named action and has no independent route.
 priv fn join_action<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, notes: bool, move msg: M) {
@@ -22,8 +9,8 @@ priv fn join_action<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, notes: boo
     if notes { st.bg = gmstyle.appearance(t, .Inset).bg }
     st.pressed_bg = st.hover_bg
     st.pad = ui.Insets.zero()
-    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
-    v.button_box("action", "Join previous line", .Fill, .Fill, v.style(st), move msg)
+    v.button_box("action", "", .Fill, .Fill, v.style(st), move msg)
+    v.describe_label("Join previous line")
     let hover = v.is_hovered(v.scope_id().child("action"))
     let ink = gmstyle.appearance(t, if hover { .Caption } else { .Reading })
     ink.color = st.color
@@ -39,10 +26,10 @@ priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |mov
     let multiple = items.len() > 1
     let page = notes && session_page(s)
     let separated = page && has_breaks(items)
-    let box = ui.Box { gap: if page { t.gap } else if notes { 2.0 } else { 4.0 } }
+    let box = ui.Box { gap: if page { t.gap } else { gmstyle.space(.Tight) } }
     if notes && !page {
         box.style = gmstyle.style(mut v, s.theme, .Inset)
-        box.pad = ui.Insets.all(s.theme.gap * 1.5)
+        box.pad = ui.Insets.all(gmstyle.space(.Group))
     }
     // Grid children keep exactly the same field IDs as a one-line column.
     let root = if multiple {
@@ -56,7 +43,7 @@ priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |mov
         let spec = if page {
             let role = if gap { gmstyle.Role.Caption } else if separated { paragraph_role(items,i) } else { gmstyle.Role.Reading }
             gmstyle.prose_field(mut v, t, "line/$i", role)
-        } else if notes { note_spec(mut v, t, "line/$i", items[i].value.is_empty()) }
+        } else if notes { gmstyle.note_field(mut v, t, "line/$i", items[i].value.is_empty()) }
         else { gmstyle.field_spec(mut v, s.theme, "line/$i") }
         let name = if gap { "Note line ${i+1}" } else { "$caption · ${i+1}" }
         v.text_field("line/$i", name, items[i], spec) { move change =>
@@ -175,7 +162,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
     let k = kind(id)
     controls(s, c, stale, mut v, send)
     if npc && !inline { portrait_fields(s,c,title,mark,mut v,send) }
-    let body = v.open_scroll("body", ui.Box { h: .Fill, gap: t.gap * 1.5 })
+    let body = v.open_scroll("body", ui.Box { h: .Fill, gap: gmstyle.space(.Group) })
     defer v.end(move body)
     if dirty && s.comparing { comparison(s, c, stale, mut v, send) }
     if !s.form.deleting {

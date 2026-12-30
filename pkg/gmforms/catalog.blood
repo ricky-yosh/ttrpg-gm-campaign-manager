@@ -162,7 +162,7 @@ priv struct DirectoryRow {
 
 // Both the heading and each row measure against the same scroll viewport.
 priv fn directory_columns<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) -> ui.Group {
-    let box = ui.Box { gap: t.gap * 2.0, pad: ui.Insets.all(t.gap) }
+    let box = ui.Box { align: .Center, gap: gmstyle.space(.Inset), pad: ui.Insets.xy(gmstyle.space(.Group), t.gap) }
     v.open_grid(key, box, [ui.GridTrack.fr(3.0), ui.GridTrack.fr(1.0)])
 }
 
@@ -178,26 +178,22 @@ priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, page: gm
     if !table && item.name == item.id { info.push(item.id) }
     else {
         info.push(typeName)
-        if (identify && item.name != item.id) || active { info.push("  ·  ${item.id}") }
+        if identify && item.name != item.id { info.push("  ·  ${item.id}") }
     }
     let row = v.open_stack(item.id, ui.Box { min_h: t.control })
     defer v.end(move row)
-    let st = gmstyle.appearance(t, if active { .Selected } else { .List }).with_focus_for(v.scope_id().child("action"))
-    let pad = st.pad
-    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
-    st.pad = ui.Insets.zero()
-    st.pressed_bg = st.hover_bg
-    v.button_box("action", spoken, .Fill, .Fill, v.style(st), move msg)
-    v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    gmstyle.target(mut v, t, "action", spoken, gmstyle.Control {
+        role: .List, selected: active, w: .Fill, h: .Fill,
+    }, move msg)
     if table {
         let cells = directory_columns(mut v, t, "label")
         v.decorative()
-        gmstyle.text(mut v, page, "name", item.name, .Reading)
-        gmstyle.text(mut v, page, "info", info, .Reading)
+        gmstyle.text(mut v, page, "name", item.name, .Entry)
+        gmstyle.text(mut v, page, "info", info, .Caption)
         v.end(move cells)
         return
     }
-    let copy = v.open_col("label", ui.Box { gap: 2.0, pad })
+    let copy = v.open_col("label", ui.Box { gap: gmstyle.space(.Tight), pad: ui.Insets.all(t.gap) })
     defer v.end(move copy)
     v.decorative()
     gmstyle.text(mut v, t, "name", if active { "✓ $title" } else { title }, .Reading)
@@ -209,16 +205,16 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
     let page = if table { gmstyle.page_theme(t, s.width, s.height) } else { t.clone() }
     let one = compact(s) || table
     let width: ui.Sizing = if one { .Fill } else { .Fixed { pt: directory_width(s) } }
-    let pad = if one { record_padding(s) } else { t.gap * 1.5 }
+    let pad = if one { record_padding(s) } else { gmstyle.space(.Group) }
     let inner = (if one { s.width } else { directory_width(s) }) - pad * 2.0
     let root = v.open_col("browser", ui.Box {
-        w: width, h: .Fill, gap: t.gap * 1.5, pad: ui.Insets.all(pad), style: gmstyle.style(mut v, t, .Panel),
+        w: width, h: .Fill, gap: gmstyle.space(.Group), pad: ui.Insets.all(pad), style: gmstyle.style(mut v, t, .Panel),
     })
     defer v.end(move root)
     if s.newMenu {
         gmstyle.text(mut v, t, "title", "New record", .Section)
         row_button(s, mut v, "cancel", "Cancel", send(.Browse))
-        v.scroll("kinds", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+        v.scroll("kinds", ui.Box { h: .Fill, gap: gmstyle.space(.Tight) }) { mut v =>
             for k in kinds() {
                 let typeName = if k == "npc" { "NPC" } else if k == "thread" { "story thread" } else { k.clone() }
                 row_button(s, mut v, k, "New $typeName", send(.New(k.clone())))
@@ -243,7 +239,7 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
         }
     }
     gmstyle.field(mut v, t, "filter", "Find by name or ID", s.search) { move change => send(.Filter(move change)) }
-    let scroll = v.open_scroll(if s.picker.is_some() { "picker" } else { "index" }, ui.Box { h: .Fill, gap: 4.0 })
+    let scroll = v.open_scroll(if s.picker.is_some() { "picker" } else { "index" }, ui.Box { h: .Fill, gap: if table { gmstyle.space(.Tight) } else { 0.0 } })
     if (one || selected(s).is_empty()) && !s.saveIssue.is_empty() { gmstyle.text(mut v, t, "issue", s.saveIssue, .Error) }
     let ids = directory_ids(s, c)
     let search = std.text.lower(s.search.value.trim())
@@ -261,8 +257,8 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
     let found = rows.len()
     if table && found > 0 {
         let columns = directory_columns(mut v, t, "columns")
-        gmstyle.text(mut v, t, "name", "Name", .Section)
-        gmstyle.text(mut v, t, "type", "Type", .Section)
+        gmstyle.text(mut v, t, "name", "Name", .Brand)
+        gmstyle.text(mut v, t, "type", "Type", .Brand)
         v.end(move columns)
         rule(mut v, t, "divider")
     }

@@ -98,7 +98,7 @@ pub fn draw_card<M>(s: State, c: client.State, p: Placement, mut v: ui.View<M>) 
     if summary.is_empty() { return }
     let (space, above) = if beside_link(p,s.theme.scale) is .Some(right) { (right,false) }
         else { card_space(p,s.theme.scale) }
-    let pad: f32 = 12.0
+    let pad = gmstyle.space(.Group)
     let normal = 22.0 * s.theme.scale
     if space.h < 2.0 * pad + normal { return }
     let lines: Vec<CardLine> = []
@@ -126,15 +126,9 @@ pub fn draw_card<M>(s: State, c: client.State, p: Placement, mut v: ui.View<M>) 
     let inset = ui.Insets { left: space.x - p.area.x, top: y - p.area.y }
     let layer = v.open_col("link-layer", ui.Box { h: .Fill, pad: inset, snap: true })
     defer v.end(move layer)
-    let panel = gmstyle.appearance(s.theme, .Panel)
-    let edge = gmstyle.appearance(s.theme, .Button)
     let card = v.open_col("card", ui.Box {
         w: .Fixed { pt: space.w }, h: .Fixed { pt: height }, pad: ui.Insets.all(pad), snap: true,
-        style: v.style(ui.Style {
-            overlay: true, blocks_input: true, clip_children: true, transition: .Snap, snap_children: true,
-            bg: panel.bg, border: edge.border, border_w: 1.0, radius: 10.0,
-            shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.16,
-        }),
+        style: v.style(ui.Style { clip_children: true, ..gmstyle.surface(s.theme, .Inspector) }),
     })
     defer v.end(move card)
     v.decorative()
