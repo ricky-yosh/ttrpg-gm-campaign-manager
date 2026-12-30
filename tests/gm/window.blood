@@ -384,7 +384,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     if std.os.linux() && (command.method == "window.record-preview" || command.method == "window.fields-start" || command.method == "window.seed-activity" ||
         command.method == "window.group-note" || command.method == "window.visit-note" || revising(command.method) ||
         command.method == "window.history-draft" || command.method == "window.notebook-start" ||
-        command.method == "window.turn-start" || command.method == "window.stat-start" ||
+        command.method == "window.turn-start" || command.method == "window.stat-start" || command.method == "window.stat-instances-start" ||
         command.method == "window.plan-open" ||
         command.method == "window.max-start" || command.method == "window.space-start" ||
         command.method == "window.restore-layout" || command.method == "window.stat-reopen" ||
@@ -407,6 +407,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
             else if command.method == "window.history-draft" { reversal_walk() }
             else if command.method == "window.turn-start" { initiative_walk() }
             else if command.method == "window.stat-start" { statblock_walk() }
+            else if command.method == "window.stat-instances-start" { stat_instances_walk() }
             else if command.method == "window.stat-reopen" { statblock_reopen_walk() }
             else if command.method == "window.plan-open" { plan_walk() }
             else if command.method == "window.max-start" { maximize_walk() }

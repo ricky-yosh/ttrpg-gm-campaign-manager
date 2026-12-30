@@ -394,6 +394,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if name.starts_with("notebook-") { map_note_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
         if name.starts_with("stat-") { statblock_scene(scene,name)? }
+        if name.starts_with("instance-") { stat_instances_scene(scene,name)? }
         if name.starts_with("space-") { workspace_scene(s,scene,name)? }
         if name.starts_with("restore-") { restart_scene(scene,name)? }
         if name == "space-dock-done" || name == "restore-prep" || name == "restore-back" {
@@ -544,6 +545,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     if name.starts_with("notebook-") { return map_note_frame(s,observation) }
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
     if name.starts_with("stat-") { return statblock_frame(s,observation) }
+    if name.starts_with("instance-") { return stat_instances_frame(s,observation) }
     if name.starts_with("max-") { return maximize_frame(s,observation) }
     if name.starts_with("space-") { return workspace_frame(s,observation) }
     if name.starts_with("restore-") { return restart_frame(s,observation) }
