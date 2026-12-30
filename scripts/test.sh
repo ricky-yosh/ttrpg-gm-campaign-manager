@@ -4,9 +4,21 @@
 set -eu
 unset CDPATH BLOOD_DB
 cd "$(dirname "$0")/.."
-export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
-export BLOOD_SRC="$PWD/build/blood-src"
-python3 -I scripts/puzzles.py --check
+export BLOOD_JOBS="${BLOOD_JOBS:-1}"
+# Only explicit development targets may reuse eligible Blood verdicts.
+case ${1:-} in
+    ''|--*) export BLOOD_NO_VERDICT_CACHE=1; puzzles=true ;;
+    *) puzzles=false ;;
+esac
+# Registered game packages, puzzle helpers and their host/engine callers.
+for target do
+    case "/${target%/}/" in
+        */game*/*|*/puzzle*/*|*/gmpuzzle/*|*/engine/*|*/runtime/*|*/desktop/*|\
+        */owner/*|*/labowner/*|*/gm/*|*/pkg/|*/cmd/|/./)
+            puzzles=true ;;
+    esac
+done
+if [ "$puzzles" = true ]; then python3 -I scripts/puzzles.py --check; fi
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
 esac
@@ -14,7 +26,6 @@ esac
 native_checks() {
     scripts/blood check "$@"
     scripts/blood lint "$@"
-    # Keep the SDK's own ui.app tests outside the application suite.
     # Check all application code above, then select the project's test files.
     for target do
         shift
@@ -30,7 +41,9 @@ native_checks() {
         echo "Type and lint checks only. No *_tests.blood files under the selected packages."
         return
     fi
-    scripts/blood test --engine native --skip-tag extended "$@"
+    # An explicit engine disables Blood 0.0.26 verdict reuse.
+    if [ "${BLOOD_NO_VERDICT_CACHE:-}" = 1 ]; then set -- --engine native "$@"; fi
+    scripts/blood test --skip-tag extended "$@"
 }
 
 case ${1:-} in
@@ -49,17 +62,20 @@ if [ "$#" -gt 0 ]; then
     native_checks "$@"
     exit
 fi
-host=$(uname -s)
-for path in pkg/* cmd/*; do
-    case "$path" in
-        pkg/abi|pkg/bsqlite|pkg/color|pkg/gpu|pkg/image|pkg/motion|pkg/ui|pkg/verify|cmd/puzzleprobe|cmd/puzzlepreview) continue ;;
-        pkg/gm*|pkg/desktop|pkg/routing|pkg/launcher|cmd/gm|cmd/player|cmd/launcher|cmd/puzzle)
-            if [ "$host" != Darwin ]; then continue; fi ;;
-    esac
-    if [ -f "$path/package.blood" ]; then set -- "$@" "$path"; fi
-done
-[ "$#" -gt 0 ]
 scripts/blood --version
+(
+    cd scripts/testplan
+    ../blood check planner
+    ../blood lint planner
+    ../blood test --engine native planner
+)
+targets=$(cd scripts/testplan && ../blood run planner -- "$(uname -s)")
+while IFS= read -r path; do
+    [ -f "$path/package.blood" ] || exit 1
+    set -- "$@" "$path"
+done <<EOF
+$targets
+EOF
 native_checks "$@"
 # The external driver has its own package graph and never links into an app.
 (

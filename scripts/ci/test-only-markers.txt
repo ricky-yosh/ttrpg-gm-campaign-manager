@@ -18,6 +18,7 @@ campaign-tear
 test-inspector
 cgm_test_
 trial.main
+planner.main
 puzzleprobe
 puzzlepreview
 cgm_puzzle_check
