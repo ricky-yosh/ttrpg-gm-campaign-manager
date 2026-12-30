@@ -116,7 +116,7 @@ pub fn verify(server: Server) needs { Native } fails { contract.Problem } {
     if server.listener >= 0 {
         let current = endpoint(server.identity)?
         if current != server.socket || advertised(server.anchor)? !=
-            advertisement(server.anchor, server.nonce, current, Native.pid())? {
+            advertisement(server.anchor, server.nonce, current, std.os.current_pid().to_i32())? {
             fail issue("ipc.identity")
         }
     }
@@ -135,7 +135,7 @@ pub fn listen(mut server: Server) needs { Native } fails { contract.Problem } {
     server.socket = endpoint(server.identity)?
     if server.socket.is_empty() { fail issue("ipc.identity") }
     recheck(server.path, server.anchor)?
-    let info = advertisement(server.anchor, server.nonce, server.socket, Native.pid())?
+    let info = advertisement(server.anchor, server.nonce, server.socket, std.os.current_pid().to_i32())?
     if Native.put(server.anchor.gate, info) == 0 || Native.listen(server.listener) != 0 {
         fail issue("ipc.unavailable")
     }

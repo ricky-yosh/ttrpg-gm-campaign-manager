@@ -234,7 +234,6 @@ int cgm_ipc_bind(const uint8_t *key, size_t len) {
 
 int cgm_ipc_listen(int fd) { return listen(fd, 32); }
 
-int cgm_ipc_pid(void) { return getpid(); }
 
 int cgm_ipc_peer(int fd) {
 #ifdef __APPLE__
