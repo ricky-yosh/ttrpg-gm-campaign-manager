@@ -15,6 +15,40 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Native Blood dependency migration
+
+**Mac builds passed. Qualification remains open.** On macOS 27.3.1
+(26C91) arm64, revision `336935ca8209288ccdba890831eb2b3fe3a175a6`
+produced dev and ad hoc release build 58407913 with Blood 0.0.26
+(`26b18274`, store `33f2e756`). Release manifest SHA-256
+`3cd58192f4297919bf4fc2e1e0bb505f7c16a8da1a6a2052c739686523f1a833`.
+Use the [locked setup](../docs/builds.md#development-checkout) and
+[qualification commands](../docs/builds.md#reproduce-the-checks).
+All fixtures were synthetic.
+
+- A fresh package cache reproduced the application lock offline. The
+  application, verifier, storage, player and Gate R graphs resolved 13, 1,
+  1, 10 and 11 packages respectively. The driver and planner resolved zero.
+- During implementation two consecutive `scripts/test.sh pkg/contract`
+  runs executed three then reused three passes. In a disposable copy,
+  tightening the decimal length limit from 20 to 19 reran and failed the
+  affected test while reusing the other two. With the source restored,
+  `BLOOD_NO_VERDICT_CACHE=1` executed all three successfully.
+- The uncached application run passed 998/1000. Both failures matched the
+  original vendored control at `0f53408b` including measured values in
+  `window_tests.blood:396` and `layout_sheet_tests.blood:448`. The driver
+  passed 11/11 separately, planner 2/2 and Presenter models 8/8.
+- Strict signature verification, the Mac distribution comparison and
+  13 smoke cases passed. Integration passed 266 cases including seven
+  generated cases before `gm focus-save` hit EOF after `window.puzzle`
+  (run `run-J35ko3ID`, `native/process.blood:126`). The prior vendored
+  GM probe with shared owner and CLI binaries stopped at the same request.
+  Separate player and Gate R runs passed three and two cases respectively.
+  Remaining GM checks and the full comparison sequence are unverified.
+- No Linux execution on this revision. The [previous Debian results](finish26.md)
+  cover an earlier build only. Run the full Linux workflow on this branch
+  before claiming cross-platform qualification.
+
 ## Blood 0.0.26 combined run
 
 On 2026-12-29 UTC, Debian 13 build 56723926 at `a3545220` joined the
