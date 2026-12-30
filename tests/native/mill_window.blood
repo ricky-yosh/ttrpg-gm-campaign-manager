@@ -86,7 +86,7 @@ priv fn mill_frame(mut t: Trial, step: str, revision: str) needs { OS, std.sys.F
     event("gm-interaction",gm_frame(item))
 }
 
-// J1-M.10 and J2-M.7. All four appearances are sampled from the actual
+// All four appearances are sampled from the actual
 // private Rune frame with the same note open and its input still unsaved.
 priv fn mill_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()

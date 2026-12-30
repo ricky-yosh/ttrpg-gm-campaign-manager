@@ -1,6 +1,6 @@
 namespace trial;
 
-// J1-M.14. Green covers red at the middle sample. The two transparent
+// Green covers red at the middle sample. The two transparent
 // samples carry different hidden RGB on disk, both canonicalize to zero.
 priv fn green_sample() -> (Vec<u8>, Vec<u8>) {
     let png = unhex("89504e470d0a1a0a0000000d49484452000000030000000108060000001be014b4000000154944415478da6338e9e4cbc0f09fa1e1b90a1f03001cee03f12aa503fa0000000049454e44ae426082")

@@ -297,7 +297,7 @@ priv fn admit_source(mut t: Trial, mut versions: J, id: str, previous: str, byte
     assert read_bytes("${t.path}/assets/$digest") == canonical
 }
 
-// J1-M.11. Only the leaf carrying red is locked. Keep the ordinary
+// Only the leaf carrying red is locked. Keep the ordinary
 // caller's scope identical to the successful Courtyard move below.
 priv fn locked_courtyard(mut t: Trial, mut versions: J, moved: J, order: J, carried: Vec<str>)
     needs { OS, std.sys.Fs, std.sys.Env } {

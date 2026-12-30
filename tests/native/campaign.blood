@@ -1,6 +1,5 @@
 namespace trial;
 
-// Historical release fixtures also supplied a separate runtime manifest.
 priv fn check_runtime_manifest() needs { std.sys.Env, std.sys.Fs } {
     let path = "${release()}/runtime-manifest.json"
     if exists(path) {

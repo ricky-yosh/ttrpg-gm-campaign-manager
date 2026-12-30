@@ -1,6 +1,6 @@
 namespace trial;
 
-// J1-M.13. Build guards from records in the current epoch only.
+// Build guards from records in the current epoch only.
 priv fn brush_versions(mut t: Trial, expected: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     // Reversal receipts include generated link guards. Compare those
     // versions too, even though they are absent from the visible art rows.

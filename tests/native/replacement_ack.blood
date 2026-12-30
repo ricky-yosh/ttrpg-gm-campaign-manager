@@ -24,7 +24,7 @@ priv fn pending_clue(mut t: Trial, mut relay: Relay) -> (str,J) needs { OS, std.
     (ack,pending)
 }
 
-// J3.6. No generation is part of the actual pixels. Reuse the same
+// No generation is part of the actual pixels. Reuse the same
 // frame number and digest to isolate the generation check on both sides
 // of the replacement ACK. All three packets travel on one ordered stream.
 priv fn replacement_ack(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {

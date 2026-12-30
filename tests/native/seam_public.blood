@@ -1,6 +1,6 @@
 namespace trial;
 
-// J3-M.4. These two rows cover both round ends and the 125.5–131.5
+// These two rows cover both round ends and the 125.5–131.5
 // straight section. Linear-light source-over on blue, once per stroke,
 // at x = 123…133. Keep this independent of the owner compositor.
 priv fn seam_plane(alpha: bool, fog: bool) -> Plane {
