@@ -1,0 +1,141 @@
+namespace engine
+
+priv fn watchman() -> model.Prep {
+    let block = model.new_statblock()
+    block.values.insert("hp", "PRIVATE starting health")
+    block.features.push(model.Feature { group: "Actions", name: "Signal", description: "PRIVATE beacon" })
+    model.Prep {
+        name: "Guard", publicLabel: "Watchman", visibility: "shared", shared: ["name"],
+        statblock: .Some(block),
+    }
+}
+
+test "Q05 owner preserves NPC statistics and independent encounter copies through rename, conflict, Undo, Redo and reopen" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-stats-")?
+        defer tmp.close()?
+        let path = tmp.join("watch.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let npc = watchman()
+        let legacy = r#"{"name":"Patrol","participants":[{"actor":"npc:g","stats":"PRIVATE original notes"}],"turn":0}"#
+        let fight = decode<model.Encounter>(legacy)?
+        fight.participants[0].instance = "west"
+        fight.participants[0].starting = npc.statblock.clone()
+        fight.participants[0].hp = "7"
+        fight.participants.push(model.Participant {
+            actor: "npc:g", instance: "east", starting: npc.statblock.clone(), hp: "12", initiative: "16",
+        })
+        fight.turn = 1
+        let _ = {
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = test_client(owner)
+            let _ = submit(mut owner, peer, test_edit(peer, "prep", [
+                contract.Put { id: "npc:g", body: std.json.encode(npc) },
+                contract.Put { id: "encounter:p", body: legacy.clone() },
+            ]))?
+            let original = owner.state.rows.get("encounter:p")?.body
+            let edit = test_edit(peer, "twins", [contract.Put { id: "encounter:p", body: std.json.encode(fight) }])
+            edit.expected = model.guards(edit.rows, owner.state.rows)?
+            let rename = r#"{"campaign":"CAMPAIGN","epoch":"EPOCH","key":"rename","expected":{"npc:g":"1"},"patch":{"id":"npc:g","name":"Scout"}}"#
+            let raw = rename.replace("CAMPAIGN", campaign(owner)).replace("EPOCH", epoch(owner))
+            let _ = route(mut owner, peer, "npc.update", raw, 1) { _key => .None }?
+            npc.name = "Scout"
+            assert owner.state.rows.get("npc:g")?.body == std.json.encode(npc)
+            let .Err(problem) = try submit(mut owner, peer, edit) else { assert false; return }
+            assert problem.kind == "conflict.version" && revision(owner) == 2
+            assert storage.lookup(mut owner.db, "twins")?.is_none()
+            assert owner.state.rows.get("encounter:p")?.body == original
+            edit.expected = model.guards(edit.rows, owner.state.rows)?
+            let _ = submit(mut owner, peer, edit)?
+            assert owner.state.rows.get("encounter:p")?.body == std.json.encode(fight)
+            assert reverse_key(mut owner, peer, "history.undo", "remove", "twins")?.revision == "4"
+            assert owner.state.rows.get("encounter:p")?.body == original
+            assert reverse_key(mut owner, peer, "history.redo", "restore", "remove")?.revision == "5"
+            assert take_output(mut owner).is_empty()
+        }
+        let reopened = open(lock)?
+        defer close(move reopened)?
+        assert revision(reopened) == 5
+        assert reopened.state.rows.get("npc:g")?.body == std.json.encode(npc)
+        assert reopened.state.rows.get("encounter:p")?.body == std.json.encode(fight)
+        assert take_output(mut reopened).is_empty()
+    }
+}
+
+test "Q05 scoped history and previews omit statistics and only reviewed card pixels reach the player" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-private-stats-")?
+        defer tmp.close()?
+        let path = tmp.join("watch.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = live_pair(mut owner, 1)?
+        let npc = watchman()
+        let participant = model.Participant {
+            actor: "npc:g", instance: "west", starting: npc.statblock.clone(),
+            hp: "PRIVATE wounds", initiative: "PRIVATE order", stats: "PRIVATE notes",
+        }
+        let fight = model.Encounter {
+            name: "Patrol", turn: 0, participants: [participant], visibility: "shared", shared: ["name"],
+        }
+        let _ = submit(mut owner, table.data, test_edit(table.data, "setup", [
+            contract.Put { id: "npc:g", body: std.json.encode(npc) },
+            contract.Put { id: "encounter:p", body: std.json.encode(fight) },
+        ]))?
+        let reader = table.data.clone()
+        reader.editor = false
+        reader.scope.restricted = true
+        reader.capabilities = ["history.query", "record.read", "state.read", "record.preview"]
+        for id in ["npc:g", "encounter:p"] {
+            for operation in ["history.query", "record.preview", "record.read"] {
+                reader.scope.rules.push(wire.Rule { operation: operation.clone(), target: id.clone() })
+            }
+            let page = query(mut owner, reader, "{\"target\":\"$id\"}")?
+            assert page.contains(if id == "npc:g" { "Guard" } else { "Patrol" })
+            assert !page.contains("PRIVATE") && !page.contains("statblock") && !page.contains("participants")
+            let summary = resolve_preview(owner.state.rows, 1, reader, contract.PreviewRequest { target: id.clone() })
+            let expected = if id == "npc:g" { "NPC\nGuard" } else { "Encounter\nPatrol\nTurn · Guard" }
+            assert summary.summary == "GM only · $expected"
+        }
+        assert take_output(mut owner).is_empty()
+
+        let reference: Map<str, contract.Row> = Map.new()
+        reference.insert("npc:g", contract.Row { id: "npc:g", version: "1", body: r#"{"name":"Test","publicLabel":"Watchman"}"# })
+        let card = artwork.build(reference, "npc:g") { _hash => .Err(contract.Problem { kind: "access.denied" }) }?
+        let start = control_call(mut owner, table.gm, "start", presenter.Start { deadline: 5100 })?
+        assert apply_output(mut owner, mut table)?.is_empty()
+        let stage = presenter.Stage { generation: start.generation.clone(), source: "npc:g", sequence: 1 }
+        let next = control_call(mut owner, table.gm, "stage", stage)?
+        let read = presenter.Read { generation: start.generation.clone(), stage: next.stage.clone(), offset: 0 }
+        while read.offset < card.pixels.len() {
+            let raw = route(mut owner, table.gm, "presenter.preview", std.json.encode(read), 100) { _key => .None }?
+            let part = decode<presenter.Preview>(raw)?
+            assert part.offset == read.offset && part.digest == next.digest && !part.pixels.is_empty()
+            let end = read.offset + part.pixels.len()
+            assert part.pixels == card.pixels[read.offset..end]
+            read.offset = end
+        }
+        let decision = presenter.Approval {
+            generation: start.generation.clone(), sequence: 2, stage: next.stage.clone(), digest: next.digest.clone(),
+        }
+        assert control_call(mut owner, table.gm, "review", decision)?.reviewed
+        assert take_output(mut owner).is_empty()
+        decision.sequence += 1
+        assert control_call(mut owner, table.gm, "publish", decision)?.pending
+        for frame in take_output(mut owner) {
+            assert !frame.contains("PRIVATE") && !frame.contains("npc:") && !frame.contains("encounter:")
+            let display = presenter.receive(mut table.player, frame, 100) { value => vault.digest(value) }?
+            if !display.ack.is_empty() {
+                presenter.applied(mut table.player, display.ack, 100)?
+                ack(mut owner, display.ack, 100)?
+            }
+        }
+        assert presenter.image(table.player).pixels == card.pixels
+    }
+}
