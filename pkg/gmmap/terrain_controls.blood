@@ -1,7 +1,7 @@
 namespace gmmap;
 
 priv fn terrain_row<M>(s: State, key: str, minimum: f32, mut v: ui.View<M>) -> ui.Group {
-    let box = ui.Box { gap: 4.0 * s.theme.scale, align: .Center }
+    let box = ui.Box { gap: gmstyle.space(.Tight) * s.theme.scale, align: .Center }
     if inspector_width(s) < minimum * s.theme.scale { v.open_col(key, box) } else { v.open_row(key, box) }
 }
 
@@ -31,9 +31,10 @@ priv fn terrain_texture<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
                 corners: .Circle, border: gmstyle.appearance(t, .Active).bg, border_w: 2.0 * t.scale,
             }
             let crop = ui.Style { corners: .Circle, clip_children: true }
-            let outer = side + 8.0 * t.scale
+            let inset = gmstyle.space(.Tight) * t.scale
+            let outer = side + 2.0 * inset
             v.col("swatch", ui.Box {
-                w: .Fixed { pt: outer }, h: .Fixed { pt: outer }, pad: ui.Insets.all(4.0 * t.scale),
+                w: .Fixed { pt: outer }, h: .Fixed { pt: outer }, pad: ui.Insets.all(inset),
                 style: v.style(ring),
             }) { mut v =>
                 // Crop the repeat without stretching the 2:1 sample.
@@ -44,7 +45,7 @@ priv fn terrain_texture<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
             }
         }
     }
-    v.col("description", ui.Box { gap: 2.0 }) { mut v =>
+    v.col("description", ui.Box { gap: gmstyle.space(.Tight) }) { mut v =>
         gmstyle.text(mut v, t, "title", title, .Text)
         if s.layers.choosingTexture && !detail.is_empty() { gmstyle.text(mut v, t, "source", detail, .Caption) }
     }
@@ -62,17 +63,15 @@ priv fn terrain_range<M>(s: State, mut v: ui.View<M>, id: str, label: str, title
     let width = inspector_width(s)
     let inline = width >= 240.0 * t.scale
     let available = width - (if inline { 170.0 } else { 40.0 }) * t.scale
-    let spec = ui.kit.SliderSpec {
-        min: if diameter { 1.0 } else { 0.0 }, max: if diameter { 512.0 } else { 100.0 },
-        step: 1.0, width: std.f32.clamp(available, 38.0 * t.scale, 240.0 * t.scale),
-    }
-    let value = (contract.version(number) ?? 0).to_f32()
+    let track = std.f32.clamp(available, 38.0 * t.scale, 240.0 * t.scale)
+    let value = contract.version(number) ?? 0
     let row = terrain_row(s, "range-$id", 240.0, mut v)
     defer v.end(move row)
     let caption = if inline { label.clone() } else { "$label ($unit)" }
     gmstyle.text(mut v, t, "label", caption, .Text)
     v.scope("adjust", { move n: u64 => send(.Art(if diameter { .Size(n) } else { .Softness(n) })) }) { mut child =>
-        terrain_slider(mut child, t, "$title · $number $unit", value, spec)
+        gmstyle.integer_slider(mut child, t, "track", "$title · $number $unit", value,
+            if diameter { 1 } else { 0 }, if diameter { 512 } else { 100 }, track)
     }
     // Keep the same native field and unparsed draft across row/column changes.
     let f = if s.layers.fields.get_view(id) is .Some(field) { field.to_owned() } else {
@@ -88,58 +87,5 @@ priv fn terrain_range<M>(s: State, mut v: ui.View<M>, id: str, label: str, title
     }
     if inline {
         v.text_box("unit", unit, .Fixed { pt: 20.0 * t.scale }, .Hug, gmstyle.style(mut v, t, .Text))
-    }
-}
-
-// The stock kit slider only takes Light or Dark. Use its mapping, snapping and
-// stepping with the same native action routes, but resolve ink from Sea Glass.
-priv fn terrain_slider(mut v: ui.View<u64>, t: gmstyle.Theme, label: str, value: f32, spec: ui.kit.SliderSpec) {
-    let track = v.open_stack("track", ui.Box.fixed(spec.width, t.control))
-    defer v.end(move track)
-    let thumb = 16.0 * t.scale
-    let offset = (spec.width - thumb) * ui.kit.slider_ratio(value, spec)
-    let owner = v.scope_id().child("action")
-    let rtl = v.rtl()
-    let inc = ui.kit.slider_step_by(value, 1, spec).to_u64()
-    let dec = ui.kit.slider_step_by(value, -1, spec).to_u64()
-    let hit = ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }
-    v.button_box("action", "", .Fill, .Fill, v.style(hit), inc)
-    v.describe_label(label)
-    v.describe_range(ui.kit.slider_clamp(value, spec), spec.min, spec.max, true, true)
-    v.on_drag { ev =>
-        if ev.kind is .Cancel || ev.rect.w <= thumb { return .None }
-        let ratio = (ev.x - ev.rect.x - thumb / 2.0) / (ev.rect.w - thumb)
-        let next = ui.kit.slider_from_ratio(if rtl { 1.0 - ratio } else { ratio }, spec)
-        if next == value { .None } else { .Some(next.to_u64()) }
-    }
-    v.on_key(if rtl { .Left } else { .Right }, ui.Mods {}, inc)
-    v.on_key(if rtl { .Right } else { .Left }, ui.Mods {}, dec)
-    v.on_key(.Up, ui.Mods {}, inc)
-    v.on_key(.Down, ui.Mods {}, dec)
-    v.on_key(.PageUp, ui.Mods {}, ui.kit.slider_step_by(value, 10, spec).to_u64())
-    v.on_key(.PageDown, ui.Mods {}, ui.kit.slider_step_by(value, -10, spec).to_u64())
-    v.on_key(.Home, ui.Mods {}, spec.min.to_u64())
-    v.on_key(.End, ui.Mods {}, spec.max.to_u64())
-    // Rune paints styled containers. Spacers only reserve layout space.
-    let rail = ui.Style { corners: .Capsule, clip_children: true, bg: gmstyle.appearance(t, .Rule).bg, transition: .Snap }
-    let fill = ui.Style { corners: .Capsule, bg: gmstyle.appearance(t, .Active).bg, transition: .Snap }
-    let field = gmstyle.appearance(t, .Field)
-    let knob = ui.Style {
-        corners: .Circle, bg: field.bg, border: field.border, border_w: field.border_w,
-        shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.24, focus_for: owner, transition: .Snap,
-    }
-    let height = 6.0 * t.scale
-    v.stack("visual", ui.Box.fill()) { mut v =>
-        v.decorative()
-        v.row("rail", ui.Box { h: .Fill, align: .Center }) { mut v =>
-            v.row("base", ui.Box { h: .Fixed { pt: height }, style: v.style(rail) }) { mut v =>
-                v.rect("fill", ui.Box { w: .Fixed { pt: offset + thumb / 2.0 }, h: .Fill, style: v.style(fill) })
-            }
-        }
-        // Rune mirrors logical padding and the rail's leading edge together.
-        let pad = ui.Insets { left: offset, right: spec.width - thumb - offset }
-        v.row("handle", ui.Box { h: .Fill, align: .Center, pad }) { mut v =>
-            v.rect("thumb", ui.Box { w: .Fixed { pt: thumb }, h: .Fixed { pt: thumb }, style: v.style(knob) })
-        }
     }
 }

@@ -67,6 +67,7 @@ priv struct Outgoing {
 }
 
 priv struct State {
+    hint: gmstyle.Hint = gmstyle.Hint.new(),
     hosts: Hosts = Hosts {},
     campaignTitle: str = "",
     measuredChrome: ui.Insets = ui.Insets.zero(),
@@ -82,7 +83,7 @@ priv struct State {
     saveEditor: u64 = 0,
     page: Option<bool> = .None,
     pageOrigin: Ticket = Ticket {},
-    planVisit: Option<PlanVisit> = .None,
+    controlVisit: Option<ControlVisit> = .None,
     unavailable: bool = false,
     mediaAfter: u64 = 0,
     reader: u64 = 0,

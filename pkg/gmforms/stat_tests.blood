@@ -1,0 +1,225 @@
+namespace gmforms;
+
+priv fn keeper(hp: str) -> str {
+    let block = model.new_statblock()
+    block.values.insert("type", "Fey")
+    block.values.insert("hp", hp.clone())
+    block.features.push(model.Feature { group: "Actions", name: "Hush", description: "The wind falls silent." })
+    std.json.encode(model.Prep { name: "Ash", text: "Remember the mill.", statblock: .Some(block) })
+}
+
+priv fn confirm_stat_edit(mut a: Fixture, edit: contract.Edit) fails { contract.Problem } {
+    let target = edit.rows[0]
+    let rev = a.c.cache.cursor + 1
+    let versions: Map<str, str> = Map.new()
+    versions.insert(target.id.clone(), "$rev")
+    client.received(mut a.c, binding(), contract.Receipt { key: edit.key.clone(), revision: "$rev", versions, undoable: true })?
+    feed(mut a, target.id, target.body)?
+}
+
+test "J1-G.4 author an optional creature in an ordinary NPC, park it, save and read it again" {
+    let a = fixture()?
+    local(mut a, .New("npc"))?
+    let id = selected(a.s)
+    local(mut a, type_text("name", "Thistle"))?
+    local(mut a, type_text("text", "A borrowed key."))?
+    local(mut a, .Stats(.Edit))?
+    assert take_focus(mut a.s) == .Some(field_id(a.s, id, "stat/size", 0))
+    assert requirement(a.s.form).contains("Add a statistic")
+    local(mut a, type_text("stat/size", "Tiny"))?
+    local(mut a, type_text("stat/str", "31"))?
+    assert requirement(a.s.form).contains("STR") && (try command(mut a, .Save)).is_err()
+    replace_text(mut a, "stat/str", "5")?
+    local(mut a, .Stats(.Add("Actions")))?
+    assert requirement(a.s.form).contains("name")
+    local(mut a, type_text("feature/1/name", "Briar thorn"))?
+    let passage = "A whisper.\n\n${std.text.repeat("The thorn blooms. ", 113)}\n夜"
+    local(mut a, type_text("feature/1/description", passage))?
+    assert requirement(a.s.form).is_empty()
+    let focus = focused(a.s, a.c)
+    local(mut a, .Open("npc:fern"))?
+    local(mut a, .Open(id.clone()))?
+    assert a.s.form.stats.editing && value(a.s.form, "feature/1/description") == passage
+    assert focus == focused(a.s, a.c)
+    let edit = command(mut a, .Save)?
+    assert edit.rows.len() == 1
+    client.submit(mut a.c, edit)?
+    assert (try local(mut a, .Stats(.Cancel))).is_err()
+    local(mut a, .Open("npc:fern"))?
+    confirm_stat_edit(mut a, edit)?
+    local(mut a, .Open(id.clone()))?
+    assert dossier(a.s) && !a.s.form.stats.editing && a.c.drafts.is_empty()
+    let reopened = load(row(a.c,id), row(a.c,id).body)?
+    assert encode(reopened) == edit.rows[0].body
+    assert reopened.page == .Read && value(reopened, "text") == "A borrowed key."
+    let .Some(block) = reopened.stats.source else { fail invalid() }
+    assert block.values.get("str")? == "5" && block.features[0].description == passage
+}
+
+test "J1-G.4 Cancel restores only the statistic section, remove requires Save, and deleted features stay retired" {
+    let a = fixture()?
+    let id = "npc:ash"
+    feed(mut a, id, keeper("16"))?
+    local(mut a, .Open(id.clone()))?
+    assert dossier(a.s) && !shareable(a.s.form).contains("statblock")
+    local(mut a, .Document)?
+    replace_text(mut a, "text", "Keep this note.")?
+    local(mut a, .Stats(.Edit))?
+    local(mut a, .Stats(.Drop(1)))?
+    local(mut a, .Stats(.Add("Traits")))?
+    assert (try local(mut a, type_text("feature/1/name", "Late"))).is_err()
+    assert a.s.form.fields.contains("feature/2/name")
+    local(mut a, .Stats(.Remove))?
+    assert (try local(mut a, type_text("stat/hp", "4"))).is_err()
+    assert row(a.c,id).body == keeper("16")
+    local(mut a, .Stats(.Cancel))?
+    let saved = decode<model.Prep>(command(mut a, .Save)?.rows[0].body)?
+    assert saved.text == "Keep this note." && saved.statblock is .Some(b) && b.features[0].name == "Hush"
+    local(mut a, .Stats(.Edit))?
+    local(mut a, .Stats(.Remove))?
+    let removed = decode<model.Prep>(command(mut a, .Save)?.rows[0].body)?
+    assert removed.statblock.is_none() && removed.text == "Keep this note."
+    assert row(a.c,id).body == keeper("16")
+}
+
+test "J1-G.4 a compared rebase changes the Cancel baseline without dropping newer notes" {
+    let a = fixture()?
+    let id = "npc:ash"
+    feed(mut a, id, keeper("16"))?
+    local(mut a, .Open(id.clone()))?
+    local(mut a, .Document)?
+    replace_text(mut a, "text", "Keep this note.")?
+    local(mut a, .Stats(.Edit))?
+    replace_text(mut a, "stat/hp", "8")?
+    let input = client.input(a.c, a.s.editor)
+    feed(mut a, id, keeper("42"))?
+    assert client.input(a.c,a.s.editor) == input && value(a.s.form, "stat/hp") == "8"
+    assert (try command(mut a, .Save)).is_err()
+    local(mut a, .Compare)?
+    assert version_rows(id, row(a.c,id).body).values.get("statblock")?.contains("42")
+    assert (try local(mut a, .Rebase(2))).is_err()
+    local(mut a, .Rebase(3))?
+    assert value(a.s.form, "stat/hp") == "8"
+    local(mut a, .Stats(.Cancel))?
+    let edit = command(mut a, .Save)?
+    let saved = decode<model.Prep>(edit.rows[0].body)?
+    assert edit.expected.get(id)? == "3" && saved.text == "Keep this note."
+    assert saved.statblock is .Some(b) && b.values.get("hp")? == "42"
+}
+
+test "J1-G.4 save confirmation does not close newer typing or restore stale stats on Cancel" {
+    let a = fixture()?
+    let id = "npc:ash"
+    feed(mut a, id, keeper("16"))?
+    local(mut a, .Open(id.clone()))?
+    local(mut a, .Stats(.Edit))?
+    replace_text(mut a, "stat/hp", "20")?
+    let edit = command(mut a, .Save)?
+    client.submit(mut a.c, edit)?
+    let saved = model.edit(wire.canonical(std.json.encode(edit))?, a.c.cache.rows)?
+    assert saved.rows[0].body == edit.rows[0].body
+    replace_text(mut a, "stat/hp", "21")?
+    local(mut a, .Open("npc:fern"))?
+    confirm_stat_edit(mut a, saved)?
+    local(mut a, .Open(id.clone()))?
+    assert value(a.s.form, "stat/hp") == "21" && a.s.form.stats.editing
+    local(mut a, .Stats(.Cancel))?
+    assert dossier(a.s) && encode(a.s.form) == edit.rows[0].body && a.c.drafts.is_empty()
+}
+
+test "J1-G.4 a clean open stat editor follows incoming values and rejects old input" {
+    let a = fixture()?
+    feed(mut a, "npc:ash", keeper("16"))?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, .Stats(.Edit))?
+    feed(mut a, "npc:ash", keeper("19"))?
+    assert value(a.s.form, "stat/hp") == "19"
+    assert (try local(mut a, .Edit { key: "stat/hp", change: ui.FieldChange {
+        basis: .Some(0), operation: .Paste, selection: ui.doc.Selection {}, text: "5",
+    } })).is_err()
+    local(mut a, .Stats(.Cancel))?
+    assert a.c.drafts.is_empty() && encode(a.s.form) == keeper("19")
+    local(mut a, .Open("faction:oak"))?
+    assert (try local(mut a, .Stats(.Edit))).is_err()
+}
+
+test "J1-G.4 keyboard editing and sparse stat labels reflow in place without empty categories" {
+    for width in [344.0f32, 1420.0] {
+        let a = fixture()?
+        feed(mut a, "npc:ash", keeper("16"))?
+        local(mut a, .Open("npc:ash"))?
+        let scene = ui.Scene.open<Msg>(1536, width, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), width, 760.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let body = body_id(a.s)
+        let refs = body.child("dossier").child("references")
+        let stats = refs.child("statblock")
+        let prose = body.child("dossier").child("prose")
+        let .Some(left) = scene.rect_of(prose) else { fail invalid() }
+        let .Some(right) = scene.rect_of(refs) else { fail invalid() }
+        if width < 500.0 { assert left.bottom() <= right.y }
+        else { assert left.right() <= right.x && left.y == right.y }
+        assert scene.a11y.speak(stats.child("identity")).contains("Creature type Fey")
+        assert scene.rect_of(stats.child("Actions")).is_some() && scene.rect_of(stats.child("Traits")).is_none()
+        let edit = refs.child("stat-start")
+        reveal(mut scene, mut a, body, edit)?
+        scene.input_with(mut a, .Focus(edit), scene_draw, scene_update)
+        scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let target = field_id(a.s, "npc:ash", "stat/hp", 0)
+        reveal(mut scene, mut a, body, target)?
+        scene.input_with(mut a, .Focus(target), scene_draw, scene_update)
+        scene.input_with(mut a, .Commit { text: "!", composed: false }, scene_draw, scene_update)
+        assert value(a.s.form, "stat/hp") == "16!" && !a.sent
+        local(mut a, .Stats(.Cancel))?
+        assert dossier(a.s) && a.c.drafts.is_empty()
+    }
+}
+
+test "J1-G.4 a long private statblock scrolls through every feature in narrow and wide Records" {
+    for width in [510.0f32, 1420.0] {
+        let block = model.new_statblock()
+        block.values.insert("type", "Giant")
+        block.values.insert("size", "Huge")
+        for i in 0..10 {
+            block.features.push(model.Feature {
+                group: "Actions", name: "Boss action $i",
+                description: std.text.repeat("The creature crosses the flooded hall and strikes at the wheel. ", 5),
+            })
+        }
+        let body = std.json.encode(model.Prep { name: "Flooded boss", text: "", statblock: .Some(block) })
+        let a = fixture()?
+        feed(mut a, "npc:boss", body)?
+        local(mut a, .Open("npc:boss"))?
+        let scene = ui.Scene.open<Msg>(1536, width, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), width, 760.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let scroll = body_id(a.s)
+        let .Some(area) = scene.rect_of(scroll) else { fail invalid() }
+        let .Some(range) = scene.scroll_range(area.x + area.w * 0.5, area.y + area.h * 0.5) else { fail invalid() }
+        assert range.key == scroll.bits && range.most > 0.0
+        let refs = scroll.child("dossier").child("references")
+        assert scene.a11y.speak(refs.child("rules")).contains("10 features")
+        let blockRoot = refs.child("statblock")
+        assert scene.scroll_of(scroll) == 0.0
+        for i in 0..10 {
+            let key = blockRoot.child("feature/$i")
+            let .Some(row) = scene.rect_of(key) else { fail invalid() }
+            if row.bottom() > area.bottom() {
+                scene.input_with(mut a, .Wheel { x:area.x+8.0, y:area.y+8.0, dy:row.y-area.y },
+                    scene_draw, scene_update)
+                let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+            }
+            let .Some(shown) = scene.rect_of(key) else { fail invalid() }
+            assert shown.y >= area.y - 1.0 && shown.bottom() <= area.bottom() + 1.0
+            assert scene.a11y.speak(key.child("name")).contains("Boss action $i")
+        }
+        assert scene.scroll_of(scroll) > 0.0 && a.c.drafts.is_empty()
+    }
+}

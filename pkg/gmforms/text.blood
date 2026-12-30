@@ -31,17 +31,38 @@ priv fn value(f: Form, key: str) -> str {
 }
 
 priv fn field_id(s: State, id: str, key: str, line: u64) -> ui.Id {
+    if id == selected(s) && stat_field(key) { return stat_input(body_id(s), key, line) }
     if id == selected(s) && (key == "name" || key == "text") {
         return page_prose(s).child(key).child("line/$line")
     }
-    s.scope.child("records").child(id).child("body").child(key).child("line/$line")
+    let body = s.scope.child("records").child(id).child("body")
+    if id.starts_with("encounter:") && (key.starts_with("hp/") || key.starts_with("initiative/")) {
+        let split = key.find("/") ?? 0
+        return body.child("live/${key[split+1..key.len()]}").child(key).child("line/$line")
+    }
+    body.child(key).child("line/$line")
 }
 
 /// A committed sibling edit can change a clean row under the caret.
 /// Unchanged fields retain their widgets. Changed fields reject events
 /// stamped with the former revision and clamp both selection endpoints.
 priv fn reload(previous: Form, current: contract.Row) -> Form fails { contract.Problem } {
-    let next = load(current, current.body)?
+    let next = load_previous(current, current.body, previous)?
+    if previous.stats.editing && kind(current.id) == "npc" {
+        // Keep a clean editor mounted across a sibling's notes change,
+        // even after earlier edit sessions retired feature keys.
+        if std.json.encode(previous.stats.source) == std.json.encode(next.stats.source) {
+            next.stats = previous.stats.clone()
+            for key in previous.fields.keys_view() {
+                if stat_field(key) && previous.fields.get_view(key) is .Some(lines) {
+                    next.fields.insert(key.clone(), lines.to_owned())
+                }
+            }
+        } else {
+            next.stats.next = previous.stats.next
+            begin_stats(mut next)
+        }
+    }
     for key in next.fields.keys_view().to_vec() {
         let .Some(old) = previous.fields.get_view(key) else { continue }
         let .Some(items) = next.fields.remove(key) else { continue }

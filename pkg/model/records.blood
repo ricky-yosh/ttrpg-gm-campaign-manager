@@ -15,6 +15,7 @@ pub struct Prep {
     @std.Json(omit_empty: true) pub portrait: str = "",
     @std.Json(omit_empty: true) pub publicPortrait: str = "",
     @std.Json(omit_empty: true) pub publicAlias: str = "",
+    @std.Json(omit_empty: true) pub statblock: Option<Statblock> = .None,
 }
 
 @derive(std.Json)
@@ -58,6 +59,10 @@ pub struct Participant {
     pub token: str = "",
     pub conditions: Vec<str> = [],
     pub stats: str = "",
+    @std.Json(omit_empty: true) pub instance: str = "",
+    @std.Json(omit_empty: true) pub hp: str = "",
+    @std.Json(omit_empty: true) pub initiative: str = "",
+    @std.Json(omit_empty: true) pub starting: Option<Statblock> = .None,
 }
 
 /// Participant order is turn order. The zero-based turn and conditions share a row.
@@ -146,19 +151,32 @@ priv fn affiliation(body: str) -> Affiliation fails { contract.Problem } {
     edge
 }
 
+pub fn participant_key(actor: str, instance: str) -> str {
+    if instance.is_empty() { actor.clone() } else { "$actor/$instance" }
+}
+
+pub fn private_stats(p: Participant) -> bool {
+    !p.instance.is_empty() || p.starting.is_some() || !p.stats.is_empty() || !p.hp.is_empty() || !p.initiative.is_empty()
+}
+
 priv fn encounter(body: str) -> Encounter fails { contract.Problem } {
     let fight = decode<Encounter>(body)?
     if fight.name.trim().is_empty() || fight.turn >= fight.participants.len() { fail invalid() }
     if !fight.map.is_empty() && kind(fight.map)? != "map" { fail invalid() }
     check_access(fight.visibility, fight.shared, ["name", "map", "participants", "turn"])?
     let shared = fight.shared.contains("participants")
-    let actors: Set<str> = Set.new()
+    let instances: Set<str> = Set.new()
+    let tokens: Set<str> = Set.new()
     for p in fight.participants {
-        if kind(p.actor)? != "npc" || !actors.insert(p.actor.clone()) { fail invalid() }
-        if !p.token.is_empty() && (fight.map.is_empty() || kind(p.token)? != "token") { fail invalid() }
+        if kind(p.actor)? != "npc" || !instances.insert(participant_key(p.actor, p.instance)) { fail invalid() }
+        if !p.instance.is_empty() { let _ = kind("instance:${p.instance}")? }
+        if !p.token.is_empty() && (fight.map.is_empty() || kind(p.token)? != "token" || !tokens.insert(p.token.clone())) {
+            fail invalid()
+        }
+        if p.starting is .Some(block) && !stat_issue(block).is_empty() { fail invalid() }
         // History shares a whole field. A participant array containing GM
         // statistics cannot be granted to a narrower reader.
-        if shared && !p.stats.is_empty() { fail invalid() }
+        if shared && private_stats(p) { fail invalid() }
         let seen: Set<str> = Set.new()
         for condition in p.conditions {
             if condition.trim().is_empty() || !seen.insert(condition.clone()) { fail invalid() }

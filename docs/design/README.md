@@ -6,7 +6,7 @@ Choose [workspaces and panes](ux-workspaces.md), [native windows](ux-windows.md)
 [Live Play and NPCs](ux-live.md). Read [revision precedence](revisions.md)
 before comparing older states. [Inventory and recovery](inventory.md) covers all imports.
 
-Start at a [matrix requirement](../architecture/matrix.md) or follow a Q link below to its owner, implementation and [acceptance plan](../architecture/journeys.md). Use the PNG for layout and visible state, the MP4 for interactions and feedback. Capture the running Mac app with synthetic data under the [UI completion procedure](../architecture/verification.md#ui-completion).
+Use the [component guide](components.md) to map these references to native controls. Start at a [matrix requirement](../architecture/matrix.md) or follow a Q link below to its owner, implementation and [acceptance plan](../architecture/journeys.md). Use the PNG for layout and visible state, the MP4 for interactions and feedback. Capture the running Mac app with synthetic data under the [UI completion procedure](../architecture/verification.md#ui-completion).
 
 **Compare only the stated behavior within the linked scope.** A design does not approve features or prove implementation. **Proposed** and **deferred** work retain their matrix status. **Explore** means the concept has no approved contract. Flag conflicts for review and follow the owning decision.
 

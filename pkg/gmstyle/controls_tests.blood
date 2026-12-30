@@ -283,7 +283,7 @@ test "the rail, active tool and unavailable instrument retain separate ink, focu
 
 priv fn wrapped_action(s: Sample, mut v: ui.View<u64>) {
     reference_action(mut v, s.theme, "wrap", "Mara Venn · North ferry landing",
-        Control { role: s.overrideRole, w: .Fill, name: "Linked record" }, 4)
+        Control { role: s.overrideRole, w: .Fill, name: "Linked record" }, "", 4)
 }
 
 test "a wrapping control keeps one named focus target with readable ink on its own painted surface" {

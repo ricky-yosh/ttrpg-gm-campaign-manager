@@ -85,6 +85,17 @@ references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 
 ### Private editing on Linux
 
+Use `scripts/test.sh --trial gm-offscreen --case statblock --case stat-instances --case initiative`
+for private combat prep. The [statblock walk](../gm/statblock_walk.blood)
+adds size and HP, saves once, edits, cancels, switches NPCs and opens a
+fresh GM. The [driver](statblock_walk.blood) checks the entire saved row,
+revision, private history, fresh binding and release CLI read after reopen.
+In `stat-instances`, edit one of two Watchmen, advance and save. Change
+the template from 16 HP to 99 via the CLI, then reopen both 16 HP starting
+copies with independent HP, initiative and conditions. The
+[full case](../../docs/architecture/journeys.md#j1-mac-editing) also needs
+adding the copies in Records, linked tokens, conflicts and visual review.
+
 With [offscreen Rune](../../PROGRESS/rune-linux.md) available, run
 `scripts/test.sh --trial gm-offscreen` after building both profiles.
 Use `VK_DRIVER_FILES` only for a trusted local Vulkan installation outside
@@ -198,6 +209,11 @@ Pair it with [`watch-sibling`](../../PROGRESS/detached-save25.md) for
 a second, detached draft of the same record and a guarded conflict resolution.
 
 ### Visible private editing
+
+Run `scripts/test.sh --trial gm-visible --case statblock --case stat-instances --case initiative`
+for the [same combat prep](#private-editing-on-linux) in the Mac window.
+Keep evidence of focus on Edit and Cancel, the return to Read, reopened HP
+and distinct current values for the two combatants.
 
 On an isolated Mac with one private built-in display and no audience, run
 `scripts/test.sh --trial gm-visible` explicitly. It opens and resizes the

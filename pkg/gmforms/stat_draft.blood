@@ -1,0 +1,147 @@
+namespace gmforms;
+
+// The saved block stays intact while its editor is closed. A local row
+// key survives deletions and reflow and is never serialized as a rule.
+priv struct FeatureKey {
+    slot: u64,
+    group: str,
+}
+
+priv struct StatDraft {
+    source: Option<model.Statblock> = .None,
+    editing: bool = false,
+    removing: bool = false,
+    next: u64 = 0,
+    features: Vec<FeatureKey> = [],
+}
+
+priv fn add_feature(mut f: Form, feature: model.Feature) -> u64 {
+    f.stats.next += 1
+    let slot = f.stats.next
+    f.stats.features.push(FeatureKey { slot, group: feature.group.clone() })
+    f.fields.insert("feature/$slot/name", lines(feature.name))
+    f.fields.insert("feature/$slot/description", lines(feature.description))
+    slot
+}
+
+priv fn begin_stats(mut f: Form) {
+    f.stats.editing = true
+    let block = f.stats.source.clone() ?? model.new_statblock()
+    for field in model.stat_fields() {
+        f.fields.insert("stat/${field.key}", lines(block.values.lookup(field.key) ?? ""))
+    }
+    for feature in block.features { let _ = add_feature(mut f, feature) }
+}
+
+priv fn end_stats(mut f: Form, move source: Option<model.Statblock>) {
+    if f.stats.editing {
+        for key in f.fields.keys_view().to_vec() {
+            if key.starts_with("stat/") || key.starts_with("feature/") { let _ = f.fields.remove(key) }
+        }
+    }
+    f.reading.retain { key => !key.starts_with("feature/") }
+    f.stats = StatDraft { source: move source, next: f.stats.next }
+}
+
+priv fn stat_value(f: Form) -> Option<model.Statblock> {
+    if !f.stats.editing { return f.stats.source.clone() }
+    if f.stats.removing { return .None }
+    let block = model.new_statblock()
+    // Put.body is embedded JSON. The wire orders object keys, and the
+    // owner preserves that order when encoding this string map. Match it
+    // before submission so receipt checks can remain byte-exact.
+    let keys: Vec<str> = []
+    for field in model.stat_fields() { keys.push(field.key.clone()) }
+    keys.sort()
+    for key in keys {
+        let raw = value(f, "stat/$key")
+        if !raw.is_empty() { block.values.insert(key.clone(), move raw) }
+    }
+    for feature in f.stats.features {
+        let key = "feature/${feature.slot}"
+        block.features.push(model.Feature {
+            group: feature.group.clone(), name: value(f, "$key/name"), description: value(f, "$key/description"),
+        })
+    }
+    .Some(block)
+}
+
+priv fn stat_field(key: str) -> bool { key.starts_with("stat/") || key.starts_with("feature/") }
+
+priv fn stat_input(body: ui.Id, key: str, line: u64) -> ui.Id {
+    let group = body.child("stat-editor")
+    if key.starts_with("stat/") {
+        for spec in model.stat_fields() {
+            if key == "stat/${spec.key}" { return group.child(spec.section).child(key).child("line/$line") }
+        }
+    }
+    group.child(key).child("line/$line")
+}
+
+/// Capture the actual control before replacing Read with Edit (or back).
+/// A narrow record can have a long stretch of notes before this target.
+pub fn stat_origin(s: State, action: StatAction) -> ui.Id {
+    let editor = body_id(s).child("stat-editor")
+    match action {
+        .Edit => stat_start(s)
+        .Cancel => editor.child("header").child("cancel")
+        .Add(group) => editor.child("add/$group")
+        _ => ui.Id.none()
+    }
+}
+
+pub enum StatAction {
+    Edit
+    Cancel
+    Remove
+    Add(str)
+    Drop(u64)
+}
+
+// Save uses the normal guarded record path. Cancel rolls back this
+// section only, including while there is an unrelated notes draft.
+priv fn change_stats(mut s: State, mut c: client.State, move action: StatAction) fails { contract.Problem } {
+    let id = selected(s)
+    if kind(id) != "npc" || s.form.deleting || client.pending_for(c, s.editor) { fail conflict() }
+    if action is .Edit {
+        if s.access != .Ready { fail contract.Problem { kind: "access.denied" } }
+        if s.form.stats.editing { fail invalid() }
+        begin_stats(mut s.form)
+        s.focus = .Some(field_id(s, id, "stat/size", 0))
+        s.comparing = false
+        return
+    }
+    if !s.form.stats.editing { fail invalid() }
+    if action is .Cancel {
+        let source = s.form.stats.source.clone()
+        end_stats(mut s.form, move source)
+        s.focus = .Some(stat_start(s))
+    } else if action is .Remove {
+        if s.form.stats.source.is_none() { fail invalid() }
+        s.form.stats.removing = !s.form.stats.removing
+    } else if s.form.stats.removing { fail conflict() }
+    else if action is .Add(group) {
+        if !model.stat_groups().contains(group) || s.form.stats.features.len() >= 128 { fail invalid() }
+        let slot = add_feature(mut s.form, model.Feature { group: group.clone(), name: "", description: "" })
+        s.focus = .Some(field_id(s, id, "feature/$slot/name", 0))
+    } else if action is .Drop(slot) {
+        let count = s.form.stats.features.len()
+        s.form.stats.features.retain { item => item.slot != slot }
+        if count == s.form.stats.features.len() { fail invalid() }
+        let _ = s.form.fields.remove("feature/$slot/name")
+        let _ = s.form.fields.remove("feature/$slot/description")
+        s.form.reading.retain { key => key != "feature/$slot/description" }
+    }
+    remember(mut s, mut c)?
+}
+
+// Only close a successful edit after the cache confirms the exact body.
+// If the GM kept typing, Cancel must return to the newly committed copy.
+priv fn accept_stats(mut f: Form, saved: contract.Row) {
+    if !f.stats.editing || saved.body == "null" { return }
+    let .Ok(npc) = try decode<model.Prep>(saved.body) else { return }
+    if encode(f) == saved.body {
+        end_stats(mut f, npc.statblock)
+        if f.stats.source.is_some() { f.page = .Read; f.anchor = .None }
+    } else { f.stats.source = npc.statblock }
+}

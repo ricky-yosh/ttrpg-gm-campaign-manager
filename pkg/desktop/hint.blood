@@ -1,0 +1,45 @@
+namespace desktop;
+
+// Only fixed command names, keyed by their exact private control paths.
+// In particular, never take a label from workspace or document content.
+priv fn hint_target(s: State, id: ui.Id) -> bool {
+    if id.is_none() || !s.safe || !s.ctrl.trusted || s.c.isolated || s.c.shielded ||
+        layout_pending(s) || canvas_focus(s) || s.closeAsked || s.askEditor != 0 ||
+        s.table.check || s.table.inspect.is_some() || !s.links.node.is_none() || recovery_host(s).is_some() { return false }
+    let root = ui.key("root")
+    let history = root.child("toolbar").child("identity")
+    if id == history.child("undo").child("action") || id == history.child("redo").child("action") { return true }
+    let heading = root.child("arrangement").child("heading")
+    for pane in s.layout.tree.panes {
+        let tabs = heading.index(pane.id).child("tabs")
+        if id == tabs.child("new").child("action") || id == tabs.child("tools").child("action") ||
+            id == tabs.child("max").child("action") { return true }
+    }
+    if s.tab == .Map {
+        let panel = layout_parent(s.active).child("workspace").child("map").child("panel")
+        let zoom = panel.child("zoom").child("actions")
+        if id == zoom.child("in").child("action") || id == zoom.child("fit").child("action") ||
+            id == zoom.child("out").child("action") { return true }
+        let tools = panel.child("dock").child("tools")
+        for name in ["Move", "Pan", "Reveal", "Conceal", "Author", "Artwork", "Paint", "Erase"] {
+            if id == tools.child(name).child("action") { return true }
+        }
+    }
+    false
+}
+
+priv fn hint_feedback(mut s: State, scene: ui.Scene<Msg>, focused: bool, now: u64) -> bool {
+    let target = scene.hovered()
+    if scene.focus_visible() && hint_target(s, scene.focused()) { target = scene.focused() }
+    if !focused || !hint_target(s, target) { target = ui.Id.none() }
+    gmstyle.sample_hint(mut s.hint, scene, target, now)
+}
+
+priv fn draw_hint(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
+    if !hint_target(s, s.hint.target) { return }
+    // Use only the workspace stack. Even a toolbar trigger cannot cover
+    // Pause, Blank, Stop or the status bar.
+    let bounds = layout_frame(s)
+    let area = ui.Rect.new(0.0, workspace_insets(s).top, bounds.w, bounds.h)
+    gmstyle.hint_overlay(mut v, t, s.hint, area)
+}

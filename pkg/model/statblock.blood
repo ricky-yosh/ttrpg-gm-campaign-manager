@@ -1,0 +1,94 @@
+namespace model;
+
+/// GM-entered values. The field set describes authoring order, never computed rules.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Statblock {
+    pub fieldSet: str,
+    pub version: u64,
+    pub values: Map<str, str> = Map.new(),
+    pub features: Vec<Feature> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Feature {
+    pub group: str,
+    pub name: str,
+    pub description: str,
+}
+
+pub struct StatField {
+    pub key: str,
+    pub label: str,
+    pub section: str,
+}
+
+pub fn new_statblock() -> Statblock {
+    Statblock { fieldSet: "dnd-2024", version: 1 }
+}
+
+pub fn stat_fields() -> Vec<StatField> {
+    [
+        StatField { key: "size", label: "Size", section: "Identity" },
+        StatField { key: "type", label: "Creature type", section: "Identity" },
+        StatField { key: "alignment", label: "Alignment", section: "Identity" },
+        StatField { key: "ac", label: "Armor class", section: "Combat" },
+        StatField { key: "hp", label: "Hit points", section: "Combat" },
+        StatField { key: "speed", label: "Speed", section: "Combat" },
+        StatField { key: "initiative", label: "Initiative", section: "Combat" },
+        StatField { key: "str", label: "STR", section: "Abilities" },
+        StatField { key: "dex", label: "DEX", section: "Abilities" },
+        StatField { key: "con", label: "CON", section: "Abilities" },
+        StatField { key: "int", label: "INT", section: "Abilities" },
+        StatField { key: "wis", label: "WIS", section: "Abilities" },
+        StatField { key: "cha", label: "CHA", section: "Abilities" },
+        StatField { key: "saves", label: "Saving throws", section: "Defenses and skills" },
+        StatField { key: "skills", label: "Skills", section: "Defenses and skills" },
+        StatField { key: "vulnerabilities", label: "Vulnerabilities", section: "Defenses and skills" },
+        StatField { key: "resistances", label: "Resistances", section: "Defenses and skills" },
+        StatField { key: "immunities", label: "Immunities", section: "Defenses and skills" },
+        StatField { key: "conditionImmunities", label: "Condition immunities", section: "Defenses and skills" },
+        StatField { key: "senses", label: "Senses", section: "Details" },
+        StatField { key: "languages", label: "Languages", section: "Details" },
+        StatField { key: "challenge", label: "Challenge", section: "Details" },
+        StatField { key: "proficiency", label: "Proficiency bonus", section: "Details" },
+    ]
+}
+
+pub fn stat_groups() -> Vec<str> {
+    ["Traits", "Actions", "Bonus actions", "Reactions", "Legendary actions"]
+}
+
+pub fn stat_issue(block: Statblock) -> str {
+    let current = new_statblock()
+    if block.fieldSet != current.fieldSet || block.version != current.version {
+        return "Unsupported statblock field set or version."
+    }
+    if block.values.is_empty() && block.features.is_empty() { return "Add a statistic or feature." }
+    let count: u64 = 0
+    for field in stat_fields() {
+        let .Some(value) = block.values.get_view(field.key) else { continue }
+        count += 1
+        if value.trim().is_empty() { return "Enter a value for ${field.label} or remove it." }
+        if value.len() > 2048 { return "${field.label} exceeds 2048 bytes." }
+        if field.section == "Abilities" {
+            let score = std.num.parse_u64(value) ?? 0
+            if score < 1 || score > 30 || value != "$score" { return "Enter ${field.label} as a whole number from 1 to 30." }
+        }
+    }
+    if count != block.values.len() { return "Unknown statblock field." }
+    if block.features.len() > 128 { return "Use at most 128 features." }
+    let groups = stat_groups()
+    for feature in block.features {
+        if !groups.contains(feature.group) { return "Unknown feature group." }
+        if feature.name.trim().is_empty() { return "Give each feature a name." }
+        if feature.description.trim().is_empty() { return "Describe each feature." }
+        if feature.name.len() > 256 { return "Feature name exceeds 256 bytes." }
+        if feature.description.len() > 16384 { return "Feature description exceeds 16384 bytes." }
+    }
+    // Leave room for the row, envelope and before/after journal on
+    // the bounded owner channel. Count escaped UTF-8, not characters.
+    if std.json.encode(block).len() > 131072 { return "Keep this statblock under 128 KiB." }
+    ""
+}

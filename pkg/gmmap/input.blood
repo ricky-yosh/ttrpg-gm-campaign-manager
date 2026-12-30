@@ -191,6 +191,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Marker(next) => focus_marker(mut s, next)
         .EditMap if !s.board.id.is_empty() => return .Select(s.board.id.clone())
         .EditMarker if !s.marker.is_empty() => return .Select(s.marker.clone())
+        .Inspect(link) => {
+            if token_link(s, c, ctx) is .Some(saved) && link == saved { return .Select(saved.target.clone()) }
+        }
         .Zoom(more) => zoom(mut s, more)
         .Fit => {
             release_capture(mut s)

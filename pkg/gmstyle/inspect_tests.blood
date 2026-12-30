@@ -1,0 +1,229 @@
+namespace gmstyle;
+
+priv fn inspect_controls(s: Sample, mut v: ui.View<u64>) {
+    let t = s.theme
+    let panel = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, gap: t.gap,
+        pad: ui.Insets.all(t.gap), style: style(mut v, t, .Panel) })
+    defer v.end(move panel)
+    button(mut v, t, "edit", "Edit", 1)
+    action(mut v, t, "save", "Save", Control { disabled: true }, 2)
+    action(mut v, t, "row", "Briar Glen", Control { role: .List, w: .Fill, selected: s.selected }, 3)
+    action(mut v, t, "tab", "Crossing the North Ferry at Briar Glen",
+        Control { role: .Tab, w: .Fill, selected: s.selected }, 5)
+    field(mut v, t, "filter", "Find a record", ui.TextField { value: "Briar" }) { move _change => 4 }
+}
+
+priv fn inspect_frame(scene: ui.Scene<u64>, ids: [ui.Id], before: [ui.RectSnapshot]) {
+    let findings = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Light, ..ui.LayoutLintConfig.strict() })
+    assert findings.is_empty()
+    ui.lint_contrast(scene, ui.ContrastConfig { theme: .Light }, mut findings)
+    assert findings.is_empty()
+    let after = ui.snapshot_rects(scene, ids)
+    // Invariance only compares matched IDs. Missing controls must fail too.
+    assert after.len() == ids.len()
+    ui.lint_layout_invariance(before, after, 0.0, mut findings)
+    assert findings.is_empty()
+}
+
+priv fn inspect_interaction(prefs: Preferences) {
+    let s = Sample { theme: sea_glass(prefs) }
+    let scene = ui.Scene.open<u64>(64, 240.0, 560.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_controls)
+    let root = ui.key("panel")
+    let edit = root.child("edit")
+    let save = root.child("save")
+    let row = root.child("row")
+    let tab = root.child("tab")
+    let filter = root.child("filter")
+    let ids = [edit, save, row, tab, filter]
+    let before = ui.snapshot_rects(scene, ids)
+    assert before.len() == ids.len()
+    assert before[3].rect.h > s.theme.control
+    assert before[4].rect.h == field_height(s.theme)
+    assert before[2].rect.w == before[4].rect.w
+    inspect_frame(scene, ids, before)
+    // Rune skips disabled nodes during contrast lint.
+    let .Some(i) = scene.slab.shown.find(save) else { assert false; return }
+    let st = scene.slab.shown.style[i]
+    assert_contrast(st.color, st.bg)
+    assert scene.control(save).is_none()
+    for id in [edit, row, tab, filter] {
+        scene.input_with(mut s, .Key { key: .Tab }, inspect_controls, record)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_controls)
+        assert scene.focused() == id && scene.focus_visible()
+        inspect_frame(scene, ids, before)
+    }
+    let r = before[0].rect
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    scene.input_with(mut s, .Move { x, y }, inspect_controls, record)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_controls)
+    assert scene.hovered() == edit
+    inspect_frame(scene, ids, before)
+    scene.input_with(mut s, .Down { x, y }, inspect_controls, record)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_controls)
+    assert scene.pressed() == edit && s.hits.is_empty()
+    inspect_frame(scene, ids, before)
+    scene.input_with(mut s, .Up { x, y }, inspect_controls, record)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_controls)
+    assert scene.pressed().is_none() && s.hits == [1]
+    inspect_frame(scene, ids, before)
+    s.selected = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_controls)
+    for id in [row, tab] {
+        assert scene.a11y.node(id) is .Some(node) && (node.flags & ui.SELECTED) != 0
+    }
+    inspect_frame(scene, ids, before)
+}
+
+test "Sea Glass controls keep their bounds and contrast through Tab, press and selection" {
+    inspect_interaction(Preferences {})
+}
+
+test "Enlarged high contrast controls keep their bounds and contrast with reduced motion" {
+    inspect_interaction(Preferences { scale: 2.0, contrast: true, reduced: true })
+}
+
+priv fn composite_choice(mut v: ui.View<u64>, s: Sample, key: str, name: str, disabled: bool) {
+    let stack = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed { pt: s.theme.control } })
+    defer v.end(move stack)
+    target(mut v, s.theme, "action", name, Control {
+        role: .List, w: .Fill, h: .Fill, selected: s.hits.contains(5), disabled,
+    }, if disabled { 6 } else { 5 })
+    text(mut v, s.theme, "face", name, .Entry)
+    v.decorative()
+}
+
+priv fn sized_choices(s: Sample, mut v: ui.View<u64>) {
+    let t = s.theme
+    let panel = v.open_col("choices", ui.Box { w: .Fill, h: .Fill, gap: t.gap,
+        pad: ui.Insets.all(t.gap), style: style(mut v, t, .Panel) })
+    defer v.end(move panel)
+    action(mut v, t, "fixed", "Town", Control {
+        role: .List, w: .Fixed { pt: 210.0 }, selected: s.hits.contains(1),
+    }, 1)
+    action(mut v, t, "hug", "Notes", Control { role: .Tab, selected: s.hits.contains(2) }, 2)
+    action(mut v, t, "wide", "Guild", Control {
+        role: .List, w: .Fill, h: .Fixed { pt: t.control }, selected: s.hits.contains(3),
+    }, 3)
+    v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: t.control } }) { mut v =>
+        action(mut v, t, "fill", "Plans", Control {
+            role: .Tab, w: .Fill, h: .Fill, selected: s.hits.contains(4),
+        }, 4)
+    }
+    composite_choice(mut v, s, "place", "Briar Glen", false)
+    composite_choice(mut v, s, "locked", "North Ferry", true)
+}
+
+priv fn assert_composite(scene: ui.Scene<u64>, base: ui.Id, name: str) {
+    let id = base.child("action")
+    let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
+    assert scene.slab.v.decl.text_len[i.to_u64()] == 0
+    assert scene.a11y.speak(id).contains(name)
+    assert scene.rect_of(id) == scene.rect_of(base)
+    assert scene.a11y.node(base.child("face")).is_none()
+    assert scene.control(base.child("face")).is_none()
+}
+
+test "Keyboard selection preserves sized choices and composite targets without duplicate captions" {
+    for prefs in [Preferences {}, Preferences { scale: 2.0, contrast: true, reduced: true }] {
+        let s = Sample { theme: sea_glass(prefs) }
+        let scene = ui.Scene.open<u64>(64, 360.0, 520.0)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sized_choices)
+        let root = ui.key("choices")
+        let place = root.child("place")
+        let locked = root.child("locked")
+        let denied = locked.child("action")
+        let ids = [root.child("fixed"), root.child("hug"), root.child("wide"),
+            root.child("row").child("fill"), place.child("action"), denied]
+        let names = ["Town", "Notes", "Guild", "Plans", "Briar Glen"]
+        let before = ui.snapshot_rects(scene, ids)
+        assert before.len() == ids.len()
+        assert before[0].rect.w == 210.0
+        assert before[2].rect.h == s.theme.control && before[3].rect.h == s.theme.control
+        inspect_frame(scene, ids, before)
+        assert_composite(scene, place, "Briar Glen")
+        assert_composite(scene, locked, "North Ferry")
+        assert scene.control(denied).is_none()
+        assert scene.a11y.node(denied) is .Some(off) && (off.flags & ui.DISABLED) != 0
+        scene.input_with(mut s, .Activate(denied), sized_choices, record)
+        let r = before[5].rect
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        scene.input_with(mut s, .Down { x, y }, sized_choices, record)
+        scene.input_with(mut s, .Up { x, y }, sized_choices, record)
+        assert s.hits.is_empty()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sized_choices)
+        inspect_frame(scene, ids, before)
+        for i in 0..names.len() {
+            let id = ids[i]
+            assert scene.a11y.node(id) is .Some(offered) && (offered.flags & ui.SELECTED) == 0
+            assert scene.a11y.speak(id).contains(names[i])
+            scene.input_with(mut s, .Key { key: .Tab }, sized_choices, record)
+            assert scene.focused() == id && scene.focus_visible()
+            scene.input_with(mut s, .Key { key: .Space }, sized_choices, record)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, sized_choices)
+            assert scene.focused() == id && s.hits.len() == i + 1 && s.hits[i] == i + 1
+            let .Some(node) = scene.a11y.node(id) else { assert false; return }
+            assert node.role is .Button && node.label_len > 0 && (node.flags & ui.SELECTED) != 0
+            assert scene.a11y.speak(id).contains(names[i])
+            inspect_frame(scene, ids, before)
+        }
+        assert_composite(scene, place, "Briar Glen")
+        assert_composite(scene, locked, "North Ferry")
+        let .Some(blocked) = scene.a11y.node(denied) else { assert false; return }
+        assert (blocked.flags & ui.SELECTED) != 0 && (blocked.flags & ui.DISABLED) != 0
+        scene.input_with(mut s, .Key { key: .Tab }, sized_choices, record)
+        assert scene.focused() != denied
+        scene.input_with(mut s, .Activate(denied), sized_choices, record)
+        assert s.hits == [1,2,3,4,5] && scene.control(denied).is_none()
+    }
+}
+
+priv fn inspect_preview(s: Sample, mut v: ui.View<u64>) {
+    v.row("examples", ui.Box.fill().with_pad_all(s.theme.gap)) { mut row =>
+        icon_label(mut row, s.theme, "preview", "eye", "Player preview", 1)
+    }
+}
+
+test "clicking a leading image or activating the caption uses a single accessible button" {
+    for prefs in [Preferences {}, Preferences { scale: 2.0, contrast: true, reduced: true }] {
+        let s = Sample { theme: sea_glass(prefs) }
+        let scene = ui.Scene.open<u64>(32, 480.0, 100.0)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_preview)
+        let root = ui.key("examples").child("preview")
+        let action = root.child("action")
+        let icon = root.child("leading").child("icon")
+        let caption = root.child("leading").child("caption")
+        let ids = [action, icon, caption]
+        let before = ui.snapshot_rects(scene, ids)
+        assert before.len() == 3 && scene.a11y.speak(action).contains("Player preview")
+        assert scene.a11y.node(icon).is_none() && scene.control(icon).is_none()
+        let rect = before[1].rect
+        let x = rect.x + rect.w * 0.5
+        let y = rect.y + rect.h * 0.5
+        scene.input_with(mut s, .Down { x, y }, inspect_preview, record)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_preview)
+        assert scene.pressed() == action && s.hits.is_empty()
+        inspect_frame(scene, ids, before)
+        scene.input_with(mut s, .Up { x, y }, inspect_preview, record)
+        let words = before[2].rect
+        assert words.x >= rect.right() && words.right() <= before[0].rect.right()
+        assert scene.a11y.node(caption).is_none() && scene.control(caption).is_none()
+        scene.input_with(mut s, .Down { x: words.x + 1.0, y }, inspect_preview, record)
+        scene.input_with(mut s, .Up { x: words.x + 1.0, y }, inspect_preview, record)
+        assert s.hits == [1, 1]
+        scene.input_with(mut s, .Focus(action), inspect_preview, record)
+        scene.input_with(mut s, .Key { key: .Space }, inspect_preview, record)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_preview)
+        assert s.hits == [1, 1, 1] && scene.focused() == action
+        inspect_frame(scene, ids, before)
+    }
+}

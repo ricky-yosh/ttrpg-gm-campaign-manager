@@ -9,6 +9,7 @@ Package {
         Dep { name: "contract" },
         Dep { name: "model" },
         Dep { name: "maps" },
+        Dep { name: "wire" },
         Dep { name: "gmview" },
     ],
     test_deps: [

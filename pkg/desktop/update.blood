@@ -158,12 +158,22 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 return
             }
             if (m is .Follow(_) || m is .ReturnLink || m is .ResumeLink(_)) && !link_action(mut s) { return }
+            let source = if m is .Stats(action) { gmforms.stat_origin(s.forms, action) } else { ui.Id.none() }
             let effect = gmforms.update(mut s.forms, mut s.c, s.ctx, move m)?
             if gmforms.awaiting_visit(s.forms) { route_link(mut s, mut cmds)? }
-            if gmforms.take_focus(mut s.forms) is .Some(id) { cmds.focus(id) }
+            if gmforms.take_focus(mut s.forms) is .Some(id) {
+                cmds.focus(id)
+                if !source.is_none() {
+                    s.controlVisit = .Some(ControlVisit { origin:s.hosts.dispatch, source, target:id,
+                        recordBody:gmforms.link_body(s.forms), generation:s.ctx.generation,
+                        revision:client.draft_revision(s.c,s.active) })
+                }
+            }
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
+            // A queued private lookup must never interrupt a Live gesture.
+            if m is .Inspect(_) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
             if m is .Input(e) && canvas_focus(s) &&
                 e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. } &&
                 focus_bounds(s,layout_theme(s)).contains(e.x,e.y) {
@@ -185,7 +195,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         }
         .Plan(m) => {
             if m is .Visit { source, target } {
-                s.planVisit = .Some(PlanVisit { origin:s.hosts.dispatch, source, target,
+                s.controlVisit = .Some(ControlVisit { origin:s.hosts.dispatch, source, target,
                     generation:s.ctx.generation, revision:client.draft_revision(s.c,s.active) })
                 return
             }

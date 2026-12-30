@@ -903,6 +903,12 @@ test "a single proposed change keeps the decision close to its result inside Rec
         defer scene.close()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
         let .Some(sheet) = scene.rect_of(root) else { assert false; return }
+        let inspector = shown_style(scene, root)?
+        assert inspector.overlay && inspector.blocks_input && inspector.clip_children
+        let proposedStyle = shown_style(scene, field.child("Proposed"))?
+        // Rune projects descendants onto the same paint layer as their sheet.
+        assert proposedStyle.overlay && !proposedStyle.blocks_input
+        assert proposedStyle.bg == gmstyle.appearance(layout_theme(s), .Inset).bg
         let .Some(current) = scene.rect_of(field.child("Current")) else { assert false; return }
         let .Some(proposed) = scene.rect_of(field.child("Proposed")) else { assert false; return }
         let .Some(result) = scene.rect_of(field.child("Result")) else { assert false; return }

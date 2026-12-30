@@ -1,0 +1,153 @@
+namespace desktop;
+
+priv fn stat_instances_walk() -> Vec<WalkPhase> {
+    let root = records_root()
+    let index = root.child("browser").child("index")
+    let record = root.child("encounter:gate")
+    let body = record.child("body")
+    let hp = body.child("live/npc:ash").child("hp/npc:ash").child("line/0")
+    let initiative = body.child("live/npc:ash").child("initiative/npc:ash").child("line/0")
+    [
+        WalkPhase { name:"stat-instances-start", actions:[
+            .Until(1), .Resize(1280,900), .Click(index.child("encounter:gate").child("action")),
+            .Click(body.child("mode")), .Capture("instance-first"),
+            .Click(hp), .Key('a',1), .Type("5"),
+            .Click(initiative), .Key('a',1), .Type("late"), .Capture("instance-edited"),
+            .Click(body.child("next")), .Capture("instance-next"),
+        ] },
+        WalkPhase { name:"stat-instances-save", actions:[
+            .Save(record.child("status").child("actions").child("save"),2), .Capture("instance-saved"),
+        ] },
+    ]
+}
+
+priv fn stat_instances_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let body = records_root().child("encounter:gate").child("body")
+    let one = body.child("actor/npc:ash").child("action")
+    let two = body.child("actor/npc:ash/2").child("action")
+    if !accessible(scene,one).contains("Watchman") || !accessible(scene,two).contains("Watchman #2") {
+        fail issue("probe.instance-labels-$name")
+    }
+    if name == "instance-first" {
+        if !accessible(scene,one).contains("Marked") || !accessible(scene,two).contains("Prone") ||
+            scene.focused() != body.child("mode") { fail issue("probe.instance-first") }
+    } else if name == "instance-edited" {
+        if scene.focused() != body.child("live/npc:ash").child("initiative/npc:ash").child("line/0") ||
+            !accessible(scene,one).contains("HP 5") || !accessible(scene,one).contains("Init late") ||
+            !accessible(scene,two).contains("HP 16") || !accessible(scene,two).contains("Init +2") {
+            fail issue("probe.instance-edited")
+        }
+    } else if name == "instance-next" || name == "instance-saved" {
+        if !accessible(scene,body.child("current").child("action")).contains("Watchman #2") ||
+            !accessible(scene,two).contains("HP 16") || !accessible(scene,two).contains("Init +2") ||
+            accessible(scene,two).contains("Marked") || !accessible(scene,two).contains("Prone") {
+            fail issue("probe.instance-next")
+        }
+    }
+}
+
+priv fn stat_instances_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    if s.tab != .Records || !sample.windowFocused || sample.player != "stopped" ||
+        gmforms.selected(s.forms) != "encounter:gate" || client.pending_for(s.c,s.active) ||
+        s.privateCall.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+    if name == "instance-first" {
+        return sample.revision == 1 && sample.draftCount == 0
+    }
+    if name == "instance-saved" { return sample.revision == 2 && sample.draftCount == 0 }
+    let .Some(draft) = client.draft(s.c,s.active,"encounter:gate") else { return false }
+    let fight = std.json.decode<model.Encounter>(draft.local) catch { std.json.Bad { .. } => return false }
+    if sample.draftCount != 1 || draft.incoming.is_some() || sample.revision != 1 || fight.turn != (if name == "instance-next" { 1u64 } else { 0u64 }) ||
+        fight.participants.len() != 2 { return false }
+    let first = fight.participants[0]
+    let second = fight.participants[1]
+    let .Some(firstStart) = first.starting else { return false }
+    let .Some(secondStart) = second.starting else { return false }
+    first.hp == "5" && first.initiative == "late" && first.conditions == ["Marked"] &&
+        second.hp == "16" && second.initiative == "+2" && second.conditions == ["Prone"] &&
+        firstStart.values.lookup("hp") == .Some("16") && secondStart.values.lookup("hp") == .Some("16") &&
+        firstStart.values.lookup("initiative") == .Some("+2") && secondStart.values.lookup("initiative") == .Some("+2")
+}
+
+// The form, Save and Cancel all receive ordinary Rune pointer and text events.
+priv fn statblock_walk() -> Vec<WalkPhase> {
+    let root = records_root()
+    let index = root.child("browser").child("index")
+    let ash = index.child("npc:ash").child("action")
+    let record = root.child("npc:ash")
+    let body = record.child("body")
+    let editor = body.child("stat-editor")
+    let size = editor.child("Identity").child("stat/size").child("line/0")
+    let hp = editor.child("Combat").child("stat/hp").child("line/0")
+    let edit = body.child("dossier").child("references").child("stat-start")
+    [
+        WalkPhase { name:"stat-start", actions:[
+            .Until(1), .Resize(1280,900), .Click(ash), .Click(body.child("stat-start")),
+            .Click(size), .Type("Small"), .Click(hp), .Type("16"), .Capture("stat-draft"),
+        ] },
+        WalkPhase { name:"stat-save", actions:[
+            .Save(record.child("status").child("actions").child("save"),2), .Capture("stat-saved"),
+            .Click(edit), .Click(hp), .Key('a',1), .Type("42"), .Capture("stat-changed"),
+        ] },
+        WalkPhase { name:"stat-cancel", actions:[
+            .Click(editor.child("header").child("cancel")), .Capture("stat-restored"),
+            .Click(index.child("npc:river").child("action")), .Capture("stat-other"),
+            .Click(ash), .Capture("stat-return"),
+        ] },
+    ]
+}
+
+priv fn statblock_reopen_walk() -> Vec<WalkPhase> {
+    let ash = records_root().child("browser").child("index").child("npc:ash").child("action")
+    [ WalkPhase { name:"stat-reopen", actions:[
+        .Until(2), .Resize(1280,900), .Click(ash), .Capture("stat-reopened"),
+    ] } ]
+}
+
+priv fn statblock_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let body = records_root().child("npc:ash").child("body")
+    let editor = body.child("stat-editor")
+    let refs = body.child("dossier").child("references")
+    let stats = refs.child("statblock")
+    if name == "stat-other" {
+        if scene.rect_of(stats).is_some() ||
+            scene.control(records_root().child("npc:river").child("body").child("stat-start")).is_none() {
+            fail issue("probe.stat-other")
+        }
+    } else if name == "stat-draft" || name == "stat-changed" {
+        if scene.focused() != editor.child("Combat").child("stat/hp").child("line/0") ||
+            scene.control(editor.child("header").child("cancel")).is_none() { fail issue("probe.editor-$name") }
+    } else if scene.rect_of(editor).is_some() || scene.control(refs.child("stat-start")).is_none() ||
+        !scene.a11y.speak(stats.child("identity")).contains("Size Small") ||
+        !scene.a11y.speak(stats.child("Combat").child("hp").child("value")).contains("16") {
+        fail issue("probe.dossier-$name")
+    }
+    if name == "stat-restored" {
+        let start = refs.child("stat-start")
+        let .Some(bodyRect) = scene.rect_of(body) else { fail issue("probe.stat-body") }
+        let .Some(startRect) = scene.rect_of(start) else { fail issue("probe.stat-start") }
+        if scene.focused() != start || scene.control(start).is_none() || startRect.y < bodyRect.y ||
+            startRect.bottom() > bodyRect.bottom() { fail issue("probe.stat-return-focus") }
+    }
+}
+
+priv fn statblock_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    let selected = if name == "stat-other" { "npc:river" } else { "npc:ash" }
+    if s.tab != .Records || !sample.windowFocused || sample.player != "stopped" ||
+        gmforms.selected(s.forms) != selected || client.pending_for(s.c,s.active) ||
+        s.privateCall.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+    let .Some(row) = s.c.cache.rows.get_view("npc:ash") else { return false }
+    let initial = name == "stat-draft"
+    if sample.revision != (if initial { 1u64 } else { 2u64 }) || row.version != (if initial { "1" } else { "2" }) {
+        return false
+    }
+    if !initial && name != "stat-changed" { return sample.draftCount == 0 }
+    let .Some(draft) = client.draft(s.c,s.active,"npc:ash") else { return false }
+    let npc = std.json.decode<model.Prep>(draft.local) catch { std.json.Bad { .. } => return false }
+    let .Some(block) = npc.statblock else { return false }
+    let hp = if initial { "16" } else { "42" }
+    sample.draftCount == 1 && draft.base == row && draft.incoming.is_none() &&
+        npc.visibility == "private" && npc.shared.is_empty() &&
+        block.values.lookup("size") == .Some("Small") && block.values.lookup("hp") == .Some(hp)
+}

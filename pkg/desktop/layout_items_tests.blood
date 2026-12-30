@@ -30,6 +30,12 @@ test "a named workspace keeps one keyboard action on every navigation edge" {
         assert rect.x >= bar.x && rect.right() <= bar.right() && rect.y >= bar.y && rect.bottom() <= bar.bottom()
         let label = scene.a11y.speak(go)
         assert label.contains(name) && label.contains("Book") && label.contains("selected")
+        let chosen = shown_style(scene, go)?
+        let other = rail.child("space-1").child("icon").child("action")
+        let idle = shown_style(scene, other)?
+        assert chosen.bg == gmstyle.appearance(layout_theme(s), .Selected).bg && chosen.focus_for == go
+        assert idle.bg == .Some(ui.Color.clear()) && idle.focus_for == other
+        assert scene.a11y.node(other) is .Some(node) && (node.flags & ui.SELECTABLE) != 0 && (node.flags & ui.SELECTED) == 0
         for key in ["create", "options"] {
             let id = rail.child(key).child("action")
             let .Some(tool) = scene.rect_of(id) else { fail mismatch() }
@@ -66,6 +72,10 @@ test "mounted tabs retain the saved title and editor kind while private document
     let tab = list.child("tab-${row.id}")
     let map = root.index(gmlayout.pane(s.layout, board.editor)).child("tabs").child("tab-${board.id}")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let grip = list.child("tools").child("action")
+    let style = shown_style(scene, grip)?
+    assert style.focus_for == grip && style.bg == .Some(ui.Color.clear()) && style.pressed_bg == style.hover_bg
+    assert style.font.size_pt > 0.0 && scene.a11y.node(grip) is .Some(tool) && (tool.flags & ui.SELECTABLE) == 0
     let name = scene.a11y.speak(tab)
     let savedMap = scene.a11y.speak(map)
     assert name.contains("Inn") && name.contains("Records") && name.contains("selected")
@@ -137,6 +147,10 @@ test "pane dividers have a full drag target and an aligned ratio in either direc
         }
         assert (if across { original.w } else { original.h }) == 10.0
         assert scene.rect_of(readout).is_none() && scene.a11y.speak(handle).contains("50%")
+        let direction = if across { "left or right" } else { "up or down" }
+        assert scene.a11y.speak(handle).contains(direction)
+        let style = shown_style(scene, handle)?
+        assert style.focus_for == handle && style.font.size_pt > 0.0
         let x = original.x + (if across { 1.0 } else { original.w / 2.0 })
         let y = original.y + (if across { original.h / 2.0 } else { 1.0 })
         scene.input_with(mut s, .Down { x, y }, command_view, command_input)
@@ -484,6 +498,9 @@ test "UX-59 docked close centers one decision, shields pane tools and leaves Sto
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert s.askEditor == editor && scene.focused() == field
         assert scene.a11y.node(id) is .Some(dialog) && dialog.role is .Dialog
+        let dialogStyle = shown_style(scene, id)?
+        assert dialogStyle.overlay && !dialogStyle.blocks_input
+        assert dialogStyle.shadow_blur == gmstyle.surface(layout_theme(s), .Dialog).shadow_blur
         let .Some(sheet) = scene.rect_of(id) else { fail mismatch() }
         assert scene.rect_of(arrangement) == .Some(area) && sheet.w < area.w && sheet.h < area.h
         assert std.f32.abs(sheet.x + sheet.w * 0.5 - area.x - area.w * 0.5) < 1.0

@@ -364,9 +364,11 @@ test "keyboard search focuses Activity on first mount and reuses the pinned filt
 test "Activity takes keyboard focus beside Notes with and without a stacked Plan" {
     // Activity owns a separate column at every width. It must not hide
     // the GM's existing Notes or Plans to open the command result.
-    for size in [(940.0f32, 600.0f32), (940.0f32, 760.0f32), (1180.0f32, 760.0f32),
+    for size in [(940.0f32, 574.0f32), (940.0f32, 600.0f32), (940.0f32, 760.0f32), (1180.0f32, 760.0f32),
         (1380.0f32, 760.0f32), (1700.0f32, 760.0f32)] {
         let (width, height) = size
+        // The Mac title bar already takes these 26 points at 600.
+        if std.os.macos() && height == 574.0 { continue }
         for plansOpen in [false, true] {
             let scene = ui.Scene.open<Msg>(2048, width, height)
             defer scene.close()

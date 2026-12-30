@@ -1,7 +1,7 @@
 namespace gmforms;
 
 priv fn condition_fields<M>(s: State, p: Person, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let actor = p.actor
+    let actor = p.key
     for key in p.conditions {
         input(s, key, "Condition", mut v, send)
         gmstyle.button(mut v, s.theme, "remove/$key", "Remove condition", send(.RemoveCondition { actor: actor.clone(), key: key.clone() }))
@@ -9,26 +9,101 @@ priv fn condition_fields<M>(s: State, p: Person, mut v: ui.View<M>, send: |move 
     gmstyle.button(mut v, s.theme, "add/$actor", "Add condition", send(.AddCondition(actor.clone())))
 }
 
-/// Compact private initiative uses the same turn and condition fields as
-/// Edit. The actor ID stays stable when the GM reorders participants.
+priv fn participant_label(s: State, c: client.State, p: Person) -> str {
+    if p.instance.is_empty() { return label(s, c, p.actor) }
+    let name = record_name(s, c, p.actor)
+    if name.is_empty() { "${p.actor} #${p.instance}" } else { "$name #${p.instance} · ${p.actor}" }
+}
+
+priv fn live_fields<M>(s: State, p: Person, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let box = ui.Box { gap: s.theme.gap }
+    let group = if detail_width(s) >= 252.0 * s.theme.scale {
+        v.open_grid("live/${p.key}", box, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }])
+    } else { v.open_col("live/${p.key}", box) }
+    defer v.end(move group)
+    input(s, "hp/${p.key}", "Current HP", mut v, send)
+    input(s, "initiative/${p.key}", "Initiative", mut v, send)
+}
+
+priv fn participant_caption(s: State, c: client.State, p: Person) -> str {
+    if !s.catalog.names.contains(p.actor) || s.catalog.ambiguous.contains(p.actor) {
+        return participant_label(s, c, p)
+    }
+    let name = endpoint_title(s.catalog, p.actor)
+    if p.instance.is_empty() { name } else { "$name #${p.instance}" }
+}
+
+priv struct TurnFace {
+    active: bool,
+    stats: str,
+    conditions: str,
+}
+
+priv fn turn_row<M>(s: State, mut v: ui.View<M>, key: str, title: str, face: TurnFace,
+                    spoken: str, description: str, move msg: M) {
+    let t = s.theme
+    let row = v.open_stack(key, ui.Box { min_h: t.control })
+    defer v.end(move row)
+    gmstyle.target(mut v, t, "action", spoken, gmstyle.Control {
+        role: .List, selected: face.active, w: .Fill, h: .Fill, name: description.clone(),
+    }, move msg)
+    let box = ui.Box { pad: ui.Insets.xy(gmstyle.space(.Group), t.gap), gap: gmstyle.space(.Tight) }
+    let columns = !face.stats.is_empty() && detail_width(s) >= 360.0 * t.scale
+    let copy = if columns { v.open_grid("label", box, [ui.GridTrack.fr(3.0), ui.GridTrack.fr(2.0)]) }
+        else { v.open_col("label", box) }
+    defer v.end(move copy)
+    v.decorative()
+    if face.active { gmstyle.selected_edge(mut v, t) }
+    {
+        let identity = v.open_col("actor", ui.Box { gap: gmstyle.space(.Tight) })
+        defer v.end(move identity)
+        gmstyle.text(mut v, t, "name", title, .Entry)
+        if !face.conditions.is_empty() { gmstyle.text(mut v, t, "conditions", face.conditions, .Caption) }
+    }
+    if !face.stats.is_empty() { gmstyle.text(mut v, t, "stats", face.stats, .Text) }
+}
+
+/// The turn list and editor share each instance's fields. Reference
+/// actions always inspect the original NPC, even after a reorder.
 priv fn initiative<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let f = s.form
     let current = f.people[f.turn]
-    let name = label(s, c, current.actor)
+    let name = participant_caption(s, c, current)
     inline_reference(s, c, InlineReference { key: "current", target: current.actor.clone(),
-        relation: "participants", text: "Current turn · $name", role: .Title }, mut v, send)
-    gmstyle.action(mut v, s.theme, "next", "Next turn", gmstyle.Control { role: .Confirm, w: .Fill }, send(.Next))
+        relation: "participants", text: "Current turn · ${participant_label(s, c, current)}",
+        caption: "Current turn · $name", role: .Title }, mut v, send)
+    gmstyle.action(mut v, s.theme, "next", "Next turn", gmstyle.Control { role: .Confirm }, send(.Next))
     for i in 0..f.people.len() {
         let p = f.people[i]
-        let actor = label(s, c, p.actor)
-        let text = if i == f.turn { "${i+1} · $actor · Current" } else { "${i+1} · $actor" }
+        let mark = if i == f.turn { " · Current" } else { "" }
+        let text = "${i+1} · ${participant_label(s, c, p)}$mark"
+        let score = value(f, "initiative/${p.key}")
+        let hp = value(f, "hp/${p.key}")
+        let stats = if hp.is_empty() { "" } else { "HP $hp" }
+        if !score.is_empty() {
+            if !stats.is_empty() { stats.push(" · ") }
+            stats.push("Init $score")
+        }
+        let conditions = ""
         for key in p.conditions {
             let condition = value(f, key)
-            if !condition.is_empty() { text.push(" · $condition") }
+            if condition.is_empty() { continue }
+            if !conditions.is_empty() { conditions.push(" · ") }
+            conditions.push(condition)
         }
-        inline_reference(s, c, InlineReference { key: "actor/${p.actor}", target: p.actor.clone(),
-            relation: "participants", text, role: if i == f.turn { .Active } else { .List } }, mut v, send)
+        if !stats.is_empty() { text.push(" · $stats") }
+        if !conditions.is_empty() { text.push(" · $conditions") }
+        inline_reference(s, c, InlineReference { key: "actor/${p.key}", target: p.actor.clone(),
+            relation: "participants", text, caption: "${i+1} · ${participant_caption(s, c, p)}$mark",
+            turn: .Some(TurnFace { active: i == f.turn, stats, conditions }) }, mut v, send)
     }
+    rule(mut v, s.theme, "active-divider")
+    live_fields(s, current, mut v, send)
     gmstyle.text(mut v, s.theme, "conditions", "Current turn conditions", .Text)
     condition_fields(s, current, mut v, send)
+    if current.starting is .Some(block) {
+        rule(mut v, s.theme, "starting-divider")
+        gmstyle.text(mut v, s.theme, "starting", "Starting stats · $name", .Section)
+        stat_read(mut v, s.theme, block, detail_width(s))
+    }
 }

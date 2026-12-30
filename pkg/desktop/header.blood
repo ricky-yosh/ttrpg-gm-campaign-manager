@@ -33,18 +33,18 @@ priv fn trusted_title(s: State) -> str {
     "Campaign GM"
 }
 
-priv fn chrome_bar(t: gmstyle.Theme) -> f32 { std.num.max(34.0, t.control + 4.0) }
+priv fn chrome_bar(t: gmstyle.Theme) -> f32 { gmstyle.field_height(t) }
 
-priv fn header_pad(t: gmstyle.Theme) -> ui.Insets {
+priv fn header_pad() -> ui.Insets {
     // Rune uses a transparent full-size title bar on Mac. Its native
     // window controls must not cover private commands.
-    let y = std.num.max(5.0, t.gap * 0.75)
-    let x = std.num.max(10.0, t.gap * 1.75)
-    ui.Insets { left: x, right: x, top: if std.os.macos() { 32.0 } else { y }, bottom: y }
+    let y = gmstyle.space(.Tight)
+    let x = gmstyle.space(.Inset)
+    ui.Insets { left: x, right: x, top: if std.os.macos() { gmstyle.space(.Margin) } else { y }, bottom: y }
 }
 
 priv fn header_height(t: gmstyle.Theme) -> f32 {
-    let pad = header_pad(t)
+    let pad = header_pad()
     pad.top + chrome_bar(t) + pad.bottom
 }
 
@@ -72,13 +72,8 @@ priv fn workspace_insets(s: State) -> ui.Insets {
     ui.Insets { top: header_height(t) + 1.0 + session, bottom: status_height(s, t) + 1.0 }
 }
 
-priv fn chrome_rule(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str) {
-    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
-    v.decorative()
-}
-
 priv fn brand(s: State, t: gmstyle.Theme, side: f32, mut v: ui.View<Msg>) {
-    let gap = t.gap * 0.5
+    let gap = gmstyle.space(.Tight)
     let tools = v.open_row("identity", ui.Box { w: .Fill, h: .Fill, align: .Center, gap })
     defer v.end(move tools)
     let history = s.ctrl.trusted && client.ready(s.c)
@@ -87,8 +82,8 @@ priv fn brand(s: State, t: gmstyle.Theme, side: f32, mut v: ui.View<Msg>) {
     let st = gmstyle.appearance(t, .Tool)
     st.font = gmstyle.appearance(t, .Brand).font
     st.text_align = .Some(.Left)
-    let icon = t.control * 0.44
-    let space = icon + t.gap * 1.5
+    let icon = gmstyle.icon_size(t.control)
+    let space = icon + gmstyle.space(.Group)
     let width = std.num.min(budget, v.measure_text(caption, st.font) + space + 3.0)
     let title = gmstyle.fit_caption(mut v, caption, st.font, width - space)
     v.stack("campaign", ui.Box.fixed(width, t.control)) { mut layer =>
@@ -114,11 +109,11 @@ priv fn commands(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 107 }, ui.Mods { cmd: true }, .Find)
     let command = search(s)
     let quiet = s.ctx.frame.quiet && command_host(s) == 1
-    let size = t.control * 0.54
-    let room = width - size - 3.0 * t.gap
+    let size = gmstyle.icon_size(t.control)
+    let room = width - size - 6.0 * gmstyle.space(.Tight)
     let key = if command.is_empty() { 22.0 + 24.0 * t.scale } else { std.num.min(room * 0.60, 168.0 * t.scale) }
     let ink = gmstyle.appearance(t, if quiet { .Selected } else { .Tool })
-    v.spacer("leading", .Fixed { pt: t.gap * 0.5 }, .Fixed { pt: 1.0 })
+    v.spacer("leading", .Fixed { pt: gmstyle.space(.Tight) }, .Fixed { pt: 1.0 })
     gmstyle.symbol(mut v, "glass", "magnifyingglass", size, ink.color ?? ui.Color.clear())
     let spec = gmstyle.field_spec(mut v, t, "search")
     let input = v.lookup_style(spec.style)
@@ -129,7 +124,7 @@ priv fn commands(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
     v.text_field("search", "Find command", s.query, spec) { move change => .Query(move change) }
     v.on_key(.Enter, ui.Mods {}, .Run)
     ink.focus_for = cue_id()
-    ink.pad = ui.Insets.xy(3.0, 4.0)
+    ink.pad = ui.Insets.all(gmstyle.space(.Tight))
     if !quiet { ink.bg = .Some(ui.Color.clear()) }
     if quiet && command.is_empty() && !t.prefs.reduced && ink.color is .Some(c) {
         ink.color = .Some(ui.Color { a: s.ctx.frame.opacity, ..c })
@@ -141,7 +136,7 @@ priv fn commands(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
     let action: Msg = if !command.is_empty() { .Run } else if quiet { .Recent } else { .Find }
     v.button_box("cue", label, .Fixed { pt: key }, .Fixed { pt: t.control }, v.style(ink), move action)
     v.describe(0, command_label(command, quiet))
-    v.spacer("trailing", .Fixed { pt: t.gap * 0.5 }, .Fixed { pt: 1.0 })
+    v.spacer("trailing", .Fixed { pt: gmstyle.space(.Tight) }, .Fixed { pt: 1.0 })
 }
 
 priv fn preview_ready(s: State, id: str) -> bool {
@@ -176,24 +171,14 @@ priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
         gmstyle.icon(mut v, t, "preview", "eye", "Player preview", false, t.control, move msg)
         return
     }
-    let width = 148.0 * t.scale
-    let card = v.open_stack("preview", ui.Box.fixed(width, t.control))
-    defer v.end(move card)
-    let st = gmstyle.appearance(t, .Button)
-    st.pad = ui.Insets { left: 34.0 * t.scale, right: 6.0 * t.scale, top: 4.0, bottom: 4.0 }
-    st.focus_for = v.scope_id().child("action")
-    v.button_box("action", "Player preview", .Fill, .Fill, v.style(st), move msg)
-    v.row("leading", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 12.0 * t.scale } }) { mut row =>
-        row.decorative()
-        gmstyle.symbol(mut row, "eye", "eye", 17.0 * t.scale, st.color ?? ui.Color.clear())
-    }
+    gmstyle.icon_label(mut v, t, "preview", "eye", "Player preview", move msg)
 }
 
 priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
-    let pad = header_pad(t)
+    let pad = header_pad()
     let bar = v.open_row("toolbar", ui.Box {
-        h: .Fixed { pt: header_height(t) }, pad, gap: t.gap * 0.5, align: .Center,
+        h: .Fixed { pt: header_height(t) }, pad, gap: gmstyle.space(.Tight), align: .Center,
     })
     defer v.end(move bar)
     if s.tab == .Import && gmlayout.host(s.layout, s.active) == 1 {
@@ -202,7 +187,7 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         return
     }
     let center = std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
-    let side = (s.width - center - pad.left - pad.right - t.gap) * 0.5
+    let side = (s.width - center - pad.left - pad.right - 2.0 * gmstyle.space(.Tight)) * 0.5
     // The shared search surface is decorative. Its two real controls keep
     // their field owners, focus rings and keyboard routes during reflow.
     let base = gmstyle.appearance(t, .Field)
@@ -215,14 +200,14 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     commands(s, t, center, mut v)
     v.row("access", ui.Box { h: .Fill, gap: t.gap, align: .Center, justify: .End }) { mut row =>
         let ink = gmstyle.appearance(t, .Caption)
-        gmstyle.symbol(mut row, "lock", "lock", t.control * 0.47, ink.color ?? ui.Color.clear())
+        gmstyle.symbol(mut row, "lock", "lock", gmstyle.icon_size(t.control), ink.color ?? ui.Color.clear())
         row.text_box("privacy", "GM only", .Hug, .Hug, row.style(ink))
         if !session_bar(s) { idle_preview(s, t, mut row) }
     }
 }
 
 priv fn status_box(s: State, t: gmstyle.Theme) -> ui.Box {
-    ui.Box { gap: t.gap, h: .Fixed { pt: status_height(s, t) }, align: .Center, pad: ui.Insets.xy(header_pad(t).left, 0.0) }
+    ui.Box { gap: t.gap, h: .Fixed { pt: status_height(s, t) }, align: .Center, pad: ui.Insets.xy(header_pad().left, 0.0) }
 }
 
 priv fn preview_trigger(s: State, key: str) -> ui.Id {

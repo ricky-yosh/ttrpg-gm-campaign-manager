@@ -31,18 +31,18 @@ priv fn focus_exit_width(t: gmstyle.Theme) -> f32 { 212.0 * t.scale }
 // command and to draw that command. Neither an expired cue nor a hidden
 // tool rail should take space on the map.
 priv fn focus_bounds(s: State, t: gmstyle.Theme) -> ui.Rect {
-    let pad = header_pad(t)
+    let pad = header_pad()
     let edge = pad.right + t.gap
-    let extra = if focus_search(s) { 356.0 * t.scale + t.gap * 0.5 }
-        else if s.ctx.frame.quiet && command_host(s) == 1 { 140.0 * t.scale + t.gap * 0.5 }
+    let extra = if focus_search(s) { 356.0 * t.scale + gmstyle.space(.Tight) }
+        else if s.ctx.frame.quiet && command_host(s) == 1 { 140.0 * t.scale + gmstyle.space(.Tight) }
         else { 0.0 }
     let width = std.num.min(focus_exit_width(t) + extra, s.width - 2.0 * edge)
-    ui.Rect.new(s.width - width - edge, std.num.max(pad.top, edge), width, t.control + 1.5 * t.gap)
+    ui.Rect.new(s.width - width - edge, std.num.max(pad.top, edge), width, t.control + gmstyle.space(.Group))
 }
 
 priv fn focus_strip(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let r = focus_bounds(s,t)
-    let gap = t.gap * 0.5
+    let gap = gmstyle.space(.Tight)
     let bar = v.open_row("toolbar", ui.Box {
         h: .Fixed { pt: r.bottom() }, pad: ui.Insets { left:r.x, top:r.y }, align: .Center, gap,
     })

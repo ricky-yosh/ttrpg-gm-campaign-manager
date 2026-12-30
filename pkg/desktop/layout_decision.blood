@@ -59,7 +59,7 @@ priv fn close_decision(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
         h: .Fill, pad: sheet_insets(area, card, 0.0), style: v.style(layer),
     })
     defer v.end(move place)
-    let sheet = v.style(ui.Style { blocks_input: false, ..gmstyle.sheet_style(t) })
+    let sheet = v.style(ui.Style { blocks_input: false, ..gmstyle.surface(t, .Dialog) })
     let confirm = v.open_col("confirm", ui.Box {
         h: .Fill, gap: t.gap, pad: ui.Insets.all(inset), style: sheet,
     })

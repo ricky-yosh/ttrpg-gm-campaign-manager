@@ -1,0 +1,127 @@
+namespace gmforms;
+
+// One scroll owner for the document. Stack the same columns in a narrow
+// split. References and keyboard return keep the same identity on resize.
+priv fn dossier(s: State) -> bool {
+    kind(s.form.base.id) == "npc" && s.form.stats.source.is_some() && !s.form.stats.editing &&
+        s.form.page == .Read && !s.form.deleting
+}
+
+priv fn stat_start(s: State) -> ui.Id {
+    let root = if dossier(s) { page_references(s) } else { body_id(s) }
+    root.child("stat-start")
+}
+
+priv fn stat_section<M>(s: State, c: client.State, width: f32, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if s.form.stats.editing { return }
+    let t = s.theme
+    let present = s.form.stats.source.is_some()
+    let blocked = s.access != .Ready || c.isolated || c.shielded || client.pending_for(c, s.editor) || client.composing(c, s.editor)
+    if !dossier(s) && present { gmstyle.divider(mut v, t, "stat-line") }
+    if s.form.stats.source is .Some(saved) {
+        gmstyle.section(mut v, page_type(s), "stat-title", "Statblock")
+        // Name the work below the fold without another toolbar or scroll owner.
+        let count = saved.features.len()
+        let meta = "D&D 2024  ·  GM only"
+        if count == 1 { meta.push("  ·  1 feature") }
+        else if count > 1 { meta.push("  ·  $count features") }
+        gmstyle.text(mut v, t, "rules", meta, .Caption)
+    }
+    gmstyle.action(mut v, t, "stat-start", if present { "Edit statblock" } else { "Add statblock" },
+        gmstyle.Control { role: .Command, disabled: blocked, name: if present { "Edit private stats" } else { "D&D 2024 · GM only" } },
+        send(.Stats(.Edit)))
+    if s.form.stats.source is .Some(block) { stat_read(mut v, t, block, width) }
+}
+
+priv fn npc_dossier<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = page_type(s)
+    let gap = gmstyle.space(.Section)
+    let across = detail_width(s) >= 716.0 * t.scale
+    let box = ui.Box { gap: if across { gap } else { gmstyle.space(.Group) } }
+    let layout = if across { v.open_row("dossier", box) } else { v.open_col("dossier", box) }
+    defer v.end(move layout)
+    let right = if across { (detail_width(s) - gap) * 0.56 } else { detail_width(s) }
+    let col = ui.Box { gap: gmstyle.space(.Group) }
+    let prose = v.open_col("prose", col)
+    gmstyle.section(mut v, t, "section", "Private notes")
+    read_notes(s, t, mut v)
+    if across { public_prose(s, t, mut v) }
+    v.end(move prose)
+    let stats = v.open_col("references", ui.Box { w: if across { .Fixed { pt: right } } else { .Fill }, ..col })
+    defer v.end(move stats)
+    stat_section(s, c, right, mut v, send)
+    if !across { public_prose(s, t, mut v) }
+    linked(s, c, mut v, send)
+    incoming(s, c, mut v, send)
+}
+
+priv fn stat_edit_section<M>(s: State, fields: Vec<model.StatField>, section: str,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let width = detail_width(s) / t.scale
+    let columns: u64 = if section == "Abilities" {
+        if width >= 452.0 { 6 } else if width >= 232.0 { 3 } else { 2 }
+    } else if section == "Combat" && width >= 580.0 { 4 }
+        else if section == "Identity" && width >= 460.0 { 3 }
+        else if section == "Identity" || width < 340.0 { 1 } else { 2 }
+    gmstyle.text(mut v, t, "heading/$section", section, .Brand)
+    v.describe_heading()
+    let grid = stat_columns(mut v, section, ui.Box { gap: t.gap }, columns)
+    defer v.end(move grid)
+    for spec in fields {
+        if spec.section == section { input(s, "stat/${spec.key}", spec.label, mut v, send) }
+    }
+}
+
+priv fn stat_editor<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let editing = s.form.stats
+    let blocked = client.composing(c, s.editor) || client.pending_for(c, s.editor)
+    let form = v.open_col("stat-editor", ui.Box { gap: gmstyle.space(.Group) })
+    defer v.end(move form)
+    let heading = actions(s, "header", mut v)
+    gmstyle.section(mut v, t, "title", "Statblock")
+    gmstyle.action(mut v, t, "cancel", "Cancel", gmstyle.Control {
+        disabled: blocked, name: "Cancel statblock edits and keep other changes",
+    }, send(.Stats(.Cancel)))
+    v.end(move heading)
+    gmstyle.text(mut v, t, "rules", "D&D 2024  ·  GM only  ·  Save commits the whole record", .Caption)
+    if editing.removing {
+        gmstyle.text(mut v, t, "removing", "Save to remove this statblock. Existing encounters keep their starting stats.", .Conflict)
+    } else {
+        let fields = model.stat_fields()
+        for section in ["Identity", "Combat", "Abilities", "Defenses and skills", "Details"] {
+            stat_edit_section(s, fields, section, mut v, send)
+        }
+        for category in model.stat_groups() {
+            gmstyle.divider(mut v, t, "rule/$category")
+            gmstyle.section(mut v, t, "heading/$category", category)
+            for feature in editing.features {
+                if feature.group != category { continue }
+                let key = "feature/${feature.slot}"
+                input(s, "$key/name", "Name", mut v, send)
+                let title = value(s.form, "$key/name")
+                input(s, "$key/description", if title.trim().is_empty() { "Description" } else { "$title · Description" }, mut v, send)
+                let description = "$key/description"
+                let lines = s.form.fields.get_view(description)
+                if lines is .Some(parts) && (parts.len() > 1 ||
+                    v.measure_text(parts[0].value, gmstyle.typeface(t, .Field)) + t.gap * 2.0 > detail_width(s)) {
+                    reading(s, description, "description", mut v, send)
+                }
+                gmstyle.action(mut v, t, "drop/$key", "Remove feature", gmstyle.Control {
+                    role: .Danger, disabled: blocked, name: title.clone(),
+                }, send(.Stats(.Drop(feature.slot))))
+            }
+            let singular = category[0..category.len() - 1]
+            gmstyle.action(mut v, t, "add/$category", "Add ${std.text.lower(singular)}", gmstyle.Control {
+                role: .Command, disabled: blocked || editing.features.len() >= 128,
+            }, send(.Stats(.Add(category.clone()))))
+        }
+    }
+    if editing.source.is_some() {
+        gmstyle.divider(mut v, t, "remove-rule")
+        gmstyle.action(mut v, t, "remove", if editing.removing { "Keep statblock" } else { "Remove statblock" },
+            gmstyle.Control { role: if editing.removing { .Command } else { .Danger }, disabled: blocked },
+            send(.Stats(.Remove)))
+    }
+}

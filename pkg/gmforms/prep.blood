@@ -27,9 +27,10 @@ priv fn note_parent<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move
 }
 
 priv fn read_prose<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let t = gmstyle.page_theme(s.theme, detail_width(s), s.height)
+    let t = page_type(s)
     let k = kind(s.form.base.id)
     if k == "note" { note_parent(s, c, mut v, send) }
+    if k == "npc" && s.form.stats.source.is_none() { stat_section(s, c, detail_width(s), mut v, send) }
     gmstyle.text(mut v, t, "section", "Private notes", if k == "npc" { .Section } else { .Caption })
     read_notes(s, t, mut v)
     // NPC references stay in the same body scope as their editable rows.
@@ -37,6 +38,12 @@ priv fn read_prose<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move 
         linked(s, c, mut v, send)
         incoming(s, c, mut v, send)
     }
+    if k == "npc" && s.form.stats.source.is_some() { stat_section(s, c, detail_width(s), mut v, send) }
+    public_prose(s, t, mut v)
+}
+
+priv fn public_prose<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>) {
+    let k = kind(s.form.base.id)
     let name = value(s.form, "publicLabel")
     let alias = value(s.form, "publicAlias")
     let description = value(s.form, "publicDescription")

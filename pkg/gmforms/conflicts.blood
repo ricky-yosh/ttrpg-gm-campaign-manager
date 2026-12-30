@@ -11,6 +11,7 @@ priv fn requirement(f: Form) -> str {
     if f.fields.contains("name") && value(f, "name").trim().is_empty() { return "Name required" }
     let k = kind(f.base.id)
     if map_kind(k) { return map_requirement(f) }
+    if k == "npc" && f.stats.editing && stat_value(f) is .Some(block) { return model.stat_issue(block) }
     if k == "note" && f.session.is_empty() { return "Choose a session" }
     if k == "affiliation" {
         if f.npc.is_empty() { return "Choose an NPC" }
@@ -76,29 +77,24 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     let .Some(d) = client.draft(c, s.editor, id) else {
         if message.is_empty() {
             let style = gmstyle.appearance(t, .Caption)
-            style.pad = ui.Insets { top: t.gap * 0.5, bottom: t.gap * 2.5 }
+            style.pad = ui.Insets { top: gmstyle.space(.Tight), bottom: t.gap }
             let kind = record_type(id)
             let rev = s.form.base.version
             let version = "$kind   ·   Saved version $rev   ·   $id"
-            if v.measure_text(version, style.font) <= detail_width(s) {
-                v.text_box("version", version, .Fill, .Hug, v.style(style))
-            } else {
-                // Keep the identity and revision together above the field.
-                let summary = "$kind · v$rev"
-                let available = detail_width(s) - 2.0
-                let label = gmstyle.fit_caption(mut v, summary, style.font, available)
-                let code = gmstyle.fit_caption(mut v, id, style.font, available)
-                v.text_box("version", "$label\n$code", .Fill, .Hug, v.style(style))
-                v.describe(0, version)
-            }
+            let summary = if s.catalog.ambiguous.contains(id) { "$kind  ·  Saved  ·  $id" } else { "$kind  ·  Saved v$rev" }
+            let label = gmstyle.fit_caption(mut v, summary, style.font, detail_width(s) - 2.0)
+            v.text_box("version", label, .Fill, .Hug, v.style(style))
+            v.describe_label(version)
         } else { gmstyle.text(mut v, t, "connection", message, if unavailable { .Error } else { .Pending }) }
         rule(mut v, t, "divider")
         return
     }
     let conflict = d.incoming.is_some() || !stale.is_empty()
     let needed = requirement(s.form)
+    let tooLarge = d.local.len() >= wire.MAX_FRAME && kind(id) == "encounter"
     let reason = if !message.is_empty() { message }
         else if conflict { "Conflict. Compare before saving." }
+        else if tooLarge { "Encounter is too large. Remove a participant or shorten its text." }
         else { needed }
     if !reason.is_empty() {
         let role: gmstyle.Role = if unavailable { .Error } else if !message.is_empty() { .Pending }
@@ -108,7 +104,9 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     // Reserve enough room for the group switch alongside the commands.
     // A narrower inspector reflows all four under the same action IDs.
     let compare = if s.comparing { "Hide comparison" } else if conflict { "Resolve conflict" } else { "Compare" }
-    let required = fixed + action_width(mut v, t, .Button, compare) + (if c.isolated { 0.0 } else { group + 4.0 })
+    // Size for the longest state before the first click. Compare should
+    // never move Save, Discard or the text under a stationary pointer.
+    let required = fixed + pair + (if c.isolated { 0.0 } else { group + gmstyle.space(.Tight) })
     let line = width >= required
     let box = ui.Box { gap: 4.0, align: .Center }
     let bar = if line { v.open_row("actions", box) }
@@ -120,7 +118,7 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }, send(.Save))
     if s.shortcuts && reason.is_empty() { v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.Save)) }
     gmstyle.action(mut v, t, "compare", compare, gmstyle.Control {
-        role: if s.comparing { .Command } else { .Button }, w,
+        role: if s.comparing { .Command } else { .Button }, w: if line { .Fixed { pt: pair } } else { w },
     }, send(.Compare))
     if s.comparing { v.describe(ui.EXPANDED, "") }
     let brief = !line && (width - 4.0) * 0.5 < action_width(mut v, t, .Danger, "Discard draft")
@@ -130,12 +128,9 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }, send(.Discard))
     if !c.isolated {
         let checked = s.group.contains(id)
-        let style = gmstyle.appearance(t, if checked { .Selected } else { .Link }).with_focus_for(v.scope_id().child("group"))
         let short = !line && (width - 4.0) * 0.5 < group
         let label = if short { "Group" } else { "Include in group" }
-        let mark = if checked { "✓" } else { "○" }
-        v.button_box("group", "$mark $label", w, .Fixed { pt: t.control }, v.style(style), send(.Include))
-        v.describe_switch(checked)
+        gmstyle.switch_control(mut v, t, "group", label, checked, if line { .Inline } else { .Quiet }, send(.Include))
         if short { v.describe(0, "Include in group") }
     }
 }
@@ -166,9 +161,13 @@ priv fn version_rows(id: str, body: str) -> VersionRows {
     let .Ok(f) = try load(contract.Row { id: id.clone() }, body) else { return VersionRows { unavailable:true } }
     let rows = VersionRows {}
     for key in f.fields.keys_view() {
-        if key.starts_with("stats/") || key.starts_with("condition/") { continue }
+        if key.starts_with("stats/") || key.starts_with("condition/") ||
+            key.starts_with("hp/") || key.starts_with("initiative/") { continue }
         let text = value(f, key)
         rows.values.insert("field/$key", if text.is_empty() { "" } else { "${field_name(key)} · $text" })
+    }
+    if f.stats.source is .Some(block) {
+        rows.values.insert("statblock", "GM statblock · D&D 2024\n${stat_summary(block)}")
     }
     if kind(id) == "npc" && !f.portrait.is_empty() {
         rows.values.insert("portrait", "Portrait · ${f.portrait}")
@@ -188,13 +187,19 @@ priv fn version_rows(id: str, body: str) -> VersionRows {
     if kind(id) == "affiliation" { rows.values.insert("tie", "${f.npc} · ${f.relation} · ${f.faction}") }
     if kind(id) == "encounter" {
         rows.values.insert("turn", "Turn ${f.turn + 1} · ${f.map}")
-        for p in f.people {
-            let text = p.actor.clone()
+        for i in 0..f.people.len() {
+            let p = f.people[i]
+            let text = "${i+1} · ${p.key}"
             if !p.token.is_empty() { text.push("\nToken · ${p.token}") }
-            let stats = value(f, "stats/${p.actor}")
+            let hp = value(f, "hp/${p.key}")
+            let score = value(f, "initiative/${p.key}")
+            if !hp.is_empty() { text.push("\nHP · $hp") }
+            if !score.is_empty() { text.push("\nInitiative · $score") }
+            let stats = value(f, "stats/${p.key}")
             if !stats.is_empty() { text.push("\nGM stats · $stats") }
             for key in p.conditions { text.push("\nCondition · ${value(f, key)}") }
-            rows.values.insert("actor/${p.actor}", text)
+            if p.starting is .Some(block) { text.push("\nStarting stats · ${stat_summary(block)}") }
+            rows.values.insert("actor/${p.key}", text)
         }
     }
     let fields = if f.shared.is_empty() { "" } else { " · ${std.text.join(f.shared, ", ")}" }

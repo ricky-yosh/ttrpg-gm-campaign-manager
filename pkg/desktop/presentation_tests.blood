@@ -214,6 +214,9 @@ test "mounted controls require distinct keyboard review, keep safety reachable o
     uiTest.invalidate()
     let _ = uiTest.step_with(s, mut host, ui.OutlineText {}, test_display)
     assert uiTest.rect_of(preview_id()).is_some()
+    let inspector = shown_style(uiTest, preview_id())?
+    assert inspector.overlay && !inspector.blocks_input && inspector.clip_children
+    assert inspector.shadow_alpha == gmstyle.surface(layout_theme(s), .Inspector).shadow_alpha
     let .Some(card) = uiTest.rect_of(preview_id()) else { fail mismatch() }
     for key in ["pause", "blank", "stop"] {
         assert uiTest.rect_of(root.child("player").child(key)).is_some()

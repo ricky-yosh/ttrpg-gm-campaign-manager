@@ -40,10 +40,20 @@ record. For an empty campaign, start with **New record**.
    to assign its tokens. Update conditions and use **Next turn**. Save the
    encounter to commit the new turn and conditions together.
 
-On a saved NPC, choose **Read record** to see your notes, linked
-records and public fields together. Choose **Edit record** to go back
-to the same draft. **Expand** and **Compact** change only your view of
-the portrait. **Edit portrait** is a separate action.
+Use **Add statblock** above the notes on any NPC, including a character or enemy. Fill
+only the [D&D 2024 fields](architecture/statblocks.md) you need. **Save**
+commits the whole record. **Cancel** in the statblock keeps other edits.
+Saved statblocks open in Read. **Edit statblock** changes the reusable
+creature. **Read record** and **Edit record** switch the narrative view.
+**Expand** and **Compact** change only the portrait view. **Edit portrait**
+is a separate action.
+
+To run two guards, add the saved NPC twice. Use **Show initiative** to
+change the current guard’s HP, initiative or conditions. Use **Next turn**
+to check each guard. **Starting stats** shows the current guard’s copy
+if the NPC had a statblock when added. Select the linked name to inspect the
+template, or select a linked token on Map and use **Inspect NPC** in its
+options. These actions stay on the GM display.
 
 To arrange your [private workspace](architecture/workspaces.md), press
 **⌘K**, type **New workspace** and press Enter. Use the same search for

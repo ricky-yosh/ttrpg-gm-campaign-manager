@@ -17,12 +17,17 @@ test "J2-M.8 terrain slider keys and drag update exact values without saving a s
     let .Some(entry) = scene.rect_of(panel.child("range-Diameter").child("Diameter")) else { fail invalid() }
     assert rail.right() <= entry.x && entry.y <= rail.y && rail.y < entry.bottom()
     assert scene.a11y.speak(panel.child("textures")).contains("source:rgb")
+    assert scene.a11y.speak(size).contains("Diameter")
     event(mut scene, mut f, .Focus(size))
     event(mut scene, mut f, .Key { key: .End })
     assert input_text(f.s.layers, "Diameter") == "512"
     event(mut scene, mut f, .Key { key: .Left })
     assert scene.a11y.speak(panel.child("range-Diameter").child("Diameter")).contains("511")
     event(mut scene, mut f, .Key { key: .Home })
+    assert input_text(f.s.layers, "Diameter") == "1"
+    event(mut scene, mut f, .Key { key: .PageUp })
+    assert input_text(f.s.layers, "Diameter") == "11"
+    event(mut scene, mut f, .Key { key: .PageDown })
     assert input_text(f.s.layers, "Diameter") == "1"
     let edge = panel.child("range-Softness").child("adjust").child("track").child("action")
     reveal(mut scene, mut f, options, edge)?

@@ -407,7 +407,16 @@ test "only the detached Dock visit can cancel itself and cannot dismiss a later 
 }
 
 test "a contextual sheet leaves the pane in place without sending keys, queued Save or clicks through it" {
+    provide { routing.Native } {
+        contextual_sheet(600.0)?
+        // Mac already reserves 26 more points for the native title bar.
+        if !std.os.macos() { contextual_sheet(574.0)? }
+    }
+}
+
+priv fn contextual_sheet(height: f32) needs { routing.Native } fails { contract.Problem } {
     let s = editor_pair()?
+    s.height = height
     let held = hold_display(mut s)?
     let editor = s.active
     let pane = gmlayout.pane(s.layout, editor)
@@ -433,7 +442,7 @@ test "a contextual sheet leaves the pane in place without sending keys, queued S
     let .Some(source) = scene.rect_of(tools) else { fail mismatch() }
     let .Some(button) = scene.rect_of(save) else { fail mismatch() }
     scene.input_with(mut s, .Focus(tools), command_view, command_input)
-    provide { routing.Native } { remember_origin(mut s, scene, tools) }
+    remember_origin(mut s, scene, tools)
     scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.arrange.panel is .Tools(i) && i == editor
@@ -445,6 +454,10 @@ test "a contextual sheet leaves the pane in place without sending keys, queued S
     let list = area.child("choices").child("list")
     let .Some(view) = scene.rect_of(list) else { fail mismatch() }
     let .Some(last) = scene.rect_of(list.child("close")) else { fail mismatch() }
+    let cancel = area.child("choices").child("cancel")
+    let .Some(footer) = scene.rect_of(cancel) else { fail mismatch() }
+    assert scene.control(list.child("close")).is_some() && scene.control(cancel).is_some()
+    assert view.bottom() <= footer.y && footer.bottom() <= card.bottom()
     assert last.bottom() <= view.bottom()
     assert scene.rect_of(list.child("more")).is_none()
     assert scene.rect_of(body) == .Some(origin) && scene.rect_of(tools) == .Some(source)

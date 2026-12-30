@@ -26,7 +26,8 @@ priv fn reading_point<M>(s: State, scene: ui.Scene<M>, scroll: f32) -> Option<Re
         let id = scene.slab.v.decl.id[i]
         // A spread can be taller than the viewport. Anchor the visible
         // paragraph or link, never the containing column or its divider.
-        if id == page || id == prose || id == references || id == page.child("gutter") {
+        if id == page || id == prose || id == references || id == page.child("gutter") ||
+            id == body.child("dossier") || id == references.child("statblock") {
             i += 1
             continue
         }

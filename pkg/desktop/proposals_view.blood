@@ -21,9 +21,11 @@ priv fn proposal_value(mut v: ui.View<Msg>, t: gmstyle.Theme, name: str, label: 
     let caption = if empty {
         if proposed { "$label · Clear" } else { "$label · Empty" }
     } else { label.clone() }
+    let card = gmstyle.surface(t, .Card)
+    if emphasized { card.bg = gmstyle.appearance(t, .Inset).bg }
     let box = ui.Box {
         gap: t.gap / 2.0, pad: ui.Insets.xy(t.gap, t.gap / 2.0),
-        style: gmstyle.style(mut v, t, if emphasized { .Inset } else { .Panel }),
+        style: v.style(card),
     }
     let row = if side { v.open_row(label, box) } else { v.open_col(label, box) }
     defer v.end(move row)
@@ -139,7 +141,7 @@ priv fn proposal_bar(s: State, t: gmstyle.Theme, editor: u64, target: str, w: f3
     let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
     let active = proposal_host(s, owner) && list.connection == s.ctx.generation &&
         !list.scope.is_empty() && !list.storeBlocked
-    let bar = v.open_row("proposal-bar", ui.Box { h: .Fixed { pt: t.control + 4.0 }, gap: t.gap, align: .Center })
+    let bar = v.open_row("proposal-bar", ui.Box { h: .Fixed { pt: layout_header(t) }, gap: t.gap, align: .Center })
     let scope = v.scope_id()
     if active && list.panel is .Some(p) && p.ticket == owner {
         gmstyle.button(mut v, t, "close", "Close", .Proposal(.Dismiss(list.stamp)))
@@ -213,7 +215,7 @@ priv fn proposal_sheet(s: State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar
     // so the decision stays beside short changes and available for long ones.
     let sheet = v.open_col("sheet", ui.Box {
         w: .Fixed { pt: width }, h: .Hug, gap: t.gap, pad: ui.Insets.all(t.gap),
-        style: v.style(ui.Style { clip_children: true, ..gmstyle.sheet_style(t) }),
+        style: v.style(ui.Style { clip_children: true, ..gmstyle.surface(t, .Inspector) }),
     })
     defer v.end(move sheet)
     proposal_panel(s, t, p, width - t.gap * 2.0, bar, mut v)

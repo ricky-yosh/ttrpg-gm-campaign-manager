@@ -29,6 +29,7 @@ pub enum Msg {
     Portrait { pub id: str, pub focus: ui.Id }
     ExpandPortrait
     EditPortrait
+    Stats(StatAction)
     PickPortrait
     RemovePortrait
     PublicPortrait(bool)
@@ -136,6 +137,7 @@ pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem }
         } else {
             load(base, if body == "null" { base.body } else { body })?
         }
+        if next.base.version != base.version { accept_stats(mut next, base) }
         next.base = base
         next.deleting = body == "null"
         let old = std.mem.replace(mut s.form, next)
@@ -174,6 +176,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         if s.parked.remove(id) is .Some(previous) {
             let current = row(c, id)
             if current.body != "null" && current.body == encode(previous) {
+                accept_stats(mut previous, current)
                 previous.base = current
                 s.parked.insert(id.clone(), previous)
             }
@@ -182,7 +185,10 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     let id = selected(s)
     if id.is_empty() { return }
     if client.draft(c, s.editor, id) is .Some(draft) {
-        if s.form.base.version != draft.base.version { s.form.base = draft.base.clone() }
+        if s.form.base.version != draft.base.version {
+            accept_stats(mut s.form, draft.base)
+            s.form.base = draft.base.clone()
+        }
         return
     }
     let current = row(c, id)
@@ -191,6 +197,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         s.form = Form {}
         browse(mut s)
     } else if current.body == encode(s.form) {
+        accept_stats(mut s.form, current)
         s.form.base = current
     } else {
         if (try reload(s.form, current)) is .Ok(updated) { s.form = updated }
@@ -244,6 +251,19 @@ priv fn guards(s: State, c: client.State, id: str) -> Map<str, str> fails { cont
     versions
 }
 
+/// Bodies are embedded in one edit command. If their raw lengths already
+/// fill the frame, the command envelope cannot fit either. Exact admission
+/// remains in wire when the body total is smaller.
+priv fn command_too_large(c: client.State, editor: u64, ids: Vec<str>) -> bool {
+    let bytes: u64 = 0
+    for id in ids {
+        let .Some(d) = client.draft(c, editor, id) else { continue }
+        bytes += d.local.len()
+        if bytes >= wire.MAX_FRAME { return true }
+    }
+    false
+}
+
 /// Explicit Save on close includes this editor’s parked work. Submission
 /// still requires the original guards and cannot absorb any sibling draft.
 pub fn save_all(s: State, c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
@@ -253,6 +273,7 @@ pub fn save_all(s: State, c: client.State, ctx: gmview.Context) -> gmview.Effect
 priv fn save(s: State, c: client.State, ctx: gmview.Context, ids: Vec<str>) -> gmview.Effect fails { contract.Problem } {
     if !client.ready(c) || client.composing(c, s.editor) { fail conflict() }
     if ids.is_empty() || ctx.key.is_empty() { fail invalid() }
+    if command_too_large(c, s.editor, ids) { fail contract.Problem { kind: "limit.exceeded" } }
     let command = contract.Edit {
         campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(),
         actor: "human", expected: Map.new(), rows: [],

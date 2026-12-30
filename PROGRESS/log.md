@@ -15,6 +15,10 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Sea Glass and private NPC statblocks
+
+[Controls, encounters and measured results](dossier26.md) track Q05, Q58 and the expanded J1-G.4 check from `732db88` through `1b93c47`. [Side-by-side comparisons](controls26.md) cover the Linux renderer. Native Mac visual review remains open.
+
 ## Native Blood dependency migration
 
 **Mac builds passed. Qualification remains open.** On macOS 27.3.1

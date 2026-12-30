@@ -5,9 +5,10 @@ priv fn presets<M>(s: Page, definitions: Vec<puzzle.Definition>, t: gmstyle.Them
     let classic = definitions[0].digest
     let narrow = pane.width < 380.0 * t.scale
     for d in definitions {
+        if d.digest != classic { gmstyle.divider(mut v, t, "rule-${d.digest}") }
         let group = v.open_col(d.digest, ui.Box { w: .Fill, gap: t.gap })
         defer v.end(move group)
-        gmstyle.text(mut v, t, "release", "${d.title} · v${d.version}", .Text)
+        gmstyle.text(mut v, t, "release", "${d.title} · v${d.version}", .Brand)
         if !s.setup.editing { gmstyle.text(mut v, t, "rules", d.instructions, .Status) }
         for i in 0..d.settings.len() {
             let box = ui.Box { w: .Fill, gap: t.gap, align: .Center }
@@ -47,7 +48,7 @@ priv fn library<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabl
     for row in c.cache.rows.values_view() {
         if !row.id.starts_with("puzzlesetup:") || row.body == "null" { continue }
         let .Ok(setup) = try std.json.decode<model.PuzzleSetup>(row.body) else { continue }
-        if !found { gmstyle.text(mut v, t, "saved", "Saved in this campaign", .Title); found = true }
+        if !found { gmstyle.section(mut v, t, "saved", "Saved in this campaign"); found = true }
         let saved = puzzle.Saved { setup: row.id.clone(), version: row.version.clone() }
         let ready = enabled && client.ready(c) && client.draft(c, s.editor, row.id).is_none()
         let release = ""
@@ -81,7 +82,7 @@ priv fn library<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabl
             w, disabled: !ready, name: "Edit ${setup.name}, $release",
         }, send(.OpenSetup(saved)))
     }
-    gmstyle.text(mut v, t, "installed", "Installed puzzles", .Title)
+    gmstyle.section(mut v, t, "installed", "Installed puzzles")
     presets(s, definitions, t, pane, enabled, mut v, send)
 }
 
@@ -94,17 +95,17 @@ priv fn editor<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enable
     let ready = enabled && client.ready(c) && !typing
     let save = ready && !changed && valid && setup_body(s) != setup.base.body
     gmstyle.text(mut v, t, "preset", "${s.definition.title} v${s.definition.version} · ${s.definition.settings[s.setting].name}", .Status)
-    gmstyle.text(mut v, t, "name-label", "Setup name", .Text)
+    gmstyle.text(mut v, t, "name-label", "Setup name", .Difference)
     gmstyle.field(mut v, t, "name", "Setup name", setup.name) { move change =>
         send(.Change { field: .Name, change })
     }
     field_save(s, c, pane, save, mut v, send)
-    gmstyle.text(mut v, t, "clue-label", "Private clue", .Text)
+    gmstyle.text(mut v, t, "clue-label", "Private clue", .Difference)
     gmstyle.field(mut v, t, "clue", "Private clue", setup.clue) { move change =>
         send(.Change { field: .Clue, change })
     }
     field_save(s, c, pane, save, mut v, send)
-    gmstyle.text(mut v, t, "answer-label", "Private answer", .Text)
+    gmstyle.text(mut v, t, "answer-label", "Private answer", .Difference)
     gmstyle.field(mut v, t, "answer", "Private answer", setup.answer) { move change =>
         send(.Change { field: .Answer, change })
     }
@@ -140,6 +141,6 @@ priv fn editor<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enable
         gmstyle.action(mut v, t, "discard", if unsaved { "Discard draft" } else { "Close" },
             gmstyle.Control { w, role: if unsaved { .Danger } else { .Button }, disabled: typing }, send(.DiscardSetup(choice)))
     }
-    gmstyle.text(mut v, t, "choose", "Choose a puzzle and preset", .Text)
+    gmstyle.section(mut v, t, "choose", "Choose a puzzle and preset")
     presets(s, puzzle.definitions(), t, pane, enabled && !typing, mut v, send)
 }

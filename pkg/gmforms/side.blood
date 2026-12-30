@@ -5,27 +5,31 @@ namespace gmforms;
 pub fn draw_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     if c.shielded { v.label("GM access lost. Reopen the campaign."); return }
     let t = s.theme
+    // Leave the first editable line below its caption when Plan shares
+    // a short column. Keep horizontal gutters and the Save targets intact.
+    let short = s.height < 9.0 * t.control
+    let vertical = if short { gmstyle.space(.Tight) } else { t.gap }
     let root = v.open_col("records", ui.Box {
-        h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style: gmstyle.style(mut v, t, .Panel),
+        h: .Fill, gap: t.gap, pad: ui.Insets.xy(t.gap, vertical), style: gmstyle.style(mut v, t, .Panel),
     })
     defer v.end(move root)
     let id = selected(s)
     let editing = (kind(id) == "session" || kind(id) == "note") && !s.form.deleting
     if editing {
-        let pane = v.open_col(id, ui.Box.fill().with_gap(6.0))
+        let pane = v.open_col(id, ui.Box.fill().with_gap(vertical))
         defer v.end(move pane)
         let name = if kind(id) == "session" { value(s.form, "name") } else { label(s, c, s.form.session) }
         heading(s, name, 0.0, false, detail_width(s), mut v, send)
         let stale = stale_links(s, c, id)
         controls(s, c, stale, mut v, send)
-        v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        v.scroll("body", ui.Box { h: .Fill, gap: t.gap }) { mut v =>
             if s.comparing { comparison(s, c, stale, mut v, send) }
             input(s, "text", "Private notes", mut v, send)
             reading(s, "text", "notes", mut v, send)
             note_list(s, c, mut v, send)
         }
     } else {
-        v.scroll("other", ui.Box { h: .Fill, gap: 4.0 }) { mut v => note_list(s, c, mut v, send) }
+        v.scroll("other", ui.Box { h: .Fill, gap: gmstyle.space(.Tight) }) { mut v => note_list(s, c, mut v, send) }
     }
 }
 

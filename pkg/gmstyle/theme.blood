@@ -42,7 +42,7 @@ pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "DejaVu
 @derive(Copy, std.Eq)
 pub enum Role {
     Chrome, Panel, Active, Splitter, Inset, Rule, Header,
-    Brand, Title, Document, Section, Reading, Text, Difference, Caption, Status, Error, Conflict, Pending,
+    Brand, Title, Document, Section, Reading, Entry, Text, Difference, Caption, Status, Error, Conflict, Pending,
     Field, Button, Tab, Command, Confirm, Danger, List, Disabled, Tool, Selected, Link,
 }
 
@@ -101,7 +101,7 @@ pub fn sea_glass(prefs: Preferences) -> Theme { themed(prefs, Metrics {}) }
 
 pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
     let scale = if std.f32.is_finite(prefs.scale) { std.f32.clamp(prefs.scale, 1.0, 2.0) } else { 1.0 }
-    let gap = std.f32.clamp(metrics.spacing.to_f32(), ui.tokens.SPACE_XS, ui.tokens.SPACE_MD)
+    let gap = rhythm(metrics.spacing)
     Theme { prefs, metrics, scale, gap, control: 10.0 + 20.0 * scale, colors: palette(prefs.contrast) }
 }
 
@@ -116,7 +116,7 @@ priv fn face(role: Role) -> u8 {
     match role {
         .Title | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
         .Document | .Section => ui.FACE_USER
-        .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
+        .Entry | .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
         _ => ui.FACE_REGULAR
     }
 }
@@ -124,7 +124,7 @@ priv fn face(role: Role) -> u8 {
 priv fn foreground(p: Palette, role: Role) -> ui.Color {
     match role {
         .Status | .Caption | .Disabled => p.base.muted
-        .Link | .Pending | .Command => p.base.accent
+        .Entry | .Link | .Pending | .Command => p.base.accent
         .Error | .Danger => p.danger
         .Conflict => p.warning
         .Confirm | .Active => p.raised
@@ -141,7 +141,7 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
         .Field => p.raised
         .Confirm | .Active => p.primary
         .Splitter => p.base.border
-        .Panel | .Brand | .Title | .Document | .Section | .Reading | .Text | .Difference | .Caption | .Status
+        .Panel | .Brand | .Title | .Document | .Section | .Reading | .Entry | .Text | .Difference | .Caption | .Status
         | .Error | .Conflict | .Pending | .Button | .Command | .Danger | .List | .Link => p.base.surface
     }
 }
@@ -167,6 +167,15 @@ pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
     result
 }
 
+/// A dossier keeps short lines beside the directory. Let the portrait,
+/// title and prose grow together, without inflating tools or tiny panes.
+pub fn dossier_theme(t: Theme, width: f32, height: f32) -> Theme {
+    let result = t.clone()
+    let range = std.f32.min((width / t.scale - 440.0) / 384.0, (height / t.scale - 440.0) / 360.0)
+    result.page = 0.5 * std.f32.clamp(range, 0.0, 1.0)
+    result
+}
+
 /// A fixed-height list on chrome uses the surrounding surface.
 /// Preserve the regular list alignment, selection and contrast palette.
 pub fn chrome_list(t: Theme, large: bool) -> Theme {
@@ -176,27 +185,35 @@ pub fn chrome_list(t: Theme, large: bool) -> Theme {
     result
 }
 
-pub fn page_gap(t: Theme) -> f32 { t.gap * (1.0 + 0.5 * t.page) }
+pub fn page_gap(t: Theme) -> f32 {
+    if t.page >= 0.5 { space(.Group) } else { t.gap }
+}
+
+/// Scale prose within a readable range. A wide table and a reading page
+/// share the same hierarchy, without magnifying the commands around them.
+pub fn typeface(t: Theme, role: Role) -> ui.Font {
+    let point: f32 = match role {
+        .Document => 28.0 + 16.0 * t.page
+        .Section => 20.0 + 10.0 * t.page
+        .Title => 20.0
+        .Brand => 17.0
+        .Reading | .Entry => 16.0 + 4.0 * t.page
+        .Link | .Disabled => 13.0 + 5.0 * t.page
+        .Caption => 13.0 + 2.0 * t.page
+        .Text | .Difference | .Field => 14.0
+        _ => ui.kit.ButtonSize.Md.metrics().font_pt
+    }
+    ui.Font.sized(point * t.scale, face(role))
+}
 
 /// Resolve each role locally without mutating the next sibling's appearance.
 pub fn appearance(t: Theme, role: Role) -> ui.Style {
-    let point: f32 = match role {
-        .Document => 28.0 + 24.0 * t.page
-        .Section => 20.0 + 14.0 * t.page
-        .Title => 20.0
-        .Brand => 17.0
-        .Reading => 16.0 + 6.0 * t.page
-        .Link | .Disabled => 13.0 + 7.0 * t.page
-        .Caption => 13.0 + 3.0 * t.page
-        .Text | .Difference | .Field => 14.0
-        _ => 13.0
-    }
-    let font = ui.Font.sized(point * t.scale, face(role))
+    let font = typeface(t, role)
     let base = ui.Style {
         color: .Some(foreground(t.colors, role)), font,
         transition: if t.prefs.reduced { .Snap } else { .Inherit }, snap_children: t.prefs.reduced,
     }
-    if role is .Brand | .Title | .Document | .Section | .Reading | .Caption | .Text | .Difference | .Status | .Error | .Conflict | .Pending {
+    if role is .Brand | .Title | .Document | .Section | .Reading | .Entry | .Caption | .Text | .Difference | .Status | .Error | .Conflict | .Pending {
         return base
     }
     let bg = background(t.colors, role)
@@ -228,14 +245,7 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
 /// Keep the floating surface common to blocking menus and decisions
 /// that leave the editor mounted for text input.
 pub fn sheet_style(t: Theme) -> ui.Style {
-    let panel = appearance(t, .Panel)
-    let edge = appearance(t, .Button)
-    ui.Style {
-        overlay: true, blocks_input: true, snap_children: true, transition: .Snap,
-        border: if t.prefs.contrast { edge.border } else { appearance(t, .Rule).bg },
-        border_w: edge.border_w, radius: edge.radius * 2.0,
-        shadow_blur: 12.0, shadow_dy: 2.0, shadow_alpha: 0.18, ..panel
-    }
+    surface(t, .Menu)
 }
 
 /// A floating sheet occludes pointer input only within its own bounds.

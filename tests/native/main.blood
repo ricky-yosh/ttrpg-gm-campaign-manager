@@ -67,7 +67,7 @@ priv fn cases(suite: str) -> Vec<str> {
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
         "render" => ["lanes","fog","cards","portraits","offer-label"],
         "gm" => if mac() { ["focus-save"] } else { [] },
-        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","portrait-caption","private-editing","record-review","record-fields","link-return","link-rename","link-unlink","link-delete","linked-save","map-note","map-setup","history-window","initiative","plan-history","maximize","workspace-path","artwork-clean","artwork-loss","held-edit","held-style",
+        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","portrait-caption","private-editing","record-review","record-fields","link-return","link-rename","link-unlink","link-delete","linked-save","map-note","map-setup","history-window","initiative","statblock","stat-instances","plan-history","maximize","workspace-path","artwork-clean","artwork-loss","held-edit","held-style",
             "edge-fit","edge-fit-burst","edge-zoom","edge-zoom-burst",
             "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save","watch-sibling",
             "watch-idle","watch-idle-loss","watch-pressure","watch-overflow",
@@ -75,7 +75,7 @@ priv fn cases(suite: str) -> Vec<str> {
             "live-move-snap-fit-burst","live-move-snap-zoom-burst",
             "live-reveal-snap-fit-burst","live-reveal-snap-zoom-burst",
             "live-move","live-escape","live-lost","live-reveal","live-reveal-escape","live-reveal-lost","live-reveal-edge","live-reveal-pause","live-reveal-blank"] } else { [] },
-        "gm-visible" => if mac() { ["private-editing","record-review","record-fields","link-return","link-rename","link-unlink","link-delete","linked-save","map-note","history-window","initiative","plan-history","maximize","workspace-path","artwork-clean","artwork-loss"] } else { [] },
+        "gm-visible" => if mac() { ["private-editing","record-review","record-fields","link-return","link-rename","link-unlink","link-delete","linked-save","map-note","history-window","initiative","statblock","stat-instances","plan-history","maximize","workspace-path","artwork-clean","artwork-loss"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
         "gate-r" => if mac() { ["dev","release"] } else { [] },
         "incident" => if mac() { ["media-denial"] } else { [] },
@@ -123,6 +123,8 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             "map-setup" => map_setup_trial(root),
             "history-window" => reversal_window_trial(root,false),
             "initiative" => initiative_trial(root,false),
+            "statblock" => statblock_trial(root,false),
+            "stat-instances" => stat_instances_trial(root,false),
             "plan-history" => plan_trial(root,false),
             "maximize" => maximize_trial(root,false),
             "workspace-path" => workspace_trial(root,false),
@@ -149,6 +151,8 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             else if name == "map-note" { map_note_trial(root,true) }
             else if name == "history-window" { reversal_window_trial(root,true) }
             else if name == "initiative" { initiative_trial(root,true) }
+            else if name == "statblock" { statblock_trial(root,true) }
+            else if name == "stat-instances" { stat_instances_trial(root,true) }
             else if name == "plan-history" { plan_trial(root,true) }
             else if name == "maximize" { maximize_trial(root,true) }
             else if name == "workspace-path" { workspace_trial(root,true) }
