@@ -1,0 +1,101 @@
+namespace gmforms;
+
+// The owner validates the field set. Use its order in both the dossier and
+// the encounter snapshot. A missing value never creates a label or a blank row.
+priv fn stat_summary(block: model.Statblock) -> str {
+    let lines: Vec<str> = []
+    for field in model.stat_fields() {
+        if block.values.get_view(field.key) is .Some(text) { lines.push("${field.label} · $text") }
+    }
+    for item in block.features { lines.push("${item.group} · ${item.name}\n${item.description}") }
+    std.text.join(lines, "\n")
+}
+
+priv fn stat_columns<M>(mut v: ui.View<M>, key: str, box: ui.Box, count: u64) -> ui.Group {
+    let columns: Vec<ui.GridTrack> = []
+    for _ in 0..count { columns.push(ui.GridTrack.fr(1.0)) }
+    v.open_grid(key, box, columns)
+}
+
+priv fn stat_metrics<M>(mut v: ui.View<M>, t: gmstyle.Theme, block: model.Statblock,
+    fields: Vec<model.StatField>, width: f32, section: str) {
+    let count: u64 = 0
+    for field in fields {
+        if field.section == section && block.values.contains(field.key) { count += 1 }
+    }
+    if count == 0 { return }
+    let abilities = section == "Abilities"
+    let inset = if abilities { gmstyle.space(.Tight) } else { t.gap }
+    let usable = (width - inset * 2.0) / t.scale
+    let fit: u64 = if abilities {
+        if usable >= 320.0 { 6 } else if usable >= 164.0 { 3 } else { 2 }
+    } else if usable >= 460.0 { 4 } else if usable >= 324.0 && count == 3 { 3 }
+        else if usable >= 210.0 { 2 } else { 1 }
+    let grid = stat_columns(mut v, section, ui.Box {
+        pad: ui.Insets.all(inset), gap: t.gap, style: gmstyle.style(mut v, t, if abilities { .Panel } else { .Inset }),
+    }, std.num.min(count, fit))
+    defer v.end(move grid)
+    for field in fields {
+        if field.section != section { continue }
+        let .Some(raw) = block.values.get_view(field.key) else { continue }
+        let label = if field.key == "ac" { "AC" } else if field.key == "hp" { "HP" } else { field.label.clone() }
+        let cell = v.open_col(field.key, ui.Box { gap: gmstyle.space(.Tight) })
+        defer v.end(move cell)
+        let head = gmstyle.appearance(t, .Caption)
+        let value = gmstyle.appearance(t, if abilities { .Brand } else { .Title })
+        if abilities { head.text_align = .Some(.Center); value.text_align = .Some(.Center) }
+        v.text_box("label", label, .Fill, .Hug, v.style(head))
+        v.describe_label(field.label)
+        v.text_box("value", raw, .Fill, .Hug, v.style(value))
+    }
+}
+
+priv fn stat_read<M>(mut v: ui.View<M>, t: gmstyle.Theme, block: model.Statblock, width: f32) {
+    let group = v.open_col("statblock", ui.Box { gap: gmstyle.space(.Group) })
+    defer v.end(move group)
+    let fields = model.stat_fields()
+    let identity: Vec<str> = []
+    let named: Vec<str> = []
+    for field in fields {
+        if field.section == "Identity" && block.values.get_view(field.key) is .Some(raw) {
+            identity.push(raw.to_owned())
+            named.push("${field.label} $raw")
+        }
+    }
+    if !identity.is_empty() {
+        let spoken = std.text.join(named, " · ")
+        let label = if identity.len() == 3 { std.text.join(identity, " · ") } else { spoken.clone() }
+        gmstyle.text(mut v, t, "identity", label, .Reading)
+        v.describe_label(spoken)
+    }
+    stat_metrics(mut v, t, block, fields, width, "Combat")
+    stat_metrics(mut v, t, block, fields, width, "Abilities")
+    for field in fields {
+        if field.section == "Identity" || field.section == "Combat" || field.section == "Abilities" { continue }
+        let .Some(raw) = block.values.get_view(field.key) else { continue }
+        let box = ui.Box { gap: if width >= 400.0 * t.scale { t.gap } else { gmstyle.space(.Tight) } }
+        let pair = if width >= 400.0 * t.scale {
+            v.open_grid(field.key, box, [ui.GridTrack.fr(2.0), ui.GridTrack.fr(4.0)])
+        } else { v.open_col(field.key, box) }
+        defer v.end(move pair)
+        gmstyle.text(mut v, t, "label", field.label, .Difference)
+        gmstyle.text(mut v, t, "value", raw, .Reading)
+    }
+    for category in model.stat_groups() {
+        let started = false
+        for i in 0..block.features.len() {
+            let item = block.features[i]
+            if item.group != category { continue }
+            if !started {
+                gmstyle.divider(mut v, t, "line/$category")
+                gmstyle.section(mut v, t, category, category)
+                started = true
+            }
+            let feature = v.open_col("feature/$i", ui.Box { gap: gmstyle.space(.Tight) })
+            defer v.end(move feature)
+            gmstyle.text(mut v, t, "name", item.name, .Brand)
+            v.describe_heading()
+            gmstyle.text(mut v, t, "body", item.description, .Reading)
+        }
+    }
+}

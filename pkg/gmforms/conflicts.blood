@@ -11,6 +11,7 @@ priv fn requirement(f: Form) -> str {
     if f.fields.contains("name") && value(f, "name").trim().is_empty() { return "Name required" }
     let k = kind(f.base.id)
     if map_kind(k) { return map_requirement(f) }
+    if k == "npc" && f.stats.editing && stat_value(f) is .Some(block) { return model.stat_issue(block) }
     if k == "note" && f.session.is_empty() { return "Choose a session" }
     if k == "affiliation" {
         if f.npc.is_empty() { return "Choose an NPC" }
@@ -161,6 +162,9 @@ priv fn version_rows(id: str, body: str) -> VersionRows {
         if key.starts_with("stats/") || key.starts_with("condition/") { continue }
         let text = value(f, key)
         rows.values.insert("field/$key", if text.is_empty() { "" } else { "${field_name(key)} · $text" })
+    }
+    if f.stats.source is .Some(block) {
+        rows.values.insert("statblock", "GM statblock · D&D 2024\n${stat_summary(block)}")
     }
     if kind(id) == "npc" && !f.portrait.is_empty() {
         rows.values.insert("portrait", "Portrait · ${f.portrait}")

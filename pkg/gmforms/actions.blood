@@ -45,7 +45,12 @@ priv fn rebase(mut s: State, mut c: client.State, id: str, cursor: u64) fails { 
             let next = merge_map(s.form, incoming)?
             client.rebase_for(mut c, s.editor, id, incoming.version, encode(next))?
             s.form = next
-        } else { client.rebase_for(mut c, s.editor, id, incoming.version, draft.local)? }
+        } else {
+            client.rebase_for(mut c, s.editor, id, incoming.version, draft.local)?
+            // Keep editing the compared draft, but section-level Cancel
+            // must now return to the reviewed incoming statistics.
+            accept_stats(mut s.form, incoming)
+        }
         s.form.base = incoming
     }
     if client.draft(c, s.editor, id).is_some() {
@@ -123,6 +128,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         .ShowMap(map) => return .ShowMap(map)
         // Only the desktop can open a private Presenter preview.
         .Portrait { .. } => fail contract.Problem { kind: "access.denied" }
+        .Stats(action) => { change_stats(mut s, mut c, move action)?; return .None }
         .ExpandPortrait => {
             if kind(id) != "npc" || s.form.editPortrait || s.form.portrait.is_empty() { fail invalid() }
             s.form.expanded = !s.form.expanded
@@ -157,15 +163,16 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             s.form.publicPortrait = if eligible { s.form.portrait.clone() } else { "" }
         }
         .Edit { key, line, change } => {
+            if stat_field(key) && (!s.form.stats.editing || s.form.stats.removing) { fail invalid() }
             if locked(s.form, key) || (numeric(key) && change.text.contains("\n")) { fail invalid() }
             if !edit_line(mut s, mut c, key, line, change)? { return .None }
         }
         .Split { key, line } => {
-            if numeric(key) { fail invalid() }
+            if numeric(key) || (stat_field(key) && s.form.stats.removing) { fail invalid() }
             split_line(mut s, mut c, key, line)?
         }
         .Join { key, line } => {
-            if numeric(key) { fail invalid() }
+            if numeric(key) || (stat_field(key) && s.form.stats.removing) { fail invalid() }
             join_line(mut s, mut c, key, line)?
         }
         .Unlink(target) => {

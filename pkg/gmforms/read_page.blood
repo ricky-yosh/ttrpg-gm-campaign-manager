@@ -28,11 +28,13 @@ priv fn spread(s: State) -> bool {
 
 priv fn page_prose(s: State) -> ui.Id {
     let body = body_id(s)
+    if dossier(s) { return body.child("dossier").child("prose") }
     if session_page(s) { body.child("page").child("prose") } else { body }
 }
 
 priv fn page_references(s: State) -> ui.Id {
     let body = body_id(s)
+    if dossier(s) { return body.child("dossier").child("references") }
     if session_page(s) && !s.form.deleting { body.child("page").child("references") } else { body }
 }
 

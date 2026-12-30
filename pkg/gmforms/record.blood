@@ -44,6 +44,7 @@ priv struct Form {
     relation: str = "unclassified",
     map: str = "",
     image: str = "",
+    stats: StatDraft = StatDraft {},
     portrait: str = "",
     publicPortrait: str = "",
     editPortrait: bool = false,
@@ -115,6 +116,8 @@ priv fn load(base: contract.Row, body: str) -> Form fails { contract.Problem } {
         f.fields.insert("publicDescription", lines(prep.publicDescription))
         if k == "npc" {
             f.fields.insert("publicAlias", lines(prep.publicAlias))
+            f.stats.source = prep.statblock
+            if f.stats.source.is_some() { f.page = .Read }
             f.portrait = prep.portrait
             f.publicPortrait = prep.publicPortrait
         }
@@ -158,6 +161,7 @@ priv fn encode(f: Form) -> str {
     std.json.encode(model.Prep {
         name: value(f, "name"), text: value(f, "text"), links: f.links.clone(),
         publicLabel: value(f, "publicLabel"), publicDescription: value(f, "publicDescription"),
+        statblock: stat_value(f),
         portrait: f.portrait.clone(), publicPortrait: f.publicPortrait.clone(), publicAlias: value(f, "publicAlias"),
         visibility: f.visibility.clone(), shared: f.shared.clone(),
     })
