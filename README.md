@@ -24,7 +24,7 @@ and private review.
 ### Build from source
 
 Use an Apple Silicon Mac with Xcode Command Line Tools and Python 3.
-Campaign GM requires [Blood v0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27)
+Campaign GM requires [Blood v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 and Git for the locked packages. For an existing checkout, [check for older SDK copies](docs/builds.md#development-checkout) first.
 Skip bootstrap if the pinned compiler is already installed.
 

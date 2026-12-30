@@ -66,7 +66,7 @@ Keep `campaign-owner` beside `campaign` so the CLI can start it. Follow the
 [guarded editing examples](../cmd/campaign/README.md#edit-with-version-checks)
 on disposable data. Linux ARM64 remains a local headless development target.
 
-The pinned [Rune package](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/ui/package.blood)
+The pinned [Rune package](https://github.com/anomalyco/blood/blob/c3b7430d145ebedb7248e0b92a86780d14c8c211/pkg/ui/package.blood)
 has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cmd/launcher/package.blood),
 [display routing](../pkg/routing/package.blood) and [confined puzzle helper](../cmd/puzzle/package.blood)
 require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
@@ -76,7 +76,7 @@ exercise GM logic and the chooser. They give no desktop qualification.
 ## Development checkout
 
 Run commands from the repository root. Check `uname -sm`, `python3 --version`
-and `scripts/blood --version`. Use Python 3 and **Blood v0.0.27**.
+and `scripts/blood --version`. Use Python 3 and **Blood v0.0.28**.
 
 - **Mac app** — Use [Apple Silicon on macOS 15+](research/blood-macos.md#set-up-the-toolchain)
   with Xcode Command Line Tools 16.3+ for Rune. Puzzle trials use `/usr/bin/sandbox-exec`.
@@ -92,12 +92,12 @@ Install missing dependencies only with authorization.
 workspace glob. The wrapper rejects them. Preserve them and any older
 `build/blood` or `build/blood-src` trees. Never overwrite local changes.
 Rebuild both modes before process trials. The shared default can stay unchanged.
-The [0.0.27 release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.27)
-cover the new `.Random` capability on `bsqlite` and changes to Rune scroll and list layouts.
+The [0.0.28 release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+cover smooth mouse-wheel scrolling in Rune and changes to word boundaries.
 
 1. [`scripts/blood`](../scripts/blood) checks the compiler, complete bundled standard
    library and reported release for the host before each command. It selects an explicit `BLOOD_BIN`, then the project compiler
-   `build/blood/blood`, then `~/.blood/toolchains/v0.0.27/blood` if the project
+   `build/blood/blood`, then `~/.blood/toolchains/v0.0.28/blood` if the project
    compiler is absent. Any mismatch stops the command. Unset stale overrides.
    The wrapper sets `BLOOD_TOOLCHAIN=local` to keep Blood on that executable.
    Run [`scripts/bootstrap-blood.sh`](../scripts/bootstrap-blood.sh) once if
@@ -106,7 +106,7 @@ cover the new `.Random` capability on `bsqlite` and changes to Rune scroll and l
    alone with a disposable starter in dev and release modes.
 2. With Git available, run `scripts/blood pkg fetch` for the application,
    then `scripts/verify-models.sh --fetch` for model work. Use the same
-   external package cache for subsequent commands. The [official guide](https://github.com/anomalyco/blood/blob/v0.0.27/docs/guide/packages.md)
+   external package cache for subsequent commands. The [official guide](https://github.com/anomalyco/blood/blob/v0.0.28/docs/guide/packages.md)
    describes `BLOOD_PKG_CACHE`. No SDK source checkout is required.
 
 For offline use, prefetch both graphs before disconnecting. Preserve the
@@ -134,7 +134,7 @@ The [test wrapper](../scripts/test.sh) clears `BLOOD_DB`, checks and lints
 the selection and runs its `*_tests.blood` files, skipping `extended`.
 Puzzle packages and their callers still check the catalog before compiling.
 Explicit development targets use Blood's automatic engine and permit
-eligible cached passes. An explicit engine disables reuse on 0.0.27. A cached pass gives no fresh execution evidence.
+eligible cached passes. An explicit engine disables reuse on 0.0.28. A cached pass gives no fresh execution evidence.
 Use `BLOOD_NO_VERDICT_CACHE=1 scripts/test.sh pkg/presenter` for an uncached
 native rerun. Packages without tests get static checks only.
 
