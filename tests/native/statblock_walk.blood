@@ -1,5 +1,76 @@
 namespace trial;
 
+priv fn instance_template(hp: str, initiative: str) -> J {
+    let block = obj().s("fieldSet","dnd-2024").n("version",1)
+        .put("values",obj().s("size","Medium").s("hp",hp).s("initiative",initiative))
+        .put("features",array([obj().s("group","Actions").s("name","Signal").s("description","Ring the bell.")]))
+    named("Watchman").put("statblock",block)
+}
+
+priv fn instance_encounter() -> J {
+    let starting = instance_template("16","+2").get("statblock")
+    let first = obj().s("actor","npc:ash").s("token","")
+        .put("conditions",words(["Marked"])).s("stats","").s("hp","16").s("initiative","+2")
+        .put("starting",starting)
+    let second = obj().s("actor","npc:ash").s("instance","2").s("token","")
+        .put("conditions",words(["Prone"])).s("stats","").s("hp","16").s("initiative","+2")
+        .put("starting",starting)
+    hidden().s("name","Night watch").s("map","").n("turn",0).put("participants",array([first,second]))
+}
+
+priv fn stat_instances_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let template = instance_template("16","+2")
+    let fight = instance_encounter()
+    let (before,_,_) = t.seed(obj().put("npc:ash",template).put("encounter:gate",fight),["linksnpc:ash"])
+    visible_steps(mut t,"stat-instances-start",["instance-first","instance-edited","instance-next"])
+    assert t.state() == before
+    visible_steps(mut t,"stat-instances-save",["instance-saved"])
+    let saved = t.state()
+    let first = fight.get("participants").at(0).s("hp","5").s("initiative","late")
+    let participants = array([first,fight.get("participants").at(1)])
+    let expectedFight = fight.n("turn",1).put("participants",participants)
+    let rows = before.get("rows")
+    let encounterRow = row("encounter:gate",expectedFight).s("version","2")
+    assert saved.get("rows") == rows.put("encounter:gate",encounterRow)
+    assert saved.get("head") == before.get("head").s("revision","2")
+    let groups = saved.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let key = groups.at(1).text("key")
+    assert !key.is_empty() && groups.at(1).text("method") == "campaign.edit" &&
+        groups.at(1).text("origin") == "gm" && groups.at(1).get("changes").len() == 1
+    let change = groups.at(1).get("changes").at(0)
+    assert change.get("before") == rows.get("encounter:gate") && change.get("after") == encounterRow
+    assert saved.get("stacks") == stacks(["seed",key.clone()],[])
+
+    let changedTemplate = instance_template("99","+9")
+    let (afterTemplate,templateReceipt) = t.commit(saved,"campaign.edit",
+        edit(t.binding,"template-change",guards(["npc:ash"],"1"),obj().put("npc:ash",changedTemplate)),
+        obj().put("npc:ash",changedTemplate))
+    assert templateReceipt.text("revision") == "3"
+    assert afterTemplate.get("rows").get("encounter:gate") == encounterRow
+    assert t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    let reopened = t.state()
+    assert reopened == afterTemplate.put("stacks",empty_history())
+    assert t.cli("record.get",by_id("npc:ash")).get("body") == changedTemplate
+    // Inspect the actual CLI reply with the independent test JSON reader.
+    let persisted = t.cli("record.get",by_id("encounter:gate")).get("body")
+    assert persisted == expectedFight
+    let one = persisted.get("participants").at(0)
+    let two = persisted.get("participants").at(1)
+    assert one.text("actor") == two.text("actor") && !one.has("instance") && two.text("instance") == "2"
+    assert one.text("hp") == "5" && one.text("initiative") == "late" && one.get("conditions") == words(["Marked"])
+    assert two.text("hp") == "16" && two.text("initiative") == "+2" && two.get("conditions") == words(["Prone"])
+    assert one.get("starting") == template.get("statblock") && two.get("starting") == template.get("statblock")
+    event("stat-instances-window",obj().put("visible",flag(visible)).s("reopened","3").s("group",key))
+    assert t.stop().is_empty()
+}
+
 priv fn statblock_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,if visible { .Lab } else { .Release },false)
     t.window_probe = true

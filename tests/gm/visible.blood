@@ -35,6 +35,7 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
         else if first.method == "window.history-draft" { reversal_walk() }
         else if first.method == "window.turn-start" { initiative_walk() }
         else if first.method == "window.stat-start" { statblock_walk() }
+        else if first.method == "window.stat-instances-start" { stat_instances_walk() }
         else if first.method == "window.stat-reopen" { statblock_reopen_walk() }
         else if first.method == "window.plan-open" { plan_walk() }
         else if first.method == "window.max-start" { maximize_walk() }
