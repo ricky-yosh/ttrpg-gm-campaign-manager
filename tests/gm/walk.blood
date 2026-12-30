@@ -23,6 +23,7 @@ priv enum Interaction {
     Preedit(str)
     Key(i32,u32)
     Resize(u32,u32)
+    RestoreViewport
     Scale(u64)
     Close
     Until(u64)
@@ -221,6 +222,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             post(w.sh, ui.engine.EV_KEY, mods, ch, 0)?
             "Key $ch modifiers $mods"
         }
+        .RestoreViewport => fail issue("probe.missing-viewport")
         .Resize(width,height) => {
             w.sh.set_logical_size(width,height)
             // A headless shell resizes its backing surface without an OS
@@ -667,6 +669,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
     let nested: Option<gmlayout.Tree> = .None
     let overflow: Option<gmlayout.Tree> = .None
     let dock: Option<gmlayout.Tree> = .None
+    let viewport: Option<Interaction> = .None
     for i in 0..phases.len() {
         let phase = phases[i]
         let method = "window.${phase.name}"
@@ -704,7 +707,12 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 }
                 continue
             }
-            let input = send_input(mut r, mut s, action)?
+            // Restore the actual starting size after forcing overflow. A tiled
+            // window can be wider than the default launch dimensions.
+            let input = if action is .RestoreViewport {
+                let .Some(originalSize) = viewport.take() else { fail issue("probe.missing-viewport") }
+                send_input(mut r, mut s, originalSize)?
+            } else { send_input(mut r, mut s, action)? }
             if action is .Until(target) { revision = target }
             let witness = Witness.None
             if action is .Save(_,target) {
@@ -737,6 +745,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             if name.starts_with("max-") { compare_split(mut split,s,sample)? }
             if name == "space-dock-done" || name.starts_with("restore-") { check_saved_tree(s)? }
             if name == "space-note" {
+                viewport = .Some(.Resize(sample.width.to_u32(),sample.height.to_u32()))
                 saved = .Some(client.input(s.c,4))
                 drafts = s.c.drafts.clone()
             }

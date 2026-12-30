@@ -57,8 +57,8 @@ priv fn workspace_walk() -> Vec<WalkPhase> {
         ] },
         overflow_walk(),
         WalkPhase { name:"space-docking", actions:[
-            .Resize(1180,760), .Click(prep), .Key('t',1), .Click(list.child("Records")),
-            .Click(workspace_search(34)), .Type("Mill"), .Key('a',1), .Capture("space-dock-ready"),
+            .RestoreViewport, .Delay(500), .Click(prep), .Key('t',1), .Click(list.child("Records")),
+            .Click(workspace_search(50)), .Type("Mill"), .Key('a',1), .Capture("space-dock-ready"),
             .DockTab(false), .Capture("space-dock-preview"), .DockTab(true), .Capture("space-dock-done"),
         ] },
     ]
@@ -78,7 +78,7 @@ priv fn workspace_frame(s: State, sample: WalkObservation) -> bool {
         return false
     }
     if name.starts_with("space-drag-") || name.starts_with("space-dock-") {
-        let moving = if name.starts_with("space-dock-") { 34u64 } else { 18u64 }
+        let moving = if name.starts_with("space-dock-") { 50u64 } else { 18u64 }
         let search = client.input(s.c,moving)
         return s.active == moving && s.tab == .Records && search.focus == "records/search" &&
             search.search == "Mill" && search.anchor == 0 && search.caret == 4 && search.composition.is_empty()
@@ -129,7 +129,7 @@ priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contr
         let world = list.child("workspace-1").child("action")
         let prep = list.child("workspace-5").child("action")
         if !(s.arrange.panel is .Navigation) || scene.control(world).is_none() ||
-            scene.control(prep).is_none() || !scene.a11y.speak(prep).contains("Prep · Book") {
+            scene.control(prep).is_none() || accessible(scene,prep) != "Prep · Book" {
             fail issue("probe.workspace-navigation")
         }
         return
