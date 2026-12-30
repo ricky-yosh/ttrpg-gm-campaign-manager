@@ -5,12 +5,12 @@
 Use the pure Blood `pkg/bsqlite` engine through the campaign’s `pkg/storage` adapter.
 Only the elected [owner](owner.md) may open the live `campaign.db`.
 Keep the handle private and serialize reads and writes. Bind values with
-[typed parameters](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/bsqlite/README.md#library-api). Record the
+[typed parameters](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/bsqlite/README.md#library-api). Record the
 journal mode, sync settings and filesystem for each durability trial.
 A successful query or a returned row alone cannot establish durability.
 
 Follow [writer admission](migration.md#format-and-compatibility) on open.
-On a clean last writer close, [bsqlite can checkpoint committed frames](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/bsqlite/README.md#file-access-and-limits)
+On a clean last writer close, [bsqlite can checkpoint committed frames](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/bsqlite/README.md#file-access-and-limits)
 and remove `-wal` and `-shm`. Preserve any sidecars that remain with the
 database, especially after an interruption. Only the engine may retire them.
 

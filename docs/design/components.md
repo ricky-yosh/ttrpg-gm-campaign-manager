@@ -6,7 +6,7 @@
 
 ## Choose the control
 
-Check the [locked SDK](../../package.lock) first. At Blood 0.0.26, [kit buttons](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/kit/button.blood), [tabs](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/kit/tabs.blood), cards, menus and dialogs take the stock Light or Dark theme. The host uses Light for native chrome. For custom ink, wrapping, draft identity and accessible names, the [thin wrappers](../../pkg/gmstyle/controls.blood) style the same [Rune primitives](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/view.blood).
+Check the [locked SDK](../../package.lock) first. At Blood 0.0.27, [kit buttons](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/ui/kit/button.blood), [tabs](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/ui/kit/tabs.blood), cards, menus and dialogs take the stock Light or Dark theme. The host uses Light for native chrome. For custom ink, wrapping, draft identity and accessible names, the [thin wrappers](../../pkg/gmstyle/controls.blood) style the same [Rune primitives](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/ui/view.blood).
 
 | Purpose | Reuse |
 | --- | --- |
