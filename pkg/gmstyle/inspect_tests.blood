@@ -184,3 +184,46 @@ test "Keyboard selection preserves sized choices and composite targets without d
         assert s.hits == [1,2,3,4,5] && scene.control(denied).is_none()
     }
 }
+
+priv fn inspect_preview(s: Sample, mut v: ui.View<u64>) {
+    v.row("examples", ui.Box.fill().with_pad_all(s.theme.gap)) { mut row =>
+        icon_label(mut row, s.theme, "preview", "eye", "Player preview", 1)
+    }
+}
+
+test "clicking a leading image or activating the caption uses a single accessible button" {
+    for prefs in [Preferences {}, Preferences { scale: 2.0, contrast: true, reduced: true }] {
+        let s = Sample { theme: sea_glass(prefs) }
+        let scene = ui.Scene.open<u64>(32, 480.0, 100.0)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_preview)
+        let root = ui.key("examples").child("preview")
+        let action = root.child("action")
+        let icon = root.child("leading").child("icon")
+        let caption = root.child("leading").child("caption")
+        let ids = [action, icon, caption]
+        let before = ui.snapshot_rects(scene, ids)
+        assert before.len() == 3 && scene.a11y.speak(action).contains("Player preview")
+        assert scene.a11y.node(icon).is_none() && scene.control(icon).is_none()
+        let rect = before[1].rect
+        let x = rect.x + rect.w * 0.5
+        let y = rect.y + rect.h * 0.5
+        scene.input_with(mut s, .Down { x, y }, inspect_preview, record)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_preview)
+        assert scene.pressed() == action && s.hits.is_empty()
+        inspect_frame(scene, ids, before)
+        scene.input_with(mut s, .Up { x, y }, inspect_preview, record)
+        let words = before[2].rect
+        assert words.x >= rect.right() && words.right() <= before[0].rect.right()
+        assert scene.a11y.node(caption).is_none() && scene.control(caption).is_none()
+        scene.input_with(mut s, .Down { x: words.x + 1.0, y }, inspect_preview, record)
+        scene.input_with(mut s, .Up { x: words.x + 1.0, y }, inspect_preview, record)
+        assert s.hits == [1, 1]
+        scene.input_with(mut s, .Focus(action), inspect_preview, record)
+        scene.input_with(mut s, .Key { key: .Space }, inspect_preview, record)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_preview)
+        assert s.hits == [1, 1, 1] && scene.focused() == action
+        inspect_frame(scene, ids, before)
+    }
+}

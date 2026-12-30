@@ -28,6 +28,12 @@ pub fn icon_size(side: f32) -> f32 {
     side * native.icon_box / native.h
 }
 
+/// Keep a shared text-scaled measure inside an independently resized pane.
+/// Keep library and dossier actions close to the text they operate on.
+pub fn page_inset(t: Theme, width: f32, minimum: f32) -> f32 {
+    std.f32.max(minimum, (width - 824.0 * t.scale) * 0.5)
+}
+
 @derive(Copy, std.Eq)
 pub enum Elevation { Card, Inspector, Menu, Dialog, Tooltip }
 

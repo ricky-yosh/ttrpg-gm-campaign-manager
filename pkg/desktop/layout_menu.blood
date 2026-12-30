@@ -50,20 +50,20 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 let max = s.layout.maximized != 0
                 layout_action(mut v, rows, "max", if max { "Restore Layout" } else { "Maximize" }, .Maximize(!max))
                 layout_action(mut v, rows, "focus", if s.layout.focus { "Exit Focus mode" } else { "Focus mode" }, .Focus)
-                chrome_rule(mut v, t, "work")
+                gmstyle.divider(mut v, t, "work")
                 let pane = gmlayout.current_pane(s.layout)
                 layout_action(mut v, rows, "new", "New tab", .Menu(.NewTab(pane)))
                 if editor != 0 {
                     layout_action(mut v, rows, "tabs", "All tabs", .Menu(.Tabs(pane)))
                     layout_action(mut v, rows, "duplicate", "Open another view", .Duplicate(editor))
                     if !max {
-                        chrome_rule(mut v, t, "split")
+                        gmstyle.divider(mut v, t, "split")
                         layout_action(mut v, rows, "right", "Split right", .Split(.Right))
                         layout_action(mut v, rows, "below", "Split below", .Split(.Bottom))
                         layout_action(mut v, rows, "move", "Move tab", .Move { editor, whole: false })
                         layout_action(mut v, rows, "pane", "Move pane with tabs", .Move { editor, whole: true })
                     }
-                    chrome_rule(mut v, t, "window")
+                    gmstyle.divider(mut v, t, "window")
                     layout_action(mut v, rows, "detach", "Detach tab", .Detach(editor))
                     layout_action(mut v, rows, "close", "Close tab", .Close(editor))
                 }

@@ -59,7 +59,7 @@ priv fn detail_space(s: State) -> f32 {
 priv fn detail_padding(s: State) -> f32 {
     let pad = record_padding(s)
     if !s.form.base.id.starts_with("npc:") { return pad }
-    std.f32.max(pad, (detail_space(s) - 824.0 * s.theme.scale) * 0.5)
+    gmstyle.page_inset(s.theme, detail_space(s), pad)
 }
 
 priv fn detail_width(s: State) -> f32 {
