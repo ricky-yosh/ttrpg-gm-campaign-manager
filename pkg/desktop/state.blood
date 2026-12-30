@@ -67,6 +67,7 @@ priv struct Outgoing {
 }
 
 priv struct State {
+    hint: gmstyle.Hint = gmstyle.Hint.new(),
     hosts: Hosts = Hosts {},
     campaignTitle: str = "",
     measuredChrome: ui.Insets = ui.Insets.zero(),
