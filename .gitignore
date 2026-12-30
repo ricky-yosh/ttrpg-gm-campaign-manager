@@ -37,10 +37,6 @@ dist-ssr/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Python verification-script cache
-__pycache__/
-*.pyc
-
 # Private campaigns created from the local CLI
 *.campaign/
 .campaign-stage-*/
