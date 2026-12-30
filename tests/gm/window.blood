@@ -179,6 +179,7 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     let label = if id == root.child("start") { "start" } else { "other" }
     for key in ["stage","stop","pause","blank"] { if id == bar.child(key) { label = key.clone() } }
     for key in ["review","publish","resume"] { if id == next.child(key) { label = key.clone() } }
+    if id == root.child("previews").child("live").child("keep") { label = "continue-live" }
     let x = s.table.current
     let ready = if s.ready && s.c.cache.cursor == revision { "synced" } else { "catching-up" }
     let step = if x.pending { "pending" } else if x.reviewed { "approved" }

@@ -14,8 +14,6 @@ esac
 case ${1:-} in
     integration)
         [ "$#" -eq 1 ] || exit 2
-        unset PYTHONOPTIMIZE
-        export PYTHONDONTWRITEBYTECODE=1
         for path in build/dev/campaign-lab-owner build/dev/campaign-debug \
             build/release/campaign build/release/campaign-owner build/release/manifest.json; do
             if [ ! -f "$path" ]; then
@@ -106,14 +104,15 @@ run_trial() (
             driver="$TRIAL_BIN/generated-trial"
             if [ "${2:-}" = --replay ]; then
                 test -x "$driver"
-                python3 -I tests/verification/probe.py --verify "$TRIAL_BIN"
+                tests/verification/probe --verify "$TRIAL_BIN"
             else
                 scripts/trial-probe.sh generated-driver
                 scripts/trial-probe.sh generated
             fi ;;
+        puzzle) scripts/puzzles --build "$TRIAL_BIN/registrar" ;;
         gate-h)
             test -x /usr/bin/sandbox-exec
-            python3 -B scripts/puzzles.py --check
+            scripts/puzzles --check
             scripts/blood build puzzleprobe.main -o build/puzzleprobe
             scripts/blood build puzzlepreview.main -o build/puzzlepreview ;;
     esac
@@ -139,7 +138,7 @@ run_trial() (
         trap - EXIT
         echo "Could not confirm trial shutdown. Kept isolated fixture $TRIAL_DIR" >&2
     elif [ "$result" = 0 ] && [ "$mode" = integration ]; then
-        python3 -B scripts/ci/integration.py --verify || result=$?
+        scripts/ci/integration --verify || result=$?
     fi
     if [ "$cancelled" = 1 ] && [ "$result" = 0 ]; then result=143; fi
     exit "$result"
@@ -162,13 +161,15 @@ if [ "$mode" = integration ]; then
         run_trial incident
         run_trial puzzle
         run_trial gate-h
-        device=$(python3 -B scripts/ci/integration.py --metal)
+        device=$(scripts/ci/smoke --metal)
         if [ "$device" = metal ]; then
             run_trial gm
             run_trial player
             run_trial gate-r
+        else
+            test "$device" = no-metal
+            echo "UNSUPPORTED: no Metal device for gm, player and gate-r."
         fi
-        python3 -B scripts/ci/integration.py --references "$device"
     fi
 elif [ "$mode" = smoke ]; then
     [ "$#" -eq 1 ] || exit 2

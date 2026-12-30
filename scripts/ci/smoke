@@ -1,0 +1,234 @@
+#!/bin/bash
+set -euo pipefail
+unset CDPATH
+
+timeout=20
+private=synthetic-gm-only
+fail() { printf 'Smoke check failed: %s\n' "$1" >&2; exit 1; }
+require() { "$@" || fail "$2"; }
+
+bounded() {
+    local input=$1 out=$2 err=$3 deadline status
+    shift 3
+    "$@" <"$input" >"$out" 2>"$err" &
+    command_pid=$!
+    deadline=$((SECONDS + timeout))
+    while kill -0 "$command_pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 0.02; done
+    if kill -0 "$command_pid" 2>/dev/null; then
+        kill -TERM "$command_pid" 2>/dev/null || true
+        sleep 0.2
+        kill -KILL "$command_pid" 2>/dev/null || true
+        wait "$command_pid" 2>/dev/null || true
+        fail 'Child process timed out'
+    fi
+    if wait "$command_pid"; then return 0; else status=$?; return "$status"; fi
+}
+
+metal() {
+    [[ $(uname -s) == Darwin ]] || fail '--metal requires macOS'
+    local result
+    result=$(/usr/bin/osascript -l JavaScript -e "ObjC.import('Metal'); var d = $.MTLCreateSystemDefaultDevice(); if (d.isNil()) 'no-metal'; else 'metal';") || fail 'Could not probe the default Metal device'
+    [[ $result == metal || $result == no-metal ]] || fail 'Metal probe returned an invalid result'
+    printf '%s\n' "$result"
+}
+
+if [[ ${1:-} == --metal ]]; then
+    [[ $# == 1 ]] || fail 'Usage: scripts/ci/smoke --metal'
+    metal
+    exit
+fi
+[[ $# == 1 ]] || fail 'Usage: scripts/ci/smoke BIN_DIR | scripts/ci/smoke --metal'
+bins=$(cd "$1" 2>/dev/null && pwd -P) || fail 'Binary directory does not exist'
+for name in campaign campaign-owner; do [[ -f $bins/$name ]] || fail "Missing release item: $name"; done
+manifest=$bins/manifest.json
+[[ -f $manifest ]] || manifest=$bins/../Resources/manifest.json
+[[ -f $manifest ]] || fail 'Missing release manifest'
+command -v jq >/dev/null || fail 'jq is required for release smoke checks'
+jq_bin=$(command -v jq)
+jq() { "$jq_bin" "$@"; }
+
+temp_base=/tmp
+[[ ! -d /private/tmp ]] || temp_base=/private/tmp
+root=$(mktemp -d "$temp_base/cgm-smoke.XXXXXXXX") || fail 'Could not create private smoke directory'
+chmod 700 "$root"
+mkdir -m 700 "$root/state"
+runtime=/tmp
+[[ ! -d /private/tmp ]] || runtime=/private/tmp
+runtime=$runtime/cgm-$(id -u)
+export HOME=$root TMPDIR=$root CGM_STATE_DIR=$root/state CGM_DIAGNOSTICS=0 PATH=/usr/bin:/bin
+: >"$root/empty"
+owner_pid=
+launcher_pid=
+cleanup() {
+    if [[ -n $owner_pid ]] && kill -0 "$owner_pid" 2>/dev/null; then kill "$owner_pid" 2>/dev/null || true; wait "$owner_pid" 2>/dev/null || true; fi
+    if [[ -n $launcher_pid ]] && kill -0 "$launcher_pid" 2>/dev/null; then kill "$launcher_pid" 2>/dev/null || true; wait "$launcher_pid" 2>/dev/null || true; fi
+    rm -rf "$root"
+}
+trap cleanup EXIT HUP INT TERM
+
+run_cli() {
+    local out=$root/out err=$root/err status
+    if bounded "$root/empty" "$out" "$err" "$bins/campaign" "$@"; then status=0; else status=$?; fi
+    [[ $status == 0 ]] || fail 'Campaign CLI command failed'
+    ! grep -Fq "$private" "$err" || fail 'Synthetic private marker appeared on stderr'
+    cat "$out"
+}
+
+identity() {
+    if [[ $(uname -s) == Darwin ]]; then stat -f '%d-%i' "$1"; else stat -c '%d-%i' "$1"; fi
+}
+
+owner_start() {
+    local package=$1 ident=$2 deadline=$((SECONDS + timeout))
+    local gate=$runtime/$ident.lock socket=$runtime/$ident.sock
+    "$bins/campaign-owner" "$package" </dev/null >/dev/null 2>&1 &
+    owner_pid=$!
+    while (( SECONDS < deadline )); do
+        kill -0 "$owner_pid" 2>/dev/null || fail 'Campaign owner exited before advertising'
+        if [[ -S $socket && -f $gate ]] && [[ $(awk '{ print $2 }' "$gate") == "$owner_pid" ]]; then return; fi
+        sleep 0.02
+    done
+    kill "$owner_pid" 2>/dev/null || true
+    wait "$owner_pid" 2>/dev/null || true
+    fail 'Campaign owner did not advertise'
+}
+
+owner_finish() {
+    local socket=$1
+    local deadline=$((SECONDS + timeout))
+    while (( SECONDS < deadline )); do
+        if ! kill -0 "$owner_pid" 2>/dev/null; then
+            wait "$owner_pid" || fail 'Campaign owner failed to close cleanly'
+            [[ ! -e $socket ]] || fail 'Campaign owner socket remained after close'
+            return
+        fi
+        sleep 0.02
+    done
+    kill "$owner_pid" 2>/dev/null || true
+    wait "$owner_pid" 2>/dev/null || true
+    fail 'Campaign owner did not close'
+}
+
+session() {
+    local package=$1; shift
+    local ident socket out=$root/out err=$root/err status
+    ident=$(identity "$package")
+    socket=$runtime/$ident.sock
+    owner_start "$package" "$ident"
+    if bounded "$root/empty" "$out" "$err" "$bins/campaign" --package "$package" "$@"; then status=0; else status=$?; fi
+    if [[ $status != 0 ]] || grep -Fq "$private" "$err"; then
+        kill "$owner_pid" 2>/dev/null || true; wait "$owner_pid" 2>/dev/null || true
+        fail 'Connected CLI command failed or exposed the synthetic private marker'
+    fi
+    owner_finish "$socket"
+    cat "$out"
+}
+
+rpc() {
+    local package=$1 calls=$2 restricted=$3
+    local ident socket out=$root/out err=$root/err data=$root/requests status
+    ident=$(identity "$package")
+    socket=$runtime/$ident.sock
+    jq -c 'to_entries[] | {jsonrpc:"2.0",id:(.key|tostring),method:.value[0],params:.value[1]}' "$calls" >"$data"
+    owner_start "$package" "$ident"
+    if [[ $restricted == yes ]]; then
+        if bounded "$data" "$out" "$err" "$bins/campaign" --package "$package" --capability catalog stdio; then status=0; else status=$?; fi
+    else
+        if bounded "$data" "$out" "$err" "$bins/campaign" --package "$package" stdio; then status=0; else status=$?; fi
+    fi
+    if [[ $status != 0 ]] || grep -Fq "$private" "$err" || { [[ $restricted == yes ]] && grep -Fq "$private" "$out"; }; then
+        kill "$owner_pid" 2>/dev/null || true; wait "$owner_pid" 2>/dev/null || true
+        fail 'RPC smoke failed or exposed synthetic private data'
+    fi
+    owner_finish "$socket"
+    jq -s -e --slurpfile expected "$calls" '
+        . as $replies | length == ($expected[0]|length) and
+        all(range(0; length);
+            . as $i |
+            $replies[$i].jsonrpc == "2.0" and $replies[$i].id == ($i|tostring) and
+            (if ($expected[0][$i][2] | type) == "string" then
+                $replies[$i].error.data.kind == $expected[0][$i][2] and
+                ($expected[0][$i][0] != "debug.arm" or $replies[$i].error.code == -32601)
+             else
+                $replies[$i].error == null and $replies[$i].result == $expected[0][$i][2]
+             end))
+    ' "$out" >/dev/null || fail 'Unexpected owner response'
+}
+
+package=$root/Table.campaign
+backup=$root/Backup.campaign
+restored=$root/Restored.campaign
+create=$(run_cli create "$package" --json)
+jq -e '.ok == true' <<<"$create" >/dev/null || fail 'Could not create synthetic campaign'
+head=$(session "$package" head --json)
+jq -e '.revision == "0" and (.campaign|length > 0) and (.epoch|length > 0)' <<<"$head" >/dev/null || fail 'Invalid campaign head'
+campaign=$(jq -r .campaign <<<"$head")
+epoch=$(jq -r .epoch <<<"$head")
+edit=$(jq -cn --arg campaign "$campaign" --arg epoch "$epoch" --arg private "$private" '{campaign:$campaign,epoch:$epoch,key:"save",expected:{"npc:oak":"0"},rows:[{id:"npc:oak",body:{name:"Oak",text:$private}}]}')
+calls=$root/calls.json
+jq -cn --argjson edit "$edit" '[
+ ["campaign.edit",$edit,{key:"save",revision:"1",versions:{"npc:oak":"1"},undoable:true}],
+ ["campaign.edit",($edit+{key:"stale"}),"conflict.version"],
+ ["campaign.edit",($edit+{key:"foreign",epoch:"wrong"}),"access.denied"],
+ ["puzzle.start",{},"access.denied"],["puzzle.status",{},"access.denied"],
+ ["presenter.publish",{},"access.denied"],["presenter.resume",{},"access.denied"],
+ ["debug.arm",{fault:"save.before_commit",key:"k9"},"method.not_found"]
+]' >"$calls"
+rpc "$package" "$calls" no
+jq -cn --argjson edit "$edit" '[ ["catalog.methods",{},["catalog.methods","catalog.describe"]],
+ ["record.get",{id:"npc:oak"},"access.denied"],
+ ["campaign.edit",$edit,"access.denied"] ]' >"$calls"
+rpc "$package" "$calls" yes
+jq -cn --argjson head "$head" --arg private "$private" '[
+ ["state.head",{}, ($head+{revision:"1"})],
+ ["record.get",{id:"npc:oak"},{id:"npc:oak",version:"1",body:{name:"Oak",text:$private,links:[],publicLabel:"",publicDescription:"",visibility:"private",shared:[]}}],
+ ["receipt.get",{key:"save"},{receipt:{key:"save",revision:"1",versions:{"npc:oak":"1"},undoable:true}}],
+ ["receipt.get",{key:"stale"},{receipt:null}]
+]' >"$calls"
+rpc "$package" "$calls" no
+
+run_cli backup "$package" "$backup" --json | jq -e '.ok == true' >/dev/null || fail 'Backup failed'
+run_cli restore "$backup" "$restored" --json | jq -e '.ok == true' >/dev/null || fail 'Restore failed'
+fresh=$(session "$restored" head --json)
+jq -e --arg campaign "$campaign" --arg epoch "$epoch" '.campaign == $campaign and .epoch != $epoch and .revision == "1"' <<<"$fresh" >/dev/null || fail 'Restore did not begin a fresh epoch'
+jq -cn --arg campaign "$campaign" --arg private "$private" --argjson edit "$edit" '[
+ ["record.get",{id:"npc:oak"},{id:"npc:oak",version:"1",body:{name:"Oak",text:$private,links:[],publicLabel:"",publicDescription:"",visibility:"private",shared:[]}}],
+ ["receipt.get",{key:"save"},{receipt:null}],
+ ["campaign.edit",$edit,"access.denied"]
+]' >"$calls"
+rpc "$restored" "$calls" no
+
+future=$backup/manifest.json
+jq '.format += 1' "$future" >"$root/future.json" && mv "$root/future.json" "$future"
+if bounded "$root/empty" "$root/out" "$root/err" env CGM_DIAGNOSTICS=1 "$bins/campaign-owner" "$backup"; then fail 'Future-format package was accepted'; else status=$?; fi
+[[ $status == 65 && $(cat "$root/err") == package.invalid ]] || fail 'Future package was not refused cleanly'
+listing=$(run_cli diagnostics list --json)
+jq -e --argjson build "$(jq .build "$manifest")" '.gap == false and (.incidents|length) == 1 and .incidents[0].kind == "package.invalid" and .incidents[0].outcome == "refused" and .incidents[0].build == $build' <<<"$listing" >/dev/null || fail 'Missing offline incident'
+reference=$(jq -r '.incidents[0].reference' <<<"$listing")
+report=$(run_cli diagnostics export "$reference")
+build=$(jq -r .build "$manifest")
+[[ $report == "Campaign GM build $build on "* && $report == *package.invalid* && $report != *"$reference"* && $report != *"$private"* && $report != *Backup.campaign* ]] || fail 'Offline report disclosed private details'
+json_report=$(run_cli diagnostics export "$reference" --json)
+jq -e --arg text "$report" '.text == ($text|sub("\\n$";""))' <<<"$json_report" >/dev/null || fail 'Diagnostics text and JSON disagree'
+
+launcherArguments=not-applicable
+appKitStartup=not-applicable
+if [[ $(uname -s) == Darwin ]]; then
+    launcher=$bins/campaign-launcher
+    [[ -f $launcher ]] || fail 'Missing campaign launcher'
+    if bounded "$root/empty" "$root/out" "$root/err" "$launcher" invalid arguments; then fail 'Launcher accepted invalid arguments'; else status=$?; fi
+    [[ $status == 2 ]] || fail 'Launcher did not reject invalid arguments'
+    launcherArguments=passed
+    metal_result=$(metal)
+    if [[ $metal_result == metal ]]; then
+        "$launcher" >/dev/null 2>&1 & launcher_pid=$!
+        script="ObjC.import('AppKit'); ObjC.import('CoreFoundation'); var pid=$launcher_pid; var app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(pid); var end=Date.now()+20000; while ((!app || !ObjC.unwrap(app.isFinishedLaunching)) && Date.now()<end) { $.CFRunLoopRunInMode($.kCFRunLoopDefaultMode,0.1,false); app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(pid); } if (!app || !ObjC.unwrap(app.isFinishedLaunching)) throw new Error('not-ready'); 'ready';"
+        if bounded "$root/empty" "$root/out" "$root/err" /usr/bin/osascript -l JavaScript -e "$script"; then appKitStartup=passed; else fail 'Launcher did not finish AppKit startup'; fi
+        kill "$launcher_pid" 2>/dev/null || true
+        wait "$launcher_pid" 2>/dev/null || true
+    else
+        appKitStartup=unverified-no-metal
+        printf 'No default Metal device. AppKit startup remains unverified.\n' >&2
+    fi
+fi
+printf '{"ownerCli":"passed","launcherArguments":"%s","appKitStartup":"%s"}\n' "$launcherArguments" "$appKitStartup"

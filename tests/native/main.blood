@@ -243,6 +243,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         for name in ["puzzleprobe","puzzlepreview"] { assert stat("${base()}/build/$name").kind == .File }
     }
     if suite == "gate-r" { paths.append_cloned(["trials/gate-r-dev","trials/gate-r-release"]) }
+    if suite == "puzzle" { paths.push("trials/registrar") }
     if suite == "puzzle" || suite == "gm" {
         paths.push("dev/campaign-puzzle")
         assert stat("${dev()}/campaign-puzzle").kind == .File

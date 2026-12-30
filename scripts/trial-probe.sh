@@ -74,7 +74,7 @@ case "$1" in
         # One controlled change per build. The inherited GM and transport
         # are unchanged. Never patch the checkout.
         cp -R "$root/cmd/." cmd/
-        python3 -I "$root/tests/verification/probe.py" --build "$target"
+        "$root/tests/verification/probe" --build "$target"
         exit
         ;;
     diagnostics)

@@ -106,9 +106,7 @@ priv fn refresh_install(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
     let checkout = nested(root,"sources")
     dir("$checkout/scripts")
     dir("$checkout/pkg")
-    for file in ["scripts/puzzles.py","scripts/puzzles.lock.json"] {
-        copy("${base()}/$file","$checkout/$file")
-    }
+    copy("${base()}/scripts/puzzles.lock.json","$checkout/scripts/puzzles.lock.json")
     for folder in ["puzzle","puzzlehost"] { tree_copy("${base()}/pkg/$folder","$checkout/pkg/$folder") }
     let lock = json(read("$checkout/scripts/puzzles.lock.json"))
     for key in lock.keys() {
@@ -118,11 +116,11 @@ priv fn refresh_install(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
     let release = lock.get("rune-pairs@1").text("name")
     tree_copy("$checkout/pkg/$release","$checkout/$release")
     let before = contents(checkout)
-    let script = "$checkout/scripts/puzzles.py"
-    let _ = command(root,["/usr/bin/python3","-IB",script.clone(),"--install","$checkout/$release"]).run().ok()
+    let script = probe("registrar")
+    let _ = command(checkout,[script.clone(),"--install","$checkout/$release"]).run().ok()
     assert contents(checkout) == before
     remove("$checkout/pkg/puzzle/catalog.blood")
-    let _ = command(root,["/usr/bin/python3","-IB",script,"--refresh"]).run().ok()
+    let _ = command(checkout,[script,"--refresh"]).run().ok()
     assert contents(checkout) == before
     event("registration",words(["reinstalled","refreshed"]))
 }
