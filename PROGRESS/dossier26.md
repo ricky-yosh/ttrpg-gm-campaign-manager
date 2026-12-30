@@ -24,6 +24,8 @@ The second run selected `focus-save-reopen`, `watermill`, `portrait-live`, `port
 
 ## Integrated checks
 
+The joined UI selection at `1b93c47` passed 565/565 with no skips or verdict reuse. Run `BLOOD_NO_VERDICT_CACHE=1 scripts/test.sh pkg/gm* pkg/desktop pkg/launcher pkg/routing cmd/launcher` with [Linux Rune](rune-linux.md). It includes the [short Map correction](controls26.md#before-and-after), which had failed in the preceding 560/561 run. Seven lint advisories refer to unchanged lines from `732db88`.
+
 Development `0a418ae` and release `fd0c3e4` used `BLOOD_JOBS=1 scripts/build.sh` with `dev` and `release` respectively. Release build 99591972 passed Linux archive checks and extracted CLI/owner save, restore, diagnostics and denials. Later changes affected GM code, test drivers and docs. Linux CLI and owner sources stayed unchanged. All seven build file hashes matched before integration. The release manifest SHA-256 begins `2d519e647ad5fa07`.
 
 At `1b93c47`, the [external driver checks](../scripts/test.sh) passed 11/11 after the new walks were added. `scripts/test.sh --integration` exited successfully. The verifier accepted 228 case runs in 20 process runs, including both render sizes, 85 reveal checks and seven [generated witnesses](../tests/verification/README.md#process-witness). After the process runs, the [wrapper](../scripts/trial.sh) executed its extended checks in order. Both [commit crash sweeps](../pkg/storage/write_tests.blood) passed (2/2), followed by the [cold 4096² fog reopen](../pkg/engine/stream_tests.blood) (1/1) and [terrain fill](../pkg/engine/terrain_fill_tests.blood) (1/1). These results cover Linux only.
