@@ -1,6 +1,6 @@
 # Campaign CLI
 
-[Campaign GM](../../README.md) · [RPC and permissions](../../docs/architecture/rpc.md)
+[Campaign GM](../../README.md)
 
 Keep `campaign` beside `campaign-owner`. Use `campaign --help` for a local
 reference. Add `--package PATH` for the commands the connected owner grants.
@@ -71,7 +71,7 @@ and each dependent. Undo and Redo need the corresponding history permission
 and current authority over every affected operation, retained image,
 reference and media source. A retry must preserve the exact request and
 binding. Private edits never publish or change eligibility. See
-[scoped map access](../../docs/architecture/map-access.md).
+scoped map access.
 
 ## Start an empty campaign
 
@@ -99,7 +99,7 @@ campaign --package "$package" get npc:oak
 snapshot. Search matches text, labels, IDs and links without regard to case.
 Use `--type TYPE` to narrow either command. Use `get` for the complete record.
 
-Authorized campaign editors can list, read and edit [private puzzle setups](../../docs/architecture/puzzles.md#private-play)
+Authorized campaign editors can list, read and edit private puzzle setups
 using `puzzlesetup:<slug>`. The body requires `name`, `packageId`, `packageVersion`,
 `digest` and the zero-based `setting`. Copy the exact release from the
 [lock](../../scripts/puzzles.lock.json). A trimmed name can use up to 128 UTF-8
@@ -146,7 +146,7 @@ For edits with dependencies, retain the original prepared JSON.
 
 ## Offer a private record change
 
-Use [record proposals](../../docs/architecture/record-proposals.md) to leave
+Use record proposals to leave
 one change for later GM review. These commands require `record.propose`,
 `state.read` and `record.read`. A proposal grants no direct editing rights.
 Full local clients on this installation and OS account share one author.
@@ -214,11 +214,11 @@ campaign --package "$package" media export "$digest" "North Gate.png"
   not convert the file. The JSON result reports the stored digest and exported file
   size. PNG results also include `"format":"png"`. Existing entries remain untouched.
 
-A [previously flattened P6](../../docs/architecture/source-art.md) stays opaque.
+A previously flattened P6 stays opaque.
 To recover alpha, import the original PNG and explicitly replace each intended use.
 
 Paths stay in the CLI. Each command transfers all parts on one connection.
-For raw [JSON-RPC](../../docs/architecture/rpc.md), use one
+For raw JSON-RPC, use one
 `campaign --package "$package" stdio` connection for the whole transfer.
 
 ## Edit private map art
@@ -266,7 +266,7 @@ campaign --package "$package" placement place \
   pixels, a diameter of 1–512 whole pixels and softness of 0–100 percent.
   Guard the map, stack, path, texture versions and each footprint tile,
   including empty space. Use the version of a cleared tile and `0` only
-  for one never painted. See [stroke limits](../../docs/architecture/terrain.md#bound-the-work).
+  for one never painted. See stroke limits.
 - After a lost response use `receipt KEY` before retrying the identical
   request in its original campaign and epoch. Keep the same file for a
   file-based retry. `undo KEY` takes a fresh key. `redo` targets that Undo

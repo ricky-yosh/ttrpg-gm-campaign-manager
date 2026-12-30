@@ -1,17 +1,16 @@
 # When can the remaining Python trials retire?
 
-[Process trials](README.md) · [Manual gates](../../docs/architecture/gates.md)
+[Process trials](README.md)
 
-See [local Apple Silicon results](../../PROGRESS/native-tests.md#apple-silicon-comparisons).
 These nine pairs preserve migration evidence for hidden or synthetic runs.
-No pair qualifies [multi-host routing](../../docs/architecture/audience-route.md),
+No pair qualifies multi-host routing,
 active gestures, portrait return or a visible frame. Keep the old comparisons
-reproducible. Add [new cases](../../docs/architecture/live-checks.md) under
-their own IDs and pair them with [physical observations](../../docs/architecture/display.md#physical-checks).
+reproducible. Add new cases under
+their own IDs and pair them with physical observations.
 
 Keep each reference until its replacement
 agrees on the same checkout, compiler, app builds and synthetic inputs.
-Use an unprivileged account with Metal and both [builds](../../docs/builds.md#build-and-run).
+Use an unprivileged account with Metal and both [builds](../../docs/builds.md).
 Run from the repository root with `PYTHONOPTIMIZE` unset.
 
 Run `scripts/test.sh --trial` followed by the first column. Then run the
@@ -40,9 +39,9 @@ with the [shipping profile](../../pkg/puzzlerun/process.c). The separate
 [shipping helper case](puzzle_helper.blood) drives the optimized binary directly.
 Use only synthetic input.
 
-Record OS, compiler, hashes, failures and captures under the [evidence rules](../../docs/architecture/verification.md#what-counts).
+Record OS, compiler, hashes, failures and captures under the evidence rules.
 A skip earns no credit. Retire shared helpers only after their last caller
 passes. The [Mac CI job](../../.github/workflows/campaign.yml) pairs the
-bundle checks on every run. The [full profile](../../docs/builds.md#choose-a-run)
+bundle checks on every run. The [full profile](../../docs/builds.md)
 also runs the remaining applicable pairs. Compare their actual observations
 before retiring any reference. Physical routing and confinement remain separate gates.

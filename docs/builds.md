@@ -1,0 +1,101 @@
+# Build and release
+
+## Local development
+
+Build from the repository root. The supported application toolchain is Blood
+v0.0.28, Python 3, Git and the native platform tools. On macOS, use Apple
+Silicon with Xcode Command Line Tools. Linux builds are headless.
+
+```sh
+scripts/bootstrap-blood.sh
+scripts/check-blood.sh
+scripts/blood pkg fetch
+scripts/verify-models.sh --fetch  # only needed for model verification
+```
+
+`scripts/blood` checks the selected compiler and its bundled standard library
+before invoking Blood. `scripts/bootstrap-blood.sh` installs the verified
+platform archive under `build/blood`; it compares an existing install and
+does not replace a different one. Keep the committed package locks unchanged
+when fetching dependencies.
+
+Use focused checks while editing. A focused package path allows eligible
+Blood verdict reuse. `BLOOD_NO_VERDICT_CACHE=1` forces a fresh run; the
+no-argument full test path and CI qualification use uncached native tests.
+Puzzle-affecting targets also validate pinned puzzle sources and catalogs.
+
+```sh
+scripts/test.sh pkg/presenter
+BLOOD_NO_VERDICT_CACHE=1 scripts/test.sh pkg/presenter
+scripts/test.sh
+scripts/verify-models.sh --focused
+```
+
+Build development and optimized outputs with `scripts/build.sh dev` and
+`scripts/build.sh release`. The development build includes lab-only tools.
+On macOS the release output includes `build/Campaign GM.app`; Linux release
+output contains the owner and ordinary CLI. Keep `campaign-owner` beside the
+CLI. The app and CLI share the local owner. `CGM_BUILD_NUMBER` can assign a
+release build number; local unassigned numbers are fingerprints and are not
+distribution identifiers.
+
+## Qualification
+
+Use synthetic disposable data. At integrated milestones, fetch the package
+and model graphs, confirm lockfiles did not change, run the full uncached test
+path, verify models, build both modes and run process trials against those
+builds:
+
+```sh
+scripts/blood pkg fetch
+scripts/verify-models.sh --fetch
+scripts/blood pkg lock --offline
+scripts/trial-probe.sh --check-locks
+git diff --exit-code HEAD -- ':(glob)**/package.lock'
+scripts/test.sh
+scripts/verify-models.sh
+BLOOD_JOBS=1 scripts/build.sh dev
+BLOOD_JOBS=1 scripts/build.sh release
+scripts/test.sh --integration
+```
+
+On macOS, run the native puzzle and gate trials when applicable:
+
+```sh
+scripts/test.sh --trial puzzle
+scripts/test.sh --trial gate-h
+```
+
+`--integration` includes the process smoke cases. Automated checks do not
+qualify physical display routing, focus or hardware behavior. See
+[`tests/native/README.md`](../tests/native/README.md) for trial scope.
+
+### Separate qualification
+
+Record the exact revision, compiler, build hashes, target and results on the relevant
+GitHub issue. Keep raw traces private. Use matching synthetic fixtures.
+
+- On an awake Mac, check both CLI and GUI launch orders, private control loss,
+  reconnect, stale callbacks, editor teardown and draft recovery. Run the
+  [paired comparisons](../tests/native/mac-comparison.md) before retiring old drivers.
+- With a separate observer on physical displays, check Pause during CLI edits,
+  Live gestures, portrait return, emergency blanking and blank reconnect. Confirm
+  that no private pixels appear during route changes. Ricky reviews UI designs manually.
+- Track permission revocation before an offer reply separately. The earlier
+  unidentified trial remains on hold. Do not rerun it.
+- Verify the pinned runner on Mac arm64 and Linux x86-64. Keep extended storage,
+  process replay, concurrent schedules, privacy and performance results distinct
+  from smoke passes. See [process trials](../tests/native/README.md) and
+  [model checks](../tests/verification/README.md).
+
+## CI packages and releases
+
+The [Campaign GM workflow](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/workflows/campaign.yml)
+runs focused checks on pull requests and full qualification on pushes to
+`main` and version tags. A manual run can select a platform and the `focused`,
+`full` or `package` profile. Package profiles build archives and verify the
+downloaded bytes, manifest, target architecture, dependencies and signature
+or executable behavior on clean runners. Only a matching, approved version
+tag publishes assets, and both platform verifications must pass.
+
+Local builds use ad hoc signing. See the [Mac quick start](../README.md#build-from-source).

@@ -1,7 +1,5 @@
 # Session history trials
 
-[History journeys](../../docs/architecture/journeys.md#j1-history-controls) · [Retention budgets](../../docs/architecture/history.md#retention-budgets)
-
 Run from the repository root with the pinned Blood workspace and local campaign
 binaries. Each case creates a fresh disposable campaign.
 
@@ -26,6 +24,6 @@ crediting either run.
 | J1-H.5 | Native owner routing and bsqlite exercise one-byte-short budgets, independent expiry, `undoable`, exact and changed-key retries, reopen and a separate epoch restore. The tests set limits only on a disposable owner’s session. |
 
 The byte trials bypass CLI transport. Check CLI display of an unavailable
-reversal under [J2-S.1](../../docs/architecture/service-checks.md#contract-and-delivery).
-Check final asset collection under [J1-S.7](../../docs/architecture/storage-checks.md#recovery-and-media).
+reversal under J2-S.1.
+Check final asset collection under J1-S.7.
 GUI, player output and physical display behavior require separate trials.

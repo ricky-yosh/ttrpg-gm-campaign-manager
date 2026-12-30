@@ -9,7 +9,7 @@ scripts/verify-models.sh --fetch
 scripts/verify-models.sh --focused
 ```
 
-The [PR selection](../../docs/builds.md#choose-a-run) runs the two-order
+The [PR selection](../../docs/builds.md) runs the two-order
 schedules, bounded model walks and strict shrink/replay control. Omit
 `--focused` for all eight native checks, including exact exploration and
 implementation conformance on the small fixture.
@@ -72,17 +72,17 @@ inputs and invalid tokens before running the adapter.
 
 Filter with `--case` and one of `stage-leak`, `coverage`, `ferry`, `watermill`,
 `live`, `outside` or `retired`. Repeat the same selection after
-`--replay run-XXXXXXXX`. See the [process criteria](../../docs/architecture/presenter-checks.md#qualification-and-replay).
+`--replay run-XXXXXXXX`.
 
 ## Evidence boundary
 
 The [Live extension](core/live.blood) leaves the finite still model and
 its tape domain intact. Count only the generated actions and orders
-observed on the named build. Check [physical output](../../docs/architecture/display.md)
+observed on the named build. Check physical output
 and timing independently.
 
 - [The model](model.blood) uses the two opaque 2×2 images from
-  [clue-v1](../../docs/architecture/presenter-checks.md). A generation and a
+  clue-v1. A generation and a
   stage can be absent, current or stale. Dependencies can match or have
   advanced. Exact exploration must exhaust 188 states and 3,958 edges.
   Both deliveries must be reachable. No progress or timing guarantee follows.
@@ -91,7 +91,7 @@ and timing independently.
   dependencies, identities, reply, complete player interval, decoded pixels,
   redraw and acknowledgement. CLI and GM edits here advance synthetic rows.
   Navigation is a local no-op. Candidate construction and real channels need
-  [separate integration checks](../../docs/architecture/presenter-checks.md#test-channels).
+  separate integration checks.
 - [Schedules](schedules_tests.blood) check both orders of each two-step race
   with zero preemptions. All events conflict on one owner queue. Canceled
   acknowledgements take a final guard step. The pair-specific helper reruns
@@ -100,13 +100,12 @@ and timing independently.
   action, cancellation, reply, delivery and post-state. Check both planted
   failures. `verify.shrink` locks each failure ID and drops the forced second
   choice. Replay must match the enabled actors and every event. These
-  are pure schedules. See the [migration comparison](../../docs/audit/concurrency.md)
-  for the retained assertions and loss of independent scheduler coverage.
+  are pure schedules and provide no independent scheduler coverage.
 - [Replacement orders](replacement_tests.blood) enumerate both slot
   choices around loss, re-arm, Stage, Review, Publish and confirmation.
   The private note and old ACK may each run once anywhere. Finish both
   and the six ordered actions. No other terminal prefix is legal.
-  Check the [counts and swapped ACK controls](../../PROGRESS/replacement25.md).
+  Check the counts and swapped ACK controls.
 - [Walks](walk_tests.blood) supplement 128 model trials of at most 64 steps
   with 1,024 in-memory trials from seeds 0 through 1,023, each with at most
   16 actions after an acknowledged A. Every accepted promotion waits for
@@ -119,5 +118,4 @@ Save failing graph paths, schedule choices and events, or the exact
 the [local decoder](core/walk.blood) for this suite and seed. The Blood runner's
 `--replay` flag applies to runner-generated properties.
 
-See the [verification plan](../../docs/architecture/verification.md) for
-real-process, display and release checks.
+See [process trials](../native/README.md) and [release qualification](../../docs/builds.md#qualification).
