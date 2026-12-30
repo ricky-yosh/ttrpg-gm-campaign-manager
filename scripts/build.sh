@@ -17,7 +17,7 @@ for dir in build pkg; do
         exit 1
     fi
 done
-scripts/blood pkg fetch --offline
+scripts/blood --frozen pkg fetch --offline
 python3 -I scripts/puzzles.py --check
 compiler=$(scripts/blood --version)
 revision=
@@ -89,8 +89,7 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
         source_dir = Path(work) / "src"
         source_dir.mkdir()
         for path in ("workspace.blood", "package.lock"):
-            if Path(path).is_file():
-                shutil.copyfile(path, source_dir / path)
+            shutil.copyfile(path, source_dir / path)
         for path in ("cmd", "pkg"):
             shutil.copytree(path, source_dir / path)
         stamp = source_dir / "pkg/diagnostics/build.blood"
