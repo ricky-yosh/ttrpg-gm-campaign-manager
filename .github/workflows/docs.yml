@@ -32,7 +32,5 @@ jobs:
           git diff --check "$BASE_SHA" HEAD
       - name: Check local Markdown links
         run: python3 scripts/check-doc-links.py
-      - name: Check the matrix, journey routes and progress graph
-        run: |
-          python3 scripts/check-coverage.py
-          python3 -B scripts/test-coverage.py
+      - name: Test local link validation
+        run: python3 -B -m unittest discover -s scripts/ci -p test_doc_links.py

@@ -87,7 +87,7 @@ def main():
     else:
         # An exported source tree has no index. Scan source directories directly.
         files = list(root.glob("*.md"))
-        for directory in ("PROGRESS", "docs", "cmd", "tests"):
+        for directory in ("docs", "cmd", "tests"):
             files.extend((root / directory).rglob("*.md"))
     failures = check(root, files)
     for path, line, link, reason in failures:

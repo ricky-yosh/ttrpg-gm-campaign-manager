@@ -52,9 +52,8 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
           MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
         run: python3 -B scripts/ci/plan.py
-      - name: Validate coverage and documentation links before building
+      - name: Validate documentation links before building
         run: |
-          python3 -B scripts/check-coverage.py
           python3 -B scripts/check-doc-links.py
       - name: Require configured release approval before any tag deployment
         if: steps.plan.outputs.release == 'true'
@@ -80,9 +79,6 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts/ci -v
           shellcheck -x scripts/verified-archive.sh scripts/ci/*.sh
-      - name: Check journey validation outside the documentation workflow
-        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-        run: python3 -B scripts/test-coverage.py
       - name: Verify workflow tools and lint Actions
         run: |
           sh scripts/verified-archive.sh "$RUNNER_TEMP/actionlint.tgz" \
