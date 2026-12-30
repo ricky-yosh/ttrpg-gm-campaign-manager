@@ -13,7 +13,7 @@ and SDK archive identified `5e39bf1df33b6f948a10ad29dc8060682bf0233d`.
 The three supported [archives](../scripts/bootstrap-blood.sh) and
 [compiler and store digests](../scripts/blood) matched. Only Linux x86-64
 ran here. Its executable starts `f6f1c44d`, store `33f2e756`,
-[SDK archive](../scripts/blood-sources.sh) `36fb208d`.
+SDK archive `36fb208d`.
 
 From checkpoint `27fecb7e` we matched the official [guide](https://github.com/anomalyco/blood/releases/download/v0.0.26/UPGRADE.md)
 and [API diff](https://github.com/anomalyco/blood/releases/download/v0.0.26/api-diff.txt) to the bundled files. With `BLOOD_TOOLCHAIN=local` run
@@ -21,8 +21,8 @@ and [API diff](https://github.com/anomalyco/blood/releases/download/v0.0.26/api-
 Repeat in `tests/` with `../scripts/blood`. Apply once after inspecting
 both previews. `--apply --allow-dirty` covered only the reviewed pins and
 rewrite. Both offline locks stayed identical. All 963 vendored files in
-eight packages matched the archive. Recheck all 40
-[verifier sources](../tests/verification/verify.sha256), including `internal/lib.blood`.
+eight packages matched the archive. That revision pinned 40
+verifier sources, including `internal/lib.blood`.
 
 - Of 1,572 notes, 226 were in tracked files. Check also the separate
   [Rune probe](../tests/rprobe/gm.blood). Use `ui.Size` and directional

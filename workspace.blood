@@ -1,8 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: [
-        "pkg/*", "cmd/*",
-        "pkg/ui/app", "pkg/ui/authority", "pkg/ui/doc",
-        "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens",
-    ]
+    members: ["pkg/*", "cmd/*"]
 }

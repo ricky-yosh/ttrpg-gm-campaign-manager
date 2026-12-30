@@ -87,11 +87,11 @@ and `scripts/blood --version`. Use Python 3 and **Blood v0.0.26**.
 
 Install missing dependencies only with authorization.
 
-**Upgrading a prepared checkout?** Use a fresh checkout or move older
-`build/blood`, `build/blood-src` and the ignored SDK copies listed below
-outside the workspace together. Preserve any local edits. Bootstrap and
-preparation refuse to overwrite differing files. Rebuild both modes before
-running process trials. The shared Blood default can stay unchanged.
+**Upgrading a prepared checkout?** Prefer a fresh worktree. Old ignored
+`pkg/{abi,bsqlite,color,gpu,image,motion,ui,verify}` copies conflict with the
+workspace glob. The wrapper rejects them. Preserve them and any older
+`build/blood` or `build/blood-src` trees. Never overwrite local changes.
+Rebuild both modes before process trials. The shared default can stay unchanged.
 The [0.0.26 release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
 cover stricter dependency checks and the new Rune selection type.
 
@@ -104,16 +104,17 @@ cover stricter dependency checks and the new Rune selection type.
    needed. Check the selected executable with `scripts/blood --compiler-path`.
    [`scripts/check-blood.sh`](../scripts/check-blood.sh) tests the toolchain
    alone with a disposable starter in dev and release modes.
-2. On a fresh checkout, run [`scripts/prepare.sh`](../scripts/prepare.sh).
-   It verifies the [pinned SDK](../scripts/blood-sources.sh) in `build/blood-src`
-   and copies `abi`, `bsqlite`, `color`, `gpu`, `image`, `motion`, `ui` (Rune) and
-   `verify` into `pkg/`.
-   Leave these ignored copies untouched. The
-   [workspace](../workspace.blood) needs `pkg/ui/app` even for focused checks.
+2. With Git available, run `scripts/blood pkg fetch` for the application,
+   then `scripts/verify-models.sh --fetch` for model work. Use the same
+   external package cache for subsequent commands. The [official guide](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/packages.md)
+   describes `BLOOD_PKG_CACHE`. No SDK source checkout is required.
 
-For offline setup, pass the compiler archive to `scripts/bootstrap-blood.sh`
-and the matching source archive to `scripts/prepare.sh`. Both scripts
-[verify the archive digest](../scripts/verified-archive.sh).
+For offline use, prefetch both graphs before disconnecting. Preserve the
+complete package cache including the Git mirror. Set `BLOOD_OFFLINE=1` and
+run `scripts/blood pkg fetch --offline` and `scripts/trial-probe.sh --check-locks`.
+A cold cache needs network access first. For a local compiler archive use
+`scripts/bootstrap-blood.sh path/to/archive.tar.gz` with the same
+[digest verification](../scripts/verified-archive.sh).
 
 ### Edit Blood
 
@@ -129,12 +130,19 @@ when changing dependencies.
 ### Focused checks
 
 Start with `scripts/test.sh pkg/presenter`, substituting the affected package.
-The [test wrapper](../scripts/test.sh) clears `BLOOD_DB`, sets `BLOOD_SRC` and
-disables verdict caching. It checks and lints the selection, then runs project
-`*_tests.blood` files natively, skipping `extended`. This avoids selecting
-[SDK UI tests](architecture/verification.md) with unavailable permissions.
-Packages without tests get static checks only. With no arguments the wrapper
-also checks the [isolated driver](../tests/workspace.blood).
+The [test wrapper](../scripts/test.sh) clears `BLOOD_DB`, checks and lints
+the selection and runs its `*_tests.blood` files, skipping `extended`.
+Puzzle packages and their callers still check the catalog before compiling.
+Explicit development targets use Blood's automatic engine and permit
+eligible cached passes. An explicit engine disables reuse on 0.0.26. A cached pass gives no fresh execution evidence.
+Use `BLOOD_NO_VERDICT_CACHE=1 scripts/test.sh pkg/presenter` for an uncached
+native rerun. Packages without tests get static checks only.
+
+With no arguments, the wrapper checks the puzzle pins and [development-only
+test planner](../scripts/testplan/planner/main.blood), selects the host's
+application packages and checks the [isolated driver](../tests/workspace.blood).
+Full runs and process trials force uncached qualification. Keep
+`scripts/test.sh` as the application entry point.
 
 To narrow a regression, check the file first. The second command isolates one
 case but skips the test wrapper's setup. Bare `blood` also skips the pin check.
@@ -237,13 +245,15 @@ including each PNG and MP4, its [original mapping](design/inventory.md) and its 
 to print one feature after validation. These checks give no runtime credit.
 
 For focused app checks, start with a clean [development checkout](#development-checkout).
-After checking the compiler and preparing the SDK, verify both offline locks,
+After checking the compiler and fetching both dependency graphs, verify the locks,
 run the tests and build both configurations before the smoke suite.
 
 ```sh
 scripts/blood pkg lock --offline
 (cd tests && ../scripts/blood pkg lock --offline)
-git diff --exit-code HEAD -- package.lock tests/package.lock
+(cd scripts/testplan && ../blood pkg lock --offline)
+scripts/trial-probe.sh --check-locks
+git diff --exit-code HEAD -- ':(glob)**/package.lock'
 python3 -I scripts/puzzles.py --check
 python3 -B -m unittest discover -s scripts/ci
 scripts/test.sh
@@ -300,17 +310,21 @@ remain separate from automated results.
 
 ## What the dependency checks cover
 
-- [Blood's archives](../scripts/bootstrap-blood.sh) and [SDK source](../scripts/blood-sources.sh)
-  have separate pins. Download caches are keyed by runner, architecture,
-  compiler, lock and build inputs. Only main populates them. Every hit is
-  hashed again. No compiler store or test verdict is restored.
-- The [app lock](../package.lock) and [driver lock](../tests/package.lock)
-  currently contain no external resolutions. The SDK packages are verified
-  workspace copies. Regenerate the affected lock offline after intentional
-  dependency changes and review the diff.
+- [Compiler downloads](../scripts/bootstrap-blood.sh) retain archive and
+  compiler/store checks. Only main saves the CI download cache. CI fetches
+  packages separately before switching Blood offline. No verdicts are restored.
+- The [application lock](../package.lock) records the release commit, package
+  hashes and authority, including Rune's live relayout callback. Review
+  `scripts/blood pkg lock` diffs after changing manifests. Keep the
+  [verifier](../tests/verification/package.lock) isolated and the
+  [driver](../tests/package.lock) and [planner](../scripts/testplan/package.lock)
+  free of external dependencies. Staged [storage](../tests/storage/package.lock),
+  [player](../tests/player/package.lock) and [Rune](../tests/rprobe/package.lock)
+  probes use narrower graphs. Recheck those locks against the staged manifests
+  before accepting dependency changes. Never grant unused FFI to reuse a lock.
 - [Blood puzzle packages](puzzle-authoring.md) are reviewed workspace source.
   The [registrar](../scripts/puzzles.py) generates the display catalog and helper
-  registry. Build and test entry points check both against the immutable
+  registry. Builds, full tests and focused puzzle checks verify both against the immutable
   [release pins](../scripts/puzzles.lock.json) before compiling. Only the helper
   links the game rules in the distribution.
 - The infrastructure job verifies tool downloads and runs actionlint,

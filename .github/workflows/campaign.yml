@@ -108,7 +108,6 @@ jobs:
     timeout-minutes: 90
     env: &build-env
       BLOOD_BIN: ${{ github.workspace }}/build/blood/blood
-      BLOOD_SRC: ${{ github.workspace }}/build/blood-src
       BLOOD_NO_VERDICT_CACHE: '1'
       BLOOD_JOBS: '2'
       CI_DOWNLOAD_CACHE: ${{ github.workspace }}/build/downloads
@@ -139,19 +138,27 @@ jobs:
         id: downloads
         with:
           path: ${{ env.CI_DOWNLOAD_CACHE }}
-          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.26-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', 'tests/workspace.blood', 'tests/package.lock', 'tests/native/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
+          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.26-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', 'tests/workspace.blood', 'tests/**/package.lock', 'scripts/testplan/package.lock', 'tests/native/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
       - name: Verify Blood and the native toolchain
         run: |
           clang --version
           scripts/bootstrap-blood.sh
           scripts/check-blood.sh
-      - name: Verify workspace sources and both offline locks
+      - name: Fetch reviewed Blood packages before offline checks
         run: |
-          scripts/prepare.sh
-          git ls-files --error-unmatch package.lock tests/package.lock
+          git ls-files --error-unmatch package.lock tests/package.lock scripts/testplan/package.lock \
+            tests/{verification,storage,player,rprobe}/package.lock
+          scripts/blood pkg fetch
+          scripts/verify-models.sh --fetch
+          git diff --exit-code HEAD -- ':(glob)**/package.lock'
+          echo 'BLOOD_OFFLINE=1' >> "$GITHUB_ENV"
+      - name: Verify locked application, driver and probe graphs offline
+        run: |
           scripts/blood pkg lock --offline
           (cd tests && ../scripts/blood pkg lock --offline)
-          git diff --exit-code HEAD -- package.lock tests/package.lock
+          (cd scripts/testplan && ../blood pkg lock --offline)
+          scripts/trial-probe.sh --check-locks
+          git diff --exit-code HEAD -- ':(glob)**/package.lock'
       - name: Verify pinned native puzzle sources and generated catalogs
         run: python3 -I scripts/puzzles.py --check
       - name: Check, lint and test Campaign GM and its isolated Blood driver
@@ -174,7 +181,7 @@ jobs:
           export CGM_BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
           echo "CGM_BUILD_NUMBER=$CGM_BUILD_NUMBER" >> "$GITHUB_ENV"
           scripts/build.sh release
-          git diff --exit-code HEAD -- package.lock tests/package.lock
+          git diff --exit-code HEAD -- ':(glob)**/package.lock'
       - name: Scan linked Ubuntu libraries and supported package ecosystems
         if: runner.os == 'Linux'
         run: bash scripts/ci/scan-linux.sh

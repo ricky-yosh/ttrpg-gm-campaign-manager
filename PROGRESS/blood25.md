@@ -38,7 +38,7 @@ adapter is needed.
 
 - `311fa55b` checks the [host archives](../scripts/bootstrap-blood.sh),
   [executable and complete store](../scripts/blood), and
-  [SDK sources](../scripts/blood-sources.sh). The Linux x86-64 executable
+  the SDK source archive. The Linux x86-64 executable
   starts `1b4f8035`, store vintage `e480e909`, SDK archive `dfb8e56d`.
   Other host archives were hash-checked only. See `blood/store.log`,
   `blood/deny.log`, `blood/rewrite-*.log` and `migrate1/compiler.sha256`.

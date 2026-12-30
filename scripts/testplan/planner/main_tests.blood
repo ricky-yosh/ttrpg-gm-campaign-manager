@@ -1,0 +1,19 @@
+namespace planner
+
+test "full suite keeps headless code and registered games on both hosts" {
+    for host in ["Linux", "Darwin"] {
+        for path in ["cmd/owner", "cmd/campaign", "pkg/gamepairs", "pkg/puzzle", "pkg/engine"] {
+            assert include(path, host)
+        }
+        assert !include("cmd/puzzlepreview", host)
+        assert !include("cmd/puzzleprobe", host)
+    }
+}
+
+test "Mac package families are excluded from Linux" {
+    for path in ["pkg/gmview", "pkg/gmpuzzle", "pkg/desktop", "pkg/routing", "pkg/launcher",
+                 "cmd/gm", "cmd/player", "cmd/launcher", "cmd/puzzle"] {
+        assert include(path, "Darwin")
+        assert !include(path, "Linux")
+    }
+}

@@ -1,6 +1,6 @@
 """Check CLI pin catch-up, native note focus and a GM save in one fresh Trial.
 
-Run on macOS after prepare and building the ordinary CLI and lab owner.
+Run on macOS after fetching locked dependencies and building the ordinary CLI and lab owner.
 The disposable app uses a headless Metal host. Only the lab receiver gets the reviewed frames.
 """
 
@@ -25,6 +25,7 @@ def build(work):
     subprocess.run([claims], check=True)
     shutil.copytree(ROOT / "pkg", work / "pkg")
     shutil.copyfile(ROOT / "workspace.blood", work / "workspace.blood")
+    shutil.copyfile(ROOT / "package.lock", work / "package.lock")
     command = work / "cmd/gm"
     command.mkdir(parents=True)
     shutil.copyfile(ROOT / "cmd/gm/package.blood", command / "package.blood")
@@ -34,6 +35,8 @@ def build(work):
     binary = work / "window"
     env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1", BLOOD_JOBS="1")
     env.pop("BLOOD_DB", None)
+    subprocess.run([ROOT / "scripts/blood", "--frozen", "pkg", "fetch", "--offline"],
+                   check=True, cwd=work, env=env)
     subprocess.run([ROOT / "scripts/blood", "build", "--dev", "gm.main", "-o", binary],
                    check=True, cwd=work, env=env)
     return binary

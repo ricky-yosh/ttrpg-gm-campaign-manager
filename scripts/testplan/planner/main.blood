@@ -1,0 +1,26 @@
+namespace planner
+
+// Standalone probes have their own workspaces and verification gates.
+priv fn include(path: str, host: str) -> bool {
+    if path == "cmd/puzzleprobe" || path == "cmd/puzzlepreview" { return false }
+    let desktop: Vec<str> = ["pkg/desktop", "pkg/routing", "pkg/launcher", "cmd/gm",
+                   "cmd/player", "cmd/launcher", "cmd/puzzle"]
+    host == "Darwin" || !(path.starts_with("pkg/gm") || desktop.contains(path))
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let host = std.os.args()[0].clone()
+        for root in ["pkg", "cmd"] {
+            let paths: Vec<str> = []
+            for entry in std.sys.Fs.list("../../$root")? {
+                let path = "$root/${entry.name}"
+                if include(path, host) && std.sys.Fs.exists("../../$path/package.blood")? {
+                    paths.push(path)
+                }
+            }
+            paths.sort()
+            for path in paths { std.sys.Stdio.write_out("$path\n")? }
+        }
+    }
+}

@@ -6,8 +6,8 @@
 On 29 December 2026 we ran disposable synthetic fixtures on Debian 13
 x86-64-v3, kernel 6.18.64. [Blood 0.0.26](blood26.md)
 reported `9278c48e`, store `33f2e756`. Both offline locks matched `644e6e59` and
-963 SDK files matched the pin. Use `scripts/prepare.sh`, `BLOOD_JOBS=1`
-and the wrappers below. The Ubuntu and Mac runs remain open.
+963 SDK files matched the pin. That run used the former SDK preparation script,
+`BLOOD_JOBS=1` and the wrappers below. The Ubuntu and Mac runs remain open.
 
 | Check | Observed | Logs after `t05-` |
 | --- | --- | --- |

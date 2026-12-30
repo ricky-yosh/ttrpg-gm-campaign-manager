@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Gate R's hidden-window probe on macOS after scripts/prepare.sh.
+"""Run Gate R's hidden-window probe on macOS after scripts/blood pkg fetch.
 
 Only the disposable workspace contains this test authority. Its two synthetic
 publications exercise IPC, wire, Presenter and native Blood UI. It cannot
@@ -7,11 +7,9 @@ qualify a production subscription, physical display placement or hardware IME.
 """
 
 import hashlib
-import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import signal
 import socket
 import subprocess
@@ -19,8 +17,6 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ("abi", "color", "gpu", "motion", "ui", "verify", "contract", "ipc", "vault", "presenter", "sync", "wire")
-UI_MEMBERS = ("app", "authority", "doc", "handoff", "render_plan", "tokens")
 
 
 def launch(binary, role, *channels):
@@ -64,30 +60,11 @@ def exercise(binary):
 
 
 def check(work):
-    for name in PACKAGES:
-        shutil.copytree(ROOT / "pkg" / name, work / "pkg" / name)
-    shutil.copytree(ROOT / "tests/rprobe", work / "tests/rprobe")
-    members = ["pkg/*", "tests/rprobe", *(f"pkg/ui/{name}" for name in UI_MEMBERS)]
-    (work / "workspace.blood").write_text("Workspace { members: " + json.dumps(members) + " }\n")
-
-    def blood(*args):
-        result = subprocess.run(
-            [ROOT / "scripts/blood", "--format=compact", *args], cwd=work,
-            check=True, stdout=subprocess.PIPE, text=True,
-        )
-        print(result.stdout, end="", flush=True)
-        return result.stdout.strip()
-
     subprocess.run([ROOT / "scripts/blood", "--version"], cwd=work, check=True)
-    blood("check", "tests/rprobe")
-    blood("lint", "tests/rprobe")
+    subprocess.run([ROOT / "scripts/trial-probe.sh", "gate-r"],
+                   check=True, env=dict(os.environ, TRIAL_BIN=str(work)))
     for mode in ("--dev", "--release"):
-        verdict = blood("test", mode, "--engine", "native", "tests/rprobe")
-        if verdict != "ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0":
-            raise SystemExit("Expected exactly one complete native pixel test.")
-        binary = work / mode[2:]
-        flags = ["--dev"] if mode == "--dev" else []
-        blood("build", *flags, "rprobe.main", "-o", binary)
+        binary = work / f"gate-r-{mode[2:]}"
         print(mode, hashlib.sha256(binary.read_bytes()).hexdigest(), flush=True)
         exercise(str(binary))
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run scripts/prepare.sh first. Build into an empty directory before publishing.
+# Build into an empty directory before publishing.
 set -eu
 unset CDPATH BLOOD_DB
 cd "$(dirname "$0")/.."
@@ -11,22 +11,13 @@ mode=$1
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
 esac
-for dir in build build/blood-src build/blood-src/pkg pkg; do
+for dir in build pkg; do
     if [ -L "$dir" ]; then
         echo "Refusing symlink at $dir" >&2
         exit 1
     fi
 done
-for name in abi bsqlite color gpu image motion ui verify; do
-    src="build/blood-src/pkg/$name"
-    dest="pkg/$name"
-    if [ ! -d "$dest" ] || [ ! -d "$src" ] || [ -n "$(find "$src" "$dest" -type l -print -quit)" ] ||
-        ! diff -qr "$src" "$dest"; then
-        echo "Expected pinned pkg/$name from scripts/prepare.sh" >&2
-        exit 1
-    fi
-done
-
+scripts/blood --frozen pkg fetch --offline
 python3 -I scripts/puzzles.py --check
 compiler=$(scripts/blood --version)
 revision=
@@ -98,15 +89,14 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
         source_dir = Path(work) / "src"
         source_dir.mkdir()
         for path in ("workspace.blood", "package.lock"):
-            if Path(path).is_file():
-                shutil.copyfile(path, source_dir / path)
+            shutil.copyfile(path, source_dir / path)
         for path in ("cmd", "pkg"):
             shutil.copytree(path, source_dir / path)
         stamp = source_dir / "pkg/diagnostics/build.blood"
         stamp.write_text(f"namespace diagnostics;\n\npub const BUILD: u64 = {number}\n")
     for name, package in targets.items():
         binary = stage / name
-        subprocess.run([Path("scripts/blood").resolve(), "build", f"{package}.main", f"--{mode}",
+        subprocess.run([Path("scripts/blood").resolve(), "build", f"{package}.main", "--offline", f"--{mode}",
                         "-o", binary.absolute()], check=True, cwd=source_dir)
         if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
             sys.exit(f"Missing executable {binary}")

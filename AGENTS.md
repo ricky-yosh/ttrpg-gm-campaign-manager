@@ -26,9 +26,18 @@ Campaign GM is an offline Mac app. The GM works privately. Players see only appr
 - [Safety stops](docs/architecture/presenter.md#idle-and-reconnect) override Pause and delivery. Clear the audience surface independently, revoke the generation and discard Live, Next and approvals. Reconnect stays blank until trusted Start, fresh staging, review and Publish.
 - Deny [Debug](docs/architecture/debug.md) on ordinary endpoints. Exclude lab tools, hooks, fixtures, models and verification tools from distribution.
 
+## Development loop
+
+**Edit → Check affected code → Focused cached tests → Fix → Independent Luna review → Commit when authorized.**
+
+- Use Blood v0.0.26 only. Follow [setup](docs/builds.md#development-checkout) and [editing rules](docs/builds.md#edit-blood). Fetch once per cache or lock change with `scripts/blood pkg fetch` and, for models, `scripts/verify-models.sh --fetch`.
+- Default to `scripts/test.sh pkg/contract` with the affected package or test file. It already runs focused `scripts/blood check` and `scripts/blood lint`, then dev-mode tests with eligible verdict reuse. Run those static commands separately only when stopping before tests. After fixes, rerun affected checks.
+- Assign each check to one agent. Share the revision, target, command and result. Reviewers inspect the diff and existing evidence first. Repeat only for changed inputs, failures or coverage gaps. Build during iteration only when the change needs a running binary.
+
 ## Verify and hand off
 
-- Use Blood v0.0.26 only. Follow [setup](docs/builds.md#development-checkout) and [Blood editing rules](docs/builds.md#edit-blood) first. Use `scripts/test.sh` for [focused app checks](docs/builds.md#focused-checks). Build changed targets. Use matching dev and release builds for [process trials](tests/native/README.md).
+- At integrated milestones the parent runs full uncached `scripts/test.sh`, builds changed targets and owns [all qualification gates](docs/builds.md#reproduce-the-checks), including models, matching dev and release builds, [process trials](tests/native/README.md) and release checks. Resolve failures before claiming readiness. Cached passes give no fresh execution evidence.
+- For a fresh focused native result use `BLOOD_NO_VERDICT_CACHE=1 scripts/test.sh pkg/contract`.
 - For UI work, [compare running screenshots and test interactions](docs/architecture/verification.md#ui-completion). Keep the [Mac comparisons](tests/native/mac-comparison.md) until agreement is documented.
 - Keep stable IDs, one contract per decision and the [matrix](docs/architecture/matrix.md), [journeys](docs/architecture/journeys.md), milestones and queue in sync. [Record evidence](PROGRESS/README.md#updating-a-result) per target. Reopen affected dependents. Separate scope, implementation and verification.
 - Run `python3 scripts/check-coverage.py`, `python3 scripts/check-doc-links.py` and `python3 -B scripts/test-coverage.py`. These give no runtime credit.

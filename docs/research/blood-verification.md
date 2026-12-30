@@ -54,10 +54,10 @@ pins the source. Copy the package with its [test manifest](https://github.com/an
 into a small workspace. Use the installed standard library for this check.
 
 ```sh
-# Start in the prepared repository.
-export PATH="$(dirname "$(scripts/blood --compiler-path)"):$PATH"
+# Historical 0.0.23 upstream probe only. Supply that release’s source tree and compiler.
+export PATH="${BLOOD_023_BIN_DIR:?}:$PATH"
 export BLOOD_TOOLCHAIN=local BLOOD_NO_VERDICT_CACHE=1
-sdk="$PWD/build/blood-src"
+sdk="${BLOOD_023_SOURCE:?}"
 work=$(mktemp -d)
 cd "$work"
 (

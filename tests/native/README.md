@@ -405,8 +405,9 @@ The driver wrapper stops if it cannot fingerprint either specification, the comp
 Require exit zero, `complete: true` and every requested case in the run’s
 `manifest.json` under `build/evidence/native/run-*`. Check `inputs.json`,
 `events.jsonl` and any compressed player captures against their hashes.
-The GM probes record the complete staged `pkg/` tree, including prepared
-SDK packages. The service probe records the subscriber and its nine
+The driver fingerprints the application and driver locks. The GM probes
+also record the complete staged `pkg/` tree. Storage, player and Gate R use
+their own [reviewed dependency graphs](../../docs/builds.md#what-the-dependency-checks-cover). The service probe records the subscriber and its nine
 staged packages. Check [the source comparison](../../PROGRESS/trial-inputs25.md)
 before reusing a result outside its exact build.
 Each supervisor checks fixture locks. Status 125 means shutdown is uncertain

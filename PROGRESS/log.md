@@ -15,6 +15,40 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Native Blood dependency migration
+
+**Mac builds passed. Qualification remains open.** On macOS 27.3.1
+(26C91) arm64, revision `336935ca8209288ccdba890831eb2b3fe3a175a6`
+produced dev and ad hoc release build 58407913 with Blood 0.0.26
+(`26b18274`, store `33f2e756`). Release manifest SHA-256
+`3cd58192f4297919bf4fc2e1e0bb505f7c16a8da1a6a2052c739686523f1a833`.
+Use the [locked setup](../docs/builds.md#development-checkout) and
+[qualification commands](../docs/builds.md#reproduce-the-checks).
+All fixtures were synthetic.
+
+- A fresh package cache reproduced the application lock offline. The
+  application, verifier, storage, player and Gate R graphs resolved 13, 1,
+  1, 10 and 11 packages respectively. The driver and planner resolved zero.
+- During implementation two consecutive `scripts/test.sh pkg/contract`
+  runs executed three then reused three passes. In a disposable copy,
+  tightening the decimal length limit from 20 to 19 reran and failed the
+  affected test while reusing the other two. With the source restored,
+  `BLOOD_NO_VERDICT_CACHE=1` executed all three successfully.
+- The uncached application run passed 998/1000. Both failures matched the
+  original vendored control at `0f53408b` including measured values in
+  `window_tests.blood:396` and `layout_sheet_tests.blood:448`. The driver
+  passed 11/11 separately, planner 2/2 and Presenter models 8/8.
+- Strict signature verification, the Mac distribution comparison and
+  13 smoke cases passed. Integration passed 266 cases including seven
+  generated cases before `gm focus-save` hit EOF after `window.puzzle`
+  (run `run-J35ko3ID`, `native/process.blood:126`). The prior vendored
+  GM probe with shared owner and CLI binaries stopped at the same request.
+  Separate player and Gate R runs passed three and two cases respectively.
+  Remaining GM checks and the full comparison sequence are unverified.
+- No Linux execution on this revision. The [previous Debian results](finish26.md)
+  cover an earlier build only. Run the full Linux workflow on this branch
+  before claiming cross-platform qualification.
+
 ## Blood 0.0.26 combined run
 
 On 2026-12-29 UTC, Debian 13 build 56723926 at `a3545220` joined the
@@ -163,13 +197,13 @@ The [project bootstrap](../docs/research/blood-linux.md#observed-on-2026-12-26)
 and `scripts/prepare.sh` succeeded from upstream and from verified archive
 cache. No dependency changes. At `c372a696` and `a44048f9` both offline locks
 remained empty and byte-identical. The five package trees matched the SDK,
-including all 18 [verification pins](../tests/verification/verify.sha256).
+including all 18 verification pins at that revision.
 
 | Blood 0.0.23 input | SHA-256 |
 | --- | --- |
 | [Linux x86-64 release](../scripts/bootstrap-blood.sh) | `22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a` |
 | Compiler `304e45c1`, store `ce5d0f30` | `94a976eface5c6d2aa6e47ecc67791e0efbd041c6cc01b56c430428855e3d654` |
-| [SDK f3fc22cb](../scripts/blood-sources.sh) | `c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9` |
+| SDK `f3fc22cb` | `c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9` |
 
 The run used one worker and disabled verdict caching. The runner and child
 probes used the disposable examples from `c372a696`.
@@ -328,8 +362,8 @@ hashes predate the squash.
 
 Historical baseline for the runs below, Blood v0.0.19, standard library vintage `c0ae8ad1`, package source
 `2d107f137191b2c89b36998034017627a48fbf34`. The [bootstrap](../scripts/bootstrap-blood.sh)
-checks platform archives. [Preparation](../scripts/prepare.sh) verifies sources
-and stages `bsqlite`, `verify`, `abi`, `image` and `ui` under ignored package paths.
+checks platform archives. The former preparation script verified sources
+and staged `bsqlite`, `verify`, `abi`, `image` and `ui` under ignored package paths.
 The [launcher](../scripts/blood) checks the exact compiler identity.
 
 Unless specified, local Mac results use Apple Silicon, macOS 27.3.1 (26C91), APFS and
@@ -593,7 +627,7 @@ On 2026-12-23 UTC an offline Debian 13 ARM64 guest on ext4 built a clean
 archive of `260f95a` with Blood v0.0.19 build `834b4810`, store `c0ae8ad1`,
 Clang and LLD 19.1.7, glibc 2.41 and Python 3.13.5. The guest had no network
 device or shared host folder. The [pinned bootstrap](../scripts/bootstrap-blood.sh)
-and [package preparation](../scripts/prepare.sh) used local archives.
+and the former package preparation script used local archives.
 
 The release owner and CLI passed discovery, media transfer, browsing, guarded
 edits, diagnostics, stdio and restore. The isolated [IPC trial](../tests/native/ipc.blood)
