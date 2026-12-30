@@ -160,11 +160,11 @@ priv fn check_dock(s: State, name: str, original: Option<gmlayout.Tree>) fails {
 // A fresh GM process opens the original synthetic package. Do not
 // recreate tabs or select a record before observing the restored tree.
 priv fn restart_walk() -> Vec<WalkPhase> {
-    let nav = ui.key("root").child("arrangement").child("nav-frame").child("navigation")
+    let nav = ui.key("root").child("arrangement").child("workspaces").child("navigation")
     [ WalkPhase { name:"restore-layout", actions:[
         .Until(1), .Capture("restore-prep"),
-        .Click(nav.child("space-1").child("action")), .Capture("restore-notes"),
-        .Click(nav.child("space-5").child("action")), .Capture("restore-back"),
+        .Click(nav.child("space-1").child("icon").child("action")), .Capture("restore-notes"),
+        .Click(nav.child("space-5").child("icon").child("action")), .Capture("restore-back"),
     ] } ]
 }
 

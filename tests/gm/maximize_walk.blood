@@ -68,8 +68,8 @@ priv fn hides_rail(name: str) -> bool {
 
 priv fn maximize_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let root = ui.key("root").child("arrangement")
-    let rail = root.child("nav-frame").child("navigation")
-    if scene.rect_of(rail).is_some() == hides_rail(name) { fail issue("probe.max-chrome-$name") }
+    let sidebar = root.child("nav-frame").child("navigation")
+    if scene.rect_of(sidebar).is_some() == hides_rail(name) { fail issue("probe.max-sidebar-$name") }
     let sibling = root.child("heading").index(5).child("tabs").child("tab-6")
     let handle = root.child("divider").index(8).child("resize")
     for id in [split_note(),sibling,handle] {

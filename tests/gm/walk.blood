@@ -139,6 +139,13 @@ priv fn pointer(w: ui.app.WindowSlot<u64, Msg>, id: ui.Id, click: bool) -> str
     "$verb $label ($x,$y in 1/16 pt)"
 }
 
+priv fn render(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
+}
+
 priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interaction) -> str
     needs { ui.WindowHost } fails { contract.Problem } {
     let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }

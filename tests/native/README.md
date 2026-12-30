@@ -111,9 +111,9 @@ conflict values, explicit Save and release reopen with player output off.
 Use `--case record-fields` for two keyboard choices and a restart.
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
-Use `--case workspace-path` for Prep and the four navigation edges,
-then nested moves and focus after close,
-drag, release and overflow.
+Use `--case workspace-path` for the campaign title, multi-workspace
+navigation and the destination sidebar, then nested moves and focus
+after close, drag, release and overflow.
 Use `--case link-return` for two unsaved drafts and Back.
 Use `--case maximize` for the split and CLI move.
 Use `--case map-note` for one draft beside Map and in Records.
