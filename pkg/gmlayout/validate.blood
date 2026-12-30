@@ -1,6 +1,7 @@
 namespace gmlayout;
 
 priv fn valid_target(b: Binding) -> bool {
+    if !b.directory.is_empty() && (b.kind != .Records || (b.directory != "npc" && b.directory != "note")) { return false }
     if b.target.is_empty() { return true }
     if b.target.len() > 129 { return false }
     let parts = b.target.split(":")

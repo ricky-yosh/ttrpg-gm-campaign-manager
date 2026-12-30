@@ -16,6 +16,7 @@ pub enum Icon { World, Book, Map, People, Star, House }
 pub struct Binding {
     pub kind: Kind = .Records,
     pub target: str = "",
+    pub directory: str = "",
 }
 
 @derive(std.Json, std.Eq)
@@ -156,7 +157,8 @@ pub fn binding(s: State, editor: u64) -> Binding {
 }
 
 pub fn bind(mut s: State, editor: u64, kind: Kind, target: str) {
-    let b = Binding { kind, target: target.clone() }
+    let directory = if kind == .Records { binding(s, editor).directory } else { "" }
+    let b = Binding { kind, target: target.clone(), directory }
     if !valid_target(b) { b.target = "" }
     for p in mut s.tree.panes {
         for t in mut p.tabs {

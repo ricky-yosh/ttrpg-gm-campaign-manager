@@ -58,6 +58,7 @@ priv fn make_editor(s: State, id: u64) -> Editor {
         ctx: editor_context(s.ctx), tab: editor_pane(binding.kind),
         forms: gmforms.open_for(id), board: gmmap.open_for(id), files: launchpad.open(s.home, true),
     }
+    e.forms.directoryKind = binding.directory.clone()
     if !binding.target.is_empty() {
         if !layout_access(s, id) { e.unavailable = true; return e }
         match binding.kind {

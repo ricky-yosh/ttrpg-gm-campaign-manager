@@ -51,7 +51,7 @@ test "legacy private layouts keep sidebar visibility and normalize navigation ed
         layout_save(root, scope, tree)?
         let file = layout_file(scope)?
         let current = std.sys.Fs.read_text("$root/$file")?
-        let legacy = current.replace(r#","sidebarWidth":208"#, "")
+        let legacy = current.replace(r#","sidebarWidth":208"#, "").replace(r#","directory":"""#, "")
         assert legacy != current && !legacy.contains("sidebarWidth")
         std.sys.write_text("$root/$file", legacy)?
         let restored = layout_read(root, scope)?
