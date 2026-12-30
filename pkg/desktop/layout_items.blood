@@ -17,21 +17,16 @@ priv struct LayoutItem {
 // Use a real, fully named button as the only actionable node. The
 // decorative face may shorten a long visible caption independently.
 priv fn item_button(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutItem, move action: Msg) {
-    let st = gmstyle.appearance(t, if item.selected { .Selected } else { .Tab })
-    st.focus_for = v.scope_id().child(key)
-    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
-    st.pad = ui.Insets.zero()
-    if !item.selected { st.bg = .Some(ui.Color.clear()) }
-    st.pressed_bg = st.hover_bg
-    v.button_box(key, item.meaning, .Fixed { pt: item.width }, .Fixed { pt: t.control }, v.style(st), move action)
-    let flags: u8 = if item.selected { ui.SELECTED | ui.SELECTABLE } else if item.selectable { ui.SELECTABLE } else { 0 }
-    v.describe(flags, "")
+    gmstyle.target(mut v, t, key, item.meaning, gmstyle.Control {
+        role: if item.selectable { .Tab } else { .Tool }, selected: item.selected,
+        w: .Fixed { pt: item.width }, h: .Fixed { pt: t.control },
+    }, move action)
 }
 
 priv fn item_face(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutItem) {
     let st = gmstyle.appearance(t, if item.selected { .Selected } else { .Tab })
     let inset = std.num.min(t.gap, item.width * 0.10)
-    let icon = t.control * 0.50
+    let icon = gmstyle.icon_size(t.control)
     let gap = t.gap * 0.75
     let dot = if item.dirty { 5.0 + 2.0 * t.scale } else { 0.0 }
     let edge = gmstyle.appearance(t, .Active).bg ?? ui.Color.clear()
