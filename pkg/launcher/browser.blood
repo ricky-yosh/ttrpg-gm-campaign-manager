@@ -144,8 +144,8 @@ priv fn item<M>(entry: Entry, images: bool, key: str, t: gmstyle.Theme, mut v: u
     let ink = gmstyle.appearance(t, .Link).color ?? ui.Color.clear()
     let style = gmstyle.appearance(t, .List).with_focus_for(v.scope_id().child(key))
     style.pressed_bg = style.hover_bg
-    let inset = ui.Insets.xy(t.gap, 0.5 * t.gap)
-    v.row(key, ui.Box { style: v.style(style), gap: 1.5 * t.gap, pad: inset, align: .Center }) { mut row =>
+    let inset = ui.Insets.xy(t.gap, gmstyle.space(.Tight))
+    v.row(key, ui.Box { style: v.style(style), gap: gmstyle.space(.Group), pad: inset, align: .Center }) { mut row =>
         gmstyle.symbol(mut row, "kind", mark, t.scale * 18.0, ink)
         let name = if campaign { entry.name[0..entry.name.len() - ".campaign".len()].clone() } else { entry.name.clone() }
         let face = gmstyle.style(mut row, t, if campaign { .Section } else { .Reading })
@@ -185,14 +185,15 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
             gmstyle.tool(mut v, t, "up", "chevron.up", "Up one folder", gmstyle.Instrument { disabled: root }, t.control, send(.Up))
             gmstyle.tool(mut v, t, "refresh", "arrow.clockwise", "Refresh", nav, t.control, send(.Refresh))
         } else {
-            let nav = gmstyle.Control { role: .List, disabled: s.pending }
+            let nav = gmstyle.Control { disabled: s.pending }
             gmstyle.action(mut v, t, "home", "Home", nav, send(.Home))
-            gmstyle.action(mut v, t, "up", "Up one folder", gmstyle.Control { role: .List, disabled: root }, send(.Up))
+            gmstyle.action(mut v, t, "up", "Up one folder", gmstyle.Control { disabled: root }, send(.Up))
             gmstyle.action(mut v, t, "refresh", "Refresh", nav, send(.Refresh))
         }
     }
     if !status.error.is_empty() { gmstyle.text(mut v, t, "status", status.error, .Error) }
-    gmstyle.text(mut v, t, "folder", s.folder, .Status)
+    let path = if s.images { s.folder.clone() } else { "Folder · ${s.folder}" }
+    gmstyle.text(mut v, t, "folder", path, .Caption)
     if s.pending || s.failed || s.entries.is_empty() {
         let label = if s.pending { "Reading folder…" } else if s.failed {
             "Can’t read this folder. Choose Home or go up one folder."
@@ -218,7 +219,7 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
     for i in s.offset..end {
         let entry = s.entries[i]
         let msg = Msg.Choose { folder: s.folder.clone(), name: entry.name.clone() }
-        v.rect("line-$i", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
+        gmstyle.divider(mut v, t, "line-$i")
         item(entry, s.images, "file-$i", t, mut v, send(move msg))
     }
 }
