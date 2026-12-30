@@ -331,7 +331,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
             style: palette, h: .Fixed { pt: t.control }, gap: gmstyle.space(.Tight), align: .Center,
         }) { mut v => tools(s, c, false, mut v, send) }
         let height = options_height(s)
-        v.scroll("options", ui.Box { h: .Fixed { pt: height }, gap: 3.0 }) { mut v =>
+        v.scroll("options", ui.Box { h: .Fixed { pt: height }, gap: gmstyle.space(.Tight) }) { mut v =>
             details(s, c, ctx, mut v, send)
         }
     }
