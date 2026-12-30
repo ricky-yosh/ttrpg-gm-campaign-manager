@@ -3,18 +3,18 @@
 set -eu
 unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)
-version=0.0.26
+version=0.0.27
 host=$(uname -sm)
 case "$host" in
     'Darwin arm64')
         platform=macos-arm64
-        digest=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+        digest=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a ;;
     'Linux x86_64')
         platform=linux-x86_64
-        digest=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
+        digest=cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a ;;
     'Linux aarch64')
         platform=linux-arm64
-        digest=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
+        digest=ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8 ;;
     *) echo "No verified Blood archive for $host" >&2; exit 1 ;;
 esac
 
