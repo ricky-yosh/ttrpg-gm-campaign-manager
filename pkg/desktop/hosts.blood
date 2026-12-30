@@ -433,7 +433,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
                 initial_size: initial, min: .Some(minimum),
                 visible: s.safe && (h.phase == .Mounted || h.phase == .Returning), close: .Ask,
             },
-            capacity: 2048, screen_share_private: true, theme: gmstyle.window_theme(),
+            capacity: 2048, theme: gmstyle.window_theme(),
             motion: if s.c.reduced || s.hosts.preferences.reduced { .Reduced } else { .Full },
         })
         sh.on_close(.Host(.Close(t)))
