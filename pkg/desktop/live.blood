@@ -49,7 +49,7 @@ priv fn available(s: State, tool: str) -> bool {
     let approved = reviewed_scope(x.liveScope)
     if approved.map.is_empty() || approved.map != gmmap.selected(s.board) { return false }
     if tool == "move" { return gmmap.can_reveal(s.board) && !approved.token.is_empty() && approved.token == gmmap.live_token(s.board) }
-    tool == "reveal" && approved.reveal && gmmap.can_reveal(s.board)
+    (tool == "reveal" || tool == "conceal") && approved.reveal && gmmap.can_reveal(s.board)
 }
 
 priv const LIVE_INSTRUCTION: str = "Live for one gesture. Drag or press Space on the map. Escape cancels."
@@ -104,10 +104,15 @@ priv fn live_input(mut s: State, msg: gmmap.Msg) -> bool fails { contract.Proble
     }
     let p = gmmap.contact(mut s.board, s.c, s.ctx, s.table.motion.token, s.table.motion.bounds, e) catch {
         err => {
-            let outside = s.table.motion.tool == "reveal" && err.kind == "access.denied"
+            let tool = s.table.motion.tool.clone()
+            let outside = (tool == "reveal" || tool == "conceal") && err.kind == "access.denied"
             cancel_motion(mut s)
             if outside {
-                s.notice = "Outside the reviewed area. Live reveal cancelled."
+                s.notice = if tool == "conceal" {
+                    "Outside the reviewed area. Live conceal cancelled."
+                } else {
+                    "Outside the reviewed area. Live reveal cancelled."
+                }
                 return true
             }
             fail err

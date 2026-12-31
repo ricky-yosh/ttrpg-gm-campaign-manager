@@ -79,7 +79,7 @@ priv fn authorize_map(mut owner: Owner) -> Table
     assert control_call(mut owner, gm, "review", decision)?.reviewed
     decision.sequence += 1
     assert control_call(mut owner, gm, "publish", decision)?.pending
-    let cover = std.text.repeat("112c2d", 11)
+    let cover = std.text.repeat("24282c", 11)
     assert apply_output(mut owner, mut table)? == "00665e000000000000000000000000$cover"
     table
 }
@@ -105,7 +105,7 @@ test "J3-V.1 live movement saves only the final target and a duplicate cannot re
         let table = authorize_map(mut owner)?
         let req = press(owner, "move", "m1")
         assert control_call(mut owner, table.gm, "live.begin", req)?.gesture == req.gesture
-        let cover = std.text.repeat("112c2d", 11)
+        let cover = std.text.repeat("24282c", 11)
         for i in 1..=2 {
             req.x += 1.0
             req.number += 1
@@ -174,17 +174,17 @@ test "J3-V.2 progressive bridge edits one mask, Undo and Redo never advance the 
             if i == 3 { req.y += 1.0 } else { req.x += 1.0 }
             let _ = control_call(mut owner, table.gm, "live.sample", req)?
             let held = apply_output(mut owner, mut table)?
-            let rest = std.text.repeat("112c2d", 10)
+            let rest = std.text.repeat("24282c", 10)
             if i == 1 { assert held == "${first}000000$rest" }
             else if i == 2 { assert held == "${first}000000000000${rest[0..54]}" }
-            else { assert held == "${first}000000000000112c2d112c2d112c2d000000${rest[0..30]}" }
+            else { assert held == "${first}00000000000024282c24282c24282c000000${rest[0..30]}" }
             assert revision(owner) == 1 && storage.lookup(mut owner.db, "r1")?.is_none()
         }
         req.number += 1
         req.y -= 1.0
         let _ = control_call(mut owner, table.gm, "live.release", req)?
         let final = apply_output(mut owner, mut table)?
-        assert final == "${first}000000000000112c2d112c2d112c2d000000112c2d112c2d112c2d112c2d112c2d"
+        assert final == "${first}00000000000024282c24282c24282c00000024282c24282c24282c24282c24282c"
         assert revision(owner) == 2 && history.keys(owner.stack, false) == ["setup", "r1"]
         assert decode<maps.Fog>(owner.state.rows.get("fog:f")?.body)?.cells == "fe20"
         for action in ["history.undo", "history.redo"] {
@@ -205,6 +205,44 @@ test "J3-V.2 progressive bridge edits one mask, Undo and Redo never advance the 
         let stale = press(owner, "reveal", "stale")
         assert (try control_call(mut owner, table.gm, "live.begin", stale)).is_err()
         assert take_output(mut owner).is_empty()
+    }
+}
+
+test "J3-V.4 reviewed live conceal uses scoped bounds and requires conceal capability" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("live-conceal-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let req = press(owner, "conceal", "c1")
+        req.y = 0.5
+        let limited = table.data.clone()
+        limited.capabilities = ["state.read", "state.write", "record.read", "media.read", "media.use"]
+        owner.gmData.insert(limited.id, limited)
+        assert (try control_call(mut owner, table.gm, "live.begin", req)).is_err()
+        assert decode<maps.Fog>(owner.state.rows.get("fog:f")?.body)?.cells == "f800"
+        assert revision(owner) == 1 && storage.lookup(mut owner.db, "c1")?.is_none()
+        let replacement = table.data.clone()
+        owner.gmData.insert(replacement.id, replacement)
+        let original = presenter.image(table.player).pixels
+        assert control_call(mut owner, table.gm, "live.begin", req)?.gesture == req.gesture
+        let held = apply_output(mut owner, mut table)?
+        assert held != original && held[0..6] == "24282c"
+        req.number = 1
+        assert control_call(mut owner, table.gm, "live.release", req)?.pending
+        let _ = apply_output(mut owner, mut table)?
+        assert decode<maps.Fog>(owner.state.rows.get("fog:f")?.body)?.cells == "7800"
+        assert revision(owner) == 2 && storage.lookup(mut owner.db, "c1")?.is_some()
+        let outside = press(owner, "conceal", "c-outside")
+        outside.x = 3.5
+        outside.y = 2.5
+        assert (try control_call(mut owner, table.gm, "live.begin", outside)).is_err()
+        assert revision(owner) == 2 && decode<maps.Fog>(owner.state.rows.get("fog:f")?.body)?.cells == "7800"
     }
 }
 

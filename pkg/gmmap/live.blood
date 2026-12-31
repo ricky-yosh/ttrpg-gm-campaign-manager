@@ -17,7 +17,7 @@ pub fn can_arm(s: State) -> bool {
 
 pub fn authorize(mut s: State, tool: str) {
     if !can_arm(s) { return }
-    choose(mut s, if tool == "move" { .Move } else { .Reveal })
+    choose(mut s, if tool == "move" { .Move } else if tool == "conceal" { .Conceal } else { .Reveal })
 }
 
 pub fn capturing(s: State) -> bool { s.gesture.active && s.gesture.presenting }
@@ -79,7 +79,7 @@ pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str,
     fails { contract.Problem } {
     let m = s.board.map
     if !current(s, c, ctx) || !client.ready(c) || !s.layers.form.method.is_empty() ||
-        (s.tool != .Move && s.tool != .Reveal) { return .Cancel }
+        (s.tool != .Move && s.tool != .Reveal && s.tool != .Conceal) { return .Cancel }
     if !s.gesture.keyboard && over_control(s, c, e) { return .Cancel }
     let keys = e.kind is .Key { .. }
     let insideCanvas = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
@@ -98,7 +98,9 @@ pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str,
             }
             _ => return .Ignore
         }
-        let approvedCells: Option<maps.Fog> = if s.tool == .Reveal { .Some(maps.bounds(m, s.board.id, bounds)?) } else { .None }
+        let approvedCells: Option<maps.Fog> = if s.tool == .Reveal || s.tool == .Conceal {
+            .Some(maps.bounds(m, s.board.id, bounds)?)
+        } else { .None }
         begin_gesture(mut s, c, ctx, at, keys, approvedCells)?
         if !s.gesture.active || (s.tool == .Move && (s.gesture.id != token || live_token(s) != token)) {
             return .Cancel

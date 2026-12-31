@@ -48,6 +48,10 @@ priv fn authorize_live(owner: Owner, data: wire.Session, image: presenter.Candid
         if !b.reveal { fail refused() }
         wire.require_access(data, "fog.reveal", b.fogId, "", image.dependencies.get(b.fogId) ?? "")?
     }
+    if tool == "conceal" {
+        if !b.reveal { fail refused() }
+        wire.require_access(data, "fog.conceal", b.fogId, "", image.dependencies.get(b.fogId) ?? "")?
+    }
 }
 
 priv fn live_candidate(owner: Owner, session: wire.Session, request: presenter.Stage) -> presenter.Candidate
@@ -62,7 +66,7 @@ priv fn live_candidate(owner: Owner, session: wire.Session, request: presenter.S
     let media: Set<str> = Set.new()
     let choice = artwork.LiveSelection {
         token: scope.token.clone(), reveal: scope.reveal, bounds: scope.bounds.clone(),
-        art: request.art.clone(), omitImage: request.omitImage,
+        art: request.art.clone(), omitImage: request.omitImage, style: fog_style(request),
     }
     let art = artwork.live_map(owner.state.rows, request.source, choice) { hash =>
         if !data.capabilities.contains("media.use") || !data.capabilities.contains("media.read") {
@@ -95,7 +99,7 @@ priv fn begin_motion(mut owner: Owner, data: wire.Session, request: presenter.Ge
     needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
     if request.host.len() > 128 || request.gesture == 0 || request.number != 0 ||
         request.key.is_empty() || request.key.len() > 128 || request.radius > 4096 ||
-        !(request.tool == "reveal" || (request.tool == "move" && request.radius == 0)) {
+        !(request.tool == "reveal" || request.tool == "conceal" || (request.tool == "move" && request.radius == 0)) {
         fail contract.Problem { kind: "invalid.params" }
     }
     let ticket = request.host.split(".")
@@ -122,8 +126,9 @@ priv fn begin_motion(mut owner: Owner, data: wire.Session, request: presenter.Ge
         if p.x.to_u64() != origin.x || p.y.to_u64() != origin.y { fail refused() }
         active.drag = .Some(maps.begin_drag(live_context(data), owner.state.rows, active.basis.token)?)
     } else {
-        active.brush = .Some(maps.begin_reveal(live_context(data), owner.state.rows,
-            active.basis.fogId, request.radius, active.basis.bounds)?)
+        let value: u64 = if request.tool == "reveal" { 1 } else { 0 }
+        active.brush = .Some(maps.begin_bounded_brush(live_context(data), owner.state.rows,
+            active.basis.fogId, value, request.radius, active.basis.bounds)?)
     }
     let lookup = std.json.encode(ReceiptKey { key: request.key.clone() })
     let result = read(mut owner, data, "receipt.get", lookup, now)?
