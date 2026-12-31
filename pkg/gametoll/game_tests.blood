@@ -1,0 +1,44 @@
+namespace gametoll
+
+priv fn state(initial: u64) -> State {
+    start(puzzlekit.Config { setting: 0, initial })
+}
+
+priv fn press(mut s: State, turn: u64, cell: u64) -> Option<puzzlekit.Scene> {
+    play(mut s, puzzlekit.Input { turn, cell })
+}
+
+test "Bellwater dials cycle through the four symbols and wrap back to Moon" {
+    let s = state(0)
+    let expected: [u64; 5] = [1, 2, 3, 4, 1]
+    for turn in 1..=5 {
+        let .Some(scene) = press(mut s, turn, 0) else { assert false; return }
+        assert scene.board == expected[turn - 1]
+    }
+}
+
+test "dials keep their positions and the Bellwater verse can open the default lock" {
+    let s = state(0)
+    let cells: [u64; 10] = [0, 0, 0, 1, 1, 2, 3, 3, 3, 3]
+    let expected: [u64; 10] = [1, 2, 3, 8, 13, 38, 163, 288, 413, 538]
+    for turn in 1..=cells.len() {
+        let .Some(scene) = press(mut s, turn, cells[turn - 1]) else { assert false; return }
+        assert scene.board == expected[turn - 1]
+    }
+}
+
+test "each valid move changes only its selected dial and off-board cells are rejected" {
+    let s = state(0)
+    let .Some(first) = press(mut s, 1, 2) else { assert false; return }
+    assert first.board == 25
+    let .Some(second) = press(mut s, 2, 2) else { assert false; return }
+    assert second.board == 50
+    assert press(mut s, 3, 4).is_none()
+    assert press(mut s, 4, std.u64.MAX).is_none()
+}
+
+test "the configured initial board is preserved before the first turn" {
+    let s = state(10)
+    let .Some(scene) = press(mut s, 1, 0) else { assert false; return }
+    assert scene.board == 11
+}

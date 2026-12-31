@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "toll-lock",
+  "version": 1,
+  "title": "Bellwater Lock",
+  "instructions": "Turn each dial to match the four symbols in the keeper’s verse. Read from left to right.",
+  "button": "Dial",
+  "columns": 4,
+  "rows": 1,
+  "tiles": [
+    {"label": "Closed", "color": "34383c", "ink": "f2d58c", "glyph": ["......", "..##..", ".#..#.", ".#..#.", "..##..", "......"]},
+    {"label": "Moon", "color": "9e8750", "ink": "fff4cc", "glyph": ["..####", ".##...", "##....", "##....", ".##...", "..####"]},
+    {"label": "Wave", "color": "467d83", "ink": "eefbff", "glyph": ["......", "..##..", "##..##", "......", "..##..", "##..##"]},
+    {"label": "Bell", "color": "9a5e39", "ink": "fff3e4", "glyph": [".####.", "######", "##..##", "######", ".####.", "..##.."]},
+    {"label": "Star", "color": "66577f", "ink": "f7f0ff", "glyph": ["..##..", ".####.", "######", ".####.", "..##..", ".#..#."]}
+  ],
+  "settings": [
+    {"name": "Bellwater Verse", "initial": 0, "goal": 538}
+  ]
+}

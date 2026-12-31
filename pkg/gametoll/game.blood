@@ -1,0 +1,32 @@
+namespace gametoll
+
+priv const DIALS: u64 = 4
+priv const SYMBOLS: u64 = 4
+priv const RADIX: u64 = 5
+
+@derive(Copy)
+pub struct State {
+    priv dials: [u8; 4],
+}
+
+priv fn digit(initial: u64, cell: u64) -> u8 {
+    puzzlekit.tile(initial, RADIX, cell).to_u8()
+}
+
+pub fn start(config: puzzlekit.Config) -> State {
+    State { dials: [digit(config.initial, 0), digit(config.initial, 1), digit(config.initial, 2), digit(config.initial, 3)] }
+}
+
+pub fn play(mut state: State, input: puzzlekit.Input) -> Option<puzzlekit.Scene> {
+    let cell = input.cell
+    if cell >= DIALS { return .None }
+    let current = state.dials[cell].to_u64()
+    state.dials[cell] = if current == 0 || current == SYMBOLS { 1 } else { (current + 1).to_u8() }
+    let board: u64 = 0
+    let place: u64 = 1
+    for index in 0..DIALS {
+        board += state.dials[index].to_u64() * place
+        place *= RADIX
+    }
+    .Some(puzzlekit.Scene { board })
+}

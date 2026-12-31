@@ -32,11 +32,22 @@ test "hidden pairs stay in the helper and a second instance starts independently
     assert turn(mut c, "{\"turn\":2,\"cell\":8}\n").is_none()
 }
 
+test "Bellwater lock runner keeps dial moves ordered and accepts the verse" {
+    let .Some(game) = open(init("toll-lock", 0)) else { assert false; return }
+    let cells: [u64; 10] = [0, 0, 0, 1, 1, 2, 3, 3, 3, 3]
+    let boards: [u64; 10] = [1, 2, 3, 8, 13, 38, 163, 288, 413, 538]
+    for moveNumber in 1..=cells.len() {
+        let request = "{\"turn\":$moveNumber,\"cell\":${cells[moveNumber - 1]}}\n"
+        assert turn(mut game, request) == .Some("{\"turn\":$moveNumber,\"lights\":${boards[moveNumber - 1]}}\n")
+    }
+    assert turn(mut game, "{\"turn\":11,\"cell\":4}\n").is_none()
+}
+
 test "an exact installed digest and preset are the only initialization inputs" {
     let launch = init("nine-lanterns", 0)
     assert launch.len() <= puzzle.INIT_FRAME && launch.len() > puzzle.FRAME
     for bad in [
-        "", "{}\n", init("nine-lanterns", 2), init("rune-pairs", std.u64.MAX),
+        "", "{}\n", init("nine-lanterns", 2), init("rune-pairs", std.u64.MAX), init("toll-lock", 1),
         launch.trim(), "$launch\n", launch.replace("0}", "0,\"a\":1}"),
         launch.replace("0}", "0,\"setting\":1}"), launch.replace("0}", "0,\"answer\":\"x\"}"),
         launch.replace(puzzle.classic().digest, "script"), "{\"method\":\"presenter.publish\"}\n",
