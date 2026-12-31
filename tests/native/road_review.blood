@@ -1,0 +1,106 @@
+namespace trial;
+
+priv fn native_road_apply(mut t: Trial, request: J, key: str) -> (J,J,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let before = t.state()
+    let offer = t.cli("map.propose",request)
+    assert t.state() == before
+    let review = t.control.call("map.review",offer.only(["id","version"]))
+    assert review.get("offer") == offer
+    let proposed = J {}
+    for row in review.get("after").list() {
+        if row.text("id") == "scene:m" { proposed = row.get("body") }
+    }
+    assert !proposed.value.is_null()
+    let params = t.binding.only(["campaign","epoch"]).s("key",key).s("actor","human")
+        .merge(offer.only(["id","version"])).s("digest",offer.text("digest"))
+    let receipt = t.control.call("map.apply",params)
+    let after = t.state()
+    assert receipt.text("key") == key && receipt.yes("undoable")
+    assert after.get("rows").get("scene:m").get("body") == proposed
+    assert after.get("head").text("revision") == receipt.text("revision")
+    (before,after,proposed)
+}
+
+priv fn native_road_piece(scene: J, run_id: str, endpoints: Vec<str>, kind: str) -> J {
+    let legs = scene.get("roads").get("runs").get(run_id).get("legs")
+    for leg in legs.list() {
+        if leg.text("a") != endpoints[0] || leg.text("b") != endpoints[1] { continue }
+        for piece in leg.get("pieces").list() {
+            if piece.text("kind") == kind { return piece.clone() }
+        }
+    }
+    J {}
+}
+
+pub fn road_review_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let fixtureRoot = "${env("TRIAL_DIR")}/cgm-lab-road-review"
+    dir(fixtureRoot)
+    let t = prepare(fixtureRoot,.Lab,false)
+    t.launch()
+    let board = gate_scene().get("map:gate").s("image","").n("width",64).n("height",64).n("fogWidth",64).n("fogHeight",64)
+    let asset = json(r#"{"id":"asset:inn","name":"Inn","version":"1","kind":"group","origin":"manual","width":6,"height":6,"parts":[{"id":"door","kind":"door","x":0,"y":2,"width":1,"height":2,"color":"776655"},{"id":"wall","kind":"wall","x":1,"y":0,"width":5,"height":1,"color":"887766"}]}"#)
+    let (seed,_,_) = t.seed(obj().put("map:m",board).put("asset:inn",asset),[])
+    let initial = t.cli("map.propose",obj().s("map","map:m").s("version","1").s("sceneVersion","0")
+        .put("operations",array([
+            json(r#"{"road":{"kind":"node","id":"gate","node":{"site":{"x":2,"y":20},"visible":true}}}"#),
+            json(r#"{"road":{"kind":"node","id":"a","node":{"site":{"x":10,"y":20},"visible":true}}}"#),
+            json(r#"{"road":{"kind":"node","id":"fork","node":{"site":{"x":26,"y":20},"visible":true}}}"#),
+            json(r#"{"road":{"kind":"node","id":"b","node":{"site":{"x":42,"y":20},"visible":true}}}"#),
+            json(r#"{"road":{"kind":"node","id":"ferry","node":{"site":{"x":58,"y":20},"visible":true}}}"#),
+            json(r#"{"road":{"kind":"node","id":"shop","node":{"site":{"x":26,"y":32},"visible":true}}}"#),
+            json(r#"{"road":{"kind":"brush","id":"stone","recipe":{"width":3,"paving":6,"left":4,"right":4,"end":3}}}"#),
+            json(r#"{"road":{"kind":"draw","id":"lane","brush":"stone","line":["gate","a","fork","b","ferry"],"visible":false,"access":{"mode":"cart","supported":true}}}"#),
+            json(r#"{"road":{"kind":"draw","id":"approach","brush":"stone","line":["fork","shop"],"visible":false,"access":{"mode":"foot","supported":true}}}"#),
+            json(r#"{"road":{"kind":"detail","id":"sign","detail":{"anchor":"a","dy":8,"kind":"sign","color":"abbaca"}}}"#),
+            json(r#"{"place":{"id":"inn-one","asset":"asset:inn","x":4,"y":42}}"#)
+        ])))
+    assert t.state() == seed
+    let (empty,installed,_) = native_road_apply(mut t,initial,"road-base")
+    assert empty == seed
+    let scene = installed.get("rows").get("scene:m").get("body")
+    let protected = native_road_piece(scene,"lane",["a","fork"],"lamp")
+    let protectedPiece = protected.text("id")
+    assert !protected.value.is_null() && protectedPiece.starts_with("lane/a/fork/")
+    let version = installed.get("head").text("revision")
+    let sceneVersion = installed.get("rows").get("scene:m").text("version")
+    let request = obj().s("map","map:m").s("version",version).s("sceneVersion",sceneVersion)
+        .put("operations",array([
+            json(r#"{"road":{"kind":"sample","id":"sampled","brush":"lane","line":["a","fork"]}}"#),
+            json(r#"{"road":{"kind":"brush","id":"long","recipe":{"width":3,"paving":6,"left":8,"right":4,"end":3}}}"#),
+            json(r#"{"road":{"kind":"clear","id":"bay","opening":{"site":{"x":18,"y":18},"width":4,"height":1,"purpose":"loading"}}}"#),
+            obj().put("road",obj().s("kind","protect").s("id","memorial").s("piece",protectedPiece)),
+            json(r#"{"road":{"kind":"reroute","id":"lane","brush":"long","line":["a","fork","b"]}}"#),
+            json(r#"{"road":{"kind":"access","id":"lane","access":{"mode":"cart","supported":true,"locked":true}}}"#),
+            json(r#"{"place":{"id":"inn-two","asset":"asset:inn","x":14,"y":42}}"#)
+        ]))
+    let (before,after,proposed) = native_road_apply(mut t,request,"road-reroute")
+    assert before == installed
+    let afterScene = after.get("rows").get("scene:m").get("body")
+    assert afterScene == proposed && afterScene.get("groups").len() == 2
+    assert afterScene.get("groups").get("inn-one") == scene.get("groups").get("inn-one")
+    assert afterScene.get("roads").get("brushes").get("sampled") == scene.get("roads").get("brushes").get("stone")
+    assert afterScene.get("roads").get("details") == scene.get("roads").get("details")
+    assert afterScene.get("roads").get("details").get("sign").text("anchor") == "a"
+    assert afterScene.get("roads").get("openings").has("bay") && afterScene.get("roads").get("fixed").has("memorial")
+    assert afterScene.get("roads").get("fixed").get("memorial").get("piece") == protected
+    let oldLegs = scene.get("roads").get("runs").get("lane").get("legs")
+    let newLegs = afterScene.get("roads").get("runs").get("lane").get("legs")
+    assert newLegs.at(0) == oldLegs.at(0) && newLegs.at(3) == oldLegs.at(3)
+    assert newLegs.at(1).text("brush") == "long" && newLegs.at(2).text("brush") == "long"
+    assert newLegs.at(1).get("omitted").len() == 0 && !afterScene.get("roads").get("runs").get("lane").yes("visible")
+    assert afterScene.get("roads").get("runs").get("approach") == scene.get("roads").get("runs").get("approach")
+    assert afterScene.get("roads").get("runs").get("lane").get("access").yes("locked")
+    let undone = t.control.call("history.undo",reversal(t,"undo-road-reroute","road-reroute"))
+    let undoState = t.state()
+    assert undone.text("revision") == undoState.get("head").text("revision")
+    assert undoState.get("rows").get("scene:m").get("body") == scene
+    let redone = t.control.call("history.redo",reversal(t,"redo-road-reroute","undo-road-reroute"))
+    let redoState = t.state()
+    assert redone.text("revision") == redoState.get("head").text("revision")
+    assert redoState.get("rows").get("scene:m").get("body") == afterScene
+    let reopened = t.reopen(redoState,false)
+    assert reopened.get("rows").get("scene:m").get("body") == afterScene
+    assert t.stop().is_empty()
+    event("road-review",obj().s("protected",protectedPiece).s("rerouted","a-fork-b")
+        .put("groups",words(["inn-one","inn-two"])).s("reopened",reopened.get("head").text("revision")))
+}

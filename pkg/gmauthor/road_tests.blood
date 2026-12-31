@@ -1,0 +1,262 @@
+namespace gmauthor;
+
+priv fn road_invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+
+priv fn road_decode<T: std.Json>(raw: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(raw) catch { std.json.Bad { .. } => fail road_invalid() }
+}
+
+priv fn road_context() -> gmview.Context {
+    gmview.Context { map: "map:m", campaign: "town", epoch: "e", generation: 1, nowMs: 100, key: "road-apply" }
+}
+
+priv fn road_apply(mut network: roads.Network, op: roads.Op) -> roads.Network fails { contract.Problem } {
+    roads.edit(network, op, 160, 90, Map.new())?
+}
+
+priv fn road_network() -> roads.Network fails { contract.Problem } {
+    let network = roads.Network {}
+    for id in ["gate","a","fork","b","ferry","shop"] {
+        let (x, y) = match id {
+            "gate" => (2u64, 20u64)
+            "a" => (10u64, 20u64)
+            "fork" => (26u64, 20u64)
+            "b" => (42u64, 20u64)
+            "ferry" => (58u64, 20u64)
+            _ => (26u64, 32u64)
+        }
+        network = road_apply(mut network, roads.Op {
+            kind: "node", id: id.clone(),
+            node: .Some(roads.Node { site: roads.Point { x, y }, visible: true }),
+        })?
+    }
+    network = road_apply(mut network, roads.Op {
+        kind: "brush", id: "stone", recipe: .Some(roads.Brush { spacing: 4 }),
+    })?
+    network = road_apply(mut network, roads.Op {
+        kind: "draw", id: "lane", brush: "stone", line: ["gate","a","fork","b","ferry"],
+        visible: false, access: .Some(roads.Pass { mode: "cart", supported: true }),
+    })?
+    network = road_apply(mut network, roads.Op {
+        kind: "draw", id: "approach", brush: "stone", line: ["fork","shop"],
+        visible: false, access: .Some(roads.Pass { mode: "foot", supported: true }),
+    })?
+    network = road_apply(mut network, roads.Op {
+        kind: "detail", id: "sign", detail: .Some(roads.Detail {
+            anchor: "a", dy: 8, kind: "sign", color: "abbaca",
+        }),
+    })?
+    network
+}
+
+priv fn road_rows() -> Map<str, contract.Row> fails { contract.Problem } {
+    let scene = structure.Scene { map: "map:m", roads: road_network()? }
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:m", contract.Row {
+        id: "map:m", body: r#"{"name":"Road test","width":160,"height":90}"#, version: "1",
+    })
+    rows.insert("scene:m", contract.Row { id: "scene:m", body: std.json.encode(scene), version: "1" })
+    rows
+}
+
+priv fn road_client() -> client.State fails { contract.Problem } {
+    let c = client.open()
+    let binding = sync.Binding { identity: "fixture", nonce: "owner", campaign: "town", epoch: "e", connection: 1 }
+    let stream = sync.stream()
+    let cursor = client.attach(mut c, binding, 1)?
+    let request = sync.Request { binding, allowed: true, nowMs: 1 }
+    let part = sync.start(mut stream, request, true, cursor, 1, 0, road_rows()?, [], sync.Limits {})?
+    let _ = client.accept(mut c, request.binding, part, 1, sync.Limits {})?
+    c
+}
+
+priv fn road_scene(c: client.State) -> structure.Scene fails { contract.Problem } {
+    let .Some(row) = c.cache.rows.get_view("scene:m") else { fail road_invalid() }
+    road_decode<structure.Scene>(row.body)?
+}
+
+priv fn road_piece(network: roads.Network, run_id: str, from: str, to: str, kind: str) -> roads.Piece fails { contract.Problem } {
+    let .Some(run) = network.runs.get_view(run_id) else { fail road_invalid() }
+    for leg in run.legs {
+        if leg.a != from || leg.b != to { continue }
+        for piece in leg.pieces {
+            if piece.kind == kind { return piece.clone() }
+        }
+    }
+    fail road_invalid()
+}
+
+priv fn road_has(parts: Vec<roads.Part>, kind: str, x: u64, y: u64) -> bool {
+    for part in parts {
+        if part.kind == kind && x >= part.x && x < part.x + part.width && y >= part.y && y < part.y + part.height {
+            return true
+        }
+    }
+    false
+}
+
+priv fn road_role(trusted: bool) -> structure.Context {
+    structure.Context {
+        campaign: "town", epoch: "e", caller: "local", generation: "owner", nonce: "owner",
+        trusted, editor: !trusted, window: 9,
+    }
+}
+
+priv fn road_request(mut s: State, mut c: client.State, move action: Msg, method: str) -> str fails { contract.Problem } {
+    let .Call { method: actual, params, .. } = update(mut s, mut c, road_context(), move action)? else { fail road_invalid() }
+    assert actual == method
+    params.clone()
+}
+
+priv fn road_offer(mut plans: structure.Plans, mut s: State, mut c: client.State) -> structure.Offer fails { contract.Problem } {
+    let params = road_request(mut s, mut c, .Propose, "map.propose")?
+    let answer = structure.handle(mut plans, road_role(false), "map.propose", params, c.cache.rows, 100,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") { _ => "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }?
+    reply(mut s, gmview.Reply { method: "map.propose", value: answer.clone() })?
+    road_decode<structure.Offer>(answer)?
+}
+
+priv fn road_review(mut plans: structure.Plans, mut s: State, mut c: client.State, offer: structure.Offer)
+    -> structure.Comparison fails { contract.Problem } {
+    let _ = update(mut s, mut c, road_context(), .Page("Review"))?
+    let params = road_request(mut s, mut c, .Review { id: offer.id.clone(), version: offer.version.clone() }, "map.review")?
+    let answer = structure.handle(mut plans, road_role(true), "map.review", params, c.cache.rows, 101, "") { _ => "" }?
+    let comparison = road_decode<structure.Comparison>(answer.clone())?
+    reply(mut s, gmview.Reply { method: "map.review", value: answer })?
+    comparison
+}
+
+test "road editor samples and reroutes a private proposal while preserving protected gaps and branches" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let before = road_scene(c)?
+    let original_public = structure.public_parts(c.cache.rows, "map:m")?
+    let original_lane = before.roads.runs.get("lane")?
+    let original_approach = before.roads.runs.get("approach")?
+    let memorial = road_piece(before.roads, "lane", "a", "fork", "lamp")?
+    assert memorial.id.starts_with("lane/a/fork/")
+
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Sample road"))?
+    fill(mut s.draft, "Run", "lane")
+    fill(mut s.draft, "Brush", "sampled")
+    fill(mut s.draft, "Start node", "a")
+    fill(mut s.draft, "End node", "fork")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+
+    let _ = update(mut s, mut c, road_context(), .Tool("New brush"))?
+    fill(mut s.draft, "Brush", "long")
+    fill(mut s.draft, "Left curb", "8")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+
+    let _ = update(mut s, mut c, road_context(), .Tool("Keep clear"))?
+    fill(mut s.draft, "Opening", "bay")
+    fill(mut s.draft, "Purpose", "loading")
+    fill(mut s.draft, "X", "18")
+    fill(mut s.draft, "Y", "18")
+    fill(mut s.draft, "Width", "4")
+    fill(mut s.draft, "Height", "1")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+
+    let _ = update(mut s, mut c, road_context(), .Tool("Protect piece"))?
+    fill(mut s.draft, "Run", "lane")
+    fill(mut s.draft, "Detail ID", "memorial")
+    fill(mut s.draft, "Piece", memorial.id)
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+
+    let _ = update(mut s, mut c, road_context(), .Tool("Reroute"))?
+    fill(mut s.draft, "Run", "lane")
+    fill(mut s.draft, "Brush", "long")
+    fill(mut s.draft, "Nodes", "a,fork,b")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+
+    let _ = update(mut s, mut c, road_context(), .Tool("Passage"))?
+    fill(mut s.draft, "Run", "lane")
+    fill(mut s.draft, "Passage", "cart")
+    fill(mut s.draft, "Supported", "yes")
+    fill(mut s.draft, "Locked", "yes")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+
+    assert c.cache.rows.get("scene:m")?.body == std.json.encode(before)
+    let offer = road_offer(mut plans, mut s, mut c)?
+    let comparison = road_review(mut plans, mut s, mut c, offer)?
+    let .Some(preview_parts) = preview(s) else { fail road_invalid() }
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == original_public.parts
+
+    let scene_body = comparison.after[0].body.clone()
+    let proposed = road_decode<structure.Scene>(scene_body)?
+    let sampled = proposed.roads.brushes.get("sampled")?
+    assert sampled == before.roads.brushes.get("stone")?
+    assert proposed.roads.details == before.roads.details
+    assert proposed.roads.openings.contains("bay") && proposed.roads.fixed.contains("memorial")
+    assert proposed.roads.fixed.get("memorial")?.piece.start == memorial.start
+    assert proposed.roads.runs.get("approach")? == original_approach
+    let rerouted = proposed.roads.runs.get("lane")?
+    assert rerouted.legs[0] == original_lane.legs[0] && rerouted.legs[3] == original_lane.legs[3]
+    assert rerouted.legs[1].brush == "long" && rerouted.legs[2].brush == "long"
+    let rerouted_parts = roads.parts(proposed.roads)?
+    assert !road_has(rerouted_parts, "left", 18, 18)
+    assert rerouted.access.locked && !roads.passage(proposed.roads, "gate", "ferry", "cart")
+    let proposed_rows = c.cache.rows.clone()
+    proposed_rows.insert("scene:m", contract.Row { id: "scene:m", body: scene_body.clone(), version: "2" })
+    assert preview_parts == structure.gm_parts(proposed_rows, "map:m")?
+    assert c.cache.rows.get("scene:m")?.body == std.json.encode(before)
+    let apply_body = road_request(mut s, mut c, .Apply {
+        id: offer.id.clone(), version: offer.version.clone(), digest: offer.digest.clone(),
+    }, "map.apply")?
+    let committed = structure.apply(plans, road_role(true), apply_body, c.cache.rows, 103)?
+    assert committed.actor == "human" && committed.key == "road-apply"
+    assert committed.rows.len() == 1 && committed.rows[0].id == "scene:m" && committed.rows[0].body == scene_body
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", body: committed.rows[0].body.clone(), version: "2" })
+    reply(mut s, gmview.Reply { method: "map.apply", value: r#"{"key":"road-apply","revision":"2","versions":{},"undoable":true}"# })?
+    refresh(mut s, c, road_context())
+    assert std.json.encode(road_scene(c)?) == scene_body && !dirty(s) && preview(s).is_none()
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == original_public.parts
+}
+
+test "road editor rejects an impossible connected reroute before review or apply" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let before = road_scene(c)?
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Reroute"))?
+    fill(mut s.draft, "Run", "lane")
+    fill(mut s.draft, "Brush", "stone")
+    fill(mut s.draft, "Nodes", "a,b")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let params = road_request(mut s, mut c, .Propose, "map.propose")?
+    let rejected = try structure.handle(mut plans, road_role(false), "map.propose", params,
+        c.cache.rows, 100, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") { _ => "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+    let .Err(problem) = rejected else { fail road_invalid() }
+    assert problem.kind == "conflict.version" && problem.affected == ["fork"]
+    reply(mut s, gmview.Reply { method: "map.propose", error: "conflict.version" })?
+    assert s.pending.is_none() && s.review.is_none() && preview(s).is_none()
+    assert s.notice == "Conflict. Compare a fresh plan."
+    assert c.cache.rows.get("scene:m")?.body == std.json.encode(before)
+    assert (try update(mut s, mut c, road_context(), .Apply {
+        id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", version: "1", digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    })).is_err()
+}
+
+test "passage editor changes access without changing road paint" {
+    let c = road_client()?
+    let s = open()
+    let before = road_scene(c)?
+    let before_parts = roads.parts(before.roads)?
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Passage"))?
+    fill(mut s.draft, "Run", "lane")
+    fill(mut s.draft, "Passage", "cart")
+    fill(mut s.draft, "Supported", "yes")
+    fill(mut s.draft, "Locked", "yes")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let planned = before.clone()
+    let raw = s.draft.steps[0].actions[0].get("road") ?? fail road_invalid()
+    let op = road_decode<roads.Op>(std.json.encode(raw))?
+    planned.roads = road_apply(mut planned.roads, op)?
+    assert roads.parts(planned.roads)? == before_parts
+    assert roads.passage(before.roads, "gate", "ferry", "cart")
+    assert !roads.passage(planned.roads, "gate", "ferry", "cart")
+}
