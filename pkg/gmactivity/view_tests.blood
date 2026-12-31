@@ -35,7 +35,7 @@ test "pinned Activity exposes native switches, actor filters and one inline read
     let parent = ui.key("history")
     let panel = parent.child("activity")
     let pin = focus_id(parent)
-    let agent = panel.child("actors").child("Agent")
+    let agent = parent.child("actors").child("Agent")
     let row = panel.child("group").index(2)
     let editor = w.c.editor.clone()
     let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)
@@ -48,8 +48,10 @@ test "pinned Activity exposes native switches, actor filters and one inline read
     scene.input_with(mut w, .Key { key: .Space }, view, input)
     assert scene.focused() == pin && w.c.panel.pinned
     scene.input_with(mut w, .Activate(agent), view, input)
-    scene.input_with(mut w, .Activate(panel.child("feedback").child("follow")), view, input)
-    scene.input_with(mut w, .Activate(panel.child("feedback").child("motion")), view, input)
+    scene.input_with(mut w, .Activate(parent.child("actors").child("options").child("action")), view, input)
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)
+    scene.input_with(mut w, .Activate(parent.child("feedback").child("follow")), view, input)
+    scene.input_with(mut w, .Activate(parent.child("feedback").child("motion")), view, input)
     assert w.c.panel.actor == "agent" && w.c.reduced && w.c.follow && w.c.editor == editor
     scene.input_with(mut w, .Activate(row.child("inspect")), view, input)
     let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)

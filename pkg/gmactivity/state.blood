@@ -12,6 +12,7 @@ pub enum Msg {
     Pin(bool)
     Close
     Filter(str)
+    Options(bool)
     Inspect { pub revision: u64, pub id: str }
     Replay { pub revision: u64, pub id: str }
     Dismiss
@@ -48,6 +49,7 @@ pub struct State {
     priv active: Option<Intent> = .None,
     priv awaitingCutoff: Option<Intent> = .None,
     priv notice: str = "",
+    priv options: bool = false,
     priv replay: Option<u64> = .None,
     priv reports: Reports = Reports {},
 }
@@ -146,7 +148,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     match move msg {
         .Access(action) => return access_update(mut s, c, ctx, move action)?,
         .Pin(value) => client.pin(mut c, value),
+        .Options(open) => s.options = open,
         .Close => {
+            s.options = false
             client.dismiss(mut c)
             client.pin(mut c, false)
             c.panel.open = false

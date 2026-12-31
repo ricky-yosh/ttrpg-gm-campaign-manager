@@ -323,7 +323,7 @@ test "keyboard search focuses Activity on first mount and reuses the pinned filt
         assert scene.a11y.speak(pin).contains("Pin Activity")
         if pass == 0 {
             scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
-            let agent = activity_parent(s.space).child("activity").child("actors").child("Agent")
+            let agent = activity_parent(s.space).child("actors").child("Agent")
             scene.input_with(mut s, .Activate(agent), command_view, command_input)
         }
         assert s.c.panel.pinned && s.c.panel.actor == "agent"

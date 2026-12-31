@@ -18,7 +18,8 @@ priv fn maximize_walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name:"max-start", actions:[
             .Until(1), .Key('k',1), .Type("Agent Activity"), .Key(13,0),
-            .Click(panel.child("activity").child("feedback").child("follow")),
+            .Click(panel.child("actors").child("options").child("action")),
+            .Click(panel.child("feedback").child("follow")),
             .Click(panel.child("header").child("actions").child("close")),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(zoom), .Click(zoom),
             .Key('k',1), .Type("Split right"), .Key(13,0),
@@ -44,7 +45,8 @@ priv fn maximize_walk() -> Vec<WalkPhase> {
             .Key(13,5), .Capture("max-focus-back"), .Key(13,5), .Key('f',5), .Capture("max-only"),
             .Key('k',1), .Type("Restore Layout"), .Key(13,0), .Capture("max-by-name"),
             .Key('k',1), .Type("Agent Activity"), .Key(13,0),
-            .Press(panel.child("activity").child("feedback").child("motion")),
+            .Click(panel.child("actors").child("options").child("action")),
+            .Press(panel.child("feedback").child("motion")),
             .Click(panel.child("header").child("actions").child("close")),
             .Key('k',1), .Type("Maximize"), .Key(13,0), .TabTo(zoom), .Capture("max-reduced"),
             .Key(13,5), .Capture("max-still"),

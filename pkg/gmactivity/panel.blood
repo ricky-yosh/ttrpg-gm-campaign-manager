@@ -11,14 +11,14 @@ priv fn activity_header<M>(s: State, c: client.State, style: ui.StyleId, mut v: 
         fit_switch(mut v, gmstyle.appearance(t, .Button), "○ Pin Activity"),
         fit_switch(mut v, gmstyle.appearance(t, .Active), "✓ Pin Activity"))
     let close = fit_switch(mut v, gmstyle.appearance(t, .Link), "Close")
-    let title = v.measure_text("Activity", gmstyle.appearance(t, .Section).font) + 4.0
+    let title = v.measure_text("Activity", gmstyle.appearance(t, .PanelTitle).font) + 4.0
     let room = s.width - 2.0 * pad
     let together = pin + close + t.gap <= room && s.width >= 230.0 * t.scale
     let single = together && pin + close + title + 2.0 * t.gap <= room
     let box = ui.Box { style, align: .Center, pad: ui.Insets.all(pad), gap: t.gap }
     let header = if single { v.open_row("header", box) } else { v.open_col("header", box) }
     defer v.end(move header)
-    gmstyle.section(mut v, t, "title", "Activity")
+    gmstyle.text(mut v, t, "title", "Activity", .PanelTitle)
     let bar = ui.Box { w: if single { .Hug } else { .Fill }, align: .Center, gap: t.gap }
     let actions = if together { v.open_row("actions", bar) } else { v.open_col("actions", bar) }
     defer v.end(move actions)
@@ -38,9 +38,55 @@ priv fn inspect<M>(mut v: ui.View<M>, t: gmstyle.Theme, label: str, selected: bo
     let body = label[0..title]
     let name = if selected { "✓ $body" } else { body.clone() }
     v.col("inspect", ui.Box { style: v.style(st), pad: ui.Insets.all(t.gap), gap: gmstyle.space(.Tight) }) { mut row =>
-        gmstyle.text(mut row, t, "title", name, .Brand)
+        gmstyle.text(mut row, t, "title", name, .RowTitle)
         if title < label.len() { gmstyle.text(mut row, t, "meta", label[title+1..label.len()], .Caption) }
     }
     v.on_click(move msg)
     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn retention_label(c: client.State) -> str {
+    let (count, bytes) = client.activity_limits(c)
+    let size = if bytes % 1048576 == 0 { "${bytes / 1048576} MiB" } else { "$bytes bytes" }
+    "History limited to $count changes or $size."
+}
+
+priv fn actor_label(actor: str) -> str {
+    match actor {
+        "agent" => "Agent"
+        "human" => "Human"
+        _ => "All"
+    }
+}
+
+priv fn actor_choices<M>(t: gmstyle.Theme, current: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+    for actor in ["", "agent", "human"] {
+        let name = actor_label(actor)
+        gmstyle.action(mut v, t, name, name, gmstyle.Control {
+            role: .Tab, selected: actor == current, w: .Fill, h: .Fixed { pt: t.control },
+        }, send(.Filter(actor.clone())))
+    }
+}
+
+priv fn activity_filters<M>(s: State, c: client.State, style: ui.StyleId, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let inset = gmstyle.space(.Group)
+    let gap = gmstyle.space(.Tight)
+    let widest = fit_switch(mut v, gmstyle.appearance(t, .Tab), "Human")
+    let compact = s.width < 2.0 * inset + 3.0 * (widest + gap) + t.control
+    let box = ui.Box { style, gap, pad: ui.Insets.xy(inset, 0.0) }
+    let filters = if compact { v.open_col("actors", box) } else { v.open_row("actors", box) }
+    if compact {
+        let actor = actor_label(c.panel.actor)
+        let mark = if s.options { "▴" } else { "▾" }
+        gmstyle.action(mut v, t, "options", "$actor $mark", gmstyle.Control {
+            w: .Fill, name: "$actor · Activity filter and options",
+        }, send(.Options(!s.options)))
+        if s.options { actor_choices(t, c.panel.actor, mut v, send) }
+    } else {
+        actor_choices(t, c.panel.actor, mut v, send)
+        gmstyle.icon(mut v, t, "options", "ellipsis", "Activity options", s.options, t.control, send(.Options(!s.options)))
+    }
+    v.end(move filters)
+    if s.options { feedback(s, c, mut v, send) }
 }

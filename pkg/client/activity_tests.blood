@@ -83,8 +83,10 @@ test "an access refresh suppresses only withdrawn comparisons even while a sibli
     let view = View {}
     view.fields.insert("npc:n7", ["name", "text"])
     assert frame(mut state, view, 100).highlights.len() == 2
+    assert entries(state)[0].title == "Willow"
     let _ = group.changes[0].oldAccess.fields.remove("name")
     refresh(mut state, connection(1), [group], "0")?
+    assert entries(state)[0].title.is_empty()
     let after = frame(mut state, view, 110)
     assert !after.quiet && after.highlights.len() == 1 && after.highlights[0].field == "text"
     let detail = inspect(mut state, 21, "npc:n7", view)?
@@ -97,6 +99,8 @@ test "an access refresh suppresses only withdrawn comparisons even while a sibli
 test "retention expiry and Clear Activity suppress comparisons without interrupting cache updates or pin" {
     let state = fixture()?
     state.activity.limits.activityCount = 1
+    let (count, bytes) = activity_limits(state)
+    assert count == 1 && bytes == state.activity.limits.activityBytes
     let a = change(committed(state, "pin:mill"), mill(5, 5), 21, "agent")?
     let b = change(a.changes[0].after, mill(6, 6), 22, "agent")?
     let _ = command(mut state, "Agent Activity")
