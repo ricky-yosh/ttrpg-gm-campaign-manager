@@ -1,7 +1,5 @@
 namespace trial;
 
-// A separate release owner and an actual stdio CLI with pipes. Only the
-// explicitly started owner gets the file-size limit and signal disposition.
 pub struct Live {
     owner: Job,
     cli: Job,
@@ -68,7 +66,6 @@ priv fn reject_package(root: str, path: str, kind: str, restore: bool) needs { O
 }
 
 priv fn independent(root: str, path: str) -> J needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
-    // SQLite may rebuild SHM on read. Copy each existing sidecar first.
     let detached = "$root/reader-${OS.ns()}"
     dir(detached)
     for name in db_files() {
@@ -77,9 +74,6 @@ priv fn independent(root: str, path: str) -> J needs { OS, std.sys.Fs, std.sys.E
     }
     sql_open("$detached/campaign.db")
     assert scalar("PRAGMA integrity_check") == word("ok")
-    // The native v1 writer required format 1, user_version 1 and exactly
-    // four tables before touching the source. Check its gates independently
-    // on the installed manifest and the effective database including WAL.
     assert json(read("$path/manifest.json")).num("format") == 2
     assert scalar("PRAGMA user_version") == number(2)
     assert scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'") == number(6)

@@ -1,8 +1,5 @@
 namespace desktop;
 
-// The first frame of each race remains at the reviewed head until the
-// driver has committed through the ordinary CLI. Send the click before
-// servicing the next data hint. Only the owner may resolve that race.
 priv fn reversal_walk() -> Vec<WalkPhase> {
     let records = records_root()
     let note = records.child("session:twelve").child("body").child("text").child("line/0")

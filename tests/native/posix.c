@@ -1,5 +1,3 @@
-// Unix primitives missing from the pinned high-level process interface.
-// No campaign or RPC knowledge. Compiled only in tests/workspace.blood.
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include <errno.h>
@@ -110,13 +108,10 @@ int cgm_test_signal(int pid, int sig) {
 int cgm_test_alive(int pid) {
     siginfo_t info = {0};
     // Darwin can report the unconsumed stop even with WEXITED alone.
-    // Keep the monitor responsive to the subsequent group kill.
     return pid > 0 && !waitid(P_PID, (id_t)pid, &info, WEXITED|WNOHANG|WNOWAIT) &&
         (!info.si_pid || info.si_code == CLD_STOPPED || info.si_code == CLD_CONTINUED);
 }
 
-// Fault injection belongs to the isolated driver. Match the exact executable
-// of the only child of our still-waitable test owner before signalling it.
 int cgm_test_puzzle_child(int owner, STR(path), int fault) {
 #ifdef __APPLE__
     pid_t ids[2];
@@ -134,10 +129,6 @@ int cgm_test_puzzle_child(int owner, STR(path), int fault) {
 int cgm_test_devnull(void) { return open("/dev/null", O_WRONLY | O_CLOEXEC); }
 int cgm_test_gone(int pid) { return pid > 1 && kill(pid, 0) < 0 && errno == ESRCH; }
 
-// One helper at a time. A monitor in its own group owns the new session,
-// including while the driver is suspended, interrupted or killed. Its private
-// control socket closes on driver death. The supervisor requires a completion
-// byte after group disappearance before allowing fixture removal.
 static int lifetime = -1;
 static int monitor = -1, commands = -1;
 static int session_action(int pid, char cmd) {
@@ -164,7 +155,6 @@ static void close_above(int n) {
 }
 
 static void session_monitor(pid_t child, int channel) {
-    // Keep no client streams (in particular no copy of helper stdin).
     if (dup2(channel,0) < 0 || dup2(lifetime,1) < 0) _exit(125);
     close_above(2);
     int fd = 0, failed = 0;
@@ -176,7 +166,6 @@ static void session_monitor(pid_t child, int channel) {
         char command;
         if (rc < 0 || read(0,&command,1) != 1 || !cgm_test_alive(child)) { failed = 1; break; }
         if (command == 'S') {
-            // WNOWAIT preserves the PID even on an unexpected early exit.
             siginfo_t state = {0};
             if (kill(child,SIGSTOP) || waitid(P_PID,(id_t)child,&state,WSTOPPED|WEXITED|WNOWAIT) ||
                 state.si_code != CLD_STOPPED || state.si_status != SIGSTOP) { failed = 1; break; }
@@ -186,7 +175,6 @@ static void session_monitor(pid_t child, int channel) {
         if (write(0,&command,1) != 1) { failed = 1; break; }
     }
     if (failed) {
-        // The direct child is still waitable. It may not have reached setsid.
         (void)kill(child,SIGKILL);
         (void)kill(-child,SIGKILL);
     }
@@ -250,8 +238,6 @@ int cgm_test_capture(STR(path)) {
 }
 int cgm_test_rewind(int fd) { return lseek(fd, 0, SEEK_SET) < 0 ? -1 : 0; }
 
-// Only the declared descriptors survive exec, even if a source overlaps a
-// destination. Environment is always explicit. Limits affect only this child.
 static int split(STR(data), char **v) {
     size_t i = 0;
     while (data_n) {
@@ -278,7 +264,7 @@ int cgm_test_spawn(STR(cwd), STR(args), STR(env), const int *fds, size_t n,
     if (chdir(cwd) || signal(SIGPIPE, SIG_DFL) == SIG_ERR) _exit(126);
     if (session) {
         if (setsid() < 0) _exit(126);
-        alarm(4); // Backstop if the driver exits before its 3s watchdog.
+        alarm(4);
     }
     if (size) {
         struct rlimit cap = { size, size }, none = {0, 0};
@@ -341,8 +327,6 @@ int cgm_test_peer(int fd) {
 #endif
 }
 
-// The supervisor has only one direct child. Kill its isolated process group
-// on interruption or assertion failure while the leader is still waitable.
 static volatile sig_atomic_t supervised;
 static void cancel_trial(int sig) {
     (void)sig;
@@ -352,8 +336,6 @@ static void cancel_trial(int sig) {
 }
 int cgm_test_guard(void) {
 #ifdef __linux__
-    // CLI-elected owners detach in setsid(). Adopt and reap them here, even
-    // in containers whose PID 1 never waits for orphaned grandchildren.
     if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)) return -1;
 #endif
     sigset_t blocked, prior;
@@ -370,7 +352,7 @@ int cgm_test_guard(void) {
         close(monitors[0]);
         lifetime = monitors[1];
         if (setpgid(0, 0) || sigprocmask(SIG_SETMASK, &prior, NULL)) _exit(125);
-        alarm(1800); // Last resort for a stuck driver or platform call.
+        alarm(1800);
         return 0;
     }
     close(monitors[1]);
@@ -400,8 +382,6 @@ int cgm_test_guard(void) {
         if (!waited) cgm_test_sleep(10);
     }
 #endif
-    // Positive values return the status to the supervisor, which checks
-    // fixture locks before the shell is allowed to delete the directory.
     return 1 + (status.si_code == CLD_EXITED ? status.si_status : 128 + status.si_status);
 }
 
@@ -428,8 +408,6 @@ int cgm_test_owned(STR(path), int mode) {
         && (st.st_mode & 07777) == (mode_t)mode;
 }
 
-// Send or receive one inherited descriptor plus one identifying byte on a
-// private Unix stream. The test adapter never receives a login proof.
 int cgm_test_right(int socket, int descriptor, int tag) {
     union { struct cmsghdr align; unsigned char data[CMSG_SPACE(sizeof(int))]; } control = {0};
     unsigned char byte = descriptor < 0 ? 0 : (unsigned char)tag;
@@ -461,8 +439,6 @@ int cgm_test_right(int socket, int descriptor, int tag) {
     return descriptor;
 }
 
-// Exercise an actual Darwin file-creation denial, keeping vault mode 0700.
-// Toggle only UF_IMMUTABLE on the newly created test user's directory.
 int cgm_test_immutable(STR(path), int enable) {
 #ifdef __APPLE__
     if (!path_ok(path,path_n) || !geteuid()) return -1;
@@ -488,8 +464,6 @@ int cgm_test_immutable(STR(path), int enable) {
 #endif
 }
 
-// Gate H dev probe only. A loopback listener and a deliberately inheritable
-// socket are negative controls. Neither endpoint is passed to the helper.
 int cgm_test_tcp(int *port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;

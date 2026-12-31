@@ -1,12 +1,7 @@
 namespace trial;
 
-// Independently evaluated from the terrain and source-art vectors. The
-// first stroke sample is at x=123. Only rows 8–11 differ.
-// Row 32 has two overlapping half-alpha sprites, green in front of red.
-// No pixels, rasterizer or dependencies are borrowed from the application.
 priv fn mill_plane(alpha: bool, open: bool) -> Plane {
     let blue = repeat("0000ff",128)
-    // The still fixture conceals with opaque blue. Live motion has its own palette.
     let closed = blue.clone()
     let edge = if alpha { "0000ff7400ea0403bc0000ff8900e0" } else { "0000ff009fd30000ffbc00bc00bcbc" }
     let core = if alpha { "0000ff9f00d30806040000ffbc00bb" } else { "8100e500d9970000ffff000000ff00" }

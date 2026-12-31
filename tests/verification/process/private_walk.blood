@@ -1,8 +1,5 @@
 namespace trial;
 
-// A separate tape domain preserves the meaning of every clue-v1 token.
-// Choose among enabled actions at every step, including the decision and
-// independently arriving edits. Reuse the Presenter oracle for every fence.
 priv const FERRY_SUITE: str = "ferry-v1"
 priv const PRIVATE_LIMIT: u64 = 24
 

@@ -1,7 +1,5 @@
 namespace trial;
 
-// Only the installed pins come from the build. Expected moves, pixels and
-// presenter events stay independent of the games and the owner's renderer.
 priv fn puzzle_config(id: str, setting: u64) -> J needs { std.sys.Fs, std.sys.Env } {
     let lock = json(read("${base()}/scripts/puzzles.lock.json"))
     let digest = lock.get("$id@1").text("digest")
@@ -42,7 +40,6 @@ priv fn finish_game(mut t: Trial, session: str) needs { OS, std.sys.Fs, std.sys.
     assert t.control.call("puzzle.finish",obj().s("session",session)) == puzzle_status("",0,0,false)
 }
 
-// Grove after the first pick. Top-left gem and seven face-down cards.
 priv fn gem_plane() -> Plane {
     let edge = repeat("121d30",32)
     let back = "121d30${repeat("314664",6)}121d30"
@@ -67,7 +64,6 @@ priv fn rune_pairs(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     t.control.deny("presenter.resume",proof,"presenter.state")
     let frozen = t.control.call("presenter.review",proof)
     assert frozen.yes("reviewed") && frozen.text("live") == frame_digest(A)
-    // One mismatch, then all four pairs. Board digits are in base six.
     let moves: Vec<(u64,u64)> = [(1,13),(0,1),(5,38885),(1,38897),(7,1438595),
         (2,1438703),(4,1445255),(3,1446119),(6,1679615)]
     for i in 0..moves.len() {
@@ -100,8 +96,6 @@ priv fn rune_pairs(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.body("note:result") == note && t.gm_data("receipt.get",by_key("save-result")) == obj().put("receipt",receipt)
 }
 
-// Re-run the real registration tools in a disposable source tree while
-// both owners are live. A reviewed still must survive without delivery.
 priv fn refresh_install(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
     let checkout = nested(root,"sources")
     dir("$checkout/scripts")
@@ -133,7 +127,6 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert saved == receipt_expected("setups","2",setups.keys())
     let before = t.state()
 
-    // Same row id, version, operation key and package, different campaign.
     let other = start_trial(nested(t.root,"other"),.Lab,false)
     assert other.binding.text("campaign") != t.binding.text("campaign")
     let _ = other.clue()
@@ -157,7 +150,6 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     t.preview(proof,gem_plane())
     t.quiet()
 
-    // Only edits to the selected row may revoke its session and reviewed still.
     let updated = second.n("setting",0)
     let _ = t.change("other-row",obj().put("puzzlesetup:two",updated),obj().s("puzzlesetup:two","2"),false)
     assert t.status() == reviewed && t.control.get("puzzle.status") == puzzle_status(session,1,1,false)
@@ -165,7 +157,6 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let changed = first.n("setting",1).s("answer","PRIVATE REVISED ANSWER")
     let guard = obj().s("puzzlesetup:one","2")
     let _ = t.change("selected-row",obj().put("puzzlesetup:one",changed),guard,false)
-    // The next GM request must see the revocation even before any Presenter call.
     t.control.deny("puzzle.finish",obj().s("session",session),"conflict.version")
     t.control.deny("presenter.resume",proof,"presenter.state")
     assert t.status() == paused.n("sequence",paused.num("sequence")+2)
@@ -180,7 +171,6 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     finish_game(mut other,remote)
     assert other.state() == away && other.stop().is_empty()
 
-    // Reopen during play from a fresh install with the optimized helper.
     let current = saved_game("one","4")
     let closing = ready_game(mut t,current,0)
     play_move(mut t,closing,0,0,3,false)

@@ -10,7 +10,6 @@ priv fn uses_request(mut t: Trial, key: str, change: J, depends: Vec<str>) -> J
     mutation(t.binding,key,guards).merge(change)
 }
 
-// Expected changed identities are independent of request dependencies.
 priv fn uses_receipt(key: str, revision: u64) -> J {
     let changed: Vec<str> = match key {
         "bank" => ["layer:bank","linkslayer:bank","linksmap:shore","stack:shore"]
@@ -67,8 +66,6 @@ priv fn seed_uses(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     start
 }
 
-// The only changing link guards are the copy (transfer and removal)
-// and the source (removal). Require exact versions for every peer row.
 priv fn uses_check(mut t: Trial, start: J, version: u64, shown: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let rows = start.get("rows")
     let mill = rows.get("layer:mill").get("body").put("children",words(["placement:red"]))

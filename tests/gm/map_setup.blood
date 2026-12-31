@@ -1,7 +1,5 @@
 namespace desktop;
 
-// All numeric fields in this fixture begin as one digit (grid 1, offsets
-// and coordinates 0). Replace it through the same form change as Paste.
 priv fn setup_number(key: str, text: str) -> gmforms.Msg {
     let field = ui.TextField {}
     field.selection.caret = 1

@@ -1,7 +1,5 @@
 namespace desktop;
 
-// Read the real matching terminal reply before the next poll. The GM never
-// receives it. Let the observer check the commit and ACK before cutting control.
 priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
     mut channel: ipc.Client, mut link: gmdata.Link, id: str, key: str, reveal: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -19,14 +17,11 @@ priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
         (release_exchange(scope,.Load) ?? "") != key { fail issue("lost.reserve") }
     let value = wire.parse_response(ipc.read(mut channel,3000)?, "gm${s.ctrl.serial}")?
     let status = std.json.decode<presenter.Status>(value) catch { std.json.Bad { .. } => fail issue("lost.status") }
-    // The terminal owner has already closed the gesture. Its sequence
-    // identifies the still-active gesture on the unnotified desktop.
     let expected = bridge_rgb(if reveal { "OOOOOOOFFFOFFFFF" } else { "OOOTOFFFFFFFFFFF" })
     if !status.pending || status.action != "release" || status.pendingFrame != (if reveal { 6 } else { 4 }) ||
         status.pendingDigest != expected || status.gesture != 0 ||
         status.generation != s.table.current.generation || status.sequence != s.table.current.gesture ||
         s.table.current.gesture == 0 { fail issue("lost.terminal") }
-    // Even a current data cursor cannot settle this operation on its own.
     while ipc.now_ms() < until && (!s.ready || s.c.cache.cursor != 3) {
         if !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("lost.window") }
         data(mut s,mut link,ipc.now_ms())
@@ -46,8 +41,6 @@ priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
     ipc.write(mut driver,wire.result(disconnect,"{}")?,1000)?
 }
 
-// Different GM process and owner, same synthetic package, account and
-// installation. Observe both sides of the automatic authenticated lookup.
 priv fn recovered_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
     mut channel: ipc.Client, mut link: gmdata.Link, id: str, target: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }

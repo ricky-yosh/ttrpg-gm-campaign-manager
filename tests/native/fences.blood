@@ -1,7 +1,5 @@
 namespace trial;
 
-// Exercise both receiver orders over production IPC. The relay only
-// withholds or replays exact packets. The sink observes the entire interval.
 priv fn pause_after_swap(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let relay = interpose(mut t,false)
     let _ = t.baseline()

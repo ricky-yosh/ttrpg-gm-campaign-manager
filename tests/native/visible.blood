@@ -1,7 +1,5 @@
 namespace trial;
 
-// A small private map with a river, ford, road and mill. Exercise real asset
-// transfer and texture upload. No artwork or campaign path comes from the user.
 priv fn ford_image() -> J {
     let bytes = std.bytes.of_str("P6\n192 128\n255\n")
     for y in 0..128 {
@@ -30,7 +28,6 @@ priv fn visible_records(digest: str) -> J {
         .put("location:ferry",named("East Ferry"))
 }
 
-// Call only after matching the frame name against the fixture.
 priv fn gm_frame(item: J) -> J needs { std.sys.Fs, std.sys.Env } {
     let name = item.text("frame")
     let png = "${env("TRIAL_LOG")}/$name.png"
@@ -42,8 +39,6 @@ priv fn gm_frame(item: J) -> J needs { std.sys.Fs, std.sys.Env } {
     item.s("pngSha256",sha(bytes))
 }
 
-// Bind every required frame to the input and state trace. The GM returns
-// observations on the inherited adapter socket, never its control proof.
 priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = measured_steps(mut t,step,expected)
 }
@@ -75,8 +70,6 @@ priv fn private_edit_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std
     t.window_probe = true
     t.launch()
     let image = ford_image()
-    // Keep the synthetic artwork off the Linux single-argument limit.
-    // The actual edits below must cross the ordinary CLI boundary.
     if visible { assert t.cli("media.put",image) == image.only(["digest"]) }
     else { assert t.data.call("media.put",image) == image.only(["digest"]) }
     let records = visible_records(image.text("digest"))

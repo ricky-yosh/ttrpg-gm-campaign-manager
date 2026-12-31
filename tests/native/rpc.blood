@@ -98,8 +98,6 @@ pub fn Peer.send_request(mut p: Peer, method: str, params: J, custom: str) -> st
             event("media-request",observed_fields(params,["key","id","digest","oldDigest","size","offset","expected"]).s("rpcId",id))
         }
         if p.role == "gm" && method.starts_with("presenter.") {
-            // Keep approval identity and scheduling. Never retain the source
-            // record, private preview plane or arbitrary rejected parameters.
             p.presenter_id = id.clone()
             p.presenter_method = method.clone()
             let safe = observed_fields(body,["generation","stage","digest","deadline","offset","frame","sequence","gesture","number"])

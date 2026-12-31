@@ -1,8 +1,5 @@
 namespace trial;
 
-// Keep both the original draws and the consumed, strictly decoded tape.
-// The release owner, CLI, and clean and planted laboratory binaries stay
-// fixed for the entire run. Only the choice of laboratory owner varies.
 priv const WALK_SEED: u64 = 4
 priv const SHRINK_BOUND: u64 = 128
 priv fn walk_record(seed: u64, tape: std.Tape, actions: Vec<verification.Action>) -> J {
@@ -111,8 +108,6 @@ priv fn qualify_leak(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
         .n("steps",stats.steps).n("accepted",stats.accepted).put("exhausted",flag(stats.exhausted)))
 }
 
-// Replay only a completed local trial with identical inputs. Validate the
-// raw event digest and both tapes before launch. Compare normalized traces.
 priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     assert run.starts_with("run-") && run.len() == 12 && !run.contains("/")
     let directory = "${base()}/build/evidence/native/$run"

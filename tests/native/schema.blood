@@ -1,7 +1,5 @@
 namespace trial;
 
-// Independent evaluator for the advertised 2020-12 subset. Refuse new
-// keywords and patterns until this evaluator knows their semantics.
 priv fn ascii_word(text: str, prefix: bool) -> bool {
     if text.len() == 0 || text.len() > 64 { return false }
     for ch in text.chars() {
@@ -57,7 +55,6 @@ priv fn required(fields: J, value: J) -> bool {
     for field in fields.list() { if !value.has(field.string()) { return false } }
     true
 }
-// Compare signed offsets and u64 revision limits without converting through a float.
 priv fn at_most(a: J, b: J) -> bool {
     assert is_type(a,"integer") && is_type(b,"integer")
     if a.value.as_u64() is .Some(left) {

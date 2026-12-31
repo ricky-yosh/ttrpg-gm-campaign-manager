@@ -1,8 +1,5 @@
 namespace trial;
 
-// Keep two real channels in flight. Either an erase has committed but
-// its caller has not read the receipt, or the receiver has swapped the
-// reviewed plane but the owner has not received its acknowledgement.
 priv fn seam_order(mut t: Trial, editFirst: bool, lost: bool, paused: bool)
     needs { OS, std.sys.Fs, std.sys.Env } {
     seam_sources(mut t,false,true,paused,true)
@@ -30,9 +27,6 @@ priv fn seam_order(mut t: Trial, editFirst: bool, lost: bool, paused: bool)
         let pending = t.control.call("presenter.$action",proof)
         assert pending.yes("pending") && pending.num("pendingFrame") == 2 && pending.text("pendingDigest") == selected
         assert pending.num("frame") == 1 && pending.text("live") == frame_digest(A)
-        // A full 256 × 128 packet and the swap each carry 196,608
-        // digits. Drain the independent observation pipe before waiting
-        // for the receipt. The ordered checker still consumes every line.
         assert t.ahead.is_empty() && view.pixels.len() == CHUNK
         t.ahead = render_arrivals(mut t.sink)
         held = relay.take()

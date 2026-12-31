@@ -88,8 +88,6 @@ priv fn alter(path: str, statement: str, params: Vec<str>) needs { OS, std.sys.F
     sql_close()
 }
 
-// Corrupt one cell in a detached synthetic table leaf, independently confirming
-// the duplicate with a table scan. A normal INSERT would hit the unique index.
 priv fn duplicate_record(db: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     sql_open(db)
     assert one(sql("PRAGMA wal_checkpoint(TRUNCATE)")).at(0).int() == 0
@@ -160,7 +158,6 @@ priv fn corrupt(root: str, source: str, name: str) needs { OS, std.sys.Fs, std.s
             return
         },
         "broken-link" | "malformed-image" | "wrong-geometry" => {
-            // Isolate domain validation from journal and receipt validation.
             path = "$root/baseline.campaign"
             offline(root,"restore",[source.clone(),path.clone()],"")
             let id = if name == "broken-link" { "note:prep" } else { "map:tile" }

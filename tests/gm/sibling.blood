@@ -1,7 +1,5 @@
 namespace desktop;
 
-// The two live scenes use the normal host tickets, independent input and
-// a single subscription. Only this hidden Runner can intercept its reply.
 priv fn copy_view(s: State, mut v: ui.View<Msg>) { draw(2,s,mut v) }
 
 priv fn sibling_card(editor: u64) -> ui.Id {
@@ -243,15 +241,12 @@ priv fn resolve_sibling(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channe
         !(client.operation(s.c,key) is .Some(op) && op.revision == 22) ||
         !(client.operation(s.c,prior) is .Some(op) && op.revision == 21) { fail issue("sibling.history") }
     side_frame(mut r,s,pair,"resolved")?
-    // Return to the primary instance before exercising the held player controls.
     on(mut s,.Host(.Changed(pair.copy,ui.WindowInfo { focused:false,w:640.0,h:680.0 })),mut cmds)
     on(mut s,.Host(.Changed(ticket(s,1,0),ui.WindowInfo { focused:true,w:1180.0,h:760.0 })),mut cmds)
     on(mut s,.Native(pair.home,.Open(.Records)),mut cmds)
     if s.active != pair.home.editor || !r.send(mut s,1,.Form(.Open("session:one")),on) {
         fail issue("sibling.primary")
     }
-    // Both Mara edits have settled. Protect a new unrelated draft for
-    // the same dirty-close, Stop and Cancel checks as the one-window walk.
     mounted_step(mut r,mut s,mut channel,mut link,22,pair_field(s.active),false)?
     pair_input(mut r,mut s)?
     sibling_step(mut r,mut s,mut channel,mut link,22)?

@@ -1,7 +1,5 @@
 namespace trial;
 
-// Exercise the local regular CLI without a GM data proof or an editor
-// socket. The separate map-art trial checks operation and target grants.
 priv fn mill_cli(t: Trial, method: str, request: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     if method == "source.import" {
         let c = Cli { root: t.root.clone(), path: t.path.clone() }
@@ -71,8 +69,6 @@ priv fn mill_turn(mut t: Trial, action: str, target: str, revision: str)
     event("mill-commit",receipt.s("method",method))
 }
 
-// Reorder versions the moved identity as well as its parent. The order
-// in the stack is the only body change, including across both reversals.
 priv fn mill_snapshot(before: J, revision: str, children: J) -> J {
     let stack = before.get("stack:mill")
     let order = stack.get("body").put("children",children)

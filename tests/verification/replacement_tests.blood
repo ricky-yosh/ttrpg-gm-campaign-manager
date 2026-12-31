@@ -1,8 +1,5 @@
 namespace verification;
 
-// A schedule generator only. Use advance and the normal Runtime for
-// Presenter state. Keep complete prefixes so different orders that end
-// on the same plane cannot hide different intermediate output.
 @derive(Copy, Eq, Hash, Show)
 priv struct Slots {
     chain: u64 = 0,
@@ -43,8 +40,6 @@ priv fn checked_step(mut r: Runtime, a: Action) {
     assert r.observation == expected && expected.reply is .Ok
 }
 
-// Deliver the retained bytes directly at the real guard. Even with
-// identical frame number and raster, a new ACK cannot stand in for it.
 priv fn rejected_ack(mut r: Runtime, held: str) {
     let before = std.json.encode(presenter.status(r.owner,r.rows))
     let image = presenter.image(r.receiver).pixels
@@ -74,8 +69,6 @@ priv fn replay_order(s: Slots, substitute: bool) -> bool {
                 assert r.ack == held
                 checked_step(mut r,.Ack)
             } else if substitute && next == 5 {
-                // Swap the two pending packets. This should confirm B
-                // early, the exact outcome forbidden for the old bytes.
                 checked_step(mut r,.Ack)
                 let actual = presenter.status(r.owner,r.rows)
                 assert !actual.pending && actual.frame == 1 && actual.live == digest(.B)
@@ -95,7 +88,6 @@ priv fn replay_order(s: Slots, substitute: bool) -> bool {
                 assert r.ack == "{\"generation\":\"$gen\",\"frame\":1,\"digest\":\"$hash\"}\n"
             }
         }
-        // From loss through fresh review the receiver must stay blank.
         if next >= 1 && next <= 4 {
             assert r.confirmed == 0 && r.ack.is_empty() && presenter.image(r.receiver).pixels.is_empty()
         }
@@ -120,8 +112,6 @@ test "Old frame ACK and private note occupy every slot across loss and fresh pub
         assert s.chain == 6 && s.old < 8 && s.note < 8 && s.old != s.note
         assert seen.insert(8*s.old+s.note)
         assert replay_order(s,false)
-        // Independent negative control at every cut between the new
-        // publication and its confirmation. Exclude the private step.
         let before = if s.note < s.old { s.old-1 } else { s.old }
         if before == 5 {
             assert !replay_order(s,true)

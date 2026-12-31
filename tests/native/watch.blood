@@ -1,7 +1,5 @@
 namespace trial;
 
-// The real owner builds every committed revision. At 20 the selected
-// session links to n7. The unrelated Ford map uses 16-pixel grid cells.
 priv fn watch_start(mut t: Trial, pressure: bool, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.clue().text("revision") == "1"
     let ford = obj().put("map:ford",extent(300,200).s("name","Ford").n("gridSize",16))
@@ -9,17 +7,12 @@ priv fn watch_start(mut t: Trial, pressure: bool, name: str) needs { OS, std.sys
     assert t.cli("campaign.edit",seed_edit(t.binding,"ford",ford)).text("revision") == "2"
     for n in 3..20 {
         let place = obj().s("name","Place $n")
-        // Keep the same row count, cursor, inputs and burst size. Fill
-        // the byte queue with a substantial private record, independently
-        // of how many tiny snapshots the lab owner can rebuild in 750 ms.
         if pressure && n == 3 { place = place.s("text",repeat("p",32768)) }
         let row = obj().put("location:place$n",place)
         assert t.cli("campaign.edit",seed_edit(t.binding,"place$n",row)).text("revision") == "$n"
     }
     let linked = obj().put("npc:n7",obj().s("name",name))
         .put("session:one",obj().s("name","Game").put("links",words(["npc:n7"])))
-    // note:one already links to the session. Guard the saved session
-    // and the new reference target, not a nonexistent incoming set.
     assert t.snapshot().get("linkssession:one").text("version") == "1"
     let initial = obj().s("npc:n7","0").s("session:one","1")
     assert t.cli("campaign.edit",edit(t.binding,"oak",initial,linked)).text("revision") == "20"
@@ -38,8 +31,6 @@ priv fn watch_last(t: Trial, last: u64) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.cli("campaign.edit",seed_edit(t.binding,"ridge",row)).text("revision") == "$last"
 }
 
-// Compare the entire committed cache with an independent owner snapshot.
-// Only digests and fixed test counters cross the adapter boundary.
 priv fn watch_match(mut t: Trial, name: str, stage: str, revision: u64) needs { OS, std.sys.Fs, std.sys.Env } {
     let result = t.control.get("window.$stage")
     let fresh = t.snapshot()
@@ -128,7 +119,6 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
             let refused = json(t.owner.output.line_by(160,now()+1000))
             let queued = refused.num("queued")
             assert queued <= 2*1048577 && queued+width > 2*1048577
-            // The kernel may also have delivered part of the next reply.
             let index = drained+(queued+width-1)/width
             assert index < sent && refused == obj().n("capacity",2*1048577).n("queued",queued)
                 .n("width",width).n("index",index)
@@ -149,8 +139,6 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     }
     if gap { expire_watch(mut t) } else if !late { watch_last(t,head) }
     watch_match(mut t,name,"installed",if gap { 1022 } else if late { 23 } else { 24 })
-    // The activity refresh itself can discover a new head. For lost or
-    // duplicate final hints, wait until that refresh is complete.
     if late || gap { watch_last(t,head) }
     watch_match(mut t,name,"caught",head)
     confirm_input(mut t,name)
@@ -183,8 +171,6 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     assert t.stop().is_empty()
 }
 
-// Real CLI stdio on this owner. Break the setup into bounded groups
-// while the foreground runner continues servicing the Presenter lease.
 priv fn expire_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     for rev in 24..1023 {
         let body = obj().s("session","session:one").s("text","Turn $rev")
@@ -204,9 +190,6 @@ priv fn expire_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     event("watch-gap",obj().n("after",21).n("first",23).n("head",1022).n("retained",retained.len()))
 }
 
-// Withhold a completed Save at the worker mailbox. The foreground types
-// again, disconnects, then identifies the original receipt on rewatch.
-// Check committed contents independently, including after an exact retry.
 priv fn uncertain_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)
@@ -242,8 +225,6 @@ priv fn uncertain_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.stop().is_empty()
 }
 
-// Two private editors, one owner. Neither the lost reply nor its exact
-// retry may commit a second time. Only a separate guarded resolution can.
 priv fn sibling_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)

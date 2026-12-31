@@ -15,8 +15,6 @@ priv fn reveal_race(mut t: Trial, winner: str) needs { OS, std.sys.Fs, std.sys.E
     let _ = t.baseline()
     let clue = t.stage("map:b",B)
     if winner == "edit" {
-        // Both callers are live: the CLI reply is ready, but Resume on a
-        // different channel must see the changed state before we read it.
         let request = frame("race","fog.edit",conceal_request(t,"hide"))
         send(t.data.fd(),"${request.raw()}\n")
         assert ready(t.data.fd(),30000)
@@ -59,7 +57,6 @@ priv fn rearm(mut t: Trial, old: Vec<J>, inject_ack: bool) needs { OS, std.sys.F
     relay.inject(false,old[0].text("raw"))
     if inject_ack { relay.inject(true,old[2].text("raw")) }
     let events = t.drain()
-    // The only old content observed is the deliberate replay. No old swap.
     assert events[0] == old[0]
     check_events(events.slice(1,events.len()),t.generation,t.deadline,0,Plane {})
     let token = t.token()

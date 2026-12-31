@@ -1,7 +1,5 @@
 namespace desktop;
 
-// A real input path and real receiver. The GM returns only fixture
-// counters and an existing content-free lease for the observation barrier.
 @derive(std.Json)
 priv struct GesturePhase {
     generation: str,
@@ -16,8 +14,6 @@ priv fn bridge_rgb(pattern: str) -> str {
     std.enc.hex_32(std.crypto.sha256("RGB8/4/4/$pixels"))
 }
 
-// Compare uploaded digests independently of the driver and renderer.
-// One symbol here is one pixel in the synthetic 16 × 16 Bridge.
 priv fn snap_digest(reveal: bool, phase: str) -> str {
     let pattern = ""
     for row in 0..16 {
@@ -63,8 +59,6 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
     if line.is_some() != (distance != 0) || tag.is_some() != (distance != 0) {
         fail issue("gesture.annotation")
     }
-    // A gesture has one tool. At fit the brush tag must be visible,
-    // but a zoomed stamp can fill the canvas and leave no label room.
     let mode = canvas.child("brush-mode").child("label")
     let brush = w.session.scene.rect_of(mode)
     let fog = name.starts_with("live-reveal") && gmmap.capturing(s.board)
@@ -93,8 +87,6 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
             w.session.scene.control(bar.child("blank")).is_none() ||
             w.session.scene.control(bar.child("stop")).is_none() { fail issue("gesture.safety-bar") }
     } else if phase == "terminal" {
-        // Rune speak() replaces non-ASCII bytes. Compare the actual UTF-8
-        // label with the receipt or cancellation in the mounted GM.
         let status = ui.key("root").child("status").child("message")
         let .Some(node) = w.session.scene.a11y.node(status) else { fail issue("gesture.missing-status") }
         let start = node.label_at.to_u64()
@@ -117,8 +109,6 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
         !w.sh.screenshot("$dir/$name-$phase.png") { fail issue("gesture.capture") }
 }
 
-// A fitted 4×4 map. Hit the centre of the cell, not the edge shared
-// with the next cell. The runner owns pointer capture and drag routing.
 priv fn bridge_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, input: str, col: u64, row: u64)
     fails { contract.Problem } {
     let index = r.find_slot(1) ?? fail issue("gesture.slot")
@@ -139,8 +129,6 @@ priv fn bridge_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, input: str, c
     w.session.scene.input_with(mut s,event,render,handle)
 }
 
-// Wait for both the existing control exchange and one normal lease after
-// it. The driver drains through this exact packet before the next input.
 priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
     mut channel: ipc.Client, mut link: gmdata.Link, id: str, name: str, phase: str, revision: u64, number: u64)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -245,15 +233,11 @@ priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
     mounted_step(mut r,mut s,mut channel,mut link,2,preview.child("stage"),false)?
     if edge {
         let bounds = preview.child("options").child("bounds")
-        // Limit, explicitly return to the whole map, then freeze the
-        // smaller scope. None of these inspections may stage or deliver.
         for limited in [true,false,true] {
             mounted_step(mut r,mut s,mut channel,mut link,2,bounds,true)?
             mounted_step(mut r,mut s,mut channel,mut link,2,preview.child("stage"),false)?
             let .Some(area) = s.table.inspect else { fail issue("gesture.area") }
             let actual = reviewed_scope(area.status.scope)
-            // A grant on the four central cells also clips the initial
-            // plane. The five open cells are all outside that region.
             let expected = if limited { "FFFFFOOFFOOFFFFF" } else { "OOOOOOOOOOOOOOOO" }
             let initialPlane = if limited { "FFFFFFFFFFFFFFFF" } else { "OOOOOFFFFFFFFFFF" }
             let matches = if limited { actual.bounds == limit } else { actual.bounds.is_empty() }
@@ -336,7 +320,6 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     if s.table.current.liveScope != scope { fail issue("gesture.public") }
     held_map(mut r,mut s,"map:m")?
     if edge {
-        // Widen the private view after approving the four central cells.
         let fit = bridge_zoom(s,"fit")
         mounted_step(mut r,mut s,mut channel,mut link,2,fit,true)?
         if !gmmap.live_bounds(s.board,s.c).is_empty() || s.table.current.liveScope != scope {
@@ -382,8 +365,6 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
         let second = if burst { first.clone() } else { checkpoint(mut driver,"window.second")? }
         if snap { edge_input(mut r,mut s,zoom,"move",end_x,start)? }
         else { bridge_input(mut r,mut s,"sample",2,row)? }
-        // In the burst case Down and both Moves precede any service
-        // or redraw. Verify the real queue before it starts draining.
         if burst && (s.table.motion.sent || s.table.motion.queue.len() != 2 ||
             s.table.motion.index != 0 || !gmmap.capturing(s.board)) { fail issue("gesture.burst") }
         bridge_phase(mut driver,mut r,mut s,mut channel,mut link,second,name,"second",2,2)?
@@ -398,8 +379,6 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     let end: u64 = if cancel { 2 } else { 3 }
     let column: u64 = if reveal { 2 } else { 3 }
     if !fence.is_empty() {
-        // The pointer is still captured. Activate the real safety action
-        // without a second Down or a service turn that drains the queue.
         bridge_input(mut r,mut s,"sample",3,2)?
         if s.table.motion.queue.len() != 1 { fail issue("gesture.safety-queued") }
         watch_input(mut r,mut s,.Activate { id:bar.child(fence) })?
@@ -412,8 +391,6 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
             fail issue("gesture.late-up")
         }
     } else if edge {
-        // Another valid point is queued behind the observed sample.
-        // The outside Up must fence the stroke, including unsent work.
         bridge_input(mut r,mut s,"sample",2,2)?
         if s.table.motion.queue.len() != 1 { fail issue("gesture.queued") }
         bridge_input(mut r,mut s,"up",3,row)?
@@ -424,7 +401,6 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     } else {
         bridge_input(mut r,mut s,if cancel { "escape" } else { "up" },column,row)?
     }
-    // A second Up before the first reply must not schedule another release.
     if snap { edge_input(mut r,mut s,zoom,"up",end_x,start)? }
     else if !cancel { bridge_input(mut r,mut s,"up",column,row)? }
     if name.ends_with("-lost") {
@@ -442,12 +418,9 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     let canvas = bridge_canvas(s)
     mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("stop"),true)?
     if !stopping(s) { fail issue("gesture.stop-request") }
-    // Stop must leave the private Map mounted, not navigate to Live Play.
     mounted_step(mut r,mut s,mut channel,mut link,end,canvas,false)?
     if s.table.current != stopped() || s.table.route.is_some() || session_bar(s) { fail issue("gesture.stop") }
     if !accepts(s,board) || s.active != board.editor || s.tab != .Map { fail issue("gesture.parked") }
-    // Stop returns the strip's height to the canvas. Verify that exact
-    // gain and compare against the old bookmark restored into those bounds.
     let .Some(area) = editor_area(s,s.active) else { fail issue("gesture.stopped-bounds") }
     let theme = layout_theme(s)
     if area.w != bounds.w || area.h != bounds.h + session_height(theme) { fail issue("gesture.strip") }

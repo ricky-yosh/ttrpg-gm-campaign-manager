@@ -1,7 +1,5 @@
 namespace rprobe;
 
-/// Test launcher assigns the private player, control, and notice sockets to
-/// descriptors 3, 4, and 5 respectively. The control socket alone grants GM.
 priv fn authority(mut player: ipc.Client, mut ctrl: ipc.Client, mut data: ipc.Client)
     needs { ipc.Native, vault.Native } fails { contract.Problem } {
     let p = presenter.Owner.new()
@@ -39,7 +37,6 @@ priv fn authority(mut player: ipc.Client, mut ctrl: ipc.Client, mut data: ipc.Cl
             let hint = sync.Head { campaign: "rprobe", epoch: "1", revision: "$sequence", cutoff: "0" }
             ipc.write(mut data, wire.request("", "state.changed", std.json.encode(hint))?, 1000)?
         }
-        // Close the player channel while paused, without sending a blank.
         if q.method == "presenter.pause" {
             if presenter.status(p, rows).mode != "paused" { fail issue("pause") }
             return

@@ -70,8 +70,6 @@ priv fn effective_uid() -> u32 {
     assert uid.is_some()
     uid.unwrap_or(0)
 }
-// The production rendezvous directory is fixed. Use only the entry keyed by
-// the dev/inode of the newly created fixture and check the serving PID.
 priv fn runtime() -> str {
     let tmp = if mac() { "/private/tmp" } else { "/tmp" }
     "$tmp/cgm-${effective_uid()}"
@@ -129,8 +127,6 @@ pub fn Stream.line_by(mut s: Stream, cap: u64, end: u64) -> str needs { OS } {
     assert !raw.is_empty()
     raw
 }
-// Every line includes LF. An empty result marks EOF, leaving any partial
-// bytes in pending. Only the observer may defer that failure until RPC read.
 pub fn Stream.line_or_eof(mut s: Stream, cap: u64, end: u64) -> str needs { OS } {
     let start: u64 = 0
     while true {
@@ -159,9 +155,6 @@ pub fn Stream.close(mut s: Stream) needs { OS } {
     s.fd = -1
 }
 
-// Real stdin/stdout pipes by default. Bridge mode maps one Unix socket onto
-// both. Trusted handles are mapped explicitly at 3..N. Capture stderr in an
-// unlinked file so a blocked stderr writer cannot deadlock the stdout reader.
 pub struct Job {
     pid: i32 = -1,
     input: i32 = -1,
@@ -209,7 +202,6 @@ pub fn Command.set(mut c: Command, name: str, value: str) {
 pub fn Command.start(c: Command) -> Job needs { OS } {
     let (in_read, in_write) = pair(false)
     let (out_read, out_write) = pair(false)
-    // The sandbox probe needs three real pipes. It sets RLIMIT_FSIZE=0.
     let (errors, err_write) = if c.session { pair(false) } else {
         let fd = OS.capture(z("${c.root}/.stderr-${std.os.current_pid()}-${OS.ns()}"))
         (fd,fd)
@@ -304,8 +296,6 @@ priv fn executable_copy(source: str, dest: str) needs { OS, std.sys.Fs } {
     assert file_sha(dest) == file_sha(source)
 }
 
-// Detached CLI owners exit on EOF. Wait for their package locks as well as
-// the supervised children, including on hosts without Linux subreaping.
 priv fn fixtures_unlocked(folder: str, end: u64) -> bool needs { OS, std.sys.Fs } {
     for name in names(folder) {
         let path = "$folder/$name"

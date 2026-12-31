@@ -1,9 +1,5 @@
 namespace desktop;
 
-// Read the composited Rune surface, not the texture or its source.
-// At 1× these are interior points of the two independent 960×600 Linux
-// glyph masks in tests/native/portrait_oracle.blood. Each selects ink on
-// one caption, ground on the other and the image on a fresh preview.
 priv fn portrait_sample(bytes: [u8], at: ui.Rect, x: u64, y: u64) -> u64 {
     let px = (at.x + (x.to_f32()+0.5)*at.w/960.0).to_u64()
     let py = (at.y + (y.to_f32()+0.5)*at.h/600.0).to_u64()
@@ -35,8 +31,6 @@ priv fn portrait_surface(w: ui.Window, at: ui.Rect, choice: str) needs { ui.Wind
     }
 }
 
-// The production overlay owns the only image. Report its exact preview
-// digest, never a record, caption, source path, token or pixel plane.
 priv fn portrait_frame(mut r: ui.app.Runner<u64, Msg>, s: State, show: ui.Id, choice: str, step: str)
     -> str needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
     if s.table.current != stopped() || s.table.route.is_some() || s.press.is_some() ||
@@ -94,11 +88,8 @@ priv fn portrait_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, 
         if choice != "alias" { request = checkpoint(mut driver,"window.portrait-$choice")? }
         mounted_step(mut r,mut s,mut channel,mut link,2,show,choice != "name")?
         if choice == "name" {
-            // Escape returned to this button. No synthetic refocus.
             watch_input(mut r,mut s,.Key { key:.Enter, mods:ui.Mods {} })?
         }
-        // Caption choices stay mounted across a reload. The Output off
-        // row returns only after the new private texture has painted.
         mounted_step(mut r,mut s,mut channel,mut link,2,preview_id().child("off"),false)?
         mounted_step(mut r,mut s,mut channel,mut link,2,options.child("image"),false)?
         let image = portrait_frame(mut r,s,show,"image","$choice-image")?
@@ -120,9 +111,6 @@ priv fn portrait_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, 
     ipc.write(mut driver,wire.result(anchor,"{}")?,1000)?
 }
 
-// Stay on the real saved NPC after closing all three inspections.
-// Activation is a Rune accessibility action. No visit to the player
-// display and no edit to a portrait asset belong to this interaction.
 @derive(Copy)
 priv struct PortraitAnchor {
     body: ui.Rect, picture: ui.Rect, scroll: f32,

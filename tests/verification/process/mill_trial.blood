@@ -14,7 +14,6 @@ priv fn mill_attempt(root: str, entry: J, twin: bool) -> J needs { OS, std.sys.F
     let paused = steps.contains(.Pause)
     let alpha = !steps.contains(.Opaque)
     let open = steps.contains(.OpenAlpha)
-    // Only an expected value. Stage sends IDs, then preview reads the actual owner raster.
     let image = mill_plane(alpha,open)
     let digest = fingerprint(image.pixels,256,128)
     let recipe = mill_recipe(alpha,open,twin)
@@ -92,8 +91,6 @@ priv fn mill_attempt(root: str, entry: J, twin: bool) -> J needs { OS, std.sys.F
                 commit = true
             }
             .Reorder => {
-                // Unlike the unconsulted mill placement, the root order is captured.
-                // Put both selected sprites in front of the selected painted leaf.
                 mill_edit(mut t,mut versions,"layer.reorder","reorder",on_mill("layer:roads"),[])
                 assert t.body("stack:mill").get("children") == words(["layer:roads","layer:grass","layer:mill"])
                 stale = true

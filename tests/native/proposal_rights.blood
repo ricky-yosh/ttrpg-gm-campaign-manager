@@ -1,7 +1,5 @@
 namespace trial;
 
-// Bind discovery and the entire mutation path to one delegated caller.
-// The descriptor is public. Never put the secret binding in argv or events.
 priv fn proposal_grant(writer: bool) -> J {
     let op = if writer { "record.write" } else { "record.propose" }
     let grants: Vec<str> = ["catalog","state.read","record.read",op.clone()]
@@ -111,7 +109,6 @@ priv fn proposal_rights_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env 
     assert t.editor.call("record.get",by_id("npc:mara")).get("body") == update
     assert t.editor.get("state.head").text("revision") == "2"
     peer.close()
-    // The ordinary bridge must remain denied when this policy reopens.
     assert t.stop().is_empty()
     t.attach_lab()
     t.ensure_editor()

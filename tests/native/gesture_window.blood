@@ -1,7 +1,5 @@
 namespace trial;
 
-// Check every byte and ACK up to the lease issued by the real GM after
-// each mounted input or explicit burst, before the next checkpoint.
 priv fn bridge_renewals(events: Vec<J>, generation: str, start: u64, mut prior: u64) -> u64 {
     let i = start
     while i < events.len() && events[i].text("kind") == "wire" {
@@ -15,8 +13,6 @@ priv fn bridge_renewals(events: Vec<J>, generation: str, start: u64, mut prior: 
     i
 }
 
-// Reveal alone grants neither the selected token nor the private marker
-// underneath the first stroke. Independently enumerate every player plane.
 priv const FOG_BASIS: str = "OOOOOFFFFFFFFFFF"
 priv fn gesture_plane(phase: str, gesture: u64, reveal: bool) -> Plane {
     let changed = phase == "terminal"
@@ -37,8 +33,6 @@ priv fn gesture_plane(phase: str, gesture: u64, reveal: bool) -> Plane {
     moving(req,pixels,number+1,changed,true)
 }
 
-// The same world coordinates at both zooms, independently of the GM
-// camera. Down is motion 1, including Move's unsent stationary sample.
 priv fn snap_plane(phase: str, gesture: u64, reveal: bool) -> Plane {
     let number: u64 = match phase {
         "pressed" => { assert reveal; 0 }
@@ -102,8 +96,6 @@ priv fn gesture_delivery(mut t: Trial, phase: str, checkpoint: J, name: str, mut
         i = check_delivery(events,generation,i,basis)
     } else if burst && held {
         assert snap && phase == "second"
-        // Renewals may be interleaved, but no sample may be elided
-        // or reordered because both arrived before the next redraw.
         for step in ["pressed","first","second"] {
             if step == "pressed" && !reveal { continue }
             i = check_delivery(events,generation,i,snap_plane(step,gesture,reveal))
@@ -112,8 +104,6 @@ priv fn gesture_delivery(mut t: Trial, phase: str, checkpoint: J, name: str, mut
     } else if snap && (held || changed) {
         i = check_delivery(events,generation,i,snap_plane(phase,gesture,reveal))
     } else if edge && held {
-        // Press on concealed (1,1), then sample (2,1). The queued
-        // (2,2) must never reach the receiver after the invalid Up.
         let number: u64 = if phase == "pressed" { 0 } else { 1 }
         let pixels = if number == 0 { "FFFFFOFFFFFFFFFF" } else { "FFFFFOOFFFFFFFFF" }
         let req = obj().n("frame",1).n("gesture",gesture).n("number",number)
@@ -154,7 +144,6 @@ priv fn gesture_commit(mut t: Trial, before: J, after: J, reveal: bool, snap: bo
     assert change.get("before") == prior && change.get("after") == changed
     assert after.get("stacks") == stacks([key.clone()],[])
     assert journal_since(mut t,2,3,false) == array([saved.clone()])
-    // A regular caller cannot claim the mounted GM's saved operation.
     t.data.deny("receipt.get",by_key(key),"access.denied")
     event("gesture-write",saved.only(["origin","method","revision"]))
 }
@@ -171,8 +160,6 @@ priv fn gesture_lost(mut t: Trial, before: J, gesture: u64, reveal: bool) needs 
     assert groups.len() == 3 && proof == word(sha(groups.at(2).text("key")))
     assert t.control.get("window.disconnect") == obj()
     assert t.stop() == [blank_event()]
-    // A fresh control grant and a new watched GM may reconcile the
-    // receipt. Neither can re-arm the previous player route.
     t.launch()
     t.attach_receiver()
     let cold = after.put("stacks",empty_history())

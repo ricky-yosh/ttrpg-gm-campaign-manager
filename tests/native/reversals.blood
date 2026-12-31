@@ -8,8 +8,6 @@ priv fn turn_record(mut t: Trial, before: J, id: str, key: str, title: str) -> J
     after
 }
 
-// Compare the whole logical state. Confirming a review cannot retarget
-// another edit, rewrite the draft, or add a second group or key.
 priv fn gm_turn(mut t: Trial, before: J, method: str, rev: str, title: str) -> (J,str)
     needs { OS, std.sys.Fs, std.sys.Env } {
     let after = t.state()

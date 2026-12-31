@@ -17,7 +17,6 @@ priv fn denied(mut p: Peer, method: str, params: J) needs { OS, std.sys.Fs, std.
 priv fn sorted(items: Vec<str>) -> Vec<str> { let result = items.clone(); result.sort(); result }
 priv fn token32(value: str) -> bool { value.len() == 32 && lowercase_hex(value) }
 priv fn start_scoped_cli(t: Trial, args: Vec<str>, proof: str, grants: Vec<str>) -> Job needs { OS, std.sys.Env } {
-    // Never use a proof as an argument or retain proof/anchor values.
     let argv: Vec<str> = [binary(),"--package",t.path.clone()]
     for grant in grants { argv.append_cloned(["--capability",grant.clone()]) }
     if !proof.is_empty() { argv.push("--proof-stdin") }

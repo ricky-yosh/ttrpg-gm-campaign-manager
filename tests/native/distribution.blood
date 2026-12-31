@@ -1,7 +1,5 @@
 namespace trial;
 
-// Inspect the actual distribution bytes and linker inventory. The Darwin
-// branch additionally checks the bundle signature and package registration.
 priv fn shipped(root: str, path: str, digest: str) needs { OS, std.sys.Fs } {
     assert stat(path).kind == .File
     let bytes = read_bytes(path)

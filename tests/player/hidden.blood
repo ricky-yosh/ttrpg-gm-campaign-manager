@@ -1,7 +1,5 @@
 namespace player;
 
-// Temporary build only. Use the production receiver, changing just the
-// route and final submission to a hidden Metal target with pixel checks.
 priv struct Output {
     window: ui.Window,
     width: f32 = 32.0,

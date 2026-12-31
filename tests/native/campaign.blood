@@ -12,7 +12,6 @@ priv fn check_runtime_manifest() needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-// Compare complete closed-package and logical state before/after reopen.
 pub fn Trial.state(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let head = t.data.get("state.head")
     let records = t.snapshot()

@@ -1,8 +1,5 @@
 namespace trial;
 
-// Only the staged lab owner has this barrier. A pickup token follows
-// dequeue of a validated command. The second token follows disposal
-// or dispatch of the completed result on the foreground owner thread.
 priv fn raster_pickup(mut t: Trial, args: Vec<str>, binding: J) -> Job needs { OS, std.sys.Fs, std.sys.Env } {
     let child = start_scoped_cli(t,args,binding.raw(),strings(binding.get("capabilities")))
     assert t.owner.output.line_by(32,now()+10000) == "raster\n" && child.alive()
@@ -68,8 +65,6 @@ priv fn raster_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     t.preview(proof,plane(B,2))
     t.quiet()
 
-    // A fresh command under a different caller is allowed. A matching
-    // retry must resolve the receipt without entering the worker again.
     let other = art_alias("terrain.paint",params.s("key","paint-b"),t.root)
     let second = raster_pickup(mut t,other,fresh)
     assert t.editor.get("state.head") == head

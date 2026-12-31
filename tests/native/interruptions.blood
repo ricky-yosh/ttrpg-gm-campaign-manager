@@ -72,9 +72,6 @@ priv fn wal_failure(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, s
 }
 priv fn orphan(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let prior = seed_recovery(root,path,2)
-    // A clean last close retires the WAL. Grow a valid one on a detached
-    // copy without changing campaign data. Admission must be able to copy
-    // the whole main file before the limit interrupts the next WAL frame.
     let db = "$path/campaign.db"
     let wal = "$db-wal"
     let writer = "$root/producer.db"
@@ -124,8 +121,6 @@ priv fn committed(root: str, path: str, unread: bool) needs { OS, std.sys.Fs, st
     let t = live(root,path)
     let request = replacement(t.head,prior,2)
     let receipt = if unread {
-        // A second process sees the receipt while the caller is still attached.
-        // Do not read the caller's stdout until after the owner is dead.
         let _ = t.rpc.send_request("map.replaceImage",request,"")
         let observed = witness(root,path,"replace")
         assert t.cli.alive()

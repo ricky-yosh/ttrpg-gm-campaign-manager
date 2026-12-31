@@ -1,7 +1,5 @@
 namespace trial;
 
-// A new process and one real GM data channel. Compare state independently
-// of the read result. Never include private card bytes in the event trace.
 priv fn read_card(mut t: Trial, req: J, expected: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let before = service_state(mut t)
     let value = t.gm_data("record.preview",req)
@@ -90,8 +88,6 @@ priv fn preview_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let saved = t.state()
     let _ = t.reopen(saved,false)
     let _ = read_card(mut t,target("session:ferry"),"GM only · Session\nThe Last Ferry")
-    // Repeat with the actual lab receiver. The ordered lease barriers must
-    // see no frame and the approved private Next pixels must stay intact.
     let _ = t.clue()
     t.begin_view()
     let _ = t.publish()

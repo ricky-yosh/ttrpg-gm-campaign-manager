@@ -1,7 +1,5 @@
 namespace trial;
 
-// Row-major public planes for the 4x4 bridge. These checks do not import
-// the projector, the presenter or the movement and fog implementations.
 priv const BRIDGE: str = "TOOOOFFFFFFFFFFF"
 priv const EXPOSED: str = "OOOOOOOFFFOFFFFF"
 priv const MOVED: str = "OOOTOFFFFFFFFFFF"
@@ -108,8 +106,6 @@ priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body:
     let revision = "${decimal(before.get("head").text("revision"))+1}"
     let expected = receipt_expected(key,revision,[id.clone()])
     let receipt = if writer is .Cli {
-        // A linked GM editor and an ordinary CLI have distinct receipt
-        // authority even when they can both read the resulting journal.
         t.editor.deny("receipt.get",by_key(key),"access.denied")
         t.cli("receipt.get",by_key(key))
     } else { t.gm_data("receipt.get",by_key(key)) }
@@ -172,8 +168,6 @@ priv fn expect_revert(mut t: Trial, through: u64, redraw: bool) needs { OS, std.
     check_live(mut t,BRIDGE,1)
 }
 
-// Read and discard the reply without updating the caller's sequence, cached
-// state or receipt. Only the recorded key can reconcile the outcome.
 priv fn lose_motion_reply(mut peer: Peer, method: str, req: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let id = peer.send_request(method,req,"")
     let response = peer.read()
@@ -285,8 +279,6 @@ priv fn saturated_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     relay.disconnect()
 }
 
-// Fence the release at each distinct ordering point. "applied" withholds
-// the ACK after the receiver swap. "unswapped" withholds the actual frame.
 priv struct FenceWitness {
     rows: Vec<J> = [],
     status: J = J {},
@@ -344,7 +336,6 @@ priv fn fenced_gesture(mut t: Trial, action: str, order: str) -> (Relay,J,J,Fenc
     assert held.text("live") == heldDigest && held.num("frame") == heldFrame
     assert held.yes("canContinue") == (!blank && (!submitted || applied))
     if submitted {
-        // No receipt is consumed before the confirmed audience fence.
         let saved = t.editor.response(lookup,"")
         assert saved == obj().put("receipt",receipt_expected(start.text("key"),"3",["token:t"]))
         let _ = saved_motion(mut t,before,start)
@@ -462,8 +453,6 @@ priv fn private_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         .s("id","fog:f").s("map","map:m").n("value",1).s("actor","agent").put("runs",json("[[1,1,2]]"))
     let _ = t.cli("fog.edit",reveal)
     let fog = moved.get("rows").get("fog:f").get("body").s("cells","fc00")
-    // Eligibility setup is deliberately not reversible. The first two
-    // entries are the same guarded entries checked by saved_motion above.
     let history = stacks(["bridge","private-move","private-reveal"],[])
     let _ = one_group(mut t,moved,"private-reveal","fog.edit","fog:f",fog,history,.Cli)
     t.quiet()
@@ -521,8 +510,6 @@ priv fn motion_loss(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.sys.Env
         assert now() >= events[0].get("value").num("deadline") && now() < t.deadline
         let _ = saved_motion(mut t,before,start)
     } else if kind == "owner" {
-        // Close the CLI bridge first, then prevent a data-disconnect
-        // callback from rolling back the gesture before the simulated crash.
         t.data.close()
         assert t.bridge.finish().code == 0
         t.owner.suspend()
@@ -564,8 +551,6 @@ priv fn motion_loss(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.sys.Env
     check_live(mut t,pattern,1)
 }
 
-// The GM selects a fully transparent copy over a contrasting private
-// layer. Neither the unselected source nor its coordinates are approved.
 priv fn bridge_art(mut t: Trial, method: str, key: str, params: J, guards: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
     let rows = t.snapshot()
     let versions = obj()
@@ -605,8 +590,6 @@ priv fn motion_art(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys.Env
     bridge_fixture(mut t,twin)
     let private = if twin { "ff0066" } else { "66ff00" }
     let header = "43474d52474241310000000100000001"
-    // Reject hidden channel data and trailers at admission. The canonical
-    // transparent paint used below contains no private byte.
     for invalid in ["$header${private}00","${header}00000000$private"] {
         t.data.deny("media.put",image_data(unhex(invalid)),"invalid.params")
     }

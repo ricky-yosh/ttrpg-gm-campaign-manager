@@ -1,8 +1,5 @@
 namespace trial;
 
-// Only the two explicitly reviewed publications may reach the receiver.
-// The three private checkpoints are identified by real renewals, in order:
-// after reviewing A, after privately editing with B approved, after re-review.
 priv fn held_frames(events: Vec<J>, leases: J) needs { OS } {
     assert events.len() >= 19 && leases.len() == 3
     let generation = events[0].get("value").text("generation")
@@ -46,8 +43,6 @@ priv fn held_frames(events: Vec<J>, leases: J) needs { OS } {
 
 priv fn held_window_trial(root: str, style: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
-    // The fixture GM approves two synthetic public sources. Close that
-    // owner completely before starting the real mounted GM on the same synthetic package.
     let t = start_trial(root,.Lab,false)
     assert t.clue().text("revision") == "1"
     let ford = obj().put("map:ford",extent(300,200).s("name","Ford"))

@@ -1,7 +1,5 @@
 namespace trial;
 
-// J3-T.5. The public basis remains the bridge until an acknowledged
-// terminal result. Validate the full channel interval after each input.
 priv fn gesture_note(mut t: Trial, before: J, text: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let note = t.body("note:one").s("text",text)
     let saved = t.change("typing",obj().put("note:one",note),guards(["note:one","session:one"],"1"),false)

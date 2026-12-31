@@ -1,8 +1,5 @@
 namespace trial;
 
-// A full independent plane on the Linux ASCII path. These two specimens
-// are seven rows high, with four device pixels per square. No production
-// font table, compositor, source bytes or private NPC fields are inputs.
 priv fn caption_mask(name: bool) -> Vec<str> {
     if name { [
         "#...#.........................#...#..................",

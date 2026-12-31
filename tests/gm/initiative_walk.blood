@@ -1,7 +1,5 @@
 namespace desktop;
 
-// One private encounter draft, one Save. Keep the stale turn open when
-// an ordinary peer changes an actor on which the encounter depends.
 priv fn initiative_walk() -> Vec<WalkPhase> {
     let root = records_root()
     let nav = root.child("browser")
@@ -23,7 +21,6 @@ priv fn initiative_walk() -> Vec<WalkPhase> {
         ] },
         WalkPhase { name:"turn-save", actions:[
             .Save(save,2), .Capture("turn-saved"),
-            // Saving keeps initiative mounted, including the conditions.
             .Click(body.child("next")), .Capture("turn-again"),
         ] },
         WalkPhase { name:"turn-stale", actions:[
@@ -42,15 +39,11 @@ priv fn initiative_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Probl
             scene.control(picker.child("token:other").child("action")).is_some() ||
             scene.control(picker.child("token:guard").child("action")).is_some() { fail issue("probe.token-set") }
     }
-    // Read actual UTF-8 names. The SDK speech simulator maps every
-    // non-ASCII byte (including the separator) to a question mark.
     let active = accessible(scene,body.child("current").child("action"))
     let nowRiver = name == "turn-advanced" || name == "turn-saved"
     if !active.contains(if nowRiver { "River" } else { "Ash" }) { fail issue("probe.current-$name") }
     let ash = accessible(scene,body.child("actor/npc:ash").child("action"))
     let river = accessible(scene,body.child("actor/npc:river").child("action"))
-    // Inspect both participants in the compact list. The editor
-    // scrolls and only its first actor is above the fold.
     if name == "turn-first" {
         if !ash.contains("2 · Ash") || !river.contains("1 · River") { fail issue("probe.initial-order") }
     } else if !ash.contains("1 · ") { fail issue("probe.first-$name") }

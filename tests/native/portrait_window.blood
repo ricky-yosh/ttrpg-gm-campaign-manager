@@ -1,7 +1,5 @@
 namespace trial;
 
-// Drive the actual Records control while output is off. These independent
-// full-plane oracles also cover both opt-ins and a fresh anonymous preview.
 priv fn portrait_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)

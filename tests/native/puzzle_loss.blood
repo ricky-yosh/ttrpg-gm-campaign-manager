@@ -10,7 +10,6 @@ priv fn await_reaped(pid: i32) needs { OS, std.sys.Fs, std.sys.Env } {
     event("helper-reaped",number(pid.to_u64()))
 }
 
-// Exercise the actual confined sibling, both before Stage and after Review.
 priv fn puzzle_faults(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.baseline()
     let paused = t.status()
@@ -44,7 +43,6 @@ priv fn puzzle_faults(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
             t.quiet()
         }
     }
-    // A surviving owner starts a fresh game, with no late reply from the last child.
     let fresh = ready_game(mut t,config,0)
     play_move(mut t,fresh,0,0,1,false)
     finish_game(mut t,fresh)

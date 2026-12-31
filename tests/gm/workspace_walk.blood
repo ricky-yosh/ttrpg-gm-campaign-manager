@@ -1,6 +1,5 @@
 namespace desktop;
 
-// The same private, fixed script drives the Linux surface and the visible Mac.
 priv fn workspace_walk() -> Vec<WalkPhase> {
     let root = ui.key("root").child("arrangement")
     let nav = root.child("workspaces").child("navigation")
@@ -167,8 +166,6 @@ priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contr
     }
 }
 
-// Only the lower right leaf gains a tab. The cross-workspace preview
-// must leave the original pane in World and its dirty editor alone.
 priv fn nested_workspace(s: State, name: str) -> bool {
     let t = s.layout.tree
     let done = name == "space-nest-notes"
@@ -269,8 +266,6 @@ priv fn nested_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem }
     if extra && scene.focused() != search_18() { fail issue("probe.cancel-focus-$name") }
 }
 
-// The witness is captured before the first move preview. Build the
-// expected tree without calling any production move or close operation.
 priv fn expect_transfer(s: State, sample: WalkObservation, original: Option<gmlayout.Tree>) fails { contract.Problem } {
     let name = sample.frame
     let .Some(t) = original.clone() else { fail issue("probe.before-move") }
@@ -278,8 +273,6 @@ priv fn expect_transfer(s: State, sample: WalkObservation, original: Option<gmla
     let closing = name == "space-move-close"
     let crossed = name == "space-move-world" || closing
     if !preparing {
-        // The lower right pane with both tabs traded places with its
-        // upper neighbor. IDs, ordering and both divider sizes survive.
         t.splits[1].first = 13
         t.splits[1].second = 9
     }
@@ -315,8 +308,6 @@ priv fn expect_transfer(s: State, sample: WalkObservation, original: Option<gmla
     } else if layout_pending(s) { fail issue("probe.move-open-$name") }
 }
 
-// Compare the mounted selection in the same Rune field and text revision.
-// A parked client selection is insufficient.
 priv fn workspace_field(scene: ui.Scene<Msg>, target: ui.Id, end: u64, name: str) fails { contract.Problem } {
     let .Some(route) = scene.field_route(target) else { fail issue("probe.move-focus-$name") }
     let .Some(selection) = scene.eph.declared_selection else { fail issue("probe.move-selection-$name") }

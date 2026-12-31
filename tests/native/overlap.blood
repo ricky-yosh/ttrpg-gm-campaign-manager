@@ -77,9 +77,6 @@ priv fn overlap_pixels(mut t: Trial, position: PrivateCopy, step: str, saved: J)
     let single = Plane { width:3,height:1,frame:1,pixels:"0000ffbc00bb080604" }
     let firstProof = t.stage_art("map:mill",single,true,["placement:red"])
     let _ = t.show("publish",firstProof,single)
-    // Linear channels a*(1-a), a, (1-a)^2 at a = 128/255.
-    // Apply the sRGB curve once, after composition. The request is
-    // deliberately independent of layer order.
     let both = Plane { width:3,height:1,frame:2,pixels:"0000ff89bc88080604" }
     let selection: Vec<str> = if above { ["placement:green","placement:red"] } else { ["placement:red","placement:green"] }
     let proof = t.stage_art("map:mill",both,true,selection)

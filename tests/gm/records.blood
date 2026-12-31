@@ -1,7 +1,5 @@
 namespace desktop;
 
-// A closed sequence for the visible and offscreen probes. The driver can select a
-// sequence but cannot pass node IDs, paths, text, or arbitrary input.
 priv fn record_walk() -> Vec<WalkPhase> {
     let workspace = layout_parent(4).child("workspace")
     let records = records_root()
@@ -62,8 +60,6 @@ priv fn ferry_frame(name: str) -> bool {
         name == "record-left" || name == "record-thread" || name == "record-exit"
 }
 
-// Do not substitute a sleep for an owner reply. The ordinary time limit
-// still applies. Observe the scene on a subsequent native turn.
 priv fn record_ready(s: State, name: str) -> bool {
     if name.starts_with("visit-") { return visit_ready(s,name) }
     if name.starts_with("fields-") { return fields_ready(s,name) }
@@ -98,8 +94,6 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
     let name = observation.frame
     if s.tab != .Records || !observation.windowFocused || observation.player != "stopped" { return false }
     let target = gmforms.selected(s.forms)
-    // The original draft guards Mara through the saved link. Acceptance
-    // requires resolving that draft separately and reviewing again.
     if name == "record-saved" {
         return target == "session:twelve" && s.c.cache.cursor == 2 && observation.draftCount == 0 &&
             s.proposals.pending.is_none() && s.proposals.panel.is_none() && s.proposals.offers.len() == 1
@@ -168,8 +162,6 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
         s.proposals.panel.is_none() && s.notice == "Change accepted · Saved"
 }
 
-// The two saved summaries must follow the pointed link only. The
-// prose deliberately contains both a display name and an ID.
 priv fn check_ferry_card(scene: ui.Scene<Msg>, s: State, name: str) fails { contract.Problem } {
     let body = gmforms.link_body(s.forms)
     let page = body.child("page")
@@ -204,8 +196,6 @@ priv fn check_ferry_card(scene: ui.Scene<Msg>, s: State, name: str) fails { cont
     }
 }
 
-// Keep the pointer stationary through the real resubscription and a
-// second dwell. A fresh pointer entry follows in the ordinary walk.
 priv struct CardCut {
     held: Option<gmdata.WatchGate> = .None,
     offline: bool = false,
@@ -234,9 +224,6 @@ priv fn card_turn(mut cut: CardCut, mut s: State, mut link: gmdata.Link, now: u6
     }
 }
 
-// One editor owns both drafts. The link must preview the committed
-// value, open the parked copy on explicit activation and return to the
-// initiating input. Neither visiting nor Back may stage a Save.
 priv fn visit_walk() -> Vec<WalkPhase> {
     let records = records_root()
     let index = records.child("browser").child("index")
@@ -346,8 +333,6 @@ priv fn visit_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } 
     }
 }
 
-// J2-R.2. The two-field comparison uses the native Tab loop and keyboard
-// activation. It starts with a saved target and no dirty editor.
 priv fn fields_walk() -> Vec<WalkPhase> {
     let w = layout_parent(4).child("workspace")
     let mara = records_root().child("browser").child("index").child("npc:mara").child("action")
@@ -364,8 +349,6 @@ priv fn fields_walk() -> Vec<WalkPhase> {
             .Key(27,0), .Capture("fields-dismissed"),
         ] },
         WalkPhase { name:"fields-compare", actions:[
-            // From Review go back to the selected row, then reach
-            // Review again by the shorter reverse path without a click.
             .ReviewTo(mara), .ReviewBack(review), .Key(13,0), .Capture("fields-reopened"),
             .ReviewTo(name), .Key(13,0), .Capture("fields-keep-name"),
             .ReviewTo(text), .Key(13,0), .Capture("fields-none"),
@@ -378,8 +361,6 @@ priv fn fields_walk() -> Vec<WalkPhase> {
     ]
 }
 
-// A normal Tab through an unedited record can select the next text field.
-// The focus and caret witnesses for parked dirty editors use TabTo instead.
 priv fn review_tab(s: State, previous: client.Editor, sample: WalkObservation) -> bool {
     let now = client.input(s.c, s.active)
     if s.active != 4 || s.tab != .Records || gmforms.selected(s.forms) != "npc:mara" ||
@@ -391,7 +372,6 @@ priv fn review_tab(s: State, previous: client.Editor, sample: WalkObservation) -
         gmforms.focused(s.forms,s.c).bits == sample.focus
 }
 
-// The sheet is not modal. Reject any Tab stop wholly obscured by it.
 priv fn review_visible(mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } fails { contract.Problem } {
     let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
     let slot = r.take_slot(index)
@@ -494,8 +474,6 @@ priv fn fields_scene(scene: ui.Scene<Msg>, frame: str) fails { contract.Problem 
     let expected = if disabled { "Accept edit · Save 0 · Will reject 2" }
         else if frame == "fields-both" || frame == "fields-reopened" { "Accept edit" }
         else { "Accept edit · Save 1 · Will reject 1" }
-    // Access.speak substitutes every non-ASCII byte. Require the exact
-    // UTF-8 value from the semantic tree and both counts from the helper.
     let voice = scene.a11y.speak(accept)
     if spoken != expected || !voice.contains("Accept edit") { fail issue("probe.fields-label") }
     if disabled {

@@ -101,7 +101,6 @@ priv fn expired_token(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = service_large(mut t,1,0)
     let p = t.subscriber()
     let token = more(p.get("state.watch"))
-    // Exercise the actual production deadline. Do not replace the owner clock.
     let start = OS.ns()
     OS.sleep(30100)
     p.deny("state.continue",token,"invalid.params")
@@ -119,8 +118,6 @@ priv fn uncertain(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert client.deliver("submit",request).text("pending") == "lost"
     let writer = t.subscriber()
     send(writer.fd(),"${frame("lost","campaign.edit",request).raw()}\n")
-    // The owner sent the revision hint. Withhold both hint and reply from
-    // the subscriber, kill the owner, then resolve the outcome by receipt.
     assert t.data.read().get("params").text("revision") == "2"
     writer.close()
     assert t.kill().is_empty()

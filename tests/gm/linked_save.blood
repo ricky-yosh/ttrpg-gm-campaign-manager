@@ -1,8 +1,5 @@
 namespace desktop;
 
-// J1-G.2. The driver chooses only this closed walk. The private note
-// needs its new item. Try Save without it, then include the item and a
-// membership in the same explicit Save. Keep Dawn separate.
 priv fn linked_save_walk() -> Vec<WalkPhase> {
     let root = records_root()
     let nav = root.child("browser")
@@ -149,8 +146,6 @@ priv fn linked_frame(s: State, sample: WalkObservation) -> bool {
     name == "group-return" && selected == "session:dawn"
 }
 
-// J1-G.3 uses one editor. Switching from the directory to the Map sidebar
-// must never fork the draft or submit it through the data worker.
 priv fn map_note_walk() -> Vec<WalkPhase> {
     let root = records_root()
     let note = root.child("note:ferry")

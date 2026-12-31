@@ -1,7 +1,5 @@
 namespace trial;
 
-// The fixed driver has no model or generator dependency. The generated
-// probe supplies its own profile in a disposable compiler workspace.
 priv const DRIVER: str = "trial"
 
 priv fn generated_cases() -> Vec<str> { [] }

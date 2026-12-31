@@ -1,7 +1,5 @@
 namespace desktop;
 
-// No app state is supplied to the GM. It must install the actual owner's
-// watch and preserve the marked editor through every foreground turn.
 priv struct WatchView {
     record: Ticket,
     board: Ticket,
@@ -93,8 +91,6 @@ priv fn watch_scene(mut r: ui.app.Runner<u64, Msg>, mut s: State, view: WatchVie
     }
 }
 
-// The first ready turn is the service call, not the following painted
-// frame. Keep driving normal lease renewals while waiting for either one.
 priv fn watch_until(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, view: WatchView, revision: u64, offline: bool, requireHead: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -308,8 +304,6 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
         if pressure {
             witness = gmdata.stall_subscription(mut link,s.c) catch {
                 e => {
-                    // Retain the fixed failure category in the driver trace
-                    // before the disposable window closes its reply stream.
                     let code = if e.kind.starts_with("pressure.") { e.kind.clone() } else { "pressure.transport" }
                     ipc.write(mut driver,wire.error(barrier,issue(code)),1000)?
                     fail e
@@ -320,8 +314,6 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
         watch_until(mut r,mut s,mut channel,mut link,view,21,true,false)?
         watch_scene(mut r,mut s,view,name,"offline")?
     }
-    // Hold the replacement hello before the long expiry schedule. No
-    // replacement watch may move the cursor while the two pins commit.
     ipc.write(mut driver,wire.result(barrier,witness)?,1000)?
     let gate: Option<gmdata.WatchGate> = .None
     let racing = name == "watch-race" || pressure
@@ -391,7 +383,6 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     watch_result(mut driver,caught,s,interval)?
     watch_compare(mut driver,s,view,initial)?
     let finish = checkpoint(mut driver,"window.republish")?
-    // Only the explicit end of marked input may let the GM move focus.
     watch_mark(mut r,mut s,"")?
     mounted_step(mut r,mut s,mut channel,mut link,head,stop,false)?
     if client.composing(s.c,editor) || s.c.drafts != view.drafts { fail issue("watch.unmark") }
@@ -404,9 +395,6 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     finish
 }
 
-// Each driver batch gets the same bounded wait as a normal foreground
-// step. Only the worker's hello is held. Service the GM and the player
-// while the real CLI moves the journal past the disconnected cursor.
 priv fn watch_batch(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
     mut channel: ipc.Client, mut link: gmdata.Link, view: WatchView)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -447,8 +435,6 @@ priv fn gap_history(c: client.State, head: u64) fails { contract.Problem } {
     }
 }
 
-// Same fields in each schedule. Only a digest of disposable input
-// leaves the GM. Check exact local values separately on every turn.
 priv fn watch_signature(s: State, view: WatchView) -> str fails { contract.Problem } {
     watch_guard(s,view)?
     let .Some(draft) = client.draft(s.c,view.record.editor,"session:one") else { fail issue("watch.draft") }

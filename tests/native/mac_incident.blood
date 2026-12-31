@@ -1,7 +1,5 @@
 namespace trial;
 
-// A fresh unprivileged macOS account can set this flag on its own test
-// directory. The parent supervisor also restores both changes on failure.
 priv fn incident_cleanup(scratch: str) -> bool needs { OS, std.sys.Fs } {
     let path = scratch.clone()
     for name in ["cgm-lab-0","cgm-lab-incident","private-filename.campaign"] {

@@ -1,8 +1,5 @@
 namespace trial;
 
-// Hold the real receiver's ACK for frame 1, after checking the exact
-// candidate, delivered bytes and swap. The normal drain waits for the
-// owner to confirm, so seal this interval without releasing the ACK.
 priv fn pending_clue(mut t: Trial, mut relay: Relay) -> (str,J) needs { OS, std.sys.Fs, std.sys.Env } {
     t.begin_view()
     let proof = t.stage("map:b",B)

@@ -106,8 +106,6 @@ priv fn terrain_public(mut t: Trial, alpha: bool, fog: bool, paused: bool)
     t.quiet()
 }
 
-// A single fully covered texel on the left tile. It leaves a retained
-// source restriction even when the next stroke replaces every sample.
 priv fn bank_dab() -> J {
     seam_stroke("layer:bank").n("diameter",1).n("softness",0)
         .put("points",array([point(32384,2432)]))
@@ -152,8 +150,6 @@ priv fn poison_bank(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     t.quiet()
     bridge_art(mut t,"terrain.paint","clean",brush,bank_guards())
     t.quiet()
-    // Identical saved sample bytes. Only the list of contributors on
-    // the affected tile can now change the eligibility decision.
     assert t.body("tile:bank_0_0") == left.put("sources",words(["source:colors"]))
     assert t.body("tile:bank_1_0") == right
     deny_bank(mut t)

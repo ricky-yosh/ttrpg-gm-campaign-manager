@@ -1,7 +1,5 @@
 namespace trial;
 
-// Build the independent expected IDs, relationships, coordinates, roster
-// order and private fields. A total count alone cannot identify a wrong edge.
 priv fn indexed(records: J) -> Map<str,J> {
     let .Object { keys, values } = records.value else { assert false; return Map.new() }
     let index = Map.new<str,J>()

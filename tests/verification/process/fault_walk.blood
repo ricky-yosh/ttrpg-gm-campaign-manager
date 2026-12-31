@@ -1,7 +1,5 @@
 namespace trial;
 
-// These draws exercise the same bridge model as live-v1. The two
-// counterexamples have separate tape domains and fresh owners per attempt.
 priv fn fault_suite(kind: str) -> str {
     assert kind == "outside" || kind == "retired"
     "presenter-live-$kind-v1"

@@ -1,7 +1,5 @@
 namespace gmdata;
 
-// Only staged inside the disposable GM probe. Queue on the worker that
-// owns the data socket. Its next normal remote.poll must discover the loss.
 pub fn drop_subscription(mut link: Link, c: client.State) fails { contract.Problem } {
     if !ready(link,c) || link.state.refresh || !link.state.attached { fail problem("watch.busy") }
     let drop = Work { generation: link.state.binding.connection, method: "trial.drop-subscription" }
@@ -12,8 +10,6 @@ pub fn subscription_idle(link: Link, c: client.State) -> bool {
     ready(link,c) && !link.state.refresh && !link.state.needHead && link.state.continuation.is_empty()
 }
 
-// Deliver an obsolete failure to the normal event consumer. A current
-// failure of this kind would make a still healthy replacement go offline.
 pub fn late_subscription(mut link: Link, mut c: client.State, old: u64, now: u64)
     fails { contract.Problem } {
     let stale = Event { generation: old, method: "state.changed", error: "ipc.closed" }
@@ -21,9 +17,6 @@ pub fn late_subscription(mut link: Link, mut c: client.State, old: u64, now: u64
         !subscription_idle(link,c) { fail problem("watch.obsolete") }
 }
 
-// Keep one authentic response on this side of the real watch boundary.
-// Before: hello completed, so this generation has no watch yet.
-// After: the owner's reply has arrived, but the GM cannot install it yet.
 pub struct WatchGate {
     priv response: Event,
 }
@@ -38,7 +31,6 @@ pub fn watch_barrier(mut link: Link, mut c: client.State, after: bool, now: u64)
         fail problem("watch.hello")
     }
     if !after { return WatchGate { response: move hello } }
-    // Production receive checks the nonce and attaches from the old cursor.
     if !receive(mut link,mut c,hello,now)? || link.state.waiting != "state.watch" { fail problem("watch.attach") }
     let .Ok(ready) = link.output.recv_timeout(1000000000) else { fail problem("watch.no-watch") }
     if ready.generation != 2 || ready.method != "state.watch" || !ready.error.is_empty() {
@@ -52,9 +44,6 @@ pub fn watch_barrier(mut link: Link, mut c: client.State, after: bool, now: u64)
     WatchGate { response: move ready }
 }
 
-// The owner has completed the commit while the GM is held. An already
-// registered watcher must have received a real notification behind its
-// earlier reply. Preserve both, in order, for the foreground pump.
 pub fn release_watch(mut link: Link, c: client.State, move gate: WatchGate)
     fails { contract.Problem } {
     if c.cache.cursor != 21 || !c.cache.stale || link.state.waiting != gate.response.method {
@@ -81,8 +70,6 @@ priv fn real_hint(mut link: Link, revision: str) -> Event fails { contract.Probl
     event
 }
 
-// Lose or duplicate exactly the authentic final wakeup at the mailbox boundary.
-// Never discard a command response or invent a newer revision.
 pub fn final_wakeup(mut link: Link, c: client.State, duplicate: bool) fails { contract.Problem } {
     if !subscription_idle(link,c) { fail problem("watch.wakeup") }
     let response = real_hint(mut link,"24")?
@@ -93,12 +80,8 @@ pub fn final_wakeup(mut link: Link, c: client.State, duplicate: bool) fails { co
     }
 }
 
-// Read-only observation of the actual scheduled operation.
 pub fn probe_waiting(link: Link) -> str { link.state.waiting.clone() }
 
-// Hold the actual replacement snapshot, then cut only its data socket.
-// Generation three must still start at 21. Do not inject a failure or
-// advance the cache with the otherwise valid old reply.
 pub fn interrupt_snapshot(mut link: Link, mut c: client.State, move gate: WatchGate, now: u64) -> WatchGate
     fails { contract.Problem } {
     let WatchGate { response } = move gate
@@ -126,8 +109,6 @@ pub fn obsolete_snapshot(mut link: Link, mut c: client.State, move gate: WatchGa
     }
 }
 
-// Hold a genuine reply at the foreground mailbox and cut the socket on
-// the same worker. No state changes or counterfeit denial in the probe.
 pub fn interrupt_card(mut link: Link, c: client.State) -> WatchGate fails { contract.Problem } {
     let .Some(read) = link.state.preview else { fail problem("card.no-read") }
     if link.state.waiting != "record.preview" || !link.state.attached || c.cache.cursor != 1 ||

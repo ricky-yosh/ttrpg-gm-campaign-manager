@@ -58,7 +58,6 @@ priv fn stat_instances_trial(root: str, visible: bool) needs { OS, std.sys.Fs, s
     let reopened = t.state()
     assert reopened == afterTemplate.put("stacks",empty_history())
     assert t.cli("record.get",by_id("npc:ash")).get("body") == changedTemplate
-    // Inspect the actual CLI reply with the independent test JSON reader.
     let persisted = t.cli("record.get",by_id("encounter:gate")).get("body")
     assert persisted == expectedFight
     let one = persisted.get("participants").at(0)
@@ -103,8 +102,6 @@ priv fn statblock_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sy
     visible_steps(mut t,"stat-cancel",["stat-restored","stat-other","stat-return"])
     assert t.state() == after
     assert t.stop().is_empty()
-    // The Linux release launcher creates its isolated executables once.
-    // As in workspace_trial, remount the GM under a fresh lab grant.
     let prior = t.binding.clone()
     let cold = after.put("stacks",empty_history())
     t.mode = .Lab

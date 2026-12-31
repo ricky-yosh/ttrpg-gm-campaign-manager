@@ -1,7 +1,5 @@
 namespace desktop;
 
-// Use the active private editor in the single-pane test arrangement.
-// The process chooses a fixed walk. It cannot supply paths or events.
 priv fn artwork_root() -> ui.Id {
     layout_parent(4).child("workspace").child("settings").child("settings")
 }

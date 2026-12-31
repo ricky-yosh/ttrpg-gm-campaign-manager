@@ -1,5 +1,3 @@
-// Standalone Mac probe. Use the production claim functions directly without
-// exporting a test operation to either app or enumerating real displays.
 #import "../../pkg/routing/route.m"
 #import <spawn.h>
 #import <sys/wait.h>
@@ -19,7 +17,6 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         claims = [NSMutableDictionary dictionary];
         if (argc == 3) {
-            // Exit with the lock still held, as on loss of its owning child.
             NSString *key = [NSString stringWithUTF8String:argv[2]];
             if (![key hasPrefix:@"synthetic-"] || ![[NSUUID alloc] initWithUUIDString:[key substringFromIndex:10]]) return 2;
             return claim(key, !strcmp(argv[1], "player")) ? 0 : 1;
@@ -31,8 +28,6 @@ int main(int argc, char **argv) {
         if (!claim(key, true) || peer(argv[0], key, false) != 1 || peer(argv[0], key, true) != 1) return 4;
         unclaim(key);
         if (peer(argv[0], key, true) != 0 || peer(argv[0], key, false) != 0) return 5;
-        // Only this probe knows the disposable UUID. Production never unlinks
-        // a lock path, because a peer could already hold its inode.
         char directory[PATH_MAX];
         size_t count = confstr(_CS_DARWIN_USER_TEMP_DIR, directory, sizeof(directory));
         if (!count || count > sizeof(directory)) return 6;

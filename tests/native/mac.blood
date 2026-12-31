@@ -4,8 +4,6 @@ priv fn display_route() -> str {
     "1|1|1,1.2.3.4,0,0,1920,1080,2,3,0,3840,2160|-|2,5.6.7.8,1920,0,1280,720,1,2,0,1280,720"
 }
 
-// The only legal audience traffic in the picker trial is Ready and
-// content-free renewals. Stop ends it with one final blank.
 priv fn window_blank(events: Vec<J>) {
     assert events.len() >= 4
     let generation = events[0].get("value").text("generation")
@@ -21,8 +19,6 @@ priv fn window_blank(events: Vec<J>) {
     assert events[events.len()-1] == blank_event()
 }
 
-// Capture the entire interval from the window's Start until its Stop.
-// Renewals can occur between deliveries. Every other frame must match.
 priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
     assert events.len() >= 10 && barriers.len() == 2
     let generation = events[0].get("value").text("generation")
@@ -72,8 +68,6 @@ priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
     assert frame == 2 && held && hidden && i+1 == events.len() && events[i] == blank_event()
 }
 
-// The hidden GM adapter receives only explicit checkpoints on FD 4.
-// FD 3 and the private data proof stay in the window.
 priv fn window_edit(root: str) -> (Trial,J) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,.Lab,false)
     t.window_probe = true
@@ -93,8 +87,6 @@ priv fn window_edit(root: str) -> (Trial,J) needs { OS, std.sys.Fs, std.sys.Env 
     (move t,move final)
 }
 
-// Linux has no sandboxed Mac puzzle helper. Prove the saved state
-// survives a normal release owner reopen after the Rune and lab exit.
 priv fn offscreen_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let (t,final) = window_edit(root)
@@ -138,7 +130,6 @@ priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.stop().is_empty()
 }
 
-// The receiver requires the exact Chunk field order, with deadline before digest.
 priv fn player_packet(generation: str, frame: u64, limit: u64, pixel: str) -> J {
     let plane = Plane { frame, width: 1, height: 1, pixels: pixel.clone() }
     header(generation,plane,limit).n("offset",0).s("pixels",pixel)
@@ -156,8 +147,6 @@ priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
     send(socket,"${active.n("deadline",now()+4500).raw()}\n")
     let ready = fence_reply(generation,"ready",0,0,"")
     assert peer.line_by(MAX_FRAME,now()+6000) == "${ready.raw()}\n"
-    // An old generation must produce no ACK. The hidden receiver checks
-    // every pixel and exactly KABK across a same-blue second delivery.
     for i in 0..4 {
         let n = if i == 0 { 1 } else { i }
         let pixel = if i == 0 { "ff0000" } else if i == 3 { "00ff00" } else { "0000ff" }

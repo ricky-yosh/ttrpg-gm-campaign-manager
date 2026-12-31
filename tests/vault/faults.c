@@ -1,5 +1,3 @@
-// Built only in the disposable test workspace. Exercise the real Blood path
-// while failing one actual OS boundary in an otherwise independent process.
 #define cgm_vault_write real_write
 #define cgm_vault_mkdir real_mkdir
 #define cgm_vault_file real_file

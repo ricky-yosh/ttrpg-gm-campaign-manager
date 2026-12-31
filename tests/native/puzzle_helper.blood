@@ -1,7 +1,5 @@
 namespace trial;
 
-// The optimized sibling itself, on a private pair like the owner's. This
-// supplements the separate resource-denial probe and the live owner trials.
 priv fn shipping_helper() needs { OS, std.sys.Fs, std.sys.Env } {
     let file = "${release()}/campaign-puzzle"
     let profile = sandbox_policy(read("${base()}/pkg/puzzlerun/process.c"))

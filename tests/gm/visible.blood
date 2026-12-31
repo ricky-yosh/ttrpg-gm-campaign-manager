@@ -1,6 +1,5 @@
 namespace desktop;
 
-// A visible Mac capture must never pass on a headless surface.
 priv fn walk_surface(w: ui.Window) -> bool { !(w.mode is .Headless) }
 
 priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link, home: str, directory: str)

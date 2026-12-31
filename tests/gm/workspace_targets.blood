@@ -1,7 +1,5 @@
 namespace desktop;
 
-// Posted pointer events on the trial window only. The driver cannot
-// supply coordinates, a tab, a destination or a campaign.
 priv fn drag_workspace_tab(w: ui.app.WindowSlot<u64,Msg>, release: bool, docking: bool) -> str
     needs { ui.WindowHost } fails { contract.Problem } {
     let tabs = ui.key("root").child("arrangement").child("heading").index(13).child("tabs")
@@ -51,8 +49,6 @@ priv fn drag_tab_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contra
     } else {
         if layout_pending(s) || scene.rect_of(hint).is_some() || scene.rect_of(source).is_some() ||
             scene.rect_of(action).is_some() { fail issue("probe.drag-hint-$name") }
-        // Escape cancels the application's drop. Rune still owns the
-        // depressed pointer until the matching Up, which must not dock.
         let held = name == "space-drag-cancel"
         if scene.is_dragging() != held { fail issue("probe.drag-capture-$name") }
         workspace_field(scene,workspace_search(moving),4,name)?
@@ -66,8 +62,6 @@ priv fn drag_tab_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contra
     }
 }
 
-// Only create ordinary peers. Search by the committed title and return
-// to the existing, off-strip tab without touching its private note.
 priv fn overflow_walk() -> WalkPhase {
     let root = ui.key("root").child("arrangement")
     let strip = root.child("heading").index(2).child("tabs")
@@ -136,8 +130,6 @@ priv fn check_overflow(s: State, name: str, original: Option<gmlayout.Tree>) fai
     if t != s.layout.tree || t.panes[0].active != s.active { fail issue("probe.over-tree-$name") }
 }
 
-// Compare the whole stored tree with the one allowed structural change.
-// Only the new pane and divider get IDs. The existing tab and editor move.
 priv fn check_dock(s: State, name: str, original: Option<gmlayout.Tree>) fails { contract.Problem } {
     let .Some(t) = original.clone() else { fail issue("probe.dock-capture") }
     if t.next != 51 || t.current != 5 || t.spaces.len() != 2 || t.panes.len() != 4 ||
@@ -157,8 +149,6 @@ priv fn check_dock(s: State, name: str, original: Option<gmlayout.Tree>) fails {
     if s.layout.tree != t { fail issue("probe.dock-tree-$name") }
 }
 
-// A fresh GM process opens the original synthetic package. Do not
-// recreate tabs or select a record before observing the restored tree.
 priv fn restart_walk() -> Vec<WalkPhase> {
     let nav = ui.key("root").child("arrangement").child("workspaces").child("navigation")
     [ WalkPhase { name:"restore-layout", actions:[
@@ -168,7 +158,6 @@ priv fn restart_walk() -> Vec<WalkPhase> {
     ] } ]
 }
 
-// Compare mounted bodies in stable editor order at the adapter's 1/16 pt resolution.
 priv fn restore_geometry(scene: ui.Scene<Msg>) -> Vec<u64> fails { contract.Problem } {
     let bounds: Vec<u64> = []
     for editor in [8u64,11,15,50] {
@@ -222,8 +211,6 @@ priv fn restart_frame(s: State, sample: WalkObservation) -> bool {
     tree.current == 5 && s.active == 50 && gmforms.selected(s.forms).is_empty()
 }
 
-// A fresh offscreen or visible shell must actually install what the
-// first process wrote. Rechecking the file on its own would miss a reset.
 priv fn check_saved_tree(s: State) needs { std.sys.Env, std.os.Libc, vault.Native } fails { contract.Problem } {
     if s.layoutScope != layout_scope(s.layoutIdentity,s.ctx.campaign,s.ctx.epoch) {
         fail issue("probe.restore-scope")

@@ -1,7 +1,7 @@
 namespace trial;
 
-// Executed by the real IPC probe with a scrubbed environment. Check the
-// descriptor inventory before opening any files, including evidence files.
+priv const SOCKET_BIND_ONLY: i32 = 2
+
 priv fn ipc_child(args: Vec<str>) needs { OS } {
     assert OS.open_fd(3) == 1
     for i in 4..256 { assert OS.open_fd(i.to_i32()) == 0 }
@@ -60,7 +60,6 @@ priv fn ipc_election(t: SocketFixture) needs { OS, std.sys.Fs, std.sys.Env } {
     let first = r#"{"id":1}"#
     let second = r#"{"name":"樹"}"#
     let time = OS.ns()
-    // Launch both clients behind independent pre-exec pipe barriers.
     let left_cmd = command(t.root, [t.exe.clone(), "client", t.path.clone(), first.clone()])
     let right_cmd = command(t.root, [t.exe.clone(), "client", "${t.path}/./", second.clone()])
     left_cmd.barrier = true
@@ -104,7 +103,7 @@ priv fn ipc_election(t: SocketFixture) needs { OS, std.sys.Fs, std.sys.Env } {
 }
 
 priv fn ipc_before_listen(t: SocketFixture) needs { OS, std.sys.Fs, std.sys.Env } {
-    let fd = OS.socket(z(t.endpoint), 2) // bind only, before listen
+    let fd = OS.socket(z(t.endpoint), SOCKET_BIND_ONLY)
     assert fd >= 0
     chmod(t.endpoint, 493)
     let gate = OS.lock(z(t.gate))

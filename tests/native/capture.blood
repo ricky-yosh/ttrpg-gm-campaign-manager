@@ -1,8 +1,5 @@
 namespace trial;
 
-// The production receiver writes exact wire bytes, its decoded plane (or
-// independent RGB hash), swap and ACK to a second socket. A lease seals each
-// observation interval. No unauthorized intermediate swap may disappear.
 priv const CHUNK: u64 = 196608
 priv fn lease(token: str, deadline: u64) -> J { obj().s("generation",token).n("deadline",deadline) }
 priv fn blank_event() -> J { obj().s("kind","blank") }
@@ -23,9 +20,6 @@ priv fn frame_digest(pixels: str) -> str { fingerprint(pixels,2,2) }
 pub fn Trial.token(t: Trial) -> J { obj().s("generation",t.generation) }
 pub fn Trial.status(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } { t.control.get("presenter.status") }
 
-// Keep the observation socket draining while the lab receiver delivers a
-// full-size frame. Read ahead at most one 8 MP frame of full chunk/done
-// pairs. Even an unexpected line goes through the normal ordered checks.
 @derive(std.Default)
 priv struct Arrival { raw: str, at: u64 }
 priv fn arrival(mut sink: Stream) -> Arrival needs { OS } {
@@ -36,8 +30,6 @@ priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
     let batch: Vec<Arrival> = []
     for _ in 0..(8388608*6/CHUNK) {
         let chunk = arrival(mut sink)
-        // Treat this only as a hint. Never consume past an unexpected
-        // control line, short final chunk or differently encoded envelope.
         let full = chunk.raw.len() >= CHUNK && chunk.raw.len() <= CHUNK+1024 &&
             chunk.raw.starts_with(r#"{"kind":"wire","raw":"{\"generation\":"#) &&
             chunk.raw.contains(r#"\"pixels\":\""#)
@@ -47,7 +39,6 @@ priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
         let done = end.raw == "{\"kind\":\"done\"}\n"
         let swapped = end.raw.starts_with(r#"{"kind":"swap","#)
         batch.push(end)
-        // Timestamp the ACK (or a safety blank) before replaying the batch.
         if swapped { batch.push(arrival(mut sink)) }
         if !done { break }
     }
@@ -58,9 +49,6 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
     capture_through(mut t,barrier,false)
 }
 
-// When a control reply is withheld no later renewal can be requested.
-// End that interval at the matching terminal packet's done boundary.
-// The caller checks the complete wire bytes, swap and ACK independently.
 priv fn capture_through(mut t: Trial, barrier: J, terminal: bool) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
     if terminal { assert !t.render && !barrier.value.is_null() && barrier.yes("terminal") }
     let seen = std.mem.take(mut t.started)
@@ -132,8 +120,6 @@ pub fn Trial.attach_receiver(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env }
     let cmd = command(t.root,[t.lab.clone(),"--receiver"])
     cmd.pass = [route,child]
     if t.render {
-        // Retain receiver timing even if a blocked observation fails before
-        // its first complete line. The child receives only an open log handle.
         let .Ok(log) = try std.sys.Fs.open("${env("TRIAL_LOG")}/events.jsonl",.Append) else { assert false; return }
         cmd.args[1] = "--render-receiver"
         cmd.bridge = log.borrow().raw_fd()
@@ -155,8 +141,6 @@ pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     t.deadline = deadline
     t.fence = 0
     t.attach_receiver()
-    // Wait for Start before sending content. Include the unconsumed lease
-    // in the first drain so a slow fork never eats the delivery ACK window.
     let initial = lease(t.generation,t.deadline)
     t.started = t.capture(initial)
     assert status.text("mode") == "starting" && status.yes("pending") && status.text("action") == "ready"
@@ -165,8 +149,6 @@ pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     assert ready == status.s("mode","blank").put("pending",flag(false)).s("action","")
     ready
 }
-// A readable control socket can still contain only part of a reply. Leave
-// all control bytes in its stream for the normal bounded RPC decoder.
 priv fn observed_first(sink: Stream, mut control: Stream) -> bool needs { OS } {
     let end = now()+30000
     let scanned: u64 = 0
@@ -188,12 +170,8 @@ priv fn observed_first(sink: Stream, mut control: Stream) -> bool needs { OS } {
 }
 pub fn Trial.observe_call(mut t: Trial, method: str, params: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let request = t.control.send_request(method,params,"")
-    // Read ahead once across promotion and its lease barrier. Keep every
-    // arrival and original timestamp until both replies have been checked.
     if t.render && t.ahead.is_empty() && observed_first(t.sink,mut t.control.reader) {
         t.ahead = render_arrivals(mut t.sink)
-        // Keep a truncated observation fatal, but record a rejected renewal
-        // too. An aborted write can close the sink before the reply arrives.
         if t.ahead[t.ahead.len()-1].raw.is_empty() {
             event("render-truncated",obj().n("lines",t.ahead.len()-1).n("partialBytes",t.sink.pending.len()))
         }

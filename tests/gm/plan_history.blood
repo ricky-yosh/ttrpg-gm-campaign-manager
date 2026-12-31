@@ -1,7 +1,5 @@
 namespace desktop;
 
-// The issuer chooses only the closed walk. Discover the one visible
-// proposal through the actual semantic tree (its ID is per owner).
 priv fn plan_button(scene: ui.Scene<Msg>, label: str) -> ui.Id fails { contract.Problem } {
     let result = ui.Id.none()
     for id in scene.slab.v.decl.id {
@@ -85,7 +83,6 @@ priv fn plan_walk() -> Vec<WalkPhase> {
 
 priv fn plan_route(name: str) -> str {
     match name {
-        // The initial editor is already on Records before any navigation.
         "plan-draft" => ""
         "plan-draft-return" => "Records"
         "plan-clear-prompt" | "plan-cleared" => "Settings"

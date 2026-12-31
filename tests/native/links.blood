@@ -56,7 +56,6 @@ priv fn affiliations(mut t: Trial, race: bool) needs { OS, std.sys.Fs, std.sys.E
     t.invalid(before,unsafe_edit,[])
     let prepared = edit(t.binding,"unlink",versions,unlink)
     if race {
-        // Keep A's guards frozen while a second CLI commits a new reference.
         event("prepared",prepared.only(["key","expected"]))
         let extra = obj().put("thread:race",linked("Intrigue","item:key"))
         let other = edit(t.binding,"new-link",obj().s("thread:race","0").s("item:key","2"),extra)
@@ -74,8 +73,6 @@ priv fn combat(mut t: Trial, step: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.data.call("media.put",media) == media.only(["digest"])
     let (initial,_,_) = t.seed(records,scene_guards())
     let updated = obj().put("npc:river",named("Reed")).put("map:gate",records.get("map:gate").n("originX",1))
-    // Origin changes guard the incoming set and each referencing row.
-    // Prove every omission leaves the joined encounter and map untouched.
     let linked: Vec<str> = ["linksmap:gate","pin:dock","token:guard","fog:gate","encounter:gate"]
     let basis = guards(updated.keys(),"1").merge(guards(linked,"1"))
     for id in linked {

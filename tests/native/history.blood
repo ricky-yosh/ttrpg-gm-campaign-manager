@@ -1,7 +1,5 @@
 namespace trial;
 
-// Ordinary reversals and receipt retries require an ordinary, reversible
-// first group. Use the same hidden tokens and media without granting display.
 priv fn history_seed(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let recipe = clue_recipe()
     let records = recipe.at(0)
@@ -169,7 +167,6 @@ priv fn count_expiry(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let journal = J {}
     let early = J {}
     let original = J {}
-    // All 1,000 edits share one persistent release stdio CLI.
     let checkpoints: Vec<u64> = [100,101,500,501,1000,1001]
     for rev in 2..1002 {
         let body = obj().s("session","session:one").s("text","Turn $rev")

@@ -1,7 +1,5 @@
 namespace trial;
 
-// The caller may move just this one placement. Each input is separately
-// authorized, including the source version. No inverse or publication grant.
 priv fn move_scope(params: J) -> J {
     let rights = art_requirements("placement.move")
     rights.append_cloned(["catalog","receipt.get"])
@@ -36,8 +34,6 @@ priv fn move_missing(mut t: Trial, params: J) needs { OS, std.sys.Fs, std.sys.En
         assert rules.len()+1 == required.len()
         let reduced = requested.put("rules",array(rules))
         if rule.text("operation") == "media.use" {
-            // A sole media.use capability without a target is malformed.
-            // Also remove the capability and try a valid but stale version.
             t.control.deny("access.grant",reduced,"invalid.params")
             let caps = strings(requested.get("capabilities"))
             caps.retain { name => name != "media.use" }
@@ -63,8 +59,6 @@ priv fn move_missing(mut t: Trial, params: J) needs { OS, std.sys.Fs, std.sys.En
     event("placement-inputs",obj().n("denials",denials.len()))
 }
 
-// Control for the committed-but-unread order. The proof stays live
-// while an ordinary CLI recovers the exact result of the lost reply.
 priv fn retry_placement(mut t: Trial, proof: J, params: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let head = t.editor.get("state.head")
     let before = art_rows(mut t)
@@ -110,8 +104,6 @@ priv fn retry_placement(mut t: Trial, proof: J, params: J) needs { OS, std.sys.F
     event("placement-retry",obj().s("revision",revision).n("effects",1))
 }
 
-// Exercise a private artwork move on an unrelated map while two
-// synthetic clues supply a paused frame and a separately reviewed Next.
 priv fn placement_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let white = asset(128,128,"ffffff")
     white.upload(mut t.data)

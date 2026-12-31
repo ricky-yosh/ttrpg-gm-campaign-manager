@@ -1,7 +1,5 @@
 namespace trial;
 
-// Test inputs and independent replies. Never run an app sanitizer or decoder
-// on a value before checking it. Missing, duplicate and mistyped fields fail.
 pub struct J {
     value: std.json.Value = .Null,
 }

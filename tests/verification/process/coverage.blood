@@ -1,7 +1,5 @@
 namespace trial;
 
-// Select seeded walks that add a declared site. This is a plan only.
-// Each selected walk starts from a new published fixture and must finish.
 priv const SEARCH_BOUND: u64 = 1024
 
 priv fn eligible(actions: Vec<verification.Action>) -> Vec<str> {
@@ -51,9 +49,6 @@ priv fn coverage_plan() -> J {
         .n("seedBound",SEARCH_BOUND).n("scanned",scanned).n("filtered",filtered)
 }
 
-// In the map variant the dependency action consists of two real ordinary
-// requests. Drain and check stale review at both boundaries. The restored
-// raster has a new version and cannot make the old approval usable.
 priv fn pilot_fog(mut t: Trial, i: u64) needs { OS, std.sys.Fs, std.sys.Env } {
     let fog = t.data.call("record.get",by_id("fog:b"))
     let map = t.data.call("record.get",by_id("map:b"))

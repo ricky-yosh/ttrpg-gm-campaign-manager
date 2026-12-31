@@ -1,7 +1,5 @@
 namespace trial;
 
-// The editor is already open. One real ordinary CLI request must be
-// the only campaign change across both Maximize entry points.
 priv fn maximize_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,if visible { .Lab } else { .Release },false)
     t.window_probe = true

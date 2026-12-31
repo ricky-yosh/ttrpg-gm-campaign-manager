@@ -1,6 +1,5 @@
 namespace rprobe;
 
-/// Isolated native UI check. No campaign, endpoint discovery, or production owner.
 priv fn run(role: str) needs { ipc.Native, ui.WindowHost, vault.Native } fails { contract.Problem } {
     let first = ipc.channel(3)?
     defer ipc.close(move first)

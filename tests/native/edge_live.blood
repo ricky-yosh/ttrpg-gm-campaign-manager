@@ -1,7 +1,5 @@
 namespace trial;
 
-// Hand-calculated RGB for the 16 x 16 Bridge. Each fog cell covers
-// 4 x 4 pixels. Only row 3 can carry the public token or ruler.
 priv fn edge_plane(top: u64, lower: u64, line: str, frame: u64, redraw: bool) -> Plane {
     let first = "${repeat("O",top)}${repeat("F",16-top)}"
     let second = "${repeat("O",lower)}${repeat("F",16-lower)}"
@@ -47,8 +45,6 @@ priv fn edge_denied(mut t: Trial, start: J, before: J, basis: Plane, through: u6
     unchanged(mut t,before,start)
 }
 
-// No transient sample may enter the journal. Reversal changes only the
-// private rows. The published final frame must remain byte-for-byte intact.
 priv fn edge_history(mut t: Trial, before: J, key: str, reveal: bool, image: Plane)
     needs { OS, std.sys.Fs, std.sys.Env } {
     let id = if reveal { "fog:f" } else { "token:t" }
@@ -72,8 +68,6 @@ priv fn edge_history(mut t: Trial, before: J, key: str, reveal: bool, image: Pla
     }
 }
 
-// Same samples as the two mounted zooms. Only Move starts with a
-// public token. Reveal authorizes ground, never the token on that ground.
 priv fn edge_seed(mut t: Trial, reveal: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let records = edge_rows()
     if !reveal {
@@ -124,8 +118,6 @@ priv fn edge_motion(mut t: Trial, reveal: bool, cut: bool) needs { OS, std.sys.F
         unchanged(mut t,before,start)
         let left = start.n("number",1).put("x",json("4.75"))
         if cut {
-            // The snapped position still fits, but the actual pointer
-            // entered column 1 beyond the approved region.
             t.control.deny("presenter.live.sample",left,"access.denied")
             edge_denied(mut t,start,before,basis,1)
             return

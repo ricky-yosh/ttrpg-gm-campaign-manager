@@ -1,8 +1,5 @@
 namespace trial;
 
-// Keep each transport barrier and caption choice independently reachable.
-// Generation supplies complete action histories, not an index into a list
-// of prior passing runs.
 priv fn live_walk(mut tape: std.Tape) -> Option<Vec<verification.LiveStep>> {
     tape.set_draw_limit(PRIVATE_LIMIT)
     let path: Vec<verification.LiveStep> = []

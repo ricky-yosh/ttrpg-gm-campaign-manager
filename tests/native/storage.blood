@@ -1,7 +1,8 @@
 namespace trial;
 
-// The independent reader must not be the owner's bsqlite implementation.
-// Only detached copies or closed synthetic fixture writers may be opened.
+priv const SQLITE_ROW: i32 = 100
+priv const SQLITE_DONE: i32 = 101
+
 priv fn sql_open(path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     assert path.starts_with("${env("TRIAL_DIR")}/") && !path.contains("/../") && stat(path).kind == .File
     let buf = Vec.filled<u8>(80, 0)
@@ -20,8 +21,8 @@ priv fn query(sql: str, params: Vec<str>, edited: bool) -> J needs { OS } {
     let rows: Vec<J> = []
     while true {
         let rc = OS.sql_step()
-        if rc == 101 { break } // SQLITE_DONE
-        assert rc == 100 // SQLITE_ROW
+        if rc == SQLITE_DONE { break }
+        assert rc == SQLITE_ROW
         let row: Vec<J> = []
         for index in 0..columns.to_u64() {
             let i = index.to_i32()
@@ -97,9 +98,7 @@ priv fn future_wal(source: str, dest: str) needs { OS, std.sys.Fs, std.sys.Env, 
     assert one(sql("PRAGMA wal_checkpoint(TRUNCATE)")).at(0).int() == 0
     let _ = sql("PRAGMA user_version=3")
     copy(source, dest)
-    // Leave this writer open while the caller copies the uncheckpointed WAL.
 }
-// Report only the filesystem type of the actual disposable fixture.
 priv fn filesystem_type(root: str) -> str needs { OS } {
     if !mac() { return command(root,["/usr/bin/stat","-f","-c","%T",root.clone()]).run().ok().trim() }
     let lines = command(root,["/bin/df","-P",root.clone()]).run().ok().trim().split("\n")

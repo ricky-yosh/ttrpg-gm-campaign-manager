@@ -1,7 +1,5 @@
 namespace trial;
 
-// Gate H development probe only. Use the production launcher policy and
-// compiled games, with disposable synthetic fixtures and a separate watchdog.
 priv const ANSWER: str = "indigo-hidden-gate"
 priv const CROSS: str = "{\"turn\":1,\"lights\":186}\n"
 priv const PRESS: str = "{\"turn\":1,\"cell\":4}\n"
@@ -14,7 +12,6 @@ priv fn permissions_row(path: str) -> J needs { OS, std.sys.Fs } {
     let user = obj().n("uid",uid.to_u64()).n("gid",gid.to_u64())
     if path == "" { user } else { user.n("mode",stat(path).mode.to_u64() & 4095) }
 }
-// The launcher's adjacent string literals are individually valid JSON strings.
 priv fn sandbox_policy(source: str) -> str {
     let parts = source.split("static const char profile[] =\n")
     assert parts.len() == 2
@@ -58,7 +55,6 @@ pub struct GameCase {
 
 priv fn distance(a: u64,b: u64) -> u64 { if a > b { a-b } else { b-a } }
 priv fn full_game() -> (str,str) {
-    // Independent oracle for all nine buttons. No app logic.
     let input: str = ""
     let expected: str = ""
     let lights: u64 = 0
@@ -192,8 +188,6 @@ priv fn exchange(c: Command, name: str, expected: GameCase) -> i32 needs { OS, s
         if observed == CROSS && expected.kill {
             let stalled = true
             if name == "timeout" {
-                // Kill even when a late reply is observed. Do not trap with
-                // a suspended helper while testing the 200 ms observation.
                 let fds: Vec<i32> = [child.output.fd]
                 stalled = OS.session_stop(child.pid) == 0 &&
                     OS.write(child.input,"{\"turn\":2,\"cell\":1}\n",100) == 0 && OS.poll(fds,200) == 0

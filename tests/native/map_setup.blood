@@ -1,6 +1,5 @@
 namespace trial;
 
-// Unlike the note-only walk, seed no map, markers or uploaded media.
 priv fn map_setup_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,.Release,false)
     let image = asset(56,26,"729967")
@@ -17,7 +16,6 @@ priv fn map_setup_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let rows = before.get("rows")
     let id = "map:sheet-1"
     assert before.get("head").text("revision") == "3"
-    // One grouped save also revises the reverse links of all three targets.
     let expected = original.clone()
     for key in ["linksmap:sheet-1","linksnpc:n7","linkslocation:ferry"] {
         expected = expected.put(key,row(key,obj()).s("version","3"))
