@@ -326,11 +326,12 @@ pub fn refresh_work(mut s: State, c: client.State, ctx: gmview.Context) {
         clear_follow(mut s.work)
         return
     }
-    if s.work.paused { return }
-    let newest = latest_revision(s, c)
-    if newest > s.work.revision {
-        s.work.revision = newest
-        s.work.target = ""
+    if !s.work.paused {
+        let newest = latest_revision(s, c)
+        if newest > s.work.revision {
+            s.work.revision = newest
+            s.work.target = ""
+        }
     }
     if s.work.revision != 0 && client.follow_entry(c, s.work.revision).is_none() {
         clear_follow(mut s.work)
@@ -357,6 +358,41 @@ pub fn work_preview(s: State, c: client.State, view: client.View) -> Option<Work
         revision: entry.revision, target: target.clone(), index: index + 1,
         count: available.len(), detail,
     })
+}
+
+priv fn paint_movement(map: client.FollowMap, t: gmstyle.Theme, width: f32, height: f32,
+    mut canvas: ui.canvas.Ctx) {
+    let inset = gmstyle.space(.Related)
+    if width <= 2.0 * inset || height <= 2.0 * inset || map.width == 0 || map.height == 0 { return }
+    let scale = std.f32.min((width - 2.0 * inset) / map.width.to_f32(), (height - 2.0 * inset) / map.height.to_f32())
+    let left = (width - map.width.to_f32() * scale) * 0.5
+    let top = (height - map.height.to_f32() * scale) * 0.5
+    let edge = ui.canvas.StrokeStyle { width: t.scale, ink: gmstyle.appearance(t, .Rule).bg ?? ui.Color.clear() }
+    let old = ui.canvas.StrokeStyle { width: 2.0 * t.scale, ink: gmstyle.appearance(t, .Status).color ?? ui.Color.clear() }
+    let mark = ui.canvas.StrokeStyle { width: 2.0 * t.scale, ink: gmstyle.appearance(t, .Difference).color ?? ui.Color.clear() }
+    let topLeft = ui.canvas.Pt.new(left, top)
+    let topRight = ui.canvas.Pt.new(width - left, top)
+    let bottomRight = ui.canvas.Pt.new(width - left, height - top)
+    let bottomLeft = ui.canvas.Pt.new(left, height - top)
+    canvas.line(topLeft, topRight, edge)
+    canvas.line(topRight, bottomRight, edge)
+    canvas.line(bottomRight, bottomLeft, edge)
+    canvas.line(bottomLeft, topLeft, edge)
+    let before = ui.canvas.Pt.new(left + (map.path.before.x.to_f32() + 0.5) * scale,
+        top + (map.path.before.y.to_f32() + 0.5) * scale)
+    let after = ui.canvas.Pt.new(left + (map.path.after.x.to_f32() + 0.5) * scale,
+        top + (map.path.after.y.to_f32() + 0.5) * scale)
+    let radius = gmstyle.space(.Tight) * t.scale
+    canvas.line(before, after, mark)
+    canvas.arc(before, radius, 0.0, 6.2831853, old)
+    let north = ui.canvas.Pt.new(after.x, after.y - radius)
+    let east = ui.canvas.Pt.new(after.x + radius, after.y)
+    let south = ui.canvas.Pt.new(after.x, after.y + radius)
+    let west = ui.canvas.Pt.new(after.x - radius, after.y)
+    canvas.line(north, east, mark)
+    canvas.line(east, south, mark)
+    canvas.line(south, west, mark)
+    canvas.line(west, north, mark)
 }
 
 pub fn draw_agent_work<M>(s: State, c: client.State, ctx: gmview.Context,
@@ -403,7 +439,18 @@ pub fn draw_agent_work<M>(s: State, c: client.State, ctx: gmview.Context,
     }
     if preview.detail.removed { gmstyle.text(mut v, t, "removed", "Removed", .Status) }
     if preview.detail.movement is .Some(path) {
-        gmstyle.text(mut v, t, "map", "Map ${path.map} · ${position(path)}", .Difference)
+        gmstyle.text(mut v, t, "movement-heading", "${preview.detail.id} · ${path.map}", .RowTitle)
+        gmstyle.text(mut v, t, "map", position(path), .Difference)
+        if client.follow_map(c, preview.revision, preview.target) is .Some(overview) {
+            let width = std.f32.max(1.0, s.width - 2.0 * t.gap)
+            let height = 96.0 * t.scale
+            v.canvas_styled("movement-preview", ui.Size { w: width, h: height },
+                v.style(gmstyle.surface(t, .Card)), |mut canvas, _| {
+                    paint_movement(overview, t, width, height, mut canvas)
+                })
+            v.decorative()
+            gmstyle.text(mut v, t, "movement-key", "○ Before · ◇ After", .Caption)
+        }
     }
     for field in preview.detail.fields {
         if preview.detail.movement.is_some() && (field.name == "x" || field.name == "y") { continue }

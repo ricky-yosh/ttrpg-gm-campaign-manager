@@ -21,6 +21,23 @@ priv fn changed_pin(mut c: client.State, actor: str, now: u64) fails { contract.
     let _ = client.accept(mut c, binding(), part, now, sync.Limits {})?
 }
 
+priv fn hide_pin_movement(mut c: client.State) fails { contract.Problem } {
+    let .Some(after) = c.cache.rows.get_view("pin:a") else { fail stale() }
+    let before = contract.Row { id: "pin:a", version: "1",
+        body: std.json.encode(maps.Pin { map: "map:m", label: "Mill", x: 2, y: 3 }) }
+    let oldAccess = audit.classify(before, maps.links(before)?, c.cache.rows)?
+    let newAccess = audit.classify(after.to_owned(), maps.links(after.to_owned())?, c.cache.rows)?
+    for name in ["map", "x", "y", "label"] {
+        let _ = oldAccess.fields.remove(name)
+        let _ = newAccess.fields.remove(name)
+    }
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "2", key: "hidden-move",
+        actor: "agent", origin: "cli", method: "pin.move", changes: [contract.Change {
+            before, after: after.to_owned(), oldAccess, newAccess, geometry: "1",
+        }] }
+    client.refresh(mut c, binding(), [group], "0")?
+}
+
 test "private Follow separates agents, orders committed revisions, and pause resume stop do not navigate" {
     let s = open()
     let c = fixture()?
@@ -155,6 +172,39 @@ test "the private session list is bounded when many opaque agents appear" {
     for agent in agents { assert !agent.label.contains("owner-token") }
 }
 
+test "the private movement sketch uses only the matching authorized map revision and leaves the camera alone" {
+    let c = fixture()?
+    let editor = c.editor.clone()
+    let .Some(map) = client.follow_map(c, 2, "pin:a") else { assert false; return }
+    assert map.width == 64 && map.height == 64 && map.path.map == "map:m"
+    assert map.path.before.x == 2 && map.path.after.x == 5 && c.editor == editor
+    let theme = gmstyle.sea_glass(gmstyle.Preferences {})
+    let canvas = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 240.0, 96.0), 0u64)
+    paint_movement(map, theme, 240.0, 96.0, mut canvas)
+    assert ui.canvas.Ctx.len(canvas) > 0
+    let .Some(current) = c.cache.rows.get_view("map:m") else { fail stale() }
+    let changed = contract.Row { id: "map:m", version: "3", body: current.body.clone() }
+    c.cache.rows.insert("map:m", changed)
+    assert client.follow_map(c, 2, "pin:a").is_none() && c.editor == editor
+}
+
+test "withdrawn movement fields clear Follow even while paused" {
+    for paused in [false, true] {
+        let s = open()
+        let c = fixture()?
+        let ctx = context()
+        observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Saved, 1, "2"))
+        update_work(mut s, c, ctx, .Start(1))
+        if paused { update_work(mut s, c, ctx, .Pause) }
+        assert s.work.paused == paused && work_preview(s, c, ctx.view).is_some()
+        hide_pin_movement(mut c)?
+        assert client.follow_map(c, 2, "pin:a").is_none() && work_preview(s, c, ctx.view).is_none()
+        refresh_work(mut s, c, ctx)
+        assert !s.work.following && s.work.selected.is_empty() && s.work.revision == 0
+        assert !s.work.paused && s.work.target.is_empty()
+    }
+}
+
 priv struct WorkWindow {
     state: State,
     c: client.State,
@@ -193,4 +243,30 @@ test "private Follow controls stay native and keyboard accessible at narrow widt
     assert scene.focused() == agent && w.state.work.selected == "owner-token-a"
     let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
     assert scene.a11y.speak(start).contains("Follow Agent 1")
+}
+
+test "an unavailable Follow target renders no withdrawn field values or movement canvas" {
+    let state = open()
+    let c = fixture()?
+    let ctx = context()
+    observe_work(mut state, ctx, work_event("op-a-1", "owner-token-a", .Saved, 1, "2"))
+    update_work(mut state, c, ctx, .Start(1))
+    ctx.view = client.View {}
+    let scene = ui.Scene.open<AgentWorkMsg>(256, 240.0, 520.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let w = WorkWindow { state, c, ctx }
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
+    let root = ui.key("root")
+    assert scene.a11y.speak(root.child("movement-heading")).contains("pin:a")
+    assert scene.rect_of(root.child("movement-preview")).is_some()
+    assert scene.a11y.speak(root.child("map")).contains("After (5, 5)")
+    hide_pin_movement(mut w.c)?
+    refresh_work(mut w.state, w.c, w.ctx)
+    scene.invalidate()
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
+    for key in ["movement-heading", "map", "movement-key", "movement-preview", "field/x", "field/y", "commit", "following"] {
+        assert scene.rect_of(root.child(key)).is_none() && scene.a11y.node(root.child(key)).is_none()
+    }
+    assert scene.a11y.speak(root.child("agent-1")).contains("Agent 1")
 }

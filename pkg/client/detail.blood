@@ -126,6 +126,33 @@ pub fn follow_detail(state: State, revision: u64, id: str, view: View) -> Option
     view_detail(state, revision, id, view, false)
 }
 
+pub struct FollowMap {
+    pub path: Movement,
+    pub width: u64,
+    pub height: u64,
+}
+
+pub fn follow_map(state: State, revision: u64, id: str) -> Option<FollowMap> {
+    if !ready(state) { return .None }
+    let .Some(change) = find(state, revision, id, false) else { return .None }
+    let .Some(path) = change.movement else { return .None }
+    let .Some(map) = state.cache.rows.get_view(path.map) else { return .None }
+    if map.body == "null" || map.version != path.geometry { return .None }
+    let grants: Map<str, contract.Access> = Map.new()
+    current(mut grants, state, path.map)
+    let .Some(access) = grants.get_view(path.map) else { return .None }
+    for dimension in ["width", "height"] {
+        if !audit.readable(access, path.map, dimension, grants, true) { return .None }
+    }
+    let record = std.json.decode<maps.MapRecord>(map.body) catch { std.json.Bad { .. } => return .None }
+    let bounds = View {
+        map: path.map.clone(), geometry: path.geometry.clone(),
+        right: record.width.to_f64(), bottom: record.height.to_f64(),
+    }
+    if !visible(state, bounds, id, path) { return .None }
+    .Some(FollowMap { path, width: record.width, height: record.height })
+}
+
 pub fn inspect(mut state: State, revision: u64, id: str, view: View) -> Detail fails { contract.Problem } {
     dismiss(mut state)
     let .Some(result) = detail_for(state, revision, id, view) else {
