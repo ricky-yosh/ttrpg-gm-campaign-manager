@@ -134,3 +134,33 @@ test "Q58 the campaign directory names its folder and keeps one open target per 
         assert nav.right() <= 500.0 && nav.bottom() <= row.y && row.bottom() <= 360.0
     }
 }
+
+test "campaign folder creation is idempotent and refuses links and package interiors" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM")?
+        prepare_campaigns("/GM")?
+        std.sys.write_text("/GM/Campaigns/sentinel", "unchanged")?
+        prepare_campaigns("/GM")?
+        assert std.sys.Fs.read_text("/GM/Campaigns/sentinel")? == "unchanged"
+        std.sys.Fs.make_dir_all("/Other")?
+        std.sys.Fs.symlink("/GM/Campaigns", "/Other/Campaigns")?
+        std.sys.Fs.symlink("/GM", "/Alias")?
+        std.sys.Fs.make_dir_all("/GM/Game.campaign")?
+        for home in ["/Other", "/Alias", "/GM/Game.campaign", "/missing", "/GM/../Other"] {
+            assert (try prepare_campaigns(home)).is_err()
+        }
+    }
+}
+
+test "the destination chooser only offers folders, never campaigns or images" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Places")?
+        std.sys.Fs.make_dir_all("/GM/Game.campaign")?
+        std.sys.write_text("/GM/art.png", "image")?
+        let browser = campaigns("/GM", "/GM", true)
+        load(mut browser)
+        assert browser.entries.len() == 1 && browser.entries[0].name == "Places"
+        assert update(mut browser, .Choose { folder: "/GM", name: "Game.campaign" }).is_none()
+        assert browser.folder == "/GM" && !browser.pending
+    }
+}

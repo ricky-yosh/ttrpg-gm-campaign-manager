@@ -20,7 +20,13 @@ priv struct Visit {
     target: ui.Id = ui.Id.none(),
 }
 
+@derive(Copy, std.Eq)
+priv enum Page { New, Change, Open }
+
 priv struct State {
+    home: str,
+    saveFolder: str,
+    screen: Page = .New,
     browser: launchpad.Browser,
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     visit: Option<Visit> = .None,
@@ -36,11 +42,20 @@ priv struct State {
 
 priv enum Msg {
     Browse(launchpad.Msg),
+    Show(Page),
+    UseFolder(str),
     Name(ui.FieldChange),
     Create,
     Page(bool),
     Tab(bool),
     Quit,
+}
+
+priv fn start(home: str) -> State {
+    let browser = launchpad.open(home, false)
+    browser.pending = false
+    let folder = if browser.folder == "/" { "" } else { std.path.join(browser.folder, "Campaigns") }
+    State { home: browser.folder.clone(), saveFolder: folder, browser }
 }
 
 priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
@@ -92,8 +107,8 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
 }
 
 priv fn creation_block(s: State) -> str {
-    if s.pending.is_some() || s.browser.pending { return "Waiting for the folder" }
-    if s.browser.failed { return "Choose a readable folder" }
+    if s.pending.is_some() || s.screen != .New { return "Waiting for the folder" }
+    if s.saveFolder.is_empty() { return "Choose a writable folder" }
     if s.composing { return "Finish entering the campaign name" }
     if s.name.value.trim().is_empty() { return "Enter a campaign name" }
     ""
@@ -202,32 +217,102 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
         v.key(.Tab, ui.Mods {}, .Tab(false))
         v.key(.Tab, ui.Mods { shift: true }, .Tab(true))
     }
-    let large = t.scale >= 1.5
-    let margin = 18.0
+    let margin = gmstyle.space(.Inset)
     let block = ui.Box {
         gap: t.gap, pad: ui.Insets.xy(margin, t.gap), style: chrome, align: .Center,
     }
     v.row("header", block) { mut v =>
-        if large { gmstyle.text(mut v, t, "title", "Campaigns", .Section) }
-        else { gmstyle.text(mut v, t, "brand", "Campaign GM", .Brand) }
+        if v.width() >= 288.0 * t.scale { gmstyle.text(mut v, t, "brand", "Campaign GM", .Brand) }
         let quiet = gmstyle.appearance(t, .Status)
-        gmstyle.symbol(mut v, "lock", "lock", 14.0 * t.scale, quiet.color ?? ui.Color.clear())
+        gmstyle.symbol(mut v, "lock", "lock", 16.0 * t.scale, quiet.color ?? ui.Color.clear())
         v.text("privacy", "GM only", v.style(quiet))
     }
-    v.col("content", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, t.gap * 1.5), gap: t.gap }) { mut v =>
-        if !large {
-            gmstyle.text(mut v, t, "title", "Campaigns", .Document)
-            v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
-        }
-        v.row("new", ui.Box { gap: t.gap, align: .Center }) { mut v =>
-            gmstyle.field(mut v, t, "name", "New campaign name", s.name) { move edit => .Name(move edit) }
-            let reason = creation_block(s)
-            let spec = gmstyle.Control { role: .Confirm, disabled: !reason.is_empty(), name: reason }
-            gmstyle.action(mut v, t, "create", "Create and open", spec, .Create)
+    let box = ui.Box { h: .Fill, pad: ui.Insets.all(margin), gap: gmstyle.space(.Group) }
+    if s.screen == .New {
+        v.scroll("content", box) { mut v => new_campaign(s, mut v) }
+        return
+    }
+    v.key(.Escape, ui.Mods {}, .Show(.New))
+    v.col("content", box) { mut v =>
+        let changing = s.screen == .Change
+        v.row("picker", ui.Box { gap: t.gap, align: .Center }) { mut v =>
+            gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { role: .Link }, .Show(.New))
+            if changing {
+                let disabled = s.browser.pending || s.browser.failed || s.pending.is_some()
+                gmstyle.action(mut v, t, "use", "Use folder", gmstyle.Control { role: .Confirm, disabled, w: .Fill },
+                    .UseFolder(s.browser.folder.clone()))
+            } else {
+                gmstyle.text(mut v, t, "title", "Open campaign", .Title)
+            }
         }
         let status = launchpad.Status { error: s.message.clone(), opening: s.pending.is_some() }
         launchpad.directory(s.browser, t, status, mut v) { move msg => .Browse(move msg) }
     }
+}
+
+priv fn new_campaign(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    if s.pending.is_some() {
+        gmstyle.text(mut v, t, "opening", "Opening campaign…", .Pending)
+        return
+    }
+    gmstyle.text(mut v, t, "title", "New campaign", .Title)
+    v.col("new", ui.Box { gap: t.gap }) { mut v =>
+        gmstyle.text(mut v, t, "label", "Campaign name", .Text)
+        gmstyle.field(mut v, t, "name", "New campaign name", s.name) { move edit => .Name(move edit) }
+        gmstyle.text(mut v, t, "save", "Save in", .Text)
+        save_location(s, mut v)
+        if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
+        let reason = creation_block(s)
+        let spec = gmstyle.Control { role: .Confirm, disabled: !reason.is_empty(), name: reason, w: .Fill }
+        gmstyle.action(mut v, t, "create", "Create and open", spec, .Create)
+    }
+    gmstyle.divider(mut v, t, "rule")
+    gmstyle.action(mut v, t, "open", "Open existing campaign…", gmstyle.Control { role: .Link, disabled: s.composing, w: .Fill }, .Show(.Open))
+}
+
+priv fn save_location(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let path = if s.saveFolder.is_empty() { "Choose a folder" }
+        else if s.saveFolder == std.path.join(s.home, "Campaigns") { "~/Campaigns" }
+        else { s.saveFolder.clone() }
+    let button = gmstyle.appearance(t, .Button)
+    let available = v.width() - 2.0 * gmstyle.space(.Inset)
+    let width = v.measure_text("Change…", button.font) + button.pad.left + button.pad.right
+    let font = gmstyle.typeface(t, .Reading)
+    let measured = v.measure_text(path, font)
+    let stacked = available - width - t.gap < measured
+    let group = if stacked { v.open_col("destination", ui.Box { gap: t.gap }) }
+        else { v.open_row("destination", ui.Box { gap: t.gap, align: .Center }) }
+    defer v.end(move group)
+    if measured > available {
+        let leaf = std.path.file_name(path) ?? path.clone()
+        let caption = gmstyle.fit_caption(mut v, "…/$leaf", font, available)
+        gmstyle.text(mut v, t, "folder", caption, .Reading)
+        v.describe_label(path)
+    } else {
+        gmstyle.text(mut v, t, "folder", path, .Reading)
+    }
+    gmstyle.action(mut v, t, "change", "Change…", gmstyle.Control { disabled: s.composing, name: "Change save folder" }, .Show(.Change))
+}
+
+priv fn show(mut s: State, screen: Page) {
+    s.screen = screen
+    s.message = ""
+    if screen == .New {
+        s.browser.pending = false
+        return
+    }
+    let folder = if s.saveFolder.is_empty() { s.home.clone() } else { s.saveFolder.clone() }
+    s.browser = launchpad.campaigns(s.home, folder, screen == .Change)
+}
+
+priv fn load_browser(mut s: State) needs { std.sys.Fs } {
+    if s.browser.pending && s.browser.folder == std.path.join(s.home, "Campaigns") &&
+        (try std.sys.Fs.lstat(s.browser.folder)) is .Err(std.sys.IoError { kind: .NotFound, .. }) {
+        s.browser = launchpad.campaigns(s.home, s.home, s.screen == .Change)
+    }
+    launchpad.load(mut s.browser)
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
@@ -237,13 +322,22 @@ priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
         .Tab(reverse) => if s.visible { s.visit = .Some(Visit { reverse }) }
         .Quit => cmd.quit()
         .Page(down) => if s.visible { s.page = .Some(down) }
+        .Show(screen) => {
+            if s.visible && !s.composing && s.pending.is_none() { show(mut s, screen) }
+        }
+        .UseFolder(folder) => {
+            if !s.visible || s.screen != .Change || s.pending.is_some() || s.browser.pending ||
+                s.browser.failed || folder != s.browser.folder { return }
+            s.saveFolder = folder
+            show(mut s, .New)
+        }
         .Name(change) => {
             let _ = s.name.apply_change(change)
             s.message = ""
         }
         .Create => {
             if !s.visible || !creation_block(s).is_empty() { return }
-            let action = destination(s.browser.folder, s.name.value) catch {
+            let action = destination(s.saveFolder, s.name.value) catch {
                 contract.Problem { .. } => {
                     s.message = "Use a shorter name without a slash or leading dot."
                     return
@@ -252,7 +346,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
             s.pending = .Some(action)
         }
         .Browse(event) => {
-            if !s.visible || s.pending.is_some() || s.browser.pending { return }
+            if !s.visible || s.screen == .New || s.pending.is_some() || s.browser.pending { return }
             let choosing = event is .Choose { .. }
             if launchpad.update(mut s.browser, move event) is .Some(path) {
                 s.pending = .Some(Request { path })
@@ -288,18 +382,31 @@ priv fn open_failure(kind: str, created: bool) -> str {
     if created { "Campaign created. $reason" } else { reason }
 }
 
+priv fn creation_failure(mut s: State, kind: str) {
+    if kind == "storage.unknown" {
+        show(mut s, .Open)
+        s.message = "Creation is unconfirmed. Check this folder before trying again."
+    } else {
+        s.message = "Couldn’t create the campaign. Choose a writable folder and an unused name."
+    }
+}
+
 priv fn create(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Random, vault.Native } {
-    s.browser.pending = true
+    if s.saveFolder == std.path.join(s.home, "Campaigns") {
+        launchpad.prepare_campaigns(s.home) catch {
+            std.sys.IoError { .. } => {
+                s.message = "Can’t use ~/Campaigns. Choose Change… to select a writable folder."
+                return false
+            }
+        }
+    }
     lifecycle.create(path) catch {
         e => {
-            s.message = if e.kind == "storage.unknown" {
-                "Creation is unconfirmed. Check this folder before trying again."
-            } else {
-                "Couldn’t create the campaign. Choose a writable folder and an unused name."
-            }
+            creation_failure(mut s, e.kind)
             return false
         }
     }
+    show(mut s, .Open)
     s.name.set("")
     true
 }
@@ -319,7 +426,7 @@ priv fn submit(mut s: State, request: Request) -> bool
 
 priv fn run(args: Vec<str>, home: str) -> u8
     needs { ui.WindowHost, routing.Native, Finder, std.sys.Fs, std.sys.Random, ipc.Native, vault.Native } {
-    let s = State { browser: launchpad.open(home, false) }
+    let s = start(home)
     if args.len() > 1 { return 2 }
     if args.len() == 1 {
         s.pending = .Some(existing(args[0]) catch { contract.Problem { .. } => return 2 })
@@ -359,7 +466,7 @@ priv fn run(args: Vec<str>, home: str) -> u8
             runner.invalidate(1)
         }
         if s.browser.pending {
-            launchpad.load(mut s.browser)
+            load_browser(mut s)
             runner.invalidate(1)
         }
         if !s.visible {
