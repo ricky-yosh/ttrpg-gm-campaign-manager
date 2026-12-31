@@ -156,7 +156,9 @@ test "only an exact local demo marker opens the starting session on a fresh layo
         identify_demo(mut s, root)
         assert tour_available(s) && !s.tour.active && gmforms.selected(s.forms) == "session:s"
         open_demo_session(mut s)
-        assert gmforms.selected(s.forms) == GUIDE_SESSION && s.c.drafts.is_empty()
+        assert gmforms.selected(s.forms) == GUIDE_SESSION && !gmforms.reading_text(s.forms).is_none()
+        open_demo_session(mut s)
+        assert !gmforms.reading_text(s.forms).is_none() && s.c.drafts.is_empty()
         assert s.press.is_none() && s.table.current == stopped()
     }
 }
@@ -184,6 +186,11 @@ test "the mounted walkthrough tracks usable controls and keyboard focus without 
         let .Some(control) = scene.rect_of(tour_control(s, scene)) else { fail mismatch() }
         let .Some(card) = scene.rect_of(tour_card()) else { fail mismatch() }
         assert clipped(card, control).w == 0.0 && card.bottom() <= s.height
+        if step == .Session {
+            assert scene.a11y.speak(tour_control(s, scene)).contains("Edit session")
+            let .Some(prose) = scene.rect_of(gmforms.reading_text(s.forms)) else { fail mismatch() }
+            assert clipped(card, prose).w == 0.0
+        }
         let next = tour_step_id(s, "next")
         let .Some(action) = scene.rect_of(next) else { fail mismatch() }
         assert action.bottom() <= card.bottom() && card.bottom() - action.bottom() <= gmstyle.space(.Inset)

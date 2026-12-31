@@ -41,7 +41,7 @@ priv fn demo_state(campaign: str, epoch: str, image: str) -> storage.State fails
         image: image.clone(), gridSize: 64, snap: true,
     }
     let session = model.Prep {
-        name: "The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nOpen Mara Vale below to learn her half of the verse. Move Mara across Bellwater Ford and ask Orin for the rest. In Puzzles, open Bellwater Lock and use their clues to turn the four dials.",
+        name: "The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nOpen Mara Vale in Linked records to learn her half of the verse. Move Mara across Bellwater Ford and ask Orin for the rest. In Puzzles, open Bellwater Lock and use their clues to turn the four dials.",
         links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER],
     }
     let note = model.Note {
