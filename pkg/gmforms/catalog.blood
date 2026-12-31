@@ -278,7 +278,7 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
     let one = compact(s) || table
     let width: ui.Sizing = if one { .Fill } else { .Fixed { pt: directory_width(s) } }
     let pad = if one { record_padding(s) } else { gmstyle.space(.Group) }
-    let inner = std.f32.min(v.width(), if one { s.width } else { directory_width(s) }) - pad * 2.0
+    let inner = std.f32.min(v.vp().w, if one { s.width } else { directory_width(s) }) - pad * 2.0
     let root = v.open_col("browser", ui.Box {
         w: width, h: .Fill, gap: gmstyle.space(.Group), pad: ui.Insets.all(pad), style: gmstyle.style(mut v, t, .Panel),
     })
