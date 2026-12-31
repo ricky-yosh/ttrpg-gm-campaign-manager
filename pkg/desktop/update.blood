@@ -33,10 +33,7 @@ priv fn run_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if name == "Agent Activity" {
         open_activity(mut s, mut cmds)
     } else if name == "Review map proposals" {
-        s.authoring = true
-        s.offersAt = 0
-        navigate(mut s, .Map)
-        s.notice = "Open Plans to inspect a proposal."
+        open_map_plans(mut s, mut cmds)
     } else {
         let page: Pane = match name {
             "Records" => .Records

@@ -107,7 +107,7 @@ test "ordinary proposal chooses once on trusted control and waits for matching r
     let s = offer_window()?
     let form = offer_text(s)
     s.notice = "Change accepted · Saved"
-    assert form.contains("Review agent proposal") && !form.contains("Head miller")
+    assert form.contains("Review record proposal") && !form.contains("Head miller")
     let origin = offer_start(mut s)?
     assert !s.notice.contains("Saved")
     let values = offer_detail()
@@ -126,6 +126,7 @@ test "ordinary proposal chooses once on trusted control and waits for matching r
     values.fields[0].result = "Mara"
     offer_reply(mut s, "proposal.review", std.json.encode(values), "")?
     assert offer_text(s).contains("Will reject") && offer_text(s).contains("Restore proposal")
+    assert offer_text(s).contains("Result")
     offer_action(mut s, .Decide(stamp, true))?
     assert s.proposals.pending.is_none()
     offer_decide(mut s, true)?
@@ -235,10 +236,17 @@ test "rejection never grants proposal values to a blocked author or uses a Save 
     let s = offer_window()?
     let item = offer_item()
     item.blocked = true
+    item.actor = "private-author"
+    item.origin = "private-origin"
     s.proposals.offers = [item.clone()]
+    let initial = s.proposals.stamp
+    offer_action(mut s, .Inbox(initial, ui.key("origin")))?
+    let inbox = offer_text(s)
+    assert inbox.contains("Author unavailable") && !inbox.contains("private-author") && !inbox.contains("PRIVATE-ORIGIN")
     let stamp = s.proposals.stamp
     offer_action(mut s, .Inspect(stamp, item, ui.key("origin")))?
     assert offer_text(s).contains("Only rejection") && !offer_text(s).contains("Head miller")
+    assert !offer_text(s).contains("private-author") && !offer_text(s).contains("PRIVATE-ORIGIN")
     offer_decide(mut s, true)?
     assert s.proposals.pending.is_none()
     offer_decide(mut s, false)?
@@ -300,7 +308,7 @@ test "inbox coalesces same-head refreshes, restarts expired pages and hides deni
     let _ = offer_next(mut s, "proposal.inbox")
     offer_reply(mut s, "proposal.inbox", "", "access.denied")?
     assert s.proposals.offers.is_empty() && s.proposals.page.offers.is_empty() && client.input(s.c, s.active) == before
-    assert !offer_text(s).contains("Review agent proposal") && s.c.cache.cursor == 1
+    assert !offer_text(s).contains("Review record proposal") && s.c.cache.cursor == 1
 }
 
 test "stale or incomplete comparisons cannot authorize even a matching callback" {
@@ -490,7 +498,7 @@ test "Records controls are reachable by keyboard and assistive activation withou
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
     assert scene.rect_of(field) == prior && scene.focused() == field
-    assert scene.a11y.speak(review).contains("Review agent proposal")
+    assert scene.a11y.speak(review).contains("Review record proposal")
     scene.input_with(mut s, .Focus(review), proposal_draw, proposal_event)
     scene.input_with(mut s, .Key { key: .Space }, proposal_draw, proposal_event)
     let _ = offer_next(mut s, "proposal.review")
@@ -901,14 +909,14 @@ test "a single proposed change keeps the decision close to its result inside Rec
         assert proposedStyle.bg == gmstyle.appearance(layout_theme(s), .Inset).bg
         let .Some(current) = scene.rect_of(field.child("Current")) else { assert false; return }
         let .Some(proposed) = scene.rect_of(field.child("Proposed")) else { assert false; return }
-        let .Some(result) = scene.rect_of(field.child("Result")) else { assert false; return }
+        assert scene.rect_of(field.child("Result")).is_none()
         let .Some(choice) = scene.rect_of(field.child("choice")) else { assert false; return }
         let .Some(accept) = scene.rect_of(root.child("decide").child("accept")) else { assert false; return }
         let .Some(reject) = scene.rect_of(root.child("decide").child("reject")) else { assert false; return }
         assert sheet.w >= 550.0 && sheet.x >= w * 0.5 - layout_theme(s).gap * 2.0 && sheet.x + sheet.w < w
         assert sheet.y > layout_theme(s).control + 4.0 && sheet.y + sheet.h < h
-        assert current.y + current.h <= proposed.y && proposed.y + proposed.h <= result.y
-        assert result.y + result.h <= choice.y && choice.y + choice.h <= accept.y
+        assert current.bottom() <= proposed.y && proposed.bottom() <= choice.y
+        assert choice.bottom() <= accept.y
         assert accept.y - (choice.y + choice.h) <= layout_theme(s).gap * 4.0
         assert reject.x + reject.w <= accept.x && accept.y + accept.h <= sheet.y + sheet.h
         assert scene.control(root.child("decide").child("accept")).is_some()
@@ -1214,4 +1222,55 @@ test "J2-R.2 hidden and detached drafts block a mounted Accept across a direct C
         assert close.close
         assert_held(s, mut held)
     }
+}
+
+test "record inbox explains review before applying, identifies the saved record and dismisses without editing" {
+    let s = offer_window()?
+    let initial = s.proposals.stamp
+    offer_action(mut s, .Inbox(initial, ui.key("origin")))?
+    let populated = offer_text(s)
+    assert populated.contains("Record proposals") && populated.contains("Review suggested edits before applying them.")
+    assert populated.contains("Mara · NPC") && populated.contains("Suggested by agent · CLI")
+    assert populated.contains("Open map plans") && !populated.contains("Head miller")
+    let panel = ui.key("private").child("forms").child("review").child("sheet").child("proposal-panel")
+    let host = ui.FakeShell {}
+    for width in [280.0f32,1180.0f32] {
+        s.width = width
+        let scene = ui.Scene.open<Msg>(544, width, 640.0)
+        defer scene.close()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+        let .Some(item) = scene.rect_of(panel.child("o")) else { assert false; return }
+        let .Some(label) = scene.rect_of(panel.child("o").child("label")) else { assert false; return }
+        let .Some(link) = scene.rect_of(panel.child("plans")) else { assert false; return }
+        assert item.h > layout_theme(s).control && item.y <= label.y && label.bottom() <= item.bottom()
+        assert item.bottom() <= link.y && link.right() <= width
+    }
+    let _ = offer_next(mut s, "proposal.inbox")
+    offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage {}), "")?
+    let empty = offer_text(s)
+    assert empty.contains("Review suggested edits before applying them.") && empty.contains("No pending edits.")
+    assert empty.contains("Refresh to check again.") && empty.contains("Open map plans")
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Dismiss(stamp))?
+    assert s.proposals.panel.is_none() && s.proposals.pending.is_none() && s.c.cache.cursor == 1
+    assert s.c.drafts.is_empty() && s.table.current == stopped()
+}
+
+test "map plans from the record inbox respect panel stamps and retain the Records tab" {
+    let s = offer_window()?
+    let original = s.active
+    let initial = s.proposals.stamp
+    offer_action(mut s, .Inbox(initial, ui.key("origin")))?
+    offer_action(mut s, .MapPlans(initial))?
+    assert s.tab == .Records && s.proposals.panel.is_some()
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .MapPlans(stamp))?
+    assert plans(s) && s.offersAt == 0 && s.proposals.panel.is_none()
+    assert s.active != original && gmlayout.binding(s.layout, original).target == "npc:mara"
+    let map = s.active
+    let cmds = ui.Cmds.new<Msg>()
+    s.query.set("Review map proposals")
+    run_search(mut s, mut cmds)
+    assert plans(s) && s.active == map && s.query.value.is_empty() && !s.notice.contains("Open Plans")
+    assert s.proposals.pending.is_none() && s.c.cache.cursor == 1 && s.table.current == stopped()
 }

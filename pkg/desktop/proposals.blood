@@ -2,6 +2,7 @@ namespace desktop;
 
 priv enum ProposalMsg {
     Inbox(u64, ui.Id)
+    MapPlans(u64)
     Inspect(u64, contract.ProposalSummary, ui.Id)
     Keep(u64, str)
     Expand(u64, str)
@@ -189,6 +190,8 @@ priv fn proposal_origin(s: State, t: Ticket, m: ProposalMsg) -> bool {
     if s.proposals.pending.is_some() || !client.ready(s.c) { return false }
     match m {
         .Inbox(id, _) => id == stamp
+        .MapPlans(id) => id == stamp && owner && t.host == 1 &&
+            s.proposals.panel is .Some(panel) && panel.summary.is_none()
         .Inspect(id, offer, _) => id == stamp && s.proposals.offers.contains(offer) &&
             (owner || gmlayout.binding(s.layout, t.editor).target == offer.target)
         .Decide(id, accept) => id == stamp && s.proposals.panel is .Some(panel) &&
@@ -207,9 +210,26 @@ priv fn proposal_prune(mut s: State) {
     }
 }
 
+priv fn open_map_plans(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.c.shielded || s.c.isolated ||
+        s.closeAsked || s.tab == .Import || layout_composing(s) { return }
+    if s.tab != .Map { open_destination(mut s, "Maps", mut cmds) }
+    if s.tab != .Map || s.unavailable { return }
+    s.authoring = true
+    s.offersAt = 0
+    display_plan(mut s)
+    resize(mut s)
+    s.changed = true
+}
+
 priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg>) {
     let t = s.hosts.dispatch
     if !proposal_origin(s, t, m) { return }
+    if m is .MapPlans(_) {
+        open_map_plans(mut s, mut cmds)
+        if plans(s) { proposal_close(mut s.proposals) }
+        return
+    }
     if m is .Dismiss(_) {
         let _ = proposal_cancel(mut s, mut cmds)
         return
