@@ -1,0 +1,58 @@
+namespace desktop;
+
+test "sidebar selection marker and full-row target persist across compact and expanded navigation" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement").child("nav-frame").child("navigation").child("destinations")
+    let selected = root.child("Records").child("action")
+    let other = root.child("NPCs").child("action")
+
+    for expanded in [true, false] {
+        if s.layout.tree.expanded != expanded {
+            let cmds = ui.Cmds.new<Msg>()
+            layout_update(mut s, .Retract, mut cmds)
+        }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(selected_bounds) = scene.rect_of(selected) else { fail mismatch() }
+        let .Some(other_bounds) = scene.rect_of(other) else { fail mismatch() }
+        let .Some(nav) = scene.rect_of(root) else { fail mismatch() }
+        assert selected_bounds.w == other_bounds.w && selected_bounds.h == other_bounds.h
+        assert selected_bounds.x >= nav.x && selected_bounds.right() <= nav.right()
+        assert selected_bounds.y >= nav.y && selected_bounds.bottom() <= nav.bottom()
+        let row = root.child("Records")
+        if expanded {
+            let found = false
+            for paint in scene.slab.v.decl.paints {
+                if scene.slab.v.decl.id[paint.node.to_u64()] != row.child("face") { continue }
+                assert paint.mark.at == ui.Rect.new(3.0, 0.0, 2.0, selected_bounds.h - 6.0)
+                assert paint.mark.pin_y is .Center
+                found = true
+            }
+            assert found
+        } else {
+            let stripe = row.child("mark").child("selection")
+            assert scene.rect_of(stripe) == .Some(ui.Rect.new(selected_bounds.x + 3.0,
+                selected_bounds.y + 3.0, 2.0, selected_bounds.h - 6.0))
+        }
+        let selected_style = shown_style(scene, selected)?
+        assert selected_style.bg == gmstyle.appearance(layout_theme(s), .Selected).bg
+        assert selected_style.hover_bg != selected_style.bg
+        assert scene.a11y.node(selected) is .Some(node) && (node.flags & ui.SELECTED) != 0
+
+        scene.input_with(mut s, .Move { x: selected_bounds.x + 4.0, y: selected_bounds.y + 4.0 }, command_view, command_input)
+        assert scene.hovered() == selected
+        scene.input_with(mut s, .Move { x: s.width - 1.0, y: s.height - 1.0 }, command_view, command_input)
+        assert scene.hovered() != selected
+        assert shown_style(scene, selected)?.bg == selected_style.bg
+
+        scene.input_with(mut s, .Focus(other), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == other && scene.focus_visible()
+        assert shown_style(scene, selected)?.bg == selected_style.bg
+        assert scene.a11y.node(selected) is .Some(node) && (node.flags & ui.SELECTED) != 0
+    }
+}
