@@ -25,20 +25,18 @@ priv fn emit(clients: Sessions, mut server: ipc.Server, work: contract.AgentWork
     if clients.gm == 0 { return }
     let frame = packet(work) catch { contract.Problem { .. } => return }
     for id in clients.watchers.items_view() {
-        if gm_watcher(clients, id) { let _ = ipc.send(mut server, id, frame.clone()) }
+        if gm_watcher(clients, id) { let _ = ipc.send(mut server, id, frame) }
     }
 }
 
 priv fn retain(mut clients: Sessions, mut server: ipc.Server, work: contract.AgentWork) needs { ipc.Native } {
     if work.state != .Cleared {
-        let updated = false
-        for index in 0..clients.work.len() {
+        let updated = for index in 0..clients.work.len() {
             if clients.work[index].id == work.id {
                 clients.work[index] = work.clone()
-                updated = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !updated {
             if clients.work.len() >= WORK_LIMIT { clients.work = clients.work.slice(1, clients.work.len()) }
             clients.work.push(work.clone())
@@ -84,7 +82,7 @@ priv fn work_start(mut clients: Sessions, mut server: ipc.Server, session: wire.
         id: "work-${vault.nonce()}-${clients.workSerial}", agent: agent(mut clients, session),
         state: .Receiving, startedAt: now, updatedAt: now,
     }
-    retain(mut clients, mut server, work.clone())
+    retain(mut clients, mut server, work)
     clients.pendingWork.insert(session.id, work)
 }
 
