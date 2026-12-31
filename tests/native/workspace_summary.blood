@@ -1,0 +1,116 @@
+namespace trial;
+
+priv fn workspace_grants() -> Vec<str> { ["catalog", "workspace.inspect"] }
+
+priv fn workspace_rules(target: str) -> J {
+    array([access_rule("workspace.inspect", target)])
+}
+
+priv fn workspace_offer(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = obj().put("capabilities", words(workspace_grants()))
+        .put("rules", workspace_rules("current")).put("handoff", flag(true))
+    let issue = t.control.call("access.grant", request)
+    let binding = json(read(issue.text("pipe")))
+    assert !exists(issue.text("pipe"))
+    assert strings(binding.get("capabilities")) == workspace_grants()
+    binding
+}
+
+priv fn workspace_start(t: Trial, binding: J, machine: bool) -> Job needs { OS, std.sys.Env } {
+    let argv: Vec<str> = [binary(), "--package", t.path.clone()]
+    for grant in workspace_grants() { argv.append_cloned(["--capability", grant.clone()]) }
+    argv.push("--proof-stdin")
+    argv.append_cloned(["workspace", "summary"])
+    if machine { argv.push("--json") }
+    let child = command(t.root, argv).start()
+    send(child.input, "${binding.raw()}\n")
+    child.close_in()
+    child
+}
+
+priv fn workspace_query(mut editor: Peer) -> str needs { OS } {
+    let frame = decode(editor.reader.line(), MAX_FRAME)
+    assert !frame.has("id") && frame.text("method") == "workspace.query"
+    let params = frame.get("params")
+    assert params.keys() == ["ticket"] && token32(params.text("ticket"))
+    params.text("ticket")
+}
+
+priv fn workspace_reply(peer: Peer, ticket: str, summary: J) needs { OS } {
+    let frame = frame("reply", "workspace.reply", obj().s("ticket", ticket).put("summary", summary))
+    let notification = frame.without(["id"])
+    send(peer.fd(), "${notification.raw()}\n")
+}
+
+priv fn workspace_summary() -> J {
+    json(r#"{"current":2,"workspaces":3,"panes":[{"index":1,"destination":"Records","active":true,"detached":false,"path":[]}],"omitted":0}"#)
+}
+
+priv fn workspace_absent(mut t: Trial, binding: J) needs { OS, std.sys.Env } {
+    let child = workspace_start(t, binding, true)
+    let result = child.finish()
+    assert result.err.is_empty()
+    assert result.machine("workspace.unavailable").get("error").get("data").text("kind") == "workspace.unavailable"
+}
+
+priv fn workspace_live(mut t: Trial, binding: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.editor.call("state.watch", anchor(t, 0))
+    let attacker = t.ordinary()
+    let _ = attacker.call("hello", binding)
+    attacker.deny("state.watch", anchor(t, 0), "access.denied")
+
+    let child = workspace_start(t, binding, false)
+    let ticket = workspace_query(mut t.editor)
+    let private = obj().n("current", 99).s("draft", "RAW-DRAFT-MUST-NOT-LEAK")
+    assert !ready(attacker.fd(), 0)
+    workspace_reply(attacker, ticket, private)
+    workspace_reply(t.editor, ticket, private)
+    workspace_reply(t.editor, ticket, workspace_summary())
+    let result = child.finish()
+    assert result.err.is_empty() && result.code == 0
+    assert result.out == "Workspace 2/3\nPane 1: records active"
+    assert !result.out.contains("RAW-DRAFT") && !result.out.contains("99")
+    for c in result.out.chars() { assert c < 128 }
+    assert t.editor.get("state.head") == before
+    assert t.control.get("presenter.status").text("mode") == "stopped"
+    attacker.close()
+}
+
+priv fn workspace_revoked(mut t: Trial, binding: J, caller: str, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let child = workspace_start(t, binding, true)
+    let ticket = workspace_query(mut t.editor)
+    let _ = t.control.call("access.revoke", obj().s("caller", caller))
+    let result = child.finish()
+    assert result.err.is_empty() && result.code != 0
+    workspace_reply(t.editor, ticket, workspace_summary())
+    let _ = audit_cli(t, ["workspace", "summary"], binding.raw(), workspace_grants(), "access.denied")
+    assert t.editor.get("state.head") == before
+}
+
+priv fn workspace_disconnected(mut t: Trial, binding: J) needs { OS, std.sys.Env } {
+    let child = workspace_start(t, binding, true)
+    let _ = workspace_query(mut t.editor)
+    t.control.close()
+    let result = child.finish()
+    assert result.err.is_empty()
+    assert result.machine("workspace.disconnected").get("error").get("data").text("kind") == "workspace.disconnected"
+}
+
+pub fn workspace_summary_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = audit_cli(t, ["workspace", "summary"], "", [], "access.denied")
+    assert t.control.call("access.restrict", obj().put("restricted", flag(true))).yes("restricted")
+    let invalid = obj().put("capabilities", words(["workspace.inspect"]))
+        .put("rules", workspace_rules("all")).put("handoff", flag(true))
+    t.control.deny("access.grant", invalid, "invalid.params")
+    let first = workspace_offer(mut t)
+    workspace_absent(mut t, first)
+    t.ensure_editor()
+    let before = t.editor.get("state.head")
+    workspace_live(mut t, first, before)
+    let status = t.control.get("access.status")
+    let caller = strings(status.get("callers"))[0]
+    workspace_revoked(mut t, first, caller, before)
+    let second = workspace_offer(mut t)
+    workspace_disconnected(mut t, second)
+    event("workspace-summary", obj().put("bounded", flag(true)).put("readOnly", flag(true)))
+}
