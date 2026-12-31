@@ -17,6 +17,8 @@ test "J3-V.4 approved live conceal starts the same reviewed and bounded gesture"
         body: r#"{"name":"Bridge","width":8,"height":8,"fogWidth":4,"fogHeight":4}"# })
     s.c.cache.rows.insert("fog:f", contract.Row { id: "fog:f", version: "1",
         body: std.json.encode(maps.Fog { map: "map:m", cells: "f800" }) })
+    let height = 260.0 + 4.0 * layout_theme(s).control
+    gmmap.resize(mut s.board, 560.0, height)
     gmmap.refresh(mut s.board, s.c, s.ctx)
     s.table.current = frame_test()
     s.table.current.liveScope = std.json.encode(presenter.LiveScope {

@@ -21,7 +21,7 @@ test "J2-M.3 subtract a swept reveal from disjoint, clipped and fully covered fo
 
 test "UX-77 the held brush has a clipped outline and a private mode label, both removed on cancel" {
     let f = fixture()?
-    let scene = ui.Scene.open<Msg>(512,560.0,380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}

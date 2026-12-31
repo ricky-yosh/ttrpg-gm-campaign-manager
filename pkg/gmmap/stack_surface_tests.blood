@@ -14,7 +14,7 @@ test "J2-M.7 Layers opens at the upper right and keyboard disclosures preserve t
     let header = panel.child("header")
     let row = panel.child("rows").child("layer:mill")
     let .Some(grip) = scene.rect_of(row.child("drag")) else { fail invalid() }
-    assert grip.h == 38.0
+    assert grip.h == f.s.theme.control + gmstyle.space(.Related) && grip.w == grip.h
     let rename = panel.child("organize").child("rename")
     let add = header.child("add").child("action")
     let actions = header.child("actions").child("action")
