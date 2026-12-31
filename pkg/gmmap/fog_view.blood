@@ -41,10 +41,18 @@ priv fn fog_band<M>(mut v: ui.View<M>, t: Transform, m: maps.MapRecord, cells: m
     v.tri(ui.engine.tri_inst(x,y, right,bottom, x,bottom, ink,ink,ink, 1.0,ui.engine.NO_CLIP,sharp))
 }
 
+priv fn fog_alpha(s: State, live: bool) -> f32 {
+    (if live { s.playerOpacity } else { s.gmOpacity }).to_f32() / 100.0
+}
+
+priv fn fog_ink(s: State, live: bool) -> ui.Color {
+    ui.Color.from_rgb(s.fogColor.to_u32(), fog_alpha(s, live))
+}
+
 priv fn fog_plane<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
     let m = s.board.map
     let all = !s.board.fog.is_empty() && s.board.cells.cells.is_empty()
-    let shade = gmstyle.fog_color(s.theme,s.gesture.presenting && s.tool == .Reveal)
+    let shade = fog_ink(s,s.gesture.presenting)
     if s.fog.failed { fill(mut v,at,shade); return }
     if s.tool == .Reveal && !s.gesture.preview.is_empty() && !s.fog.dirty && s.fog.tiles.is_empty() {
         let bands = remaining_fog(m, all, s.fog.runs, s.gesture.preview)

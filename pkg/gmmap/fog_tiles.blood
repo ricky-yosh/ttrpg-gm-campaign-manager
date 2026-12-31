@@ -90,7 +90,7 @@ priv fn release_fog(mut f: Shade, mut w: ui.Window) needs { ui.WindowHost } {
 }
 
 priv fn sync_fog(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
-    let ink = gmstyle.fog_color(s.theme,false)
+    let ink = ui.Color.from_rgb(s.fogColor.to_u32(),1.0)
     if s.fog.dirty || (!s.fog.tiles.is_empty() && s.fog.tiles[0].ink != ink) {
         release_fog(mut s.fog,mut w)
         s.fog.runs = shade_runs(s.board)
@@ -124,7 +124,7 @@ priv fn sync_fog(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
 
 priv fn draw_fog_tiles<M>(mut v: ui.View<M>, s: State, t: Transform) {
     if s.fog.dirty || s.fog.tiles.is_empty() { return }
-    let opacity = gmstyle.fog_color(s.theme,s.gesture.presenting && s.tool == .Reveal).a
+    let opacity = fog_alpha(s,s.gesture.presenting)
     let style = v.style(ui.Style { opacity, transition:.Snap })
     for i in 0..s.fog.tiles.len() {
         let tile = s.fog.tiles[i]
