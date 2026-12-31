@@ -28,8 +28,10 @@ pub fn spread_inset(t: Theme, width: f32, minimum: f32) -> f32 {
     std.f32.max(minimum, (width - 1088.0 * t.scale) * 0.5)
 }
 
+pub fn page_width(t: Theme) -> f32 { 824.0 * t.scale }
+
 pub fn page_inset(t: Theme, width: f32, minimum: f32) -> f32 {
-    std.f32.max(minimum, (width - 824.0 * t.scale) * 0.5)
+    std.f32.max(minimum, (width - page_width(t)) * 0.5)
 }
 
 @derive(Copy, std.Eq)

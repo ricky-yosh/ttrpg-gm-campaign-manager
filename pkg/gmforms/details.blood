@@ -54,7 +54,7 @@ priv fn reference_label<M>(s: State, c: client.State, item: InlineReference, rev
 
 priv fn linked<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     if s.form.page == .Read && s.form.links.is_empty() { return }
-    rule(mut v, s.theme, "links-divider")
+    if !spread(s) { rule(mut v, s.theme, "links-divider") }
     gmstyle.text(mut v, page_type(s), "linked-heading", "Linked records", .Section)
     let current = row(c, selected(s))
     let changed = current.version != s.form.base.version

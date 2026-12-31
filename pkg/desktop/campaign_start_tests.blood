@@ -34,7 +34,7 @@ test "an ordinary blank campaign opens on actionable Records and exposes Maps in
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.a11y.speak(index.child("empty")).contains("Start with a session or NPC")
     assert scene.control(start_browser(s).child("filter")).is_none()
-    assert scene.a11y.speak(start_browser(s).child("heading").child("new")).contains("Other record types")
+    assert scene.a11y.speak(index.child("other")).contains("Other record types")
     let sessionAction = index.child("empty-actions").child("empty-session")
     let npcAction = index.child("empty-actions").child("empty-npc")
     assert scene.control(sessionAction).is_some()
