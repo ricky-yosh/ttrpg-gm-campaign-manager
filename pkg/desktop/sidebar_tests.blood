@@ -45,9 +45,10 @@ priv fn rendered_sidebar_selection(s: State, backing: ui.BackingScale, expanded:
     assert sx == sy && sx == (if backing is .Scale1x { 1.0 } else { 2.0 })
     let sample_y = ((selected_bounds.y + selected_bounds.h * 0.5) * sy).to_u64()
     let idle_y = ((idle_bounds.y + idle_bounds.h * 0.5) * sy).to_u64()
-    let stripe_x = ((selected_bounds.x + 4.0) * sx).to_u64()
-    let fill_x = ((selected_bounds.x + 6.0) * sx).to_u64()
-    let idle_x = ((idle_bounds.x + 4.0) * sx).to_u64()
+    let marker_inset = gmstyle.space(.Tight)
+    let stripe_x = ((selected_bounds.x + marker_inset) * sx).to_u64()
+    let fill_x = ((selected_bounds.x + marker_inset + ui.tokens.BORDER_FOCUS) * sx).to_u64()
+    let idle_x = ((idle_bounds.x + marker_inset) * sx).to_u64()
     let theme = layout_theme(s)
     let stripe = if expanded {
         gmstyle.appearance(theme, .Active).bg ?? ui.Color.clear()
@@ -56,8 +57,8 @@ priv fn rendered_sidebar_selection(s: State, backing: ui.BackingScale, expanded:
     }
     let selected_fill = gmstyle.appearance(theme, .Selected).bg ?? ui.Color.clear()
     let idle_fill = gmstyle.appearance(theme, .Chrome).bg ?? ui.Color.clear()
-    let top = ((selected_bounds.y + 3.0) * sy).to_u64()
-    let bottom = ((selected_bounds.bottom() - 3.0) * sy).to_u64()
+    let top = ((selected_bounds.y + marker_inset) * sy).to_u64()
+    let bottom = ((selected_bounds.bottom() - marker_inset) * sy).to_u64()
     for y in top..bottom { assert pixel_is_color(pixels, size, stripe_x, y, stripe) }
     assert !pixel_is_color(pixels, size, stripe_x, top - 1, stripe)
     assert !pixel_is_color(pixels, size, stripe_x, bottom, stripe)
@@ -89,19 +90,22 @@ test "sidebar selection marker and full-row target persist across compact and ex
         assert selected_bounds.x >= nav.x && selected_bounds.right() <= nav.right()
         assert selected_bounds.y >= nav.y && selected_bounds.bottom() <= nav.bottom()
         let row = root.child("Records")
+        let marker_inset = gmstyle.space(.Tight)
         if expanded {
             let found = false
             for paint in scene.slab.v.decl.paints {
                 if scene.slab.v.decl.id[paint.node.to_u64()] != row.child("face") { continue }
-                assert paint.mark.at == ui.Rect.new(3.0, 0.0, 2.0, selected_bounds.h - 6.0)
+                assert paint.mark.at == ui.Rect.new(marker_inset, 0.0, ui.tokens.BORDER_FOCUS,
+                    selected_bounds.h - 2.0 * marker_inset)
                 assert paint.mark.pin_y is .Center
                 found = true
             }
             assert found
         } else {
             let stripe = row.child("mark").child("selection")
-            assert scene.rect_of(stripe) == .Some(ui.Rect.new(selected_bounds.x + 3.0,
-                selected_bounds.y + 3.0, 2.0, selected_bounds.h - 6.0))
+            assert scene.rect_of(stripe) == .Some(ui.Rect.new(selected_bounds.x + marker_inset,
+                selected_bounds.y + marker_inset, ui.tokens.BORDER_FOCUS,
+                selected_bounds.h - 2.0 * marker_inset))
         }
         let selected_style = shown_style(scene, selected)?
         assert selected_style.bg == gmstyle.appearance(layout_theme(s), .Selected).bg

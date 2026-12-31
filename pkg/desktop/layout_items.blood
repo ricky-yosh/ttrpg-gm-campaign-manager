@@ -42,8 +42,9 @@ priv fn item_face(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutI
         })
     }
     if item.marker {
+        let offset = gmstyle.space(.Tight)
         let _ = v.paint_rect(ui.PaintRect {
-            pin_y: .Center, at: ui.Rect.new(3.0, 0.0, 2.0, t.control - 6.0), fill: edge,
+            pin_y: .Center, at: ui.Rect.new(offset, 0.0, ui.tokens.BORDER_FOCUS, t.control - 2.0 * offset), fill: edge,
         })
     }
     if drawIcon { gmstyle.symbol(mut v, "symbol", item.symbol, icon, st.color ?? ui.Color.clear()) }
