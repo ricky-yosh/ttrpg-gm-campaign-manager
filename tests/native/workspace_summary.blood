@@ -68,7 +68,7 @@ priv fn workspace_live(mut t: Trial, binding: J, before: J) needs { OS, std.sys.
     workspace_reply(t.editor, ticket, workspace_summary())
     let result = child.finish()
     assert result.err.is_empty() && result.code == 0
-    assert result.out == "Workspace 2/3\nPane 1: records active"
+    assert result.out == "Workspace 2/3\nPane 1: records active\n"
     assert !result.out.contains("RAW-DRAFT") && !result.out.contains("99")
     for c in result.out.chars() { assert c < 128 }
     assert t.editor.get("state.head") == before
@@ -98,13 +98,14 @@ priv fn workspace_disconnected(mut t: Trial, binding: J) needs { OS, std.sys.Env
 
 pub fn workspace_summary_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = audit_cli(t, ["workspace", "summary"], "", [], "access.denied")
+    t.disconnect()
+    t.ensure_editor()
     assert t.control.call("access.restrict", obj().put("restricted", flag(true))).yes("restricted")
     let invalid = obj().put("capabilities", words(["workspace.inspect"]))
         .put("rules", workspace_rules("all")).put("handoff", flag(true))
     t.control.deny("access.grant", invalid, "invalid.params")
     let first = workspace_offer(mut t)
     workspace_absent(mut t, first)
-    t.ensure_editor()
     let before = t.editor.get("state.head")
     workspace_live(mut t, first, before)
     let status = t.control.get("access.status")

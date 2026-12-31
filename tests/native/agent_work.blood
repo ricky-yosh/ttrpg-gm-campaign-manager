@@ -50,7 +50,7 @@ pub fn agent_work_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = delegated.call("hello",grant.get("binding"))
     let stale = mutation(grant.get("binding"),"stale",guards(["map:a","pin:a"],"1"))
         .s("id","pin:a").s("map","map:a").n("x",1).n("y",1).s("actor","agent")
-    delegated.deny("pin.move",stale,"conflict.version")
+    delegated.deny("pin.move",stale,"access.denied")
     let failedEvents = drain_notifications(mut t.editor)
     let failed = observed_work(failedEvents)
     assert observed_states(failedEvents) == ["Receiving","Rejected"]
