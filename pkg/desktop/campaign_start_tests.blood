@@ -1,0 +1,113 @@
+namespace desktop;
+
+priv fn empty_campaign(width: f32, height: f32) -> State fails { contract.Problem } {
+    let s = chrome_fixture(width, height, 1.0)?
+    s.c.cache.rows.clear()
+    s.c.cache.cursor += 1
+    refresh(mut s)
+    s
+}
+
+priv fn start_records(s: State) -> ui.Id {
+    layout_parent(s.active).child("workspace").child("forms").child("records").child("browser").child("index")
+}
+
+priv fn start_sidebar() -> ui.Id {
+    ui.key("root").child("arrangement").child("nav-frame").child("navigation").child("destinations")
+}
+
+test "an ordinary blank campaign opens on actionable Records and exposes Maps in the main window" {
+    let s = empty_campaign(1120.0, 760.0)?
+    assert s.tab == .Records && gmlayout.active(s.layout) == s.active
+    assert gmlayout.binding(s.layout, s.active).kind == .Records
+    assert !tour_available(s)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let index = start_records(s)
+    let nav = start_sidebar()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(index.child("empty")).contains("Start with a session or NPC")
+    assert scene.control(index.child("empty-session")).is_some()
+    assert scene.control(index.child("empty-npc")).is_some()
+    let maps = nav.child("Maps").child("action")
+    assert scene.control(maps).is_some() && scene.a11y.speak(maps).contains("Maps")
+    assert s.c.drafts.is_empty() && s.c.cache.cursor == 2 && s.press.is_none() && s.ordinary.is_none()
+    scene.input_with(mut s, .Activate(maps), command_view, command_input)
+    assert s.tab == .Map && gmlayout.binding(s.layout, s.active).kind == .Map
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let view = std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? ""
+    assert view.contains("Import an image or create a map in Records")
+    let mapPanel = layout_parent(s.active).child("workspace").child("map").child("panel")
+    let importLocations = [mapPanel.child("options").child("picker").child("import"),
+        mapPanel.child("tools").child("picker").child("import"),
+        mapPanel.child("inspector").child("options").child("picker").child("import")]
+    let importFound = false
+    for importer in importLocations {
+        if scene.control(importer).is_some() && scene.a11y.speak(importer).contains("Import image") { importFound = true }
+    }
+    assert importFound
+    assert s.c.drafts.is_empty() && s.c.cache.cursor == 2 && s.press.is_none() && s.ordinary.is_none()
+}
+
+test "the first session action creates a private draft only after explicit activation" {
+    let s = empty_campaign(1120.0, 760.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let action = start_records(s).child("empty-session")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(action), command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    assert s.tab == .Records && gmforms.selected(s.forms).starts_with("session:")
+    assert client.draft(s.c, s.active, gmforms.selected(s.forms)).is_some()
+    assert s.c.cache.cursor == 2 && s.table.current == stopped()
+    assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+}
+
+test "the first NPC action creates a private draft without changing campaign or presenter state" {
+    let s = empty_campaign(1120.0, 760.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let action = start_records(s).child("empty-npc")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Activate(action), command_view, command_input)
+    assert s.tab == .Records && gmforms.selected(s.forms).starts_with("npc:")
+    assert client.draft(s.c, s.active, gmforms.selected(s.forms)).is_some()
+    assert s.c.cache.cursor == 2 && s.table.current == stopped()
+    assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+}
+
+test "browsing from a restored record to Maps and back preserves the selected draft" {
+    let s = chrome_fixture(1120.0, 760.0, 1.0)?
+    s.c.cache.cursor = 2
+    s.c.cache.rows.insert("session:s", contract.Row { id: "session:s", version: "1", body: r#"{"name":"River Crossing"}"# })
+    refresh(mut s)
+    let editor = s.active
+    gmlayout.bind(mut s.layout, editor, .Records, "session:s")
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    client.edit_for(mut s.c, editor, "session:s", r#"{"name":"River Crossing draft"}"#)?
+    let drafts = s.c.drafts.clone()
+    let cursor = s.c.cache.cursor
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let maps = start_sidebar().child("Maps").child("action")
+    scene.input_with(mut s, .Activate(maps), command_view, command_input)
+    assert s.tab == .Map && gmlayout.active(s.layout) != editor
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Activate(start_sidebar().child("Records").child("action")), command_view, command_input)
+    assert s.tab == .Records
+    assert gmlayout.active(s.layout) == editor
+    assert gmlayout.binding(s.layout, editor).target == "session:s"
+    let .Some(draft) = client.draft(s.c, editor, "session:s") else { fail mismatch() }
+    assert gmforms.selected(s.forms) == "session:s" && draft.local.contains("River Crossing draft")
+    assert s.c.drafts == drafts && s.c.cache.cursor == cursor && s.table.current == stopped()
+    assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+}
