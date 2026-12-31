@@ -21,6 +21,7 @@ pub struct Session {
     priv matched: u64 = 0,
     priv failure: str = "",
     priv game: puzzle.Game,
+    priv launch: Option<puzzle.Launch> = .None,
 }
 
 pub fn Session.new() -> Session {
@@ -30,15 +31,20 @@ pub fn Session.new() -> Session {
 pub fn active(s: Session) -> bool { !s.token.is_empty() }
 
 pub fn close(mut s: Session) needs { Native } {
-    if s.child > 0 { Native.stop(s.child, s.channel) }
+    stop_child(mut s)
     puzzle.finish(mut s.game)
-    s.child = -1
-    s.channel = -1
     s.token = ""
     s.deadline = 0
     s.bootUntil = 0
     s.matched = 0
     s.failure = ""
+    s.launch = .None
+}
+
+priv fn stop_child(mut s: Session) needs { Native } {
+    if s.child > 0 { Native.stop(s.child, s.channel) }
+    s.child = -1
+    s.channel = -1
 }
 
 priv fn lost(mut s: Session, reason: str) needs { Native } {
@@ -110,10 +116,9 @@ priv fn exchange(s: Session, request: str, ms: u32) -> str needs { Native } fail
     }
 }
 
-priv fn begin(mut s: Session, fresh: str, launch: puzzle.Launch) needs { Native } fails { contract.Problem } {
+priv fn start_child(mut s: Session, fresh: str, launch: puzzle.Launch) needs { Native } fails { contract.Problem } {
     if fresh.len() != 32 || !s.token.is_empty() { fail contract.Problem { kind: "puzzle.state" } }
     errdefer close(mut s)
-    s.game = puzzle.open(launch)?
     let now = Native.now_ms()
     s.deadline = now + 30 * 60 * 1000
     s.bootUntil = now + 5000
@@ -123,6 +128,29 @@ priv fn begin(mut s: Session, fresh: str, launch: puzzle.Launch) needs { Native 
     let init = "${std.json.encode(launch)}\n"
     if Native.init(s.channel, init) != 1 { fail contract.Problem { kind: "puzzle.unavailable" } }
     s.token = fresh.clone()
+}
+
+priv fn begin(mut s: Session, fresh: str, launch: puzzle.Launch, move game: puzzle.Game) needs { Native } fails { contract.Problem } {
+    if fresh.len() != 32 || !s.token.is_empty() { fail contract.Problem { kind: "puzzle.state" } }
+    s.game = game
+    s.launch = .Some(launch.clone())
+    start_child(mut s, fresh, launch)?
+}
+
+priv fn reset(mut s: Session, request: puzzle.Reset, fresh: str) needs { Native } fails { contract.Problem } {
+    if fresh.len() != 32 || s.token.is_empty() || s.token != request.session || s.bootUntil > 0 ||
+        puzzle.status(s.game, s.token).turn != request.turn {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    let .Some(launch) = s.launch.clone() else { fail contract.Problem { kind: "puzzle.state" } }
+    puzzle.reset(mut s.game)?
+    stop_child(mut s)
+    s.token = ""
+    s.deadline = 0
+    s.bootUntil = 0
+    s.matched = 0
+    s.failure = ""
+    start_child(mut s, fresh, launch)?
 }
 
 priv fn play(mut s: Session, moveRequest: puzzle.Move) needs { Native } fails { contract.Problem } {
@@ -141,7 +169,8 @@ priv fn play(mut s: Session, moveRequest: puzzle.Move) needs { Native } fails { 
 
 pub fn handle(mut s: Session, method: str, params: str, freshSession: str) -> str needs { Native } fails { contract.Problem } {
     let _ = current(mut s)
-    if !s.failure.is_empty() && (method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish") {
+    if !s.failure.is_empty() && (method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish" ||
+        method == "puzzle.reset") {
         fail contract.Problem { kind: std.mem.take(mut s.failure) }
     }
     match method {
@@ -153,7 +182,8 @@ pub fn handle(mut s: Session, method: str, params: str, freshSession: str) -> st
                     std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
                 }
             }
-            begin(mut s, freshSession, launch)?
+            let game = puzzle.open(launch)?
+            begin(mut s, freshSession, launch, move game)?
         }
         "puzzle.status" => {
             if params != "{}" { fail contract.Problem { kind: "invalid.params" } }
@@ -171,8 +201,21 @@ pub fn handle(mut s: Session, method: str, params: str, freshSession: str) -> st
             if s.token.is_empty() || s.token != request.session { fail contract.Problem { kind: "conflict.version" } }
             close(mut s)
         }
+        "puzzle.reset" => {
+            let request = std.json.decode<puzzle.Reset>(params) catch {
+                std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+            }
+            reset(mut s, request, freshSession)?
+        }
         _ => fail contract.Problem { kind: "access.denied" }
     }
+    std.json.encode(status(s))
+}
+
+pub fn start_setup(mut s: Session, launch: puzzle.Launch, answer: str, freshSession: str)
+    -> str needs { Native } fails { contract.Problem } {
+    let game = puzzle.open_setup(launch, answer)?
+    begin(mut s, freshSession, launch, move game)?
     std.json.encode(status(s))
 }
 

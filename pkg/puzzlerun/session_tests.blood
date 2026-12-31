@@ -17,6 +17,24 @@ test "closed sessions cannot submit a scene, promote, or restart implicitly" {
     }
 }
 
+test "reset requires the current active session and turn before changing owner state" {
+    provide { Native } {
+        let launch = puzzle.Launch { digest: puzzle.classic().digest, setting: 0 }
+        let s = Session { game: puzzle.start(), token: "active", launch: .Some(launch) }
+        defer close(mut s)
+        for request in [
+            puzzle.Reset { session: "stale", turn: 0 },
+            puzzle.Reset { session: "active", turn: 1 },
+        ] {
+            let rejected = try handle(mut s, "puzzle.reset", std.json.encode(request), "new-session-000000000000000000000")
+            assert (match rejected { .Err(problem) => problem.kind, .Ok(_) => "" }) == "conflict.version"
+        }
+        assert s.token == "active" && puzzle.status(s.game, s.token).turn == 0
+        assert (try handle(mut s, "puzzle.reset", r#"{"session":"active","turn":0,"answer":"secret"}"#, "new-session-000000000000000000000")).is_err()
+        assert s.token == "active" && puzzle.status(s.game, s.token).turn == 0
+    }
+}
+
 test "an idle tick retires an expired game and preserves its timeout for the GM" {
     provide { Native } {
         let s = Session.new()

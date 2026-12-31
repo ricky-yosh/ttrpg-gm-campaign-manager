@@ -24,6 +24,13 @@ pub struct Finish {
     pub session: str,
 }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Reset {
+    pub session: str,
+    pub turn: u64,
+}
+
 pub fn status(game: Game, session: str) -> Status {
     if session.is_empty() || !game.active || game.pending { return Status {} }
     Status {

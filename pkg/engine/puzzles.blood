@@ -19,7 +19,7 @@ priv fn sync_puzzle(mut owner: Owner) needs { puzzlerun.Native } {
     presenter.sync_puzzle(mut owner.display, active)
 }
 
-priv fn resolve_setup(owner: Owner, saved: puzzle.Saved) -> puzzle.Launch fails { contract.Problem } {
+priv fn resolve_setup(owner: Owner, saved: puzzle.Saved) -> (puzzle.Launch, str) fails { contract.Problem } {
     if !saved.setup.starts_with("puzzlesetup:") || contract.version(saved.version)? == 0 {
         fail contract.Problem { kind: "invalid.params" }
     }
@@ -30,16 +30,25 @@ priv fn resolve_setup(owner: Owner, saved: puzzle.Saved) -> puzzle.Launch fails 
     if d.id != setup.packageId || d.version != setup.packageVersion {
         fail contract.Problem { kind: "puzzle.unavailable" }
     }
-    puzzle.Launch { digest: setup.digest, setting: setup.setting }
+    let _ = puzzle.for_setup(d, setup.setting, setup.answer)?
+    (puzzle.Launch { digest: setup.digest, setting: setup.setting }, setup.answer)
 }
 
 priv fn puzzle_control(mut owner: Owner, method: str, params: str) -> str
     needs { vault.Native, puzzlerun.Native } fails { contract.Problem } {
+    sync_puzzle(mut owner)
     defer sync_puzzle(mut owner)
+    if method == "puzzle.reset" {
+        return puzzlerun.handle(mut owner.game, method, params, vault.nonce())?
+    }
     if method != "puzzle.start" { return puzzlerun.handle(mut owner.game, method, params, "")? }
     let saved = (try std.json.decode<puzzle.Saved>(params)).ok()
-    let request = if saved is .Some(ref) { std.json.encode(resolve_setup(owner, ref)?) } else { params.clone() }
-    let result = puzzlerun.handle(mut owner.game, method, request, vault.nonce())?
+    let result = if saved is .Some(ref) {
+        let (launch, answer) = resolve_setup(owner, ref)?
+        puzzlerun.start_setup(mut owner.game, launch, answer, vault.nonce())?
+    } else {
+        puzzlerun.handle(mut owner.game, method, params, vault.nonce())?
+    }
     owner.puzzleSetup = saved
     result
 }
