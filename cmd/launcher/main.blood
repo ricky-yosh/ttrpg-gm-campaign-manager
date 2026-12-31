@@ -11,6 +11,7 @@ priv extern service Finder {
 priv struct Request {
     path: str,
     create: bool = false,
+    demo: bool = false,
 }
 
 @derive(Copy)
@@ -27,6 +28,7 @@ priv struct State {
     home: str,
     saveFolder: str,
     screen: Page = .Welcome,
+    demoMode: bool = false,
     browser: launchpad.Browser,
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     visit: Option<Visit> = .None,
@@ -47,6 +49,7 @@ priv struct State {
 priv enum Msg {
     Browse(launchpad.Msg),
     Show(Page),
+    TryDemo,
     UseFolder(str),
     Name(ui.FieldChange),
     Create,
@@ -284,7 +287,7 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
 priv fn welcome(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     gmstyle.text(mut v, t, "title", "Campaign GM", .Title)
-    gmstyle.text(mut v, t, "intro", "Create a campaign or open one from your private workspace.", .Text)
+    gmstyle.text(mut v, t, "intro", "Create a campaign, try a private example, or open one from your workspace.", .Text)
     let actions = if v.width() < 420.0 * t.scale {
         v.open_col("actions", ui.Box { w: .Fill, gap: gmstyle.space(.Group) })
     } else {
@@ -292,6 +295,7 @@ priv fn welcome(s: State, mut v: ui.View<Msg>) {
     }
     gmstyle.action(mut v, t, "new", "New campaign", gmstyle.Control { role: .Confirm, w: .Fill, name: "Start a new campaign" }, .Show(.New))
     gmstyle.action(mut v, t, "open", "Open campaign", gmstyle.Control { role: .Link, w: .Fill, name: "Browse for an existing campaign" }, .Show(.Open))
+    gmstyle.action(mut v, t, "demo", "Try demo", gmstyle.Control { role: .Link, w: .Fill, name: "Create a private copy of the Bellwater Ford demo" }, .TryDemo)
     v.end(move actions)
     if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
     gmstyle.section(mut v, t, "recent", "Recent campaigns")
@@ -322,7 +326,10 @@ priv fn new_campaign(s: State, mut v: ui.View<Msg>) {
         gmstyle.text(mut v, t, "opening", "Opening campaign…", .Pending)
         return
     }
-    gmstyle.text(mut v, t, "title", "New campaign", .Title)
+    gmstyle.text(mut v, t, "title", if s.demoMode { "Try the Bellwater Ford demo" } else { "New campaign" }, .Title)
+    if s.demoMode {
+        gmstyle.text(mut v, t, "demo-guidance", "Create a private copy to explore. Your edits stay in that copy.", .Text)
+    }
     v.col("new", ui.Box { gap: t.gap }) { mut v =>
         gmstyle.text(mut v, t, "label", "Campaign name", .Text)
         gmstyle.field(mut v, t, "name", "New campaign name", s.name) { move edit => .Name(move edit) }
@@ -331,7 +338,7 @@ priv fn new_campaign(s: State, mut v: ui.View<Msg>) {
         if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
         let reason = creation_block(s)
         let spec = gmstyle.Control { role: .Confirm, disabled: !reason.is_empty(), name: reason, w: .Fill }
-        gmstyle.action(mut v, t, "create", "Create and open", spec, .Create)
+        gmstyle.action(mut v, t, "create", if s.demoMode { "Create demo copy and open" } else { "Create and open" }, spec, .Create)
     }
     gmstyle.divider(mut v, t, "rule")
     gmstyle.action(mut v, t, "open", "Open existing campaign…", gmstyle.Control { role: .Link, disabled: s.composing, w: .Fill }, .Show(.Open))
@@ -390,10 +397,20 @@ priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
         .Page(down) => if s.visible { s.page = .Some(down) }
         .Show(screen) => {
             if s.visible && !s.composing && s.pending.is_none() {
-                if screen == .Welcome { s.screen = .Welcome; s.message = "" }
-                else { show(mut s, screen) }
-                if screen == .Welcome { s.browser.pending = false }
+                if screen == .Welcome {
+                    if s.demoMode { s.name.set("") }
+                    s.screen = .Welcome
+                    s.message = ""
+                    s.demoMode = false
+                    s.browser.pending = false
+                } else { show(mut s, screen) }
             }
+        }
+        .TryDemo => {
+            if !s.visible || s.screen != .Welcome || s.pending.is_some() || s.composing { return }
+            s.demoMode = true
+            s.name.set("Bellwater Ford")
+            show(mut s, .New)
         }
         .OpenRecent(path) => {
             if !s.visible || s.screen != .Welcome || s.pending.is_some() || !s.recent.contains(path) { return }
@@ -439,6 +456,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
                     return
                 }
             }
+            action.demo = s.demoMode
             s.pending = .Some(action)
         }
         .Browse(event) => {
@@ -487,7 +505,43 @@ priv fn creation_failure(mut s: State, kind: str) {
     }
 }
 
-priv fn create(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Random, vault.Native } {
+priv fn create_demo(mut s: State, path: str) -> bool
+    needs { std.sys.Fs, std.sys.Random, std.os.Libc, vault.Native } {
+    let occupied = match try std.sys.Fs.lstat(path) {
+        .Ok(_) => true
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => false
+        .Err(_) => true
+    }
+    if occupied {
+        s.message = "That destination already exists. Choose a new name or folder. Existing campaigns are never changed."
+        return false
+    }
+    if !prepare_destination(mut s) { return false }
+    let identity = lifecycle.create_demo(path) catch {
+        e => {
+            if e.kind == "storage.unknown" {
+                show(mut s, .Open)
+                s.message = "Demo creation is unconfirmed. Check this folder before trying again."
+            } else {
+                s.message = "Couldn’t create the demo copy. Choose a writable folder and an unused name."
+            }
+            return false
+        }
+    }
+    profile.remember_demo(s.profileRoot, identity.campaign, identity.epoch) catch {
+        std.os.Errno { .. } => {
+            show(mut s, .Open)
+            s.message = "The demo copy was created, but its private demo marker could not be saved. Check the folder and open the copy manually."
+            return false
+        }
+    }
+    show(mut s, .Open)
+    s.demoMode = false
+    s.name.set("")
+    true
+}
+
+priv fn prepare_destination(mut s: State) -> bool needs { std.sys.Fs } {
     if s.saveFolder == std.path.join(s.home, "Campaigns") {
         launchpad.prepare_campaigns(s.home) catch {
             std.sys.IoError { .. } => {
@@ -496,6 +550,11 @@ priv fn create(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Rand
             }
         }
     }
+    true
+}
+
+priv fn create(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Random, vault.Native } {
+    if !prepare_destination(mut s) { return false }
     lifecycle.create(path) catch {
         e => {
             creation_failure(mut s, e.kind)
@@ -508,8 +567,8 @@ priv fn create(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Rand
 }
 
 priv fn submit(mut s: State, request: Request) -> bool
-    needs { std.sys.Fs, std.sys.Random, ipc.Native, vault.Native } {
-    if request.create && !create(mut s, request.path) { return false }
+    needs { std.sys.Fs, std.sys.Random, std.os.Libc, ipc.Native, vault.Native } {
+    if request.create && !(if request.demo { create_demo(mut s, request.path) } else { create(mut s, request.path) }) { return false }
     let opened = launch(request.path) catch {
         e => {
             s.message = open_failure(e.kind, request.create)
