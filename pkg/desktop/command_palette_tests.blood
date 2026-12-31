@@ -28,6 +28,15 @@ test "Cmd K and the whole toolbar target open the same keyboard palette without 
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.focused() == query_id()
     assert scene.rect_of(workspace) == initialBounds
+    let close = palette_id().child("heading").child("close").child("action")
+    assert scene.a11y.speak(close).contains("Close command palette")
+    let .Some(button) = scene.rect_of(close) else { fail mismatch() }
+    let cx = button.x + button.w * 0.5
+    let cy = button.y + button.h * 0.5
+    scene.input_with(mut s, .Down { x: cx, y: cy }, command_view, command_input)
+    scene.input_with(mut s, .Up { x: cx, y: cy }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == trigger && !s.palette.open
 }
 
 test "command palette filters results, moves selection and reports an empty query without leaving drafts" {
@@ -57,7 +66,9 @@ test "command palette filters results, moves selection and reports an empty quer
     assert scene.a11y.speak(query_id()).contains("Settings")
     scene.input_with(mut s, .Key { key: .Down }, command_view, command_input)
     assert palette_state(s).highlighted == .Some(0u32)
-    scene.input_with(mut s, .Activate(palette_id().child("heading").child("clear").child("action")), command_view, command_input)
+    let clear = palette_id().child("heading").child("clear")
+    assert scene.a11y.speak(clear).contains("Clear")
+    scene.input_with(mut s, .Activate(clear), command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.query.value.is_empty() && scene.focused() == query_id()
     scene.input_with(mut s, .Commit { text: "no such command", composed: false }, command_view, command_input)

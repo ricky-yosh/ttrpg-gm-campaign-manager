@@ -190,8 +190,12 @@ priv fn palette_draw(s: State, host: u64, editor: u64, width: f32, height: f32, 
             row.on_key(.Down, ui.Mods {}, .PaletteMove(true))
             row.on_key(.Up, ui.Mods {}, .PaletteMove(false))
             row.on_key(.Enter, ui.Mods {}, .Run)
-            if !query.value.is_empty() { gmstyle.icon(mut row, t, "clear", "xmark", "Clear search", false, t.control, .PaletteClear) }
-            gmstyle.icon(mut row, t, "close", "escape", "Close command palette", false, t.control, .PaletteClose)
+            if !query.value.is_empty() {
+                gmstyle.action(mut row, t, "clear", "Clear", gmstyle.Control {
+                    role: .Link, h: .Fixed { pt: t.control }, name: "Clear search",
+                }, .PaletteClear)
+            }
+            gmstyle.icon(mut row, t, "close", "xmark", "Close command palette", false, t.control, .PaletteClose)
         }
         panel.describe_pane_title("Command palette")
         if names.is_empty() {
