@@ -62,6 +62,36 @@ priv fn road_controls_queue(mut scene: ui.Scene<Msg>, mut app: RoadControls, id:
     scene.input_with(mut app, .Key { key: .Enter }, road_controls_draw, road_controls_on)
 }
 
+test "sample a named road into a new brush from the narrow GM panel" {
+    let app = RoadControls { state: open(), client: road_client()? }
+    refresh(mut app.state, app.client, road_controls_context())
+    let saved = app.client.cache.rows.clone()
+    let scene = ui.Scene.open<Msg>(2048, 332.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    road_controls_frame(mut scene, app, mut host)
+    road_controls_tap(mut scene, mut app, road_controls_root().child("tabs").child("Roads"))?
+    road_controls_frame(mut scene, app, mut host)
+    let tool = "Sample road"
+    road_controls_tap(mut scene, mut app, road_controls_content("Roads", "").child("tools-2").child(tool))?
+    road_controls_frame(mut scene, app, mut host)
+    for (key, label, value) in [("Run","Road ID","lane"), ("Brush","New brush ID","granite"),
+        ("Start node","From junction","a"), ("End node","To junction","fork")] {
+        let id = road_controls_field_id(tool, key, false)
+        let .Some(bounds) = scene.rect_of(id) else { fail road_invalid() }
+        assert bounds.x >= 0.0 && bounds.right() <= 332.0 && bounds.y >= 0.0 && bounds.bottom() <= 520.0
+        assert scene.a11y.speak(id).contains(label)
+        road_controls_commit(mut scene, mut app, id, value.clone())
+    }
+    let add = road_controls_content("Roads", tool).child("add")
+    road_controls_queue(mut scene, mut app, add)
+    assert app.state.draft.steps.len() == 1 && app.state.pending.is_none() && app.client.cache.rows == saved
+    let raw = app.state.draft.steps[0].actions[0].get("road") ?? fail road_invalid()
+    let op = road_decode<roads.Op>(std.json.encode(raw))?
+    assert op.kind == "sample" && op.brush == "lane" && op.id == "granite" && op.line == ["a","fork"]
+}
+
 test "road tools accept pointer and keyboard input and queue typed operations" {
     let app = RoadControls { state: open(), client: road_client()? }
     refresh(mut app.state, app.client, road_controls_context())
