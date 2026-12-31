@@ -1,0 +1,56 @@
+namespace profile;
+
+pub fn root() -> str needs { std.sys.Env } { diagnostics.state_root() }
+
+priv fn require_leaf(name: str) fails { std.os.Errno } {
+    if name.is_empty() || name.starts_with(".") || name.contains("/") || name.contains("\0") {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+}
+
+pub fn private_file(info: std.sys.CStat) -> bool {
+    std.sys.stat_meta(info).kind is .File && std.sys.stat_nlink(info) == 1 &&
+        std.os.current_euid() == .Some(std.sys.stat_uid(info)) && (std.sys.stat_mode(info) & 63) == 0
+}
+
+pub fn read(root: str, name: str, limit: u64) -> str
+    needs { std.os.Libc } fails { std.os.Errno } {
+    require_leaf(name)?
+    let dir = diagnostics.state_directory(root, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
+    defer std.os.close_quiet(move fd)
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    let info = fd.fstat()?
+    let size = std.sys.stat_meta(info).len
+    if !private_file(info) || size == 0 || size > limit { fail bad }
+    let bytes = Vec.filled<u8>(size + 1, 0)
+    let count = std.os.read(fd, mut bytes.items.slice_mut(0, size + 1))?
+    if count != size { fail bad }
+    std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
+}
+
+pub fn write(root: str, name: str, raw: str)
+    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    require_leaf(name)?
+    if raw.is_empty() { fail bad }
+    let dir = diagnostics.state_directory(root, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let _ = try {
+        let prior = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !private_file(prior) { fail bad }
+        true
+    } catch {
+        std.os.Errno { code } => if code == std.os.ENOENT { false } else { fail std.os.Errno { code } }
+    }
+    let pending = ".pending-${vault.nonce()}"
+    let fd = dir.open_at_bytes(pending, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 384)?
+    errdefer { let _ = try dir.unlink_at(pending, 0) }
+    {
+        defer std.os.close(move fd)?
+        std.os.write_all(fd, raw)?
+        std.os.sync(fd)?
+    }
+    dir.rename_at_bytes(pending, dir, name)?
+}

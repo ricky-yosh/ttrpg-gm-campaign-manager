@@ -1,0 +1,10 @@
+Package {
+    name: "profile"
+    ffi: Ffi {}
+    caps: [.Clock, .Env, .Random]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "diagnostics", caps: [.Clock, .Env, .Random], allow_ffi: true }
+        Dep { name: "vault", allow_ffi: true }
+    ]
+}
