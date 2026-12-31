@@ -499,3 +499,56 @@ test "Q09 Tab skips disabled Create and drops stale reveals, pending visits and 
         assert s.browser.pending && !traverse(mut s, mut scene) && s.visit.is_none()
     }
 }
+
+priv fn resize_chooser(mut s: State, mut runner: ui.app.Runner<u64, Msg>, width: i32, height: i32)
+    needs { ui.WindowHost } {
+    let .Some(index) = runner.find_slot(1) else { assert false; return }
+    let slot = runner.take_slot(index)
+    let .Some(window) = move slot else { assert false; return }
+    window.sh.set_logical_size(width.to_u32(), height.to_u32())
+    assert window.sh.post_event(ui.engine.EV_RESIZE, 0, width * 16, height * 16)
+    runner.restore_slot(index, move window)
+    for _ in 0..2 {
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, update)
+        capture_chooser(mut s, mut runner)
+    }
+    let .Some(info) = runner.window(1) else { assert false; return }
+    assert info.w == width.to_f32() && info.h == height.to_f32()
+}
+
+test "repeated launcher resizes preserve an edited name and only restore Create on expansion" {
+    provide { ui.WindowHost, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        launchpad.load(mut s.browser)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        assert runner.next(mut s, shell, draw, update)
+        let group = ui.key("launcher").child("content").child("new")
+        let field = group.child("name")
+        let create = group.child("create")
+        let .Some(index) = runner.find_slot(1) else { assert false; return }
+        let slot = runner.take_slot(index)
+        let .Some(window) = move slot else { assert false; return }
+        window.session.scene.input_with(mut s, .Focus(field), chooser, handle)
+        window.session.scene.input_with(mut s, .Commit { text: "River", composed: false }, chooser, handle)
+        runner.restore_slot(index, move window)
+        capture_chooser(mut s, mut runner)
+        for _ in 0..3 {
+            for (width, height) in [(1i32, 540i32), (620, 1), (1, 1)] {
+                for expanded in [false, true] {
+                    resize_chooser(mut s, mut runner, if expanded { 620 } else { width }, if expanded { 540 } else { height })
+                    let next = runner.take_slot(index)
+                    let .Some(current) = move next else { assert false; return }
+                    assert current.session.scene.control(create).is_some() == expanded
+                    if expanded { assert current.session.scene.focused() == field }
+                    else { current.session.scene.input_with(mut s, .Key { key: .Enter }, chooser, handle) }
+                    runner.restore_slot(index, move current)
+                    assert s.name.value == "River" && s.pending.is_none()
+                }
+            }
+        }
+    }
+}
