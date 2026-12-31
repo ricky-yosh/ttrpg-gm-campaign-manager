@@ -469,6 +469,7 @@ pub fn handle(
         fail contract.Problem { kind: "presenter.state" }
     } else if method == "presenter.show" {
         same(p, read<Control>(params)?.generation)?
+        if p.fence == "ready" { fail contract.Problem { kind: "presenter.pending" } }
         p.output.push(line(ShowWindow { show: p.generation.clone() }))
     } else if method == "presenter.stop" {
         same(p, read<Control>(params)?.generation)?

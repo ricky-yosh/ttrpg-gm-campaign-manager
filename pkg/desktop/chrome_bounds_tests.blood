@@ -828,6 +828,7 @@ test "UX-81 a short stacked inspector scrolls through its choices without coveri
         gmforms.select(mut s.forms,s.c,id)?
         bind_editor(mut s)
         s.table.current = frame_test()
+        s.ctrl.method = "presenter.show"
         let basis = s.table.current.clone()
         resize(mut s)
         let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)

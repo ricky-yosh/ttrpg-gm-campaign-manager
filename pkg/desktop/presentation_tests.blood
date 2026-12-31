@@ -19,6 +19,118 @@ priv fn tested_picture(id: u32) -> Picture {
     Picture { id: ui.ImageId { raw: id }, width: 2, height: 2 }
 }
 
+test "Player View feedback separates closed, starting and user requested window location" {
+    let s = connected()?
+    s.safe = true
+    s.ctrl.trusted = true
+    let closed = player_display_feedback(s)
+    assert closed.status == "Closed" && !closed.locateEnabled
+    assert closed.explanation.contains("Present opens") && closed.explanation.contains("Show to Players")
+
+    let starting = stopped()
+    starting.generation = "abc"
+    starting.mode = "starting"
+    starting.pending = true
+    starting.action = "ready"
+    s.table.current = starting.clone()
+    let opening = player_display_feedback(s)
+    assert opening.status == "Starting Player View…" && opening.explanation.contains("private Preview")
+    assert !opening.locateEnabled
+
+    let readyPending = starting.clone()
+    readyPending.mode = "pending"
+    s.table.current = readyPending.clone()
+    assert !player_display_feedback(s).locateEnabled
+
+    readyPending.mode = "blank"
+    readyPending.pending = false
+    s.table.current = readyPending
+    assert player_display_feedback(s).locateEnabled
+
+    s.table.current = frame_test()
+    s.ctrl.method = "presenter.show"
+    let locating = player_display_feedback(s)
+    assert locating.status == "Show requested" && locating.locatePending && !locating.locateEnabled
+    assert locating.explanation.contains("visibility is not confirmed")
+    assert locating.explanation.contains("frame is unchanged")
+}
+
+test "Player View feedback distinguishes waiting, confirmed blank, pending, live, paused and disconnected" {
+    let s = connected()?
+    s.ctrl.trusted = true
+    s.table.current = stopped()
+    s.table.current.generation = "abc"
+    s.table.current.mode = "blank"
+    assert player_display_feedback(s).status == "Waiting for GM"
+
+    s.table.current = frame_test()
+    s.table.current.pending = true
+    s.table.current.mode = "pending"
+    s.table.current.action = "blank"
+    let blanking = player_display_feedback(s)
+    assert blanking.status == "Blanking Player View…"
+    assert blanking.explanation.contains("last confirmed frame remains")
+
+    s.table.current = stopped()
+    s.table.current.generation = "abc"
+    s.table.current.mode = "blank"
+    s.table.playerBlanked = true
+    let blanked = player_display_feedback(s)
+    assert blanked.status == "Blank" && blanked.explanation.contains("stays blank")
+
+    s.table.current = frame_test()
+    let live = player_display_feedback(s)
+    assert live.status == "Live · Frame 1" && live.explanation.contains("confirmed frame 1")
+
+    s.table.current.mode = "paused"
+    let paused = player_display_feedback(s)
+    assert paused.status == "Paused · Frame 1" && paused.explanation.contains("holds the last confirmed frame")
+
+    s.table.current = stopped()
+    s.table.current.endReason = "lost"
+    let disconnected = player_display_feedback(s)
+    assert disconnected.status == "Disconnected" && disconnected.explanation.contains("reopen it")
+}
+
+test "Player View feedback reports blackout separately from blank" {
+    let s = connected()?
+    s.ctrl.trusted = true
+    s.safe = true
+    s.table.current = frame_test()
+    s.table.current.blackout = true
+    s.table.current.mode = "blackout"
+    let feedback = player_display_feedback(s)
+    assert feedback.status == "Blackout" && feedback.explanation.contains("black screen")
+    assert feedback.locateEnabled && feedback.locateLabel == "Show player window"
+}
+
+test "the first waiting screen stays distinct from a blank confirmed after Clear Display" {
+    let s = connected()?
+    s.ctrl.trusted = true
+    s.safe = true
+    s.table.current = stopped()
+    s.table.current.generation = "abc"
+    s.table.current.mode = "blank"
+    assert player_display_feedback(s).status == "Waiting for GM"
+
+    let pending = stopped()
+    pending.generation = "abc"
+    pending.sequence = 5
+    pending.mode = "pending"
+    pending.pending = true
+    pending.action = "blank"
+    let table = Table { current: pending }
+    let blank = stopped()
+    blank.generation = "abc"
+    blank.sequence = 5
+    blank.mode = "blank"
+    status_update(mut table, "presenter.status", blank)?
+    assert table.playerBlanked
+    s.table = move table
+    let feedback = player_display_feedback(s)
+    assert feedback.status == "Blank" && feedback.explanation.contains("stays blank")
+}
+
 priv fn status_update(mut t: Table, method: str, x: presenter.Status) fails { contract.Problem } {
     apply_status(mut t, gmview.Reply { method: method.clone(), value: std.json.encode(x) }, 10)?
 }
@@ -42,6 +154,35 @@ test "show player view sends a generation only and accepts the ordinary status" 
     assert t.current.generation == "abc" && t.current.sequence == 4
     t.current = stopped()
     assert (try command(t, observed(t, .ShowView), 10)).is_err()
+}
+
+test "show player view is rejected until the ready fence is confirmed" {
+    let starting = stopped()
+    starting.mode = "starting"
+    starting.generation = "abc"
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    s.table.current = starting.clone()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(ui.key("root").child("player").child("show-window")).is_none()
+    assert scene.control(ui.key("root").child("toolbar").child("end-show")).is_some()
+    let inFlight = Table { current: starting.clone() }
+    assert (try command(inFlight, observed(inFlight, .ShowView), 9)).is_err()
+
+    let pending = starting.clone()
+    pending.mode = "pending"
+    pending.pending = true
+    pending.action = "ready"
+    let acknowledging = Table { current: pending }
+    assert (try command(acknowledging, observed(acknowledging, .ShowView), 9)).is_err()
+
+    let ready = starting.clone()
+    ready.mode = "blank"
+    let table = Table { current: ready }
+    let request = command(table, observed(table, .ShowView), 9)?
+    assert request.method == "presenter.show"
 }
 
 test "starting the player can be stopped in flight and cannot be started twice" {
@@ -194,6 +335,42 @@ test "ordinary panels never acquire Presenter callbacks by spelling a method" {
             assert !privileged(port, method)
         }
     }
+}
+
+test "Presenter and private Preview identify Player View without publishing when it is located" {
+    let s = connected()?
+    s.safe = true
+    s.ctrl.trusted = true
+    s.width = 940.0
+    s.height = 600.0
+    s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    s.tab = .Table
+    s.table.current = frame_test()
+    s.table.live = tested_picture(2)
+    s.table.inspect = .Some(Inspection {
+        source: presenter.Stage { generation: "abc", source: "npc:demo" },
+    })
+    let before = s.table.current.clone()
+    let scene = ui.Scene.open<Msg>(1024, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    let presenterRoot = ui.key("root").child("arrangement").child("presenter")
+    let privatePreview = preview_id()
+    let presenterStatus = presenterRoot.child("display-state")
+    let presenterLocate = presenterRoot.child("display-show-window")
+    let previewStatus = privatePreview.child("display-heading").child("display-state")
+    let previewLocate = privatePreview.child("display-heading").child("display-show-window")
+    assert scene.rect_of(presenterStatus).is_some()
+    assert scene.rect_of(presenterLocate).is_some() && scene.control(presenterLocate).is_some()
+    assert scene.rect_of(privatePreview.child("display-heading")).is_some()
+    assert scene.rect_of(previewStatus).is_some()
+    assert scene.rect_of(previewLocate).is_some() && scene.control(previewLocate).is_some()
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert text.contains("Player display · Live · Frame 1") && text.contains("Player preview · Private")
+    scene.input_with(mut s, .Activate(previewLocate), test_display, test_action)
+    let .Some(request) = s.press else { fail mismatch() }
+    assert request.action is .ShowView && s.table.current == before && s.table.inspect.is_some()
 }
 
 priv fn test_display(s: State, mut v: ui.View<Msg>) {
@@ -643,9 +820,12 @@ test "preview read-ahead requests the exact missing tail and never the end offse
 test "a keyboard caption choice holds focus through the private portrait reload" {
     let s = connected()?
     s.safe = true
+    s.ctrl.trusted = true
     s.width = 1180.0
     s.height = 760.0
     s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    s.table.current = frame_test()
+    s.table.live = tested_picture(1)
     let id = "npc:mara"
     let npc = model.Prep {
         name: "Private title", publicLabel: "Mara", publicAlias: "The Miller",
@@ -668,6 +848,10 @@ test "a keyboard caption choice holds focus through the private portrait reload"
     let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
     assert scene.rect_of(name).is_some()
     scene.input_with(mut s,.Focus(card.child("close")),test_display,test_action)
+    scene.input_with(mut s,.Key { key:.Tab },test_display,test_action)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+    assert scene.focused() == card.child("display-heading").child("display-show-window") && scene.focus_visible() && s.press.is_none()
+    assert scene.a11y.speak(scene.focused()).contains("Show player window")
     for (option,reverse) in [("image",false),("name",false),("alias",false),("name",true)] {
         scene.input_with(mut s,.Key { key:.Tab, mods:ui.Mods { shift:reverse } },test_display,test_action)
         let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)

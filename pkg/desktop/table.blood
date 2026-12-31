@@ -57,6 +57,7 @@ priv struct ContentIntent {
 priv struct Table {
     current: presenter.Status,
     startedAt: u64 = 0,
+    playerBlanked: bool = false,
     renewAt: u64 = 0,
     pollAt: u64 = 0,
     recheck: bool = false,
@@ -134,6 +135,10 @@ priv fn preview_state(x: presenter.Status) -> bool {
     player_off(x) || settled(x)
 }
 
+priv fn player_window_ready(s: presenter.Status) -> bool {
+    !s.generation.is_empty() && s.mode != "stopped" && s.mode != "starting" && !(s.pending && s.action == "ready")
+}
+
 priv fn command(t: Table, press: Press, now: u64) -> Request fails { contract.Problem } {
     let s = t.current
     if s != press.seen || t.stop || s.sequence == std.u64.MAX { fail blocked() }
@@ -142,7 +147,7 @@ priv fn command(t: Table, press: Press, now: u64) -> Request fails { contract.Pr
         return Request { method: "presenter.start", params: std.json.encode(presenter.Start { deadline: now + presenter.LEASE_MS }) }
     }
     if press.action is .ShowView {
-        if s.generation.is_empty() || s.mode == "stopped" { fail blocked() }
+        if !player_window_ready(s) { fail blocked() }
         return Request { method: "presenter.show", params: std.json.encode(presenter.Control { generation: s.generation.clone() }) }
     }
     if press.action is .Inspect(candidate) {
@@ -323,6 +328,11 @@ priv fn apply_status(mut t: Table, reply: gmview.Reply, now: u64) fails { contra
         fail mismatch()
     }
     if reply.method == "presenter.start" { t.startedAt = now }
+    if reply.method == "presenter.start" { t.playerBlanked = false }
+    if t.current.pending && t.current.action == "blank" && !s.pending && s.mode == "blank" {
+        t.playerBlanked = true
+    }
+    if s.frame > 0 { t.playerBlanked = false }
     if reply.method == "presenter.publish" || reply.method == "presenter.resume" {
         if !s.pending || s.pendingDigest != t.current.digest || !s.stage.is_empty() { fail mismatch() }
         t.sent = std.mem.replace(mut t.next, Picture {})

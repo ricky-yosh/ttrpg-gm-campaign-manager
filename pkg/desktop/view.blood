@@ -259,20 +259,26 @@ priv fn show(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
     let theme = layout_theme(s)
+    let feedback = player_display_feedback(s)
     if stopping(s) {
         gmstyle.text(mut v, theme, "stopping", "Ending presentation…", .Pending)
         return
     }
     if x.mode == "stopped" {
+        gmstyle.text(mut v, theme, "title", "Presenter", .Title)
+        gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .PanelTitle)
+        gmstyle.text(mut v, theme, "display-explanation", feedback.explanation, .Status)
         if s.ctrl.method == "presenter.start" {
-            gmstyle.text(mut v, theme, "starting", "Starting presentation…", .Pending)
             return
         }
-        gmstyle.text(mut v, theme, "title", "Presenter", .Title)
-        gmstyle.text(mut v, theme, "private", "Players see a waiting screen until you choose what to show.", .Text)
         gmstyle.action(mut v, theme, "start", "▶ Present",
             gmstyle.Control { role: .Confirm, w: .Fill }, press(t, .Start))
         return
+    }
+    gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .PanelTitle)
+    gmstyle.text(mut v, theme, "display-explanation", feedback.explanation, .Status)
+    if feedback.locateEnabled {
+        gmstyle.button(mut v, theme, "display-show-window", feedback.locateLabel, press(t, .ShowView))
     }
     if settled(x) && x.frame > 0 { gmstyle.button(mut v, theme, "clear-display", "Clear Display", press(t, .Blank)) }
     let wide = width >= 530.0 * theme.scale
@@ -408,7 +414,7 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
         emergency(s, theme, s.width < 760.0, mut v)
         return
     }
-    if x.mode != "stopped" && t.motion.tool.is_empty() && !fence_waiting(s) {
+    if player_window_ready(x) && s.ctrl.method != "presenter.show" && t.motion.tool.is_empty() && !fence_waiting(s) {
         if s.width < 760.0 {
             gmstyle.icon(mut v, theme, "show-window", "rectangle.on.rectangle", "Show Window", false, 34.0, press(t, .ShowView))
         } else {

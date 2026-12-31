@@ -137,14 +137,15 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     defer v.end(move card)
     gmstyle.button(mut v, theme, "close", "Close preview  ·  Esc", press(t, .Dismiss))
     let room = width - 2.0 * inset
+    let feedback = player_display_feedback(s)
     if t.check {
-        gmstyle.text(mut v, theme, "title", "Last publication · Frame ${t.current.frame}", .Pending)
+        player_display_heading(theme, feedback, "Last publication · Frame ${t.current.frame}", mut v, t)
         if t.live.id.is_none() { gmstyle.text(mut v, theme, "loading", "Preparing preview…", .Status) }
         else { image(t.live, room, height - 78.0 * theme.scale, mut v) }
         return
     }
     let .Some(i) = t.inspect else { return }
-    gmstyle.text(mut v, theme, "title", "Player preview · Private", .Pending)
+    player_display_heading(theme, feedback, "Player preview · Private", mut v, t)
     let waiting = awaiting_pixels(i)
     let portraitChoice = !i.source.portrait.is_empty()
     let plane = if editor != 0 { std.f32.max(height*0.40,height-275.0*theme.scale) } else { height*0.40 }
@@ -191,6 +192,15 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
                     action: .Stage(i.source.source.clone()), seen: t.current.clone(), inspected: i.status.stage.clone(),
                 }))
         }
+    }
+}
+
+priv fn player_display_heading(theme: gmstyle.Theme, feedback: PlayerDisplayFeedback, title: str, mut v: ui.View<Msg>, t: Table) {
+    let heading = v.open_row("display-heading", ui.Box { gap: gmstyle.space(.Tight), h: .Hug })
+    defer v.end(move heading)
+    gmstyle.text(mut v, theme, "display-state", "${title} · ${feedback.status}", .RowTitle)
+    if feedback.locateEnabled {
+        gmstyle.button(mut v, theme, "display-show-window", feedback.locateLabel, press(t, .ShowView))
     }
 }
 

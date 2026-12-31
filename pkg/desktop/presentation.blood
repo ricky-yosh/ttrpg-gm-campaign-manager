@@ -70,6 +70,96 @@ priv fn pause_waiting(s: State) -> bool {
 
 priv fn fence_waiting(s: State) -> bool { blank_waiting(s) || pause_waiting(s) }
 
+priv struct PlayerDisplayFeedback {
+    status: str,
+    explanation: str,
+    locateLabel: str = "Show player window",
+    locateEnabled: bool = false,
+    locatePending: bool = false,
+}
+
+priv fn pending_display_status(x: presenter.Status) -> str {
+    match x.action {
+        "ready" => "Starting Player View…"
+        "blank" => "Blanking Player View…"
+        "pause" => "Pausing Player View…"
+        "blackout" => "Blackout pending…"
+        "restore" => "Restoring Player View…"
+        "publish" => "Publishing frame ${x.pendingFrame}…"
+        "resume" => "Resuming frame ${x.pendingFrame}…"
+        "sample" | "release" | "cancel" => "Live update pending…"
+        _ => "Player display update pending…"
+    }
+}
+
+priv fn player_display_status(s: State) -> str {
+    let x = s.table.current
+    if stopping(s) { return "Ending Player View…" }
+    if s.ctrl.method == "presenter.start" || x.mode == "starting" { return "Starting Player View…" }
+    if s.ctrl.method == "presenter.show" { return "Show requested" }
+    if x.mode == "stopped" {
+        return if x.endReason == "lost" { "Disconnected" } else { "Closed" }
+    }
+    if !s.ctrl.trusted { return "Presenter control disconnected" }
+    if x.pending { return pending_display_status(x) }
+    if x.blackout { return "Blackout" }
+    if x.mode == "paused" { return "Paused · Frame ${x.frame}" }
+    if x.mode == "blank" { return if s.table.playerBlanked { "Blank" } else { "Waiting for GM" } }
+    if x.mode == "running" && x.frame == 0 { return "Waiting for GM" }
+    if x.mode == "running" { return "Live · Frame ${x.frame}" }
+    "Checking Player View…"
+}
+
+priv fn player_display_explanation(s: State) -> str {
+    let x = s.table.current
+    if stopping(s) { return "Closing the separate read-only Player View…" }
+    if s.ctrl.method == "presenter.start" || x.mode == "starting" {
+        return "Player View opens blank. Your private Preview stays with you."
+    }
+    if s.ctrl.method == "presenter.show" {
+        return "Requested the player window. Its visibility is not confirmed. The frame is unchanged."
+    }
+    if x.mode == "stopped" && x.endReason == "lost" {
+        return "Choose Present to reopen it. The window stays blank until you review and publish again."
+    }
+    if x.mode == "stopped" {
+        return "Present opens a separate read-only window with a waiting screen. Choose Review, then Show to Players."
+    }
+    if !s.ctrl.trusted && x.mode != "stopped" {
+        return "Player View may still show its last confirmed frame."
+    }
+    if x.pending {
+        return match x.action {
+            "blank" => "The last confirmed frame remains until Player View confirms Blank."
+            "pause" => "The last confirmed frame remains held while Player View confirms Pause."
+            "publish" | "resume" => "The last confirmed frame remains until Player View confirms frame ${x.pendingFrame}."
+            "ready" => "Opening Player View with a waiting screen."
+            _ => "Waiting for Player View to confirm this display update."
+        }
+    }
+    if x.blackout { return "Players see a black screen. The held frame can be restored without republishing it." }
+    if x.mode == "paused" { return "Player View holds the last confirmed frame until you resume or clear the display." }
+    if x.mode == "blank" && s.table.playerBlanked {
+        return "Player View is blank and stays blank until you review and explicitly show content."
+    }
+    if x.mode == "blank" { return "Player View is waiting for the GM. A private Preview does not publish content." }
+    if x.mode == "running" && x.frame == 0 {
+        return "Player View is waiting for the GM. Review and Show to Players are required to publish content."
+    }
+    if x.mode == "running" { return "Player View shows confirmed frame ${x.frame}. A private Preview does not publish content." }
+    "Player View state is being checked."
+}
+
+priv fn player_display_feedback(s: State) -> PlayerDisplayFeedback {
+    let requested = s.ctrl.method == "presenter.show"
+    PlayerDisplayFeedback {
+        status: player_display_status(s),
+        explanation: player_display_explanation(s),
+        locateEnabled: player_window_ready(s.table.current) && s.safe && s.ctrl.trusted && !stopping(s) && !requested,
+        locatePending: requested,
+    }
+}
+
 priv fn inspection_ready(s: State) -> bool {
     s.press.is_none() && !fence_waiting(s) && s.ctrl.method != "presenter.start" &&
         s.ctrl.method != "presenter.inspect" && s.ctrl.method != "presenter.dismiss" &&
