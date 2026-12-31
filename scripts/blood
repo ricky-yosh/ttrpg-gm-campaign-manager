@@ -1,13 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-# Use the standard library shipped with the selected compiler.
 unset BLOOD_STD_STORE CDPATH
-# Never let an ambient toolchain override switch compilers after validation.
 export BLOOD_TOOLCHAIN=local
 
-# Stage 1 omits the build ID on some hosts. Pin the official executable
-# and its complete std-store before invoking even an explicit BLOOD_BIN.
 host=$(uname -sm)
 case "$host" in
     'Darwin arm64') expected=41d0bdf92f24bcac8fc8d7a5343ba66173e81026de7a1d6474d62d566900e746 ;;
@@ -17,7 +13,6 @@ case "$host" in
 esac
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-# Old ignored SDK trees would be discovered by workspace.blood's pkg/* glob.
 for package in abi bsqlite color gpu image motion ui verify; do
     if [ -e "$root/pkg/$package" ] || [ -L "$root/pkg/$package" ]; then
         echo "Legacy pkg/$package conflicts with locked dependencies. Use a fresh checkout (docs/builds.md)." >&2
@@ -57,7 +52,6 @@ case "$actual" in
     *) echo "Unexpected Blood version for $host: $actual" >&2; exit 1 ;;
 esac
 
-# Trials must fingerprint the same executable this wrapper runs.
 if [ "$#" -eq 1 ] && [ "$1" = --compiler-path ]; then
     printf '%s\n' "$compiler"
     exit 0

@@ -1,6 +1,4 @@
 #!/bin/sh
-# Build only the external driver, in its own Blood workspace. Product builds
-# never see the driver's package manifest, FFI, or test-only entry points.
 set -eu
 unset CDPATH BLOOD_DB
 umask 077
@@ -32,9 +30,6 @@ case ${1:-} in
             exit 2
         fi ;;
 esac
-# Keep optional binary profiles separate from the disposable test roots.
-# Only the comparing suites accept overrides. Smoke and distribution checks
-# always inspect this checkout's own builds.
 unset TRIAL_DEV TRIAL_RELEASE
 case ${1:-} in
     history|media|service|audit|proposals|reveal|generated|render|gm|gm-visible|gm-offscreen|puzzle|campaign|recovery|incident|cli|runtime)
@@ -78,8 +73,6 @@ if [ "${1:-}" != generated ]; then
     )
 fi
 
-# Build the driver once per invocation. Each suite gets a fresh private
-# root, supervisor, case list and evidence directory.
 mode=${1:-}
 run_trial() (
     driver="$TRIAL_BIN/trial"
@@ -117,8 +110,6 @@ run_trial() (
             scripts/blood build puzzlepreview.main -o build/puzzlepreview ;;
     esac
     scratch="$TRIAL_BASE/build"
-    # The private observation sockets must fit sockaddr_un even under a long
-    # Actions checkout. Keep storage trials on the checkout's filesystem.
     case "${1:-}" in runtime|reveal|generated|proposals|gm-offscreen) scratch=/tmp ;; esac
     if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
     TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
@@ -128,8 +119,6 @@ run_trial() (
     TRIAL_LOG=$(mktemp -d "$TRIAL_BASE/build/evidence/native/run-XXXXXXXX")
     export TRIAL_LOG
     echo "Native evidence $TRIAL_LOG"
-    # A signal delivered to the wrapper alone must not remove a live package.
-    # POSIX defers these traps until the foreground supervisor returns.
     cancelled=0
     trap 'cancelled=1' HUP INT TERM
     result=0
@@ -145,16 +134,13 @@ run_trial() (
 )
 
 if [ "$mode" = integration ]; then
-    # The native supervisor bounds each suite and reaps detached owners.
     for suite in driver cli recovery runtime debug reveal campaign proposals audit history media \
         service diagnostics collection ipc vault storage render; do
         run_trial "$suite"
     done
-    # The larger run adds card delivery and 2048² fog correctness.
     run_trial render --large
     run_trial generated
     scripts/blood test --engine native --tag extended pkg/storage/write_tests.blood
-    # The ordinary app selection skips the cold reopen of eight 4096² fog masks.
     scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120
     scripts/blood test --engine native --tag extended pkg/engine/terrain_fill_tests.blood --timeout 120
     if [ "$(uname -s)" = Darwin ]; then

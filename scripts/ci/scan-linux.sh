@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Scan the packages actually supplying the ELF dependencies, not the runner's
-# unrelated software or the unselected examples in the pinned upstream source.
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -26,7 +24,6 @@ done < "$work/packages" > "$root/var/lib/dpkg/status"
 
 "$work/trivy" rootfs --scanners vuln --pkg-types os --list-all-pkgs --no-progress \
     --format json --output "$work/native.json" "$root"
-# A successful scan of zero packages provides no evidence.
 jq -e '.Metadata.OS.Family == "ubuntu"' "$work/native.json"
 jq -r '.Results[].Packages[].Name' "$work/native.json" | sort -u > "$work/scanned"
 diff -u "$work/packages" "$work/scanned"
@@ -35,7 +32,6 @@ jq -r '.Results[].Vulnerabilities[]? | [.PkgName,.VulnerabilityID,.Severity,.Fix
 jq -e 'all(.Results[].Vulnerabilities[]?;
     (.Severity != "CRITICAL" and .Severity != "HIGH") or ((.FixedVersion // "") == ""))' "$work/native.json"
 
-# Recognized project package-manager manifests only. Blood has no advisory feed.
 "$work/trivy" fs --scanners vuln --pkg-types library --no-progress --skip-db-update \
     --skip-dirs build --skip-dirs .blood \
     --severity HIGH,CRITICAL --exit-code 1 .

@@ -1,16 +1,12 @@
 #!/bin/sh
-# Pass package paths for a focused check. --smoke and --integration use existing binaries.
-# --trial SUITE [--case NAME] runs a single native process suite.
 set -eu
 unset CDPATH BLOOD_DB
 cd "$(dirname "$0")/.."
 export BLOOD_JOBS="${BLOOD_JOBS:-1}"
-# Only explicit development targets may reuse eligible Blood verdicts.
 case ${1:-} in
     ''|--*) export BLOOD_NO_VERDICT_CACHE=1; puzzles=true ;;
     *) puzzles=false ;;
 esac
-# Registered game packages, puzzle helpers and their host/engine callers.
 for target do
     case "/${target%/}/" in
         */game*/*|*/puzzle*/*|*/gmpuzzle/*|*/engine/*|*/runtime/*|*/desktop/*|\
@@ -26,7 +22,6 @@ esac
 native_checks() {
     scripts/blood check "$@"
     scripts/blood lint "$@"
-    # Check all application code above, then select the project's test files.
     for target do
         shift
         if [ -d "$target" ]; then
@@ -41,7 +36,6 @@ native_checks() {
         echo "Type and lint checks only. No *_tests.blood files under the selected packages."
         return
     fi
-    # An explicit engine disables Blood 0.0.28 verdict reuse.
     if [ "${BLOOD_NO_VERDICT_CACHE:-}" = 1 ]; then set -- --engine native "$@"; fi
     scripts/blood test --skip-tag extended "$@"
 }
@@ -77,7 +71,6 @@ done <<EOF
 $targets
 EOF
 native_checks "$@"
-# The external driver has its own package graph and never links into an app.
 (
     cd tests
     ../scripts/blood check native

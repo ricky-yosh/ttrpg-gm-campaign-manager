@@ -1,5 +1,4 @@
 #!/bin/sh
-# Install the project-local compiler selected by scripts/blood.
 set -eu
 unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)

@@ -1,5 +1,4 @@
 #!/bin/sh
-# Stage test-only sources in disposable workspaces. No changes to pkg/ or cmd/.
 set -eu
 unset CDPATH BLOOD_DB
 umask 077
@@ -30,11 +29,10 @@ case "$1" in
         cp "$root/package.lock" .
         cp -R "$root/pkg/." pkg/
         ;;
-    storage|player|gate-r) ;; # Each stages its own subset lock below.
+    storage|player|gate-r) ;;
     *) cp "$root/tests/package.lock" . ;;
 esac
 
-# Resolve the staged subset only from its reviewed lock and the root prefetch.
 probe_lock() {
     cp "$root/tests/$1/package.lock" .
     "$blood" --frozen pkg fetch --offline
@@ -71,8 +69,6 @@ case "$1" in
         exit
         ;;
     generated)
-        # One controlled change per build. The inherited GM and transport
-        # are unchanged. Never patch the checkout.
         cp -R "$root/cmd/." cmd/
         "$root/tests/verification/probe" --build "$target"
         exit
@@ -129,8 +125,6 @@ EOF
         exit
         ;;
     gm|gm-visible|gm-offscreen)
-        # The walks decode typed pins and gestures in ordinary modules of
-        # this disposable target. Keep maps test-only in the shipped desktop.
         file=pkg/desktop/package.blood
         test "$(grep -c '^    test_deps: .*Dep { name: "maps" }, ' "$file")" -eq 1
         sed '/^    test_deps:/s/Dep { name: "maps" }, //
@@ -154,8 +148,6 @@ EOF
         cp "$root/tests/gm/gesture_receipt.blood" pkg/gmdata/smoke_receipt.blood
         cp "$root/tests/gm/walk.blood" pkg/desktop/smoke_walk.blood
         cp "$root/tests/gm/disconnect.blood" pkg/gmdata/smoke_disconnect.blood
-        # Only the worker owns its socket. Interrupt it in this copy at
-        # a checked boundary. No production method, role or socket hook.
         awk -v suite="$1" '
             $0 == "            if work.method == \"close\" { return }" {
                 sites++
@@ -171,7 +163,6 @@ EOF
             END { if (sites != 1) exit 1 }
         ' "$root/pkg/gmdata/worker.blood" >pkg/gmdata/worker.blood
         if [ "$1" = gm-visible ]; then
-            # Keep production display safety. Only the hidden probe fakes a route.
             cp "$root/tests/gm/visible.blood" pkg/desktop/smoke.blood
             "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_revise_link.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_statblock_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_workspace_walk.blood pkg/desktop/smoke_workspace_targets.blood pkg/desktop/smoke_artwork.blood pkg/gmdata/smoke_receipt.blood pkg/gmdata/smoke_disconnect.blood
             "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_revise_link.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_statblock_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_workspace_walk.blood pkg/desktop/smoke_workspace_targets.blood pkg/desktop/smoke_artwork.blood pkg/gmdata/smoke_receipt.blood pkg/gmdata/smoke_disconnect.blood
@@ -195,8 +186,6 @@ EOF
             cp "$root/tests/gm/head_clock.blood" pkg/client/smoke_clock.blood
             if [ "$1" = gm-offscreen ]; then
                 test "$(uname -s)" = Linux
-                # The fixture contains only C. Link it solely into this
-                # disposable Runner build, never a distribution package.
                 cp "$root/tests/gm/route.m" pkg/routing/route.c
                 cat >pkg/routing/package.blood <<'EOF'
 Package {
@@ -251,8 +240,6 @@ EOF
         exit
         ;;
     raster-owner)
-        # Witness worker pickup and foreground consumption. Keep the
-        # queue, access checks, rasterizer and server dispatch intact.
         cp -R "$root/cmd/labowner" cmd/
         cp "$root/tests/gm/raster_witness.blood" pkg/ipc/smoke_raster.blood
         awk '
@@ -278,8 +265,6 @@ EOF
         exit
         ;;
     pressure-owner)
-        # Same lab owner with one observation at the real send queue.
-        # Keep the unmodified development owner for the control case.
         cp -R "$root/cmd/labowner" cmd/
         cp "$root/tests/gm/queue_witness.blood" pkg/ipc/smoke_queue.blood
         awk '
