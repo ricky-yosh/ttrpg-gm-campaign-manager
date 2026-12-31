@@ -76,3 +76,59 @@ test "agent work delivery selects only the active GM data watcher" {
     assert gm_watcher(clients, 2)
     assert !gm_watcher(clients, 3) && !gm_watcher(clients, 4)
 }
+
+test "agent work reports uncertain outcomes without inventing saves or changing another caller" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-agent-work-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("synthetic.campaign")?, "synthetic")?
+        let server = ipc.acquire(path)?
+        defer ipc.release(move server)
+
+        let clients = bindings()
+        let uncertain = wire.Session {
+            id: 21, role: "data", caller: "delegate-uncertain", generation: "g", editor: true,
+            capabilities: [], campaign: "synthetic", epoch: "e", packageId: "p", nonce: "n",
+        }
+        let rejected = uncertain.clone()
+        rejected.id = 22
+        rejected.caller = "delegate-rejected"
+        work_start(mut clients, mut server, uncertain, "campaign.edit", 100)
+        work_start(mut clients, mut server, rejected, "campaign.edit", 101)
+        let uncertainAgent = clients.pendingWork.get(21)?.agent.clone()
+        let rejectedAgent = clients.pendingWork.get(22)?.agent.clone()
+        assert uncertainAgent != rejectedAgent
+
+        work_rejected(mut clients, mut server, 21, "storage.unknown", 102)
+        assert clients.work[0].agent == uncertainAgent
+        assert clients.work[0].state == .Unknown && clients.work[0].revision.is_empty()
+        assert clients.work[1].agent == rejectedAgent && clients.work[1].state == .Receiving
+        assert clients.pendingWork.contains(22)
+
+        work_rejected(mut clients, mut server, 22, "invalid.params", 103)
+        assert clients.work[1].state == .Rejected && clients.work[1].revision.is_empty()
+        assert !clients.pendingWork.contains(21) && !clients.pendingWork.contains(22)
+
+        let uncertaintyKinds: Vec<(u64, str)> = [(24, "write.uncertain"), (25, "ipc.closed")]
+        for (id, kind) in uncertaintyKinds {
+            let caller = uncertain.clone()
+            caller.id = id
+            caller.caller = "delegate-${id}"
+            work_start(mut clients, mut server, caller, "campaign.edit", 104)
+            work_rejected(mut clients, mut server, id, kind, 105)
+            assert clients.work[clients.work.len() - 1].state == .Unknown
+            assert clients.work[clients.work.len() - 1].revision.is_empty()
+        }
+
+        let lost = uncertain.clone()
+        lost.id = 23
+        lost.caller = "delegate-lost"
+        work_start(mut clients, mut server, lost, "campaign.edit", 106)
+        let lostAgent = clients.pendingWork.get(23)?.agent.clone()
+        work_disconnected(mut clients, mut server, 23, 107)
+        assert clients.work[4].agent == lostAgent
+        assert clients.work[4].state == .Unknown && clients.work[4].revision.is_empty()
+        assert !clients.pendingWork.contains(23)
+        assert clients.work[0].state == .Unknown && clients.work[1].state == .Rejected
+    }
+}
