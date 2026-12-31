@@ -9,6 +9,18 @@ test "Player View fits the same approved frame across window sizes without stret
     }
 }
 
+test "Escape closes the native player while B requests blackout and repeat events are ignored" {
+    let escape = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ESCAPE, b: 0, t_ns: 0 }
+    let blackout = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 98, b: 11, t_ns: 0 }
+    let repeated = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT, a: 98, b: 11, t_ns: 0 }
+    assert key_action(escape) == "close"
+    assert key_action(blackout) == "blackout"
+    assert key_action(repeated).is_empty()
+    assert key_action(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 98, t_ns: 0 }) == "blackout"
+    assert key_action(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 98, b: 11, t_ns: 0 }).is_empty()
+    assert event_line("generation", "close") == "{\"generation\":\"generation\",\"event\":\"close\"}\n"
+}
+
 test "a resize changes the viewport without creating any player controls" {
     let scene = ui.Scene.open<u64>(8, 640.0, 480.0)
     defer scene.close()
@@ -42,14 +54,14 @@ test "a standard Player View can enter and leave native fullscreen with its own 
         reveal(mut output)
         let settle = ipc.now_ms() + 700
         while ipc.now_ms() < settle {
-            assert events(mut output, 30, mut scene, picture, mut pixels)
+            assert poll_window(mut output, 30, mut scene, picture, mut pixels)?.is_empty()
         }
         let original = ui.Size.new(output.width, output.height)
         for fullscreen in [true, false] {
             assert ui.WindowHost.toggle_fullscreen(output.window.host_handle()) != 0
             let until = ipc.now_ms() + 1800
             while ipc.now_ms() < until {
-                assert events(mut output, 30, mut scene, picture, mut pixels)
+                assert poll_window(mut output, 30, mut scene, picture, mut pixels)?.is_empty()
             }
             assert valid(output, true)
             if fullscreen {

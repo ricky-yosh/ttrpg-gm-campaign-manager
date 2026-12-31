@@ -4,6 +4,7 @@ priv struct Output {
     window: ui.Window,
     width: f32 = 32.0,
     height: f32 = 32.0,
+    waiting: bool = true,
     reveals: u64 = 0,
     closeAfterFrame: bool,
     trace: str = "",
@@ -24,16 +25,17 @@ priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui
     let n = size.w.to_u64() * size.h.to_u64()
     let bytes = Vec.filled<u8>(n * 4, 0)
     if output.window.read_pixels(mut bytes.items.slice_mut(0, n * 4)) != n * 4 { return false }
-    let blue: u8 = if output.trace == "K" { 255 } else { 0 }
-    let green: u8 = if output.trace == "KA" { 255 } else { 0 }
+    let blue: u8 = if output.trace == "K" || output.trace == "KAK" { 255 } else { 0 }
+    let green: u8 = if output.trace == "KAKA" { 255 } else { 0 }
     for i in 0..n {
         let at = i * 4
+        if output.trace.is_empty() && bytes[at] == bytes[at+1] && bytes[at] == bytes[at+2] && bytes[at+3] == 255 { continue }
         if bytes[at] != blue || bytes[at + 1] != green || bytes[at + 2] != 0 || bytes[at + 3] != 255 {
             return false
         }
     }
     output.trace.push(if blue > 0 { "A" } else if green > 0 { "B" } else { "K" })
-    if output.closeAfterFrame && output.trace == "KAB" {
+    if output.closeAfterFrame && output.trace == "KAKAB" {
         return output.window.post_event(ui.engine.EV_QUIT, 0, 0, 0)
     }
     true
@@ -42,14 +44,14 @@ priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui
 priv fn trial(closeAfterFrame: bool) -> bool needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract.Problem } {
     let channel = ipc.channel(3)?
     defer ipc.close(move channel)
-    let receiver = arm(mut channel)?
+    let (receiver, generation) = arm(mut channel)?
     let window = ui.Window.open(32.0, 32.0, "Campaign Player", .Dark,
         .Standard { start_hidden: true })
     let out = Output { window: move window, closeAfterFrame }
     defer out.window.close()
     if !out.window.is_open() { return false }
-    let _ = try serve(mut channel, mut out, move receiver)
-    out.trace == "KABK" && out.reveals == 2
+    let _ = try serve(mut channel, mut out, generation, move receiver)
+    out.trace == "KAKABK" && out.reveals == 2
 }
 
 pub fn main() -> u8 {

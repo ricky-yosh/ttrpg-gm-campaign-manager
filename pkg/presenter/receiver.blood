@@ -111,7 +111,9 @@ priv fn command(mut r: Receiver, effect: str) -> Display {
     }
     r.pending = Display {
         ack: line(receipt), effect: effect.clone(),
-        redraw: if effect == "blackout" || effect == "restore" || effect == "blank" { true } else if hide { visible(r).frame != 0 } else { r.sample.frame != 0 && r.sample.rgb != r.publication.rgb },
+        redraw: if effect == "blackout" || effect == "restore" { true }
+            else if hide { visible(r).frame != 0 }
+            else { r.sample.frame != 0 && r.sample.rgb != r.publication.rgb },
     }
     r.pending.clone()
 }

@@ -5,6 +5,7 @@ priv struct Output {
     width: f32,
     height: f32,
     visible: bool = false,
+    waiting: bool = true,
 }
 
 priv fn valid(output: Output, visible: bool) -> bool needs { ui.WindowHost } {
@@ -23,7 +24,7 @@ priv fn reveal(mut output: Output) needs { ui.WindowHost } {
 priv fn run() needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract.Problem } {
     let channel = ipc.channel(3)?
     defer ipc.close(move channel)
-    let receiver = arm(mut channel)?
+    let (receiver, generation) = arm(mut channel)?
     let width = 960.0
     let height = 540.0
     let window = ui.Window.open(width, height, "Player View", .Dark,
@@ -33,7 +34,7 @@ priv fn run() needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract
     if !output.window.is_open() {
         fail stopped()
     }
-    serve(mut channel, mut output, move receiver)?
+    serve(mut channel, mut output, generation, move receiver)?
 }
 
 pub fn main() -> u8 {
