@@ -94,11 +94,15 @@ test "rejection and confirmed absence keep drafts without inventing revisions or
     let stale = save.clone()
     stale.expected.insert("session:s", "0")
     assert (try submit(mut state, stale)).is_err()
+    assert !submitted(state, 0, "session:s")
     submit(mut state, save)?
+    assert submitted(state, 0, "session:s")
+    assert !submitted(state, 1, "session:s") && !submitted(state, 0, "map:m")
     assert (try discard(mut state, "session:s")).is_err()
     assert (try rejected(mut state, connection(1), "foreign")).is_err()
     assert !frame(mut state, View {}, 110).quiet && entries(state).is_empty()
     rejected(mut state, connection(1), save.key)?
+    assert !submitted(state, 0, "session:s")
     assert state.cache.cursor == 20 && !frame(mut state, View {}, 120).quiet
     assert ready(state) && !can_close(state)
     submit(mut state, save)?

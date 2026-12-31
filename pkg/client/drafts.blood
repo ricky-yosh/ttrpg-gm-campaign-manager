@@ -48,7 +48,7 @@ priv fn version_of(state: State, id: str) -> str {
     "0"
 }
 
-priv fn submitted(state: State, editor: u64, id: str) -> bool {
+pub fn submitted(state: State, editor: u64, id: str) -> bool {
     if state.pending is .Some(p) { return p.editor == editor && p.submitted.contains(id) }
     false
 }
