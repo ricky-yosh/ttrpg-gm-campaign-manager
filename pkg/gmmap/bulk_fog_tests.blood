@@ -1,0 +1,58 @@
+namespace gmmap;
+
+priv fn bulk_limit_result(m: maps.MapRecord) -> str {
+    bulk_fog_limits(m) catch { contract.Problem { kind, .. } => return kind }
+    "accepted"
+}
+
+priv struct BulkFixture {
+    s: State,
+    c: client.State,
+    ctx: gmview.Context,
+}
+
+priv fn bulk_fixture(cells: str) -> BulkFixture fails { contract.Problem } {
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:m", contract.Row {
+        id: "map:m", version: "1",
+        body: std.json.encode(maps.MapRecord { name: "Field", width: 8, height: 6, fogWidth: 4, fogHeight: 3 }),
+    })
+    rows.insert("fog:f", contract.Row {
+        id: "fog:f", version: "1", body: std.json.encode(maps.Fog { map: "map:m", cells: cells.clone() }),
+    })
+    let c = client.open()
+    let connection = sync.Binding { campaign: "c", epoch: "e", connection: 1, identity: "test", nonce: "owner" }
+    let cursor = client.attach(mut c, connection, 0)?
+    let stream = sync.stream()
+    let request = sync.Request { binding: connection.clone(), nowMs: 1, allowed: true }
+    let part = sync.start(mut stream, request, true, cursor, 1, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, connection, part, 1, sync.Limits {})?
+    let ctx = gmview.Context { campaign: "c", epoch: "e", generation: 1, key: "edit", map: "map:m" }
+    let s = open()
+    refresh(mut s, c, ctx)
+    BulkFixture { s, c, ctx }
+}
+
+test "bulk fog edits reject grids outside one safe undoable stroke" {
+    assert bulk_limit_result(maps.MapRecord { name: "Wide", width: 1, height: 1, fogWidth: 4096, fogHeight: 257 }) == "limit.exceeded"
+    assert bulk_limit_result(maps.MapRecord { name: "Large", width: 1, height: 1, fogWidth: 1025, fogHeight: 1024 }) == "limit.exceeded"
+    bulk_fog_limits(maps.MapRecord { name: "Valid", width: 1, height: 1, fogWidth: 1024, fogHeight: 1024 })?
+}
+
+test "bulk reveal and conceal submit one guarded fog edit across every cell" {
+    let revealed = bulk_fixture("000")?
+    let .Call { method: reveal_method, params: reveal_raw, .. } = bulk_fog(mut revealed.s, revealed.c, revealed.ctx, 1)? else {
+        fail invalid()
+    }
+    let reveal = decode<maps.Stroke>(reveal_raw)?
+    assert reveal_method == "fog.edit" && reveal.value == 1 && reveal.runs == [[0, 0, 4], [1, 0, 4], [2, 0, 4]]
+    assert reveal.expected.get("map:m")? == "1" && reveal.expected.get("fog:f")? == "1"
+
+    let concealed = bulk_fixture("fff")?
+    let .Call { method: conceal_method, params: conceal_raw, .. } = bulk_fog(mut concealed.s, concealed.c, concealed.ctx, 0)? else {
+        fail invalid()
+    }
+    let conceal = decode<maps.Stroke>(conceal_raw)?
+    assert conceal_method == "fog.edit" && conceal.value == 0 && conceal.runs == [[0, 0, 4], [1, 0, 4], [2, 0, 4]]
+    assert conceal.expected.get("map:m")? == "1" && conceal.expected.get("fog:f")? == "1"
+}

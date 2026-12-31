@@ -5,15 +5,17 @@ priv fn seam_plane(alpha: bool, fog: bool) -> Plane {
         else { "0000ff009fd30000ffbc00bc00bcbc0000ffbc00bc00bcbc0000ff9f00d30000ff" }
     let core = if alpha { "0000ff9f00d30806040000ffbc00bb0806040000ffbc00bb0806040000ff5d00f2" }
         else { "8100e500d9970000ffff000000ff000000ffff000000ff000000ffd900970081e5" }
-    let pixels = repeat("0000ff",8*256)
+    let end = if fog { "24282c" } else { "0000ff" }
+    let row = "${repeat("0000ff",128)}${repeat(end,128)}"
+    let pixels = repeat(row,8)
     for line in [edge.clone(),core.clone(),core,edge] {
         assert line.len() == 66
         pixels.push(repeat("0000ff",123))
         let count: u64 = if fog { 5 } else { 11 }
         pixels.push(line[0..6*count])
-        pixels.push(repeat("0000ff",256-123-count))
+        pixels.push(repeat(end,256-123-count))
     }
-    pixels.push(repeat("0000ff",116*256))
+    pixels.push(repeat(row,116))
     Plane { pixels,width:256,height:128,frame:2 }
 }
 

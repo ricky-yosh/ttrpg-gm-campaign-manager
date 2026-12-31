@@ -49,8 +49,10 @@ pub fn Trial.snapshot(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     J { value: records.finish() }
 }
 
-priv const A: str = "0000ff0000ff0000ff0000ff"
-priv const B: str = "ffffff0000ff0000ff0000ff"
+priv const SOURCE_A: str = "0000ff0000ff0000ff0000ff"
+priv const SOURCE_B: str = "ffffff0000ff0000ff0000ff"
+priv const A: str = "0000ff0000ff0000ff24282c"
+priv const B: str = "ffffff0000ff0000ff24282c"
 priv fn ppm_plane(width: u64, height: u64, pixels: str) -> J {
     assert pixels.len() == width*height*6
     let bytes = std.bytes.of_str("P6\n$width $height\n255\n")
@@ -62,7 +64,7 @@ priv fn clue_recipe() -> J {
     let bodies = json(r#"{"session:one":{"name":"Game"},"note:one":{"session":"session:one","text":"SECRET-7"},"npc:one":{"name":"Hidden","publicLabel":"Sentry"}}"#)
     let labels: Vec<str> = ["a","b"]
     for label in labels {
-        let image = ppm_plane(2,2,if label == "a" { A } else { B })
+        let image = ppm_plane(2,2,if label == "a" { SOURCE_A } else { SOURCE_B })
         media.push(array([image.get("digest"),image.get("hex")]))
         let source = "map:$label"
         let map = obj().s("name","PRIVATE-MAP-$label").n("width",2).n("height",2)

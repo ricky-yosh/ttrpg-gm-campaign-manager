@@ -10,9 +10,9 @@ priv fn fault_signature(kind: str) -> J {
         return failure.s("operation","RetiredPacket").s("assertion","no-swap-after-hold")
             .s("expected",basis).s("actual",pose)
     }
-    assert kind == "outside" && pose.ends_with("112c2d")
+    assert kind == "outside" && pose.ends_with("24282c")
     failure.s("operation","SampleOne").s("assertion","unchanged-outside-scope")
-        .s("expected",pose).s("actual","${pose[0..90]}ff2c2d")
+        .s("expected",pose).s("actual","${pose[0..90]}ff282c")
 }
 
 priv fn fault_chunk(generation: str, view: Plane, deadline: u64) -> J needs { OS } {

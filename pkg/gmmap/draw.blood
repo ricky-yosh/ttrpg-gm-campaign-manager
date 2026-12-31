@@ -182,7 +182,9 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
 }
 
 priv fn selection<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let row = group(s, "selection", mut v)
+    let fog_options = (s.tool == .Reveal || s.tool == .Conceal) && !s.board.fog.is_empty()
+    let row = if fog_options { v.open_col("selection", ui.Box { gap: gmstyle.space(.Tight), align: .Start }) }
+        else { group(s, "selection", mut v) }
     defer v.end(move row)
     let t = s.theme
     if s.imported is .Some(pending) {
@@ -197,9 +199,14 @@ priv fn selection<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| 
             if ready { option(s, mut v, "fog", "Add concealed fog", send(.AddFog)) }
         } else {
             let span = s.radius * 2 + 1
+            let actions = group(s, "fog-actions", mut v)
             option(s, mut v, "smaller", "Smaller brush", send(.Radius(false)))
             gmstyle.text(mut v, t, "radius", "$span × $span cells", .Text)
             option(s, mut v, "larger", "Larger brush", send(.Radius(true)))
+            option(s, mut v, "reveal-all", "Reveal all", send(.RevealAll))
+            option(s, mut v, "conceal-all", "Conceal all", send(.ConcealAll))
+            v.end(move actions)
+            fog_settings(s, mut v, send)
         }
     } else if !s.board.id.is_empty() {
         if s.marker.is_empty() && over_map(s) && popup(s) { return }
@@ -210,6 +217,41 @@ priv fn selection<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| 
             option(s, mut v, "editMarker", "Edit marker", send(.EditMarker))
         }
     }
+}
+
+priv fn fog_settings<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let width = std.f32.clamp(inspector_width(s) - 118.0 * t.scale, 76.0 * t.scale, 190.0 * t.scale)
+    let controls = v.open_col("fog-settings", ui.Box { gap: gmstyle.space(.Tight), align: .Start })
+    v.col("gm-opacity-row", ui.Box { gap: gmstyle.space(.Tight), align: .Start }) { mut row =>
+        gmstyle.text(mut row, t, "label", "GM fog · ${s.gmOpacity}%", .Caption)
+        row.scope("gm-opacity", { move n: u64 => send(.FogOpacity(n)) }) { mut child =>
+            gmstyle.integer_slider(mut child, t, "track", "GM fog opacity ${s.gmOpacity}%", s.gmOpacity, 0, 100, width)
+        }
+    }
+    v.col("player-opacity-row", ui.Box { gap: gmstyle.space(.Tight), align: .Start }) { mut row =>
+        gmstyle.text(mut row, t, "label", "Player fog · ${s.playerOpacity}%", .Caption)
+        row.scope("player-opacity", { move n: u64 => send(.PlayerOpacity(n)) }) { mut child =>
+            gmstyle.integer_slider(mut child, t, "track", "Player fog opacity ${s.playerOpacity}%", s.playerOpacity, 0, 100, width)
+        }
+    }
+    let compact = inspector_width(s) < 310.0 * t.scale
+    let colors_box = ui.Box { gap: gmstyle.space(.Tight), align: .Start }
+    let colors = if compact { v.open_col("fog-colors", colors_box) } else {
+        v.open_row("fog-colors", ui.Box { gap: gmstyle.space(.Tight), align: .Center })
+    }
+    let presets: Vec<(str,str,u64)> = [
+        ("charcoal", "Charcoal", gmstyle.FOG_CHARCOAL),
+        ("slate", "Slate", gmstyle.FOG_SLATE),
+        ("umber", "Umber", gmstyle.FOG_UMBER),
+    ]
+    for (key, label, rgb) in presets {
+        gmstyle.action(mut v, t, key, label, gmstyle.Control {
+            w: if compact { .Fill } else { .Hug }, selected: s.fogColor == rgb, name: "Fog color $label",
+        }, send(.FogColor(rgb)))
+    }
+    v.end(move colors)
+    v.end(move controls)
 }
 
 priv fn adjust<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {

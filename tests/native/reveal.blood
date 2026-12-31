@@ -33,7 +33,7 @@ priv fn reveal_controls(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let expected = guards(["pin:private","map:unsafe"],"0").merge(guards(["map:a","session:one"],"1"))
     let _ = t.change("private",obj().put("pin:private",pin).put("map:unsafe",private),expected,false)
     t.begin_view()
-    let bad = unhex(ppm_plane(2,2,A).text("hex"))
+    let bad = unhex(ppm_plane(2,2,SOURCE_A).text("hex"))
     bad.push_bytes("trailer")
     t.data.deny("media.put",image_data(bad),"invalid.params")
     let token = t.token()
@@ -125,7 +125,7 @@ priv fn reveal_dependency(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.s
         _ => { assert false },
     }
     stale_stage(mut t,proof)
-    let after = if kind == "fog" { A } else { B }
+    let after = if kind == "fog" { "24282c0000ff0000ff24282c" } else { B }
     let fresh = t.stage("map:b",after)
     let _ = t.show("resume",fresh,Plane { pixels: after.clone(), frame: 2, redraw: after != A })
 }
@@ -141,7 +141,7 @@ priv fn reveal_media(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.control.call("record.eligibility",unlink)
     stale_stage(mut t,proof)
     let replacement = mutation(t.binding,"image",guards(["map:b"],"2")).s("id","map:b")
-        .s("oldDigest",source.text("image")).merge(ppm_plane(2,2,A))
+        .s("oldDigest",source.text("image")).merge(ppm_plane(2,2,SOURCE_A))
     assert t.cli("map.replaceImage",replacement).text("revision") == "3"
     stale_stage(mut t,proof)
     let current = t.body("map:b")
@@ -194,12 +194,32 @@ priv fn reveal_identical(mut t: Trial, action: str) needs { OS, std.sys.Fs, std.
     let proof = t.stage("map:a",A)
     let _ = t.show(action,proof,Plane { pixels: A, frame: 2, redraw: false })
 }
+priv fn fog_opacity(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let enemy = t.body("token:b").put("hidden",flag(false))
+    let _ = t.change("enemy",obj().put("token:b",enemy),guards(["token:b","map:b"],"1"),false)
+    t.begin_view()
+    let frame: u64 = 0
+    for (opacity,covered) in [(100u64,"000000"),(50,"000080"),(0,"0000ff")] {
+        frame += 1
+        let token = t.token()
+        let request = token.s("source","map:b").n("fogOpacity",opacity).n("fogColor",0)
+        let staged = t.control.call("presenter.stage",request)
+        let pixels = "ffffff0000ff0000ff$covered"
+        let proof = token.s("stage",staged.text("stage")).s("digest",frame_digest(pixels))
+        assert !staged.yes("reviewed") && staged.text("digest") == frame_digest(pixels)
+        t.preview(proof,plane(pixels,frame))
+        t.quiet()
+        assert t.control.call("presenter.review",proof).yes("reviewed")
+        let _ = t.show("publish",proof,plane(pixels,frame))
+    }
+}
+
 priv fn reveal_cases() -> Vec<str> {
     ["J3.1-controls","J3.2-private","J3.2-reference","J3.2-visibility","J3.2-membership","J3.2-collection",
      "J3.2-transform","J3.2-fog","J3.2-media","J3.3-edit","J3.3-resume","J3.4-rejections","J3.4-identical-publish","J3.4-identical-resume",
      "J3.5-stop","J3.5-restart","J3.5-duplicate","J3.5-partial","J3.5-timeout","J3.5-paused","J3.5-pending","J3.5-expiry",
      "J3.6-journal","J3.6-snapshot","J3.6-ack","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss",
-     "J3-M.3-layers","J3-M.3-paused",
+     "J3-M.3-layers","J3-M.3-paused","J3-M.5-opacity",
      "J3-M.4-poison","J3-M.4-ground",
      "J3-M.4-order-edit","J3-M.4-order-publish","J3-M.4-order-edit-paused","J3-M.4-order-resume",
      "J3-M.4-order-edit-loss","J3-M.4-order-publish-loss","J3-M.4-order-edit-paused-loss","J3-M.4-order-resume-loss",
@@ -226,6 +246,7 @@ priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
     let parts = name.split("-")
     match parts[0] {
         "J3" => match name {
+            "J3-M.5-opacity" => fog_opacity(mut t),
             "J3-M.3-layers" => mill_public(mut t,false),
             "J3-M.3-paused" => mill_public(mut t,true),
             "J3-M.4-poison" => poison_bank(mut t),

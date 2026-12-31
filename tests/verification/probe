@@ -57,7 +57,7 @@ emit_insertion() {
     case "$kind" in
         premature)
             cat <<'INSERT'
-        if p.next.image.pixels == "ffffff0000ff0000ff0000ff" { promote(mut p, "publish", now)? }
+        if p.next.image.pixels == "ffffff0000ff0000ff24282c" { promote(mut p, "publish", now)? }
 INSERT
             ;;
         outside)

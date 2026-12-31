@@ -25,6 +25,11 @@ pub enum Msg {
     Replace
     Discard
     AddFog
+    RevealAll
+    ConcealAll
+    FogOpacity(u64)
+    PlayerOpacity(u64)
+    FogColor(u64)
 }
 
 priv struct Marker {
@@ -79,6 +84,9 @@ pub struct State {
     generation: u64 = 0,
     editor: u64 = 0,
     primaryStrip: Option<bool> = .None,
+    pub gmOpacity: u64 = 40,
+    pub playerOpacity: u64 = 100,
+    pub fogColor: u64 = gmstyle.FOG_CHARCOAL,
 }
 
 pub fn open() -> State { State {} }
@@ -201,6 +209,9 @@ priv fn install(mut s: State, move next: Board) {
     art_install(mut s, next)
     if s.board.id != next.id {
         cancel(mut s)
+        s.gmOpacity = 40
+        s.playerOpacity = 100
+        s.fogColor = gmstyle.FOG_CHARCOAL
         s.author = .None
         s.path = []
         s.marker = ""

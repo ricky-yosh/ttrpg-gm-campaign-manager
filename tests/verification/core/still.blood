@@ -38,16 +38,16 @@ pub struct Observation {
 pub fn pixels(image: Plane) -> str {
     match image {
         .Blank => ""
-        .A => "0000ff0000ff0000ff0000ff"
-        .B => "ffffff0000ff0000ff0000ff"
+        .A => "0000ff0000ff0000ff24282c"
+        .B => "ffffff0000ff0000ff24282c"
     }
 }
 
 pub fn digest(image: Plane) -> str {
     match image {
         .Blank => ""
-        .A => "66fda335bc73f5b3df91bc4786b31a39d27ffd27adfbdf6449c0e68253ba998e"
-        .B => "c00e18360f8c81ee921313c70b0133b8ca249903a4343722fb43b9934b0d67f8"
+        .A => "5ab8d916cf61a3e9ae2f9f5d15ee3c737db8939c7e28de79815babf783bcb97d"
+        .B => "fdd12628fef6431c97576ea2c5c2d369867838ac7d5530394ef651a2c24b1fdc"
     }
 }
 

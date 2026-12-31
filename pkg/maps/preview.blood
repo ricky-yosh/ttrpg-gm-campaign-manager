@@ -136,7 +136,12 @@ pub fn bounds(m: MapRecord, map: str, runs: Vec<Vec<u64>>) -> Fog fails { contra
 
 pub fn begin_reveal(context: Context, rows: Map<str, contract.Row>, id: str, radius: u64, bounds: Fog)
     -> Brush fails { contract.Problem } {
-    let brush = begin_brush(context, rows, id, 1, radius)?
+    begin_bounded_brush(context, rows, id, 1, radius, bounds)?
+}
+
+pub fn begin_bounded_brush(context: Context, rows: Map<str, contract.Row>, id: str,
+    value: u64, radius: u64, bounds: Fog) -> Brush fails { contract.Problem } {
+    let brush = begin_brush(context, rows, id, value, radius)?
     if bounds.map != brush.capture.map { fail invalid() }
     check_cells(brush.capture.geometry, bounds.cells)?
     brush.bounds = bounds.clone()

@@ -10,7 +10,7 @@ priv struct GesturePhase {
 }
 
 priv fn bridge_rgb(pattern: str) -> str {
-    let pixels = pattern.replace("O","000000").replace("T","00665e").replace("F","112c2d")
+    let pixels = pattern.replace("O","000000").replace("T","00665e").replace("F","24282c")
     std.enc.hex_32(std.crypto.sha256("RGB8/4/4/$pixels"))
 }
 
@@ -27,7 +27,7 @@ priv fn snap_digest(reveal: bool, phase: str) -> str {
             pattern.push(if row < 4 { "OOOOOOOOFFFFFFFF" } else { "FFFFFFFFFFFFFFFF" })
         }
     }
-    let rgb = pattern.replace("O","000000").replace("T","00665e").replace("F","112c2d")
+    let rgb = pattern.replace("O","000000").replace("T","00665e").replace("F","24282c")
     std.enc.hex_32(std.crypto.sha256("RGB8/16/16/$rgb"))
 }
 

@@ -31,7 +31,7 @@ test "J3-V.1 one approved token moves over fixed public pixels, only the held dr
     let live = approved(bridge("SECRET"), "token:t", false)?
     let b = live.basis
     let base = std.text.from_hex(live.exposed)?
-    let dark = std.text.repeat("112c2d", 11)
+    let dark = std.text.repeat("24282c", 11)
     assert live.pixels == "00665e616262626263636363646464$dark"
     assert live.exposed == "616161616262626263636363646464$dark"
     let origin = maps.Point { x: 0, y: 0 }
@@ -50,16 +50,54 @@ test "J3-V.2 exposure contains only approved ground and never unmasks another ac
     assert !std.json.encode(a.basis).contains("SECRET")
     assert !a.dependencies.contains("token:hidden") && !a.dependencies.contains("pin:secret")
     assert a.dependencies.contains("token:t") && a.dependencies.contains("fog:f")
-    let dark = std.text.repeat("112c2d", 5)
-    assert a.exposed == "616161616262626263636363646464646565656566112c2d112c2d112c2d686869$dark"
+    let dark = std.text.repeat("24282c", 5)
+    assert a.exposed == "61616161626262626363636364646464656565656624282c24282c24282c686869$dark"
     let b = a.basis
     let base = std.text.from_hex(a.exposed)?
     b.fog.cells = "fc00"
     assert live_frame(b, base, .None)? == "00665e616262626263636363646464646565$dark$dark"
     b.fog.cells = "fe20"
-    assert live_frame(b, base, .None)? == "00665e616262626263636363646464646565656566112c2d112c2d112c2d686869$dark"
+    assert live_frame(b, base, .None)? == "00665e61626262626363636364646464656565656624282c24282c24282c686869$dark"
     let only = approved(bridge("SECRET"), "", true)?
     assert only.pixels.starts_with("616161") && !only.dependencies.contains("token:t")
+}
+
+test "live fog style blends once and opacity zero never adds concealed markers" {
+    let rows = bridge("STYLE")
+    let samples = std.bytes.of_str("P6\n4 4\n255\naaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll")
+    let clear = live_map(rows, "map:m", LiveSelection {
+        reveal: true, style: FogStyle { opacity: 0, color: 0xffffff },
+    }, { _hash => .Ok(samples.clone()) })?
+    assert clear.exposed[30..36] == "646565"
+    assert clear.pixels[30..36] == "646565"
+    let half = live_map(rows, "map:m", LiveSelection {
+        reveal: true, style: FogStyle { opacity: 50, color: 0 },
+    }, { _hash => .Ok(samples.clone()) })?
+    assert half.pixels[30..36] == "323333"
+    let solid = live_map(rows, "map:m", LiveSelection { reveal: true }, { _hash => .Ok(samples.clone()) })?
+    assert solid.pixels[30..36] == "24282c"
+    assert clear.pixels == clear.exposed
+    let bounded = live_map(rows, "map:m", LiveSelection {
+        reveal: true, bounds: [[0, 0, 1]], style: FogStyle { opacity: 0, color: 0xffffff },
+    }, { _hash => .Ok(samples.clone()) })?
+    assert bounded.pixels[6..12] == "ffffff"
+    let token = live_map(rows, "map:m", LiveSelection {
+        token: "token:t", style: FogStyle { opacity: 50, color: 0 },
+    }, { _hash => .Ok(samples.clone()) })?
+    assert token.exposed[30..36] == "323333"
+    assert token.pixels[0..6] == "00665e" && token.pixels[30..36] == "323333"
+}
+
+test "concealing the approved token hides it even with transparent fog until its cell reopens" {
+    let live = approved(bridge("Harbor"), "token:t", true)?
+    let b = live.basis
+    b.style.opacity = 0
+    let g = ground(b, live.exposed, false)?
+    b.fog.cells = "7800"
+    assert g.frame(b, .None)? == live.exposed
+    assert (try check_path(b, maps.Point { x: 0, y: 0 }, maps.Point { x: 1, y: 0 })).is_err()
+    b.fog.cells = "f800"
+    assert g.frame(b, .None)?.starts_with("00665e")
 }
 
 test "J3-V.3 hidden subjects, unapproved footprints, corner cuts and between-sample crossings are refused" {
@@ -111,7 +149,7 @@ test "J3-V.2 a transparent selected placement never reads the omitted scan or pr
         for id in ["stack:m", "layer:public", "placement:front", "source:a"] {
             assert live.dependencies.get(id)? == "7"
         }
-        assert live.pixels[30..42] == "112c2d112c2d"
+        assert live.pixels[30..42] == "24282c24282c"
         assert live.exposed[30..42] == "000000ffcc00"
         let b = live.basis
         b.fog.cells = "fe00"
@@ -136,7 +174,7 @@ test "J3-V.1 the numeric pixel ruler requires an entirely open label rectangle" 
     let public = live_frame(b, base, .Some(origin))?
     let label = (30 * 160 + 64) * 6
     let line = (44 * 160 + 50) * 6
-    assert public[label..label+6] == "112c2d" && public[line..line+6] == "ffffff"
+    assert public[label..label+6] == "24282c" && public[line..line+6] == "ffffff"
     assert live_frame(b, base, .None)?[label..label+6] == "000000"
     b.fog.cells = "b"
     let clipped = live_frame(b, base, .Some(origin))?

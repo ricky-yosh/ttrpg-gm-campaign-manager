@@ -1,5 +1,9 @@
 namespace gmstyle;
 
+pub const FOG_CHARCOAL: u64 = 0x24282c
+pub const FOG_SLATE: u64 = 0x34465a
+pub const FOG_UMBER: u64 = 0x4b3429
+
 @derive(Copy, std.Eq)
 pub struct Preferences {
     pub scale: f32 = 1.0,
@@ -134,10 +138,6 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
 
 pub fn map_outline(t: Theme) -> (ui.Color,ui.Color) {
     (t.colors.base.text,t.colors.raised)
-}
-
-pub fn fog_color(t: Theme, live: bool) -> ui.Color {
-    t.colors.base.text.with_alpha(if live { 1.0 } else { 0.56 })
 }
 
 pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {

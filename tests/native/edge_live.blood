@@ -6,7 +6,7 @@ priv fn edge_plane(top: u64, lower: u64, line: str, frame: u64, redraw: bool) ->
     let fourth = if line.is_empty() { first.clone() } else { line.clone() }
     assert fourth.len() == 16
     let shape = "${repeat(first,3)}${fourth}${repeat(second,4)}${repeat("F",128)}"
-    let pixels = shape.replace("O","000000").replace("F","112c2d").replace("T","00665e").replace("W","ffffff")
+    let pixels = shape.replace("O","000000").replace("F","24282c").replace("T","00665e").replace("W","ffffff")
     Plane { width:16,height:16,pixels,frame,redraw }
 }
 

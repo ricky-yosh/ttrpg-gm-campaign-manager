@@ -1,0 +1,37 @@
+namespace engine
+
+test "reviewing private map art requires a linked GM and never grants permanent image eligibility" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("map-preview-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = live_pair(mut owner, 1)?
+        let hash = vault.put(path, "P6\n2 1\n255\nabcdef")?
+        let map = maps.MapRecord {
+            name: "Harbor", width: 2, height: 1, fogWidth: 2, fogHeight: 1, image: hash,
+        }
+        let body = std.json.encode(map)
+        owner.state.rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: body.clone() })
+        owner.state.rows.insert("fog:f", contract.Row { id: "fog:f", version: "1",
+            body: std.json.encode(maps.Fog { map: "map:m", cells: "8" }) })
+        let request = presenter.Stage { generation: "", source: "map:m", version: "1" }
+        assert (try control_call(mut owner, table.gm, "inspect", request)).is_err()
+        request.includeBase = true
+        request.fogOpacity = 50
+        request.fogColor = 0
+        let shown = control_call(mut owner, table.gm, "inspect", request)?
+        let read = std.json.encode(presenter.Read { generation: "", stage: shown.stage, offset: 0 })
+        let part = route(mut owner, table.gm, "presenter.inspectPart", read, 100) { _key => .None }?
+        assert decode<presenter.Preview>(part)?.pixels == "616263323333"
+        assert owner.state.rows.get("map:m")?.body == body && revision(owner) == 0
+        disconnect(mut owner, table.data)
+        assert (try route(mut owner, table.gm, "presenter.inspectPart", read, 100) { _key => .None }).is_err()
+        assert (try control_call(mut owner, table.gm, "inspect", request)).is_err()
+        assert take_output(mut owner).is_empty()
+    }
+}

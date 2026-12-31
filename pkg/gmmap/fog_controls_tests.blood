@@ -1,0 +1,69 @@
+namespace gmmap;
+
+test "fog settings clamp opacity, retain RGB presets and render distinct GM and player alpha" {
+    let f = fixture()?
+    assert f.s.gmOpacity == 40 && f.s.playerOpacity == 100 && f.s.fogColor == gmstyle.FOG_CHARCOAL
+    assert update(mut f.s,mut f.c,f.ctx,.FogOpacity(140))? is .None
+    assert update(mut f.s,mut f.c,f.ctx,.PlayerOpacity(101))? is .None
+    assert update(mut f.s,mut f.c,f.ctx,.FogColor(0xff12ab34))? is .None
+    assert f.s.gmOpacity == 100 && f.s.playerOpacity == 100 && f.s.fogColor == 0x12ab34
+    f.s.gmOpacity = 37
+    f.s.playerOpacity = 82
+    assert fog_alpha(f.s,false) == 0.37 && fog_alpha(f.s,true) == 0.82
+    assert fog_ink(f.s,false) == ui.Color.from_rgb(0x12ab34,0.37)
+    assert fog_ink(f.s,true) == ui.Color.from_rgb(0x12ab34,0.82)
+}
+
+test "switching maps restores opaque player fog before saved preferences are loaded" {
+    let f = fixture()?
+    f.s.playerOpacity = 0
+    put(mut f.c.cache.rows, "map:next", maps.MapRecord { name: "Night", width: 8, height: 8 })
+    select(mut f.s, f.c, "map:next")?
+    assert f.s.playerOpacity == 100
+}
+
+test "changing fog color invalidates cached tile ink and rebuilds RGB pixels" {
+    let f = fixture()?
+    f.s.board.map = maps.MapRecord { name:"Mill",width:320,height:200,fogWidth:260,fogHeight:132 }
+    f.s.board.cells = maps.Fog { map:"map:m",cells:std.text.repeat("a",8580) }
+    let oldInk = ui.Color.from_rgb(gmstyle.FOG_CHARCOAL.to_u32(),1.0)
+    let oldTiles = tile_grid(f.s.board.map,oldInk)
+    assert oldTiles.len() == 6
+    let ink = ui.Color.from_rgb(0x123456,1.0)
+    assert oldTiles[0].ink != ink
+    let tiles = tile_grid(f.s.board.map,ink)
+    let tile = tiles[0]
+    let pixels = tile_pixels(f.s.board,tile.cells,tile.ink)
+    assert tile.ink == ink
+    assert pixels[0] == ui.linear_to_srgb_u8(ink.r)
+    assert pixels[1] == ui.linear_to_srgb_u8(ink.g)
+    assert pixels[2] == ui.linear_to_srgb_u8(ink.b)
+    assert pixels[3] == 0 && pixels[7] == 255
+}
+
+test "fog sliders and presets stay visible and accessible in regular and compact inspectors" {
+    let f = fixture()?
+    f.s.tool = .Reveal
+    let scene = ui.Scene.open<Msg>(512,560.0,380.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let panel = ui.key("panel")
+    let selection = panel.child("options").child("selection")
+    let gm = selection.child("fog-settings").child("gm-opacity-row").child("gm-opacity").child("track").child("action")
+    let player = selection.child("fog-settings").child("player-opacity-row").child("player-opacity").child("track").child("action")
+    let colors = selection.child("fog-settings").child("fog-colors")
+    let sizes: Vec<(f32,f32)> = [(560.0,380.0),(260.0,380.0)]
+    let theme = f.s.theme
+    for (width,height) in sizes {
+        configure(mut f.s,theme,width,height)
+        scene.invalidate()
+        let _ = scene.step_with(f,mut host,ui.OutlineText {},render)
+        assert scene.rect_of(gm).is_some() && scene.rect_of(player).is_some()
+        assert scene.a11y.speak(gm).contains("GM fog opacity 40%")
+        assert scene.a11y.speak(player).contains("Player fog opacity 100%")
+        assert scene.rect_of(colors.child("charcoal")).is_some()
+        assert scene.rect_of(colors.child("slate")).is_some()
+        assert scene.rect_of(colors.child("umber")).is_some()
+    }
+}

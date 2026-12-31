@@ -147,7 +147,7 @@ priv fn rules(x: presenter.Status) -> str {
         let radius = std.num.min(x.width, x.height) / 80
         "Move only ${allowed.token} · Radius $radius px · Distance in map pixels"
     }
-    if allowed.reveal { text.push(" · Reveal approved ground") }
+    if allowed.reveal { text.push(" · Reveal and conceal approved ground") }
     if allowed.bounds.is_empty() { text.push(" · Whole map") }
     else { text.push(" · Selected area only") }
     text
@@ -295,7 +295,8 @@ priv fn player_label(t: Table) -> str {
             "pause" => "Pausing…"
             "blank" => "Blanking…"
             "cancel" => "Cancelling Live…"
-            "sample" => if t.motion.tool == "reveal" { "Live · Reveal" } else { "Live · Move" }
+            "sample" => if t.motion.tool == "reveal" { "Live · Reveal" }
+                else if t.motion.tool == "conceal" { "Live · Conceal" } else { "Live · Move" }
             "release" => "Settling Live…"
             "resume" => "Resuming · ${x.pendingFrame}"
             _ => "Publishing · ${x.pendingFrame}"
@@ -303,7 +304,10 @@ priv fn player_label(t: Table) -> str {
     }
     if x.blackout { return "Blackout" }
     if x.frame == 0 { return "Presenting · Waiting" }
-    if !t.motion.tool.is_empty() { return if t.motion.tool == "move" { "Live · Move" } else { "Live · Reveal" } }
+    if !t.motion.tool.is_empty() {
+        return if t.motion.tool == "move" { "Live · Move" }
+            else if t.motion.tool == "conceal" { "Live · Conceal" } else { "Live · Reveal" }
+    }
     let name = if x.liveKind == "portrait" { "Portrait" } else { "Live" }
     if x.mode == "paused" { return "Paused · $name" }
     "$name · Frame ${x.frame}"
@@ -421,6 +425,7 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
         if x.frame > 0 && s.tab != .Table { bar_action(mut v, theme, "check", "Check Live", "display", press(t, .Check)) }
         if available(s, "move") { bar_action(mut v, theme, "move", "Live move", "arrow.up.and.down.and.arrow.left.and.right", press(t, .Arm("move"))) }
         if available(s, "reveal") { bar_action(mut v, theme, "reveal", "Live reveal", "paintbrush", press(t, .Arm("reveal"))) }
+        if available(s, "conceal") { bar_action(mut v, theme, "conceal", "Live conceal", "paintbrush.pointed", press(t, .Arm("conceal"))) }
         let id = selected(s)
         if preview_ready(s, id) {
             let candidate = selection(s, id)

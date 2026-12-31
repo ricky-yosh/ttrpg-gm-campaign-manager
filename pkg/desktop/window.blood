@@ -210,7 +210,7 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
         e => { s.notice = explain(e.kind); lose(mut s, mut link, mut channel) }
     }
     data(mut s, mut link, now)
-    if s.safe { layout_service(mut s); proposal_service(mut s) }
+    if s.safe { layout_service(mut s); map_display_service(mut s); proposal_service(mut s) }
     host_service(mut s, mut r)
     proposal_restore(mut s, mut r)
     visit_control(mut s, mut r)

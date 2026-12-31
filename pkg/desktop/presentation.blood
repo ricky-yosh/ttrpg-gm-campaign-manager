@@ -18,7 +18,11 @@ priv fn private_portrait(s: State, choice: presenter.Stage) -> bool {
 priv fn selection(s: State, id: str) -> presenter.Stage {
     let choice = presenter.Stage { generation: s.table.current.generation.clone(), source: id.clone() }
     if s.c.cache.rows.get_view(id) is .Some(row) { choice.version = row.version.clone() }
-    if id.starts_with("map:") && s.tab == .Map { choice.omitImage = !gmmap.public_base(s.board) }
+    if id.starts_with("map:") && s.tab == .Map {
+        choice.includeBase = gmmap.has_base(s.board) && !gmmap.public_base(s.board)
+        choice.fogOpacity = gmmap.player_fog_opacity(s.board)
+        choice.fogColor = s.board.fogColor
+    }
     choice
 }
 
@@ -35,6 +39,8 @@ priv fn caption(s: State, choice: presenter.Stage) -> str fails { contract.Probl
 
 priv fn valid_selection(s: State, choice: presenter.Stage) -> bool {
     if !allowed_source(s, choice.source) || choice.generation != s.table.current.generation { return false }
+    if choice.source.starts_with("map:") && s.tab == .Map &&
+        (choice.fogOpacity != gmmap.player_fog_opacity(s.board) || choice.fogColor != s.board.fogColor) { return false }
     if s.tab == .Puzzle { return choice.portrait.is_empty() && choice.scope.is_empty() }
     let .Some(row) = s.c.cache.rows.get_view(choice.source) else { return false }
     row.version == choice.version && (choice.portrait.is_empty() || (try caption(s, choice)).is_ok())

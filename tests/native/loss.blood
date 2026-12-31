@@ -94,7 +94,7 @@ priv fn damaged_frame(mut t: Trial, duplicate: bool) needs { OS, std.sys.Fs, std
         assert events == [old[0].clone(),blank_event()]
         assert failure.code == 1 && failure.err.trim() == "presenter.delivery"
     } else {
-        let view = Plane { pixels: repeat("0000ff",256*129), width: 256, height: 129, frame: 2 }
+        let view = Plane { pixels: repeat("24282c",256*129), width: 256, height: 129, frame: 2 }
         let clue = t.stage_plane("map:wide",view,true)
         relay.command("tail\n")
         assert t.control.call("presenter.resume",clue).yes("pending")

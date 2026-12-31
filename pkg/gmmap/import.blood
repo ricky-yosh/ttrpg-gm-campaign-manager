@@ -1,5 +1,11 @@
 namespace gmmap;
 
+pub fn has_base(s: State) -> bool { !s.board.map.image.is_empty() }
+
+pub fn player_fog_opacity(s: State) -> u64 {
+    if s.board.fog.is_empty() { 0 } else { s.playerOpacity }
+}
+
 @derive(std.Json)
 priv struct Imported {
     digest: str,

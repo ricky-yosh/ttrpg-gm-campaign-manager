@@ -16,7 +16,7 @@ priv fn pin_grant() -> J {
 }
 
 priv fn access_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
-    let source = ppm_plane(2,2,A)
+    let source = ppm_plane(2,2,SOURCE_A)
     let _ = t.data.call("media.put",source)
     let map = obj().s("name","Ford").n("width",2).n("height",2).s("image",source.text("digest"))
     let pin = obj().s("map","map:a").n("x",1).n("y",0)

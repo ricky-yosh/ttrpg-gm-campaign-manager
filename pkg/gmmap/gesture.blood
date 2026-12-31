@@ -98,7 +98,8 @@ priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: map
         g.id = s.board.fog.clone()
         g.version = s.board.fogVersion.clone()
         if approvedCells is .Some(mask) {
-            g.brush = .Some(maps.begin_reveal(binding(ctx), c.cache.rows, g.id, s.radius, mask)?)
+            let value: u64 = if s.tool == .Reveal { 1 } else { 0 }
+            g.brush = .Some(maps.begin_bounded_brush(binding(ctx), c.cache.rows, g.id, value, s.radius, mask)?)
         } else {
             let value: u64 = if s.tool == .Reveal { 1 } else { 0 }
             g.brush = .Some(maps.begin_brush(binding(ctx), c.cache.rows, g.id, value, s.radius)?)

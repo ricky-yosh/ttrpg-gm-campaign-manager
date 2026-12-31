@@ -27,7 +27,7 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut
         pick.reveal = !live.reveal
         let change = choice.clone()
         change.scope = if pick.token.is_empty() && !pick.reveal { "" } else { std.json.encode(pick) }
-        gmstyle.action(mut v, theme, "reveal", "Allow public reveal",
+        gmstyle.action(mut v, theme, "reveal", "Allow live reveal and conceal",
             gmstyle.Control { selected: live.reveal, w: .Fill }, inspect_choice(t, move change))
     }
     if !choice.scope.is_empty() {
@@ -43,12 +43,6 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut
         }, inspect_choice(t, move change))
         let coverage = if limited { "Only the selected area." } else { "The entire map." }
         gmstyle.text(mut v, theme, "coverage", coverage, .Status)
-    }
-    if gmmap.public_base(s.board) {
-        let change = choice.clone()
-        change.omitImage = !choice.omitImage
-        gmstyle.action(mut v, theme, "base", "Include approved base image",
-            gmstyle.Control { selected: !choice.omitImage, w: .Fill }, inspect_choice(t, move change))
     }
     for item in gmmap.art_choices(s.c, choice.source) {
         let change = choice.clone()

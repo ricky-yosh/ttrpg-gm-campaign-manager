@@ -167,6 +167,11 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Replace => return apply_import(mut s, mut c, ctx, true)?
         .Discard => discard_import(mut s)
         .AddFog => return add_fog(s, c, ctx)?
+        .RevealAll => return bulk_fog(mut s, c, ctx, 1)?
+        .ConcealAll => return bulk_fog(mut s, c, ctx, 0)?
+        .FogOpacity(value) => s.gmOpacity = std.num.min(value, 100)
+        .PlayerOpacity(value) => s.playerOpacity = std.num.min(value, 100)
+        .FogColor(value) => s.fogColor = value & 0xffffff
         .Input(e) => return pointer(mut s, c, ctx, e) catch {
             contract.Problem { kind, .. } => {
                 cancel(mut s)

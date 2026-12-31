@@ -2,7 +2,7 @@ namespace trial;
 
 priv fn mill_plane(alpha: bool, open: bool) -> Plane {
     let blue = repeat("0000ff",128)
-    let closed = blue.clone()
+    let closed = if open { blue.clone() } else { repeat("24282c",128) }
     let edge = if alpha { "0000ff7400ea0403bc0000ff8900e0" } else { "0000ff009fd30000ffbc00bc00bcbc" }
     let core = if alpha { "0000ff9f00d30806040000ffbc00bb" } else { "8100e500d9970000ffff000000ff00" }
     let marks = "${repeat("0000ff",8)}bc00bb89bc8800bcbb${repeat("0000ff",117)}"

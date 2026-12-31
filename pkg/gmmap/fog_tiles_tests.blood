@@ -11,7 +11,7 @@ test "J2-M.3 a broad aperture stays geometric while fragmented fog is bounded by
     assert aperture[15] == maps.Stamp { left:645,top:15,right:1024,bottom:16 }
     m.fogWidth = 4096
     m.fogHeight = 4096
-    let largest = tile_grid(m,gmstyle.fog_color(gmstyle.sea_glass(gmstyle.Preferences {}),false))
+    let largest = tile_grid(m,ui.Color.from_rgb(gmstyle.FOG_CHARCOAL.to_u32(),1.0))
     assert largest.len() == 16
     for tile in largest {
         assert tile.cells.right-tile.cells.left == 1024 && tile.cells.bottom-tile.cells.top == 1024
@@ -22,7 +22,7 @@ test "J2-M.3 fragmented fog opens across tile boundaries and restores exact sour
     let b = Board { map:maps.MapRecord { name:"Mill",width:320,height:200,fogWidth:260,fogHeight:132 },
         cells:maps.Fog { map:"map:m",cells:std.text.repeat("a",8580) } }
     assert shade_runs(b).len() == maps.MAX_RUNS + 1
-    let tiles = tile_grid(b.map,gmstyle.fog_color(gmstyle.sea_glass(gmstyle.Preferences {}),false))
+    let tiles = tile_grid(b.map,ui.Color.from_rgb(gmstyle.FOG_CHARCOAL.to_u32(),1.0))
     assert tiles.len() == 6
     let cuts: Vec<Vec<u64>> = [[127,127,128],[127,129,130],[128,127,128],[128,129,130]]
     let count: u64 = 0
@@ -79,7 +79,7 @@ test "J2-M.3 no new upload on held stillness, retired pixels on rehost or failed
     f.s.fog = Shade {}
     for left in [0u64,2] {
         let cells = maps.Stamp { left,top:0,right:left+2,bottom:4 }
-        let tile = FogTile { cells,ink:gmstyle.fog_color(f.s.theme,false) }
+        let tile = FogTile { cells,ink:ui.Color.from_rgb(gmstyle.FOG_CHARCOAL.to_u32(),1.0) }
         assert prepare_tile(mut tile,f.s.board,tile_openings(cells,f.s.gesture.preview))
         tile.texture = ui.ImageId { raw:1 + left.to_u32() }
         f.s.fog.tiles.push(move tile)

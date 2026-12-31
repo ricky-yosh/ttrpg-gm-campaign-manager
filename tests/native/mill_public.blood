@@ -8,7 +8,7 @@ priv fn mill_pixels(red: bool) -> Plane {
     let crossing = "${repeat(blue,4)}${repeat("ffffff",224)}"
     let mill = "$edge$face${repeat("ffffff",232)}"
     let overlap = "$blue$face$blue${repeat("ffffff",224)}"
-    let masked = "${repeat("ffffff",128)}${repeat("0000ff",128)}"
+    let masked = "${repeat("ffffff",128)}${repeat("24282c",128)}"
     let pixels = repeat(white,8)
     pixels.push(repeat(if red { mill } else { white },4))
     pixels.push(repeat(if red { overlap } else { crossing },4))

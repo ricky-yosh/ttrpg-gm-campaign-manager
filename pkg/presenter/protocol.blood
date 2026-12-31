@@ -32,6 +32,9 @@ pub struct Stage {
     @std.Json(omit_empty: true) pub version: str = "",
     pub art: Vec<str> = [],
     pub omitImage: bool = false,
+    pub includeBase: bool = false,
+    pub fogOpacity: u64 = 100,
+    pub fogColor: u64 = 0x24282c,
 }
 
 @derive(std.Json)
@@ -198,7 +201,11 @@ priv fn read<T: std.Json>(params: str) -> T fails { contract.Problem } {
 
 pub fn stage_request(params: str) -> Stage fails { contract.Problem } {
     let request = read<Stage>(params)?
+    let styled = request.includeBase || request.fogOpacity != 100 || request.fogColor != 0x24282c
     if request.source.is_empty() || request.scope.len() > 65536 ||
+        request.fogOpacity > 100 || request.fogColor > 0xffffff ||
+        (styled && !request.source.starts_with("map:")) ||
+        (request.includeBase && (request.omitImage || request.version.is_empty())) ||
         (!request.portrait.is_empty() && (!request.scope.is_empty() ||
             (request.portrait != "image" && request.portrait != "name" && request.portrait != "alias"))) {
         fail contract.Problem { kind: "invalid.params" }

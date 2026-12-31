@@ -1,5 +1,9 @@
 namespace engine
 
+priv fn fog_style(request: presenter.Stage) -> artwork.FogStyle {
+    artwork.FogStyle { opacity: request.fogOpacity, color: request.fogColor, includeBase: request.includeBase }
+}
+
 priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
     needs { vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
     let candidate = presenter.Candidate {}
@@ -20,7 +24,7 @@ priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, 
             }
             candidate = puzzle_candidate(mut owner, source)?
         } else {
-            let linked = !request.art.is_empty() || request.omitImage
+            let linked = !request.art.is_empty() || request.omitImage || request.includeBase
             if linked {
                 let data = linked_data(owner, session)?
                 if !wire.full(data) || !data.capabilities.contains("record.read") ||
@@ -29,7 +33,7 @@ priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, 
                 }
             }
             let path = owner.path.clone()
-            let art = artwork.stage(owner.state.rows, source, request.art, request.omitImage) { hash =>
+            let art = artwork.stage_styled(owner.state.rows, source, request.art, request.omitImage, fog_style(request)) { hash =>
                 let _ = sources.insert(hash.clone())
                 try vault.read(path, hash)
             }?

@@ -37,15 +37,47 @@ test "clue-v1 conceals both underlying samples and hidden tokens" {
         let rows = clue()
         let a = project(rows, "0000ff0000ff0000ffff0000")?
         assert a.width == 2 && a.height == 2
-        assert a.pixels == "0000ff0000ff0000ff0000ff"
+        assert a.pixels == "0000ff0000ff0000ff24282c"
         let b = project(rows, "ffffff0000ff0000ff13579b")?
-        assert b.pixels == "ffffff0000ff0000ff0000ff"
+        assert b.pixels == "ffffff0000ff0000ff24282c"
         for id in ["map:m", "linksmap:m", "token:hidden", "fog:f"] {
             assert b.dependencies.get(id)? == "7"
         }
         assert b.dependencies.get("scene:m")? == "0"
         assert !b.dependencies.contains("note:n")
         assert !b.dependencies.contains("session:s")
+    }
+}
+
+test "styled fog blends opaque RGB with validated opacity and keeps hidden markers masked" {
+    provide { Native } {
+        let rows = clue()
+        set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"0"}"#)
+        set_row(mut rows, "token:covered", r#"{"map":"map:m","x":0,"y":0,"hidden":false}"#)
+        let samples = "102030405060708090a0b0c0"
+        let clear = stage_styled(rows, "map:m", [], false, FogStyle { opacity: 0 }, { _hash => .Ok(ppm(samples)) })?
+        assert clear.pixels == samples
+        let half = stage_styled(rows, "map:m", [], false, FogStyle { opacity: 50, color: 0 },
+            { _hash => .Ok(ppm(samples)) })?
+        assert half.pixels == "081018202830384048505860"
+        assert !half.pixels.contains("ff0000")
+        assert (try stage_styled(rows, "map:m", [], false, FogStyle { opacity: 101 },
+            { _hash => .Ok(ppm(samples)) })).is_err()
+    }
+}
+
+test "private base image requires explicit style opt-in" {
+    provide { Native } {
+        let rows = clue()
+        let m = maps.MapRecord { name: "private", width: 2, height: 2, image: HASH, fogWidth: 2, fogHeight: 2 }
+        set_row(mut rows, "map:m", std.json.encode(m))
+        set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"0"}"#)
+        let samples = "102030405060708090a0b0c0"
+        assert (try stage_styled(rows, "map:m", [], false, FogStyle {},
+            { _hash => .Ok(ppm(samples)) })).is_err()
+        let shown = stage_styled(rows, "map:m", [], false, FogStyle { opacity: 0, includeBase: true },
+            { _hash => .Ok(ppm(samples)) })?
+        assert shown.pixels == samples
     }
 }
 
@@ -58,7 +90,7 @@ test "explicit markers use fixed z-order, no private caption or linked content" 
         set_row(mut rows, "pin:q", r#"{"map":"map:m","x":0,"y":1,"hidden":false}"#)
         set_row(mut rows, "token:u", r#"{"map":"map:m","x":1,"y":1,"hidden":false}"#)
         let frame = project(rows, "123456123456123456123456")?
-        assert frame.pixels == "123456ffc000ff00000000ff"
+        assert frame.pixels == "123456ffc000ff000024282c"
         assert frame.dependencies.get("faction:f")? == "7"
         assert frame.dependencies.get("members:f")? == "0"
     }
@@ -68,13 +100,13 @@ test "an absent mask and every partly covered pixel are opaque" {
     provide { Native } {
         let rows = clue()
         let _ = rows.remove("fog:f")
-        assert project(rows, "ffffffffffffffffffffffff")?.pixels == "0000ff0000ff0000ff0000ff"
+        assert project(rows, "ffffffffffffffffffffffff")?.pixels == "24282c24282c24282c24282c"
         let m = maps.MapRecord { name: "private", width: 2, height: 2, fogWidth: 3, fogHeight: 1 }
         set_row(mut rows, "map:m", std.json.encode(m))
         set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"a"}"#)
-        assert project(rows, "")?.pixels == "0000ff0000ff0000ff0000ff"
+        assert project(rows, "")?.pixels == "24282c24282c24282c24282c"
         set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"c"}"#)
-        assert project(rows, "")?.pixels == "0000000000ff0000000000ff"
+        assert project(rows, "")?.pixels == "00000024282c00000024282c"
     }
 }
 
@@ -124,10 +156,10 @@ test "hidden structural artwork neither changes crop nor public geometry" {
         let a = project(left, "")?
         let b = project(right, "")?
         assert a.width == b.width && a.height == b.height && a.width == 2 && a.height == 2
-        assert a.pixels == "70aabb70aabb70aabb0000ff"
+        assert a.pixels == "70aabb70aabb70aabb24282c"
         assert b.pixels == a.pixels
         assert a.dependencies.get("scene:m")? == "7"
-        assert project(shown, "")?.pixels == "ffffff70aabb70aabb0000ff"
+        assert project(shown, "")?.pixels == "ffffff70aabb70aabb24282c"
     }
 }
 
@@ -139,10 +171,10 @@ test "concealed anchors and clipped edges cannot paint across fog" {
         set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"8"}"#)
         set_row(mut rows, "token:t", r#"{"map":"map:m","x":128,"y":0,"hidden":false}"#)
         let dark = project(rows, "")?
-        assert dark.pixels[756..780] == "0000000000000000ff0000ff"
+        assert dark.pixels[756..780] == "00000000000024282c24282c"
         set_row(mut rows, "token:t", r#"{"map":"map:m","x":127,"y":0,"hidden":false}"#)
         let lit = project(rows, "")?
-        assert lit.pixels[756..780] == "ff0000ff00000000ff0000ff"
+        assert lit.pixels[756..780] == "ff0000ff000024282c24282c"
     }
 }
 
@@ -200,7 +232,7 @@ test "selecting a clean tracing never reads a private scan or includes map marke
         model.validate(rows)?
         assert (try project(rows, "ffffffffffffffffffffffff")).is_err()
         let frame = build(rows, "scene:m", { _hash => .Err(denied()) })?
-        assert frame.pixels == "70aabb70aabb70aabb0000ff"
+        assert frame.pixels == "70aabb70aabb70aabb24282c"
         for id in ["map:m", "scene:m", "linksmap:m", "fog:f"] {
             assert frame.dependencies.get(id)? == "7"
         }
@@ -218,11 +250,11 @@ test "a public marker cannot disclose a private target's location" {
         set_row(mut rows, "token:t", r#"{"map":"map:m","x":1,"y":0,"hidden":false,"target":"npc:a"}"#)
         let original = "123456123456123456123456"
         let private = project(rows, original)?
-        assert private.pixels == "1234561234561234560000ff"
+        assert private.pixels == "12345612345612345624282c"
         assert private.dependencies.get("npc:a")? == "7"
         assert private.dependencies.get("note:n")? == "7"
         set_row(mut rows, "npc:a", r#"{"name":"secret","publicDescription":"Guide"}"#)
-        assert project(rows, original)?.pixels == "123456ff00001234560000ff"
+        assert project(rows, original)?.pixels == "123456ff000012345624282c"
     }
 }
 
@@ -231,7 +263,7 @@ test "transparent underlay uses black ground, opaque fog and only flat public RG
         let rows = clue()
         let bytes = std.text.from_hex("43474d5247424131000000020000000200000000ff000080080604ff010203ff")?
         let a = build(rows, "map:m", { _hash => .Ok(bytes.clone()) })?
-        assert a.width == 2 && a.height == 2 && a.pixels == "000000bc00000806040000ff"
+        assert a.width == 2 && a.height == 2 && a.pixels == "000000bc000008060424282c"
         bytes[28] = 255
         bytes[31] = 1
         let b = build(rows, "map:m", { _hash => .Ok(bytes.clone()) })?
