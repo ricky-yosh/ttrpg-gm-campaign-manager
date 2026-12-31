@@ -14,6 +14,10 @@ priv fn view(w: Window, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn settings_view(w: Window, mut v: ui.View<Msg>) {
+    settings(w.state, w.c, w.ctx, mut v) { move msg => move msg }
+}
+
 priv fn input(mut w: Window, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let effect = update(mut w.state, mut w.c, w.ctx, move msg) catch {
         contract.Problem { .. } => { w.rejected = true; return cmds }
@@ -65,6 +69,41 @@ test "pinned Activity exposes native switches, actor filters and one inline read
     scene.input_with(mut w, .Activate(row.child("back")), view, input)
     assert !w.rejected && w.shown.is_empty() && w.c.panel.pinned && w.c.panel.selected == 0
     assert w.c.editor == editor && w.c.cache.cursor == 2
+}
+
+test "Settings leads with clear native feedback switches and puts cleanup below preferences" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    let scene = ui.Scene.open<Msg>(128, 340.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let root = ui.key("settings")
+    let cues = root.child("feedback").child("follow")
+    let motion = root.child("feedback").child("motion")
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, settings_view)
+    let .Some(feedback) = scene.rect_of(root.child("feedback-title")) else { fail stale() }
+    let .Some(access) = scene.rect_of(root.child("access-title")) else { fail stale() }
+    let .Some(diagnostics) = scene.rect_of(root.child("diagnostics-title")) else { fail stale() }
+    let .Some(cleanup) = scene.rect_of(root.child("cleanup-title")) else { fail stale() }
+    let .Some(history) = scene.rect_of(root.child("history-title")) else { fail stale() }
+    let .Some(clearActivity) = scene.rect_of(root.child("activity")) else { fail stale() }
+    let .Some(cueBox) = scene.rect_of(cues) else { fail stale() }
+    let .Some(motionBox) = scene.rect_of(motion) else { fail stale() }
+    assert cueBox.bottom() <= motionBox.y && motionBox.right() <= 340.0
+    assert feedback.y < access.y && access.y < diagnostics.y && diagnostics.y < cleanup.y
+    assert cleanup.y < history.y && history.y < clearActivity.y
+    for (id, name) in [(cues, "Activity cues"), (motion, "Reduce motion")] {
+        let .Some(toggle) = scene.a11y.node(id) else { fail stale() }
+        assert toggle.role is .Switch && (toggle.flags & ui.CHECKED) == 0
+        assert scene.a11y.speak(id).contains(name) && scene.a11y.speak(id).contains("Off")
+    }
+    scene.input_with(mut w, .Focus(cues), settings_view, input)
+    scene.input_with(mut w, .Key { key: .Space }, settings_view, input)
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, settings_view)
+    let .Some(enabled) = scene.a11y.node(cues) else { fail stale() }
+    assert enabled.role is .Switch && (enabled.flags & ui.CHECKED) != 0
+    assert scene.a11y.speak(cues).contains("Activity cues") && scene.a11y.speak(cues).contains("On")
+    assert w.c.follow && !w.rejected && scene.focused() == cues
 }
 
 test "pinned movement feedback uses reserved space only and hidden data cannot return after clear" {
