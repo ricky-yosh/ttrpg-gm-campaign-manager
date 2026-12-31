@@ -240,7 +240,7 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     let t = s.theme
     let panel = gmstyle.style(mut v, t, .Panel)
     let chrome = gmstyle.style(mut v, t, .Chrome)
-    let root = v.open_col("launcher", ui.Box { h: .Fill, style: panel })
+    let root = v.open_col("launcher", ui.Box { h: .Fill, style: panel, align: .Center })
     defer v.end(move root)
     v.key(.Escape, ui.Mods {}, .Show(.Welcome))
     v.key(.PageDown, ui.Mods {}, .Page(true))
@@ -260,7 +260,12 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     }
     let box = ui.Box { h: .Fill, pad: ui.Insets.all(margin), gap: gmstyle.space(.Group) }
     if s.screen == .Welcome {
-        v.scroll("content", box) { mut v => welcome(s, mut v) }
+        let inset = if v.width() < 480.0 { margin } else { gmstyle.space(.Margin) }
+        let welcomeBox = ui.Box {
+            h: .Fill, max_w: 672.0 * t.scale, gap: gmstyle.space(.Inset),
+            pad: ui.Insets { left: inset, right: inset, top: gmstyle.space(.Spread), bottom: gmstyle.space(.Section) },
+        }
+        v.scroll("content", welcomeBox) { mut v => welcome(s, mut v) }
         return
     }
     if s.screen == .New {
@@ -286,19 +291,27 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
 
 priv fn welcome(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    gmstyle.text(mut v, t, "title", "Campaign GM", .Title)
-    gmstyle.text(mut v, t, "intro", "Create a campaign, try a private example, or open one from your workspace.", .Text)
+    gmstyle.text(mut v, t, "title", "Campaign GM", .Document)
+    gmstyle.text(mut v, t, "intro", "Prepare and run your game in private. Choose what players see in a separate window.", .Text)
     let actions = if v.width() < 420.0 * t.scale {
         v.open_col("actions", ui.Box { w: .Fill, gap: gmstyle.space(.Group) })
     } else {
         v.open_row("actions", ui.Box { w: .Fill, gap: gmstyle.space(.Group) })
     }
-    gmstyle.action(mut v, t, "new", "New campaign", gmstyle.Control { role: .Confirm, w: .Fill, name: "Start a new campaign" }, .Show(.New))
-    gmstyle.action(mut v, t, "open", "Open campaign", gmstyle.Control { role: .Link, w: .Fill, name: "Browse for an existing campaign" }, .Show(.Open))
-    gmstyle.action(mut v, t, "demo", "Try demo", gmstyle.Control { role: .Link, w: .Fill, name: "Create a private copy of the Bellwater Ford demo" }, .TryDemo)
+    let action = gmstyle.Control { w: .Fill, h: .Fixed { pt: t.control } }
+    gmstyle.action(mut v, t, "new", "New campaign", gmstyle.Control {
+        role: .Confirm, name: "Start a new campaign", ..action
+    }, .Show(.New))
+    gmstyle.action(mut v, t, "open", "Open campaign", gmstyle.Control {
+        name: "Browse for an existing campaign", ..action
+    }, .Show(.Open))
+    gmstyle.action(mut v, t, "demo", "Try demo", gmstyle.Control {
+        name: "Create a private copy of the Bellwater Ford demo", ..action
+    }, .TryDemo)
     v.end(move actions)
     if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
-    gmstyle.section(mut v, t, "recent", "Recent campaigns")
+    gmstyle.divider(mut v, t, "rule")
+    gmstyle.text(mut v, t, "recent", "Recent campaigns", .PanelTitle)
     if s.recent.is_empty() {
         gmstyle.text(mut v, t, "empty", "Campaigns you open will appear here.", .Status)
         return

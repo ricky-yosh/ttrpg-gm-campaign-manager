@@ -136,7 +136,7 @@ test "welcome actions stack at narrow and enlarged text sizes and remain separat
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let root = ui.key("launcher").child("content")
-    for width in [240.0f32, 320.0, 620.0] {
+    for width in [240.0f32, 320.0, 620.0, 1180.0] {
         let scale = if width == 320.0 { 2.0 } else { 1.0 }
         s.theme = gmstyle.sea_glass(gmstyle.Preferences { scale, contrast: scale > 1.0, reduced: true })
         scene.input_with(mut s, .Resize { width, height: 720.0 }, chooser, handle)
@@ -150,11 +150,14 @@ test "welcome actions stack at narrow and enlarged text sizes and remain separat
         let open_box = scene.rect_of(open_id) ?? fail invalid()
         let demo_box = scene.rect_of(demo_id) ?? fail invalid()
         assert new_box.w > 0.0 && open_box.w > 0.0 && demo_box.w > 0.0
+        assert new_box.h == s.theme.control && open_box.h == new_box.h && demo_box.h == new_box.h
         assert new_box.x >= 0.0 && new_box.right() <= width && open_box.x >= 0.0 && open_box.right() <= width
         assert demo_box.x >= 0.0 && demo_box.right() <= width
         if width < 420.0 * scale { assert new_box.bottom() <= open_box.y && open_box.bottom() <= demo_box.y }
         else {
             assert new_box.right() <= open_box.x && open_box.right() <= demo_box.x
+            assert (new_box.x + demo_box.right() - width).abs() < 1.0
+            assert demo_box.right() - new_box.x <= 672.0 * s.theme.scale
             let recent_box = scene.rect_of(root.child("recent")) ?? fail invalid()
             let empty_box = scene.rect_of(root.child("empty")) ?? fail invalid()
             assert recent_box.y >= demo_box.bottom() && empty_box.y >= recent_box.bottom()
