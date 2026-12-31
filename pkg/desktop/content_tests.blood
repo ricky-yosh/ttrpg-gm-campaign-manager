@@ -1,0 +1,127 @@
+namespace desktop;
+
+priv fn content_state() -> State fails { contract.Problem } {
+    let s = connected()?
+    s.safe = true
+    s.ctrl.trusted = true
+    s.tab = .Records
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    s.table.current = frame_test()
+    s.table.current.width = 2
+    s.table.current.height = 2
+    s.table.current.digest = "1111111111111111111111111111111111111111111111111111111111111111"
+    s.table.current.stage = "next-1"
+    s.table.stagedSource = "session:s"
+    s.table.next = tested_picture(2)
+    s.table.content = .Some(ContentIntent {
+        connection: s.ctx.generation, editor: s.active,
+        choice: presenter.Stage { generation: "abc", source: "session:s", version: "1" },
+        digest: s.table.current.digest.clone(), width: 2, height: 2,
+    })
+    s
+}
+
+test "content preview exactness gates automatic review then publish" {
+    let s = content_state()?
+    advance_content(mut s)?
+    let .Some(review) = s.press.take() else { fail mismatch() }
+    assert review.action is .Review
+    s.table.current.reviewed = true
+    advance_content(mut s)?
+    let .Some(publish) = s.press.take() else { fail mismatch() }
+    assert publish.action is .Publish
+}
+
+test "Show to players binds the checked private preview and queues its stage" {
+    let s = content_state()?
+    s.table.content = .None
+    s.table.current.stage = ""
+    s.table.stagedSource = ""
+    s.table.next = Picture {}
+    s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    let choice = presenter.Stage { generation: "abc", source: "session:s", version: "1" }
+    let inspection = presenter.Status {
+        generation: "abc", mode: "running", frame: 1,
+        live: "1111111111111111111111111111111111111111111111111111111111111111",
+        stage: "inspection-1", digest: "2222222222222222222222222222222222222222222222222222222222222222",
+        width: 2, height: 2, reviewed: false, pending: false, stale: false,
+    }
+    s.table.inspect = .Some(Inspection { source: choice, status: inspection, picture: tested_picture(3), loading: false })
+    let request = Press {
+        action: .ShowContent, seen: s.table.current.clone(), inspected: "inspection-1",
+    }
+    let cmds = ui.Cmds.new<Msg>()
+    present(mut s, request, mut cmds)?
+    let .Some(stage) = s.press else { fail mismatch() }
+    assert stage.action is .Stage("session:s") && s.table.content.is_some()
+    assert s.table.inspect.is_none() && s.tab == .Records
+}
+
+test "changed and scoped content previews stop before automatic review" {
+    let changed = content_state()?
+    changed.table.current.digest = "2222222222222222222222222222222222222222222222222222222222222222"
+    advance_content(mut changed)?
+    assert changed.press.is_none() && changed.table.content.is_none()
+    assert changed.notice.contains("preview changed")
+
+    let scoped = content_state()?
+    scoped.table.current.scope = r#"{"map":"map:m","reveal":true}"#
+    advance_content(mut scoped)?
+    assert scoped.press.is_none() && scoped.table.content.is_none() && scoped.tab == .Table
+}
+
+test "content started from a stopped output stages against the new generation" {
+    let s = connected()?
+    s.safe = true
+    s.ctrl.trusted = true
+    s.tab = .Records
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    s.table.current = stopped()
+    s.table.current.mode = "blank"
+    s.table.current.generation = "new-generation"
+    s.table.content = .Some(ContentIntent {
+        connection: s.ctx.generation, editor: s.active,
+        choice: presenter.Stage { generation: "", source: "session:s", version: "1" },
+        digest: "1111111111111111111111111111111111111111111111111111111111111111",
+        width: 2, height: 2,
+    })
+    advance_content(mut s)?
+    let .Some(stage) = s.press.take() else { fail mismatch() }
+    let .Some(choice) = stage.choice else { fail mismatch() }
+    assert stage.action is .Stage("session:s") && choice.generation == "new-generation"
+}
+
+test "a private preview starts the show only on confirmation and cancels if selection changes" {
+    for changed in [false, true] {
+        let s = content_state()?
+        blank(mut s.table)
+        s.hosts.dispatch = Ticket { host: 1 }
+        let preview = stopped()
+        preview.stage = "i1"
+        preview.digest = frame_test().live
+        preview.width = 2
+        preview.height = 2
+        s.table.inspect = .Some(Inspection {
+            source: selection(s, "session:s"), status: preview, picture: tested_picture(3), loading: false,
+        })
+        let cmds = ui.Cmds.new<Msg>()
+        let stale = Press { action: .ShowContent, seen: stopped(), inspected: "old" }
+        assert (try present(mut s, stale, mut cmds)).is_err() && s.press.is_none()
+        present(mut s, Press { action: .ShowContent, seen: stopped(), inspected: "i1" }, mut cmds)?
+        let .Some(start) = s.press.take() else { fail mismatch() }
+        assert start.action is .Start && s.table.inspect.is_none() && s.table.content.is_some()
+        let ready = stopped()
+        ready.mode = "blank"
+        ready.generation = "new"
+        status_update(mut s.table, "presenter.start", ready)?
+        if changed { s.tab = .Map }
+        advance_content(mut s)?
+        if changed {
+            assert s.table.content.is_none() && s.press.is_none()
+        } else {
+            let .Some(stage) = s.press.take() else { fail mismatch() }
+            assert command(s.table, stage, 125)?.method == "presenter.stage"
+            assert s.tab == .Records
+        }
+    }
+}

@@ -312,11 +312,11 @@ test "largest text wraps selected lists with a visible keyboard anchor on every 
 
 priv fn wide_actions(s: Sample, mut v: ui.View<u64>) {
     v.col("root", ui.Box.fill().with_gap(s.theme.gap)) { mut v =>
-        action(mut v, s.theme, "start", "I checked the displays · Start blank",
+        action(mut v, s.theme, "start", "Open Player View in a separate window",
             Control { role: .Confirm, w: .Fill }, 1)
         action(mut v, s.theme, "pick", "Briar Glen · north entrance",
             Control { role: .List, w: .Fill, selected: true }, 2)
-        action(mut v, s.theme, "wait", "No display available",
+        action(mut v, s.theme, "wait", "Waiting for Player View",
             Control { role: .Confirm, w: .Fill, disabled: true }, 3)
     }
 }
@@ -340,7 +340,7 @@ test "wrapping confirmations and selections have a painted surface, one target a
             assert_contrast(st.color, st.pressed_bg)
             let .Some(node) = scene.a11y.node(id) else { assert false; return }
             assert node.role is .Button
-            assert scene.a11y.speak(id).contains(if key == "start" { "Start blank" } else { "north entrance" })
+            assert scene.a11y.speak(id).contains(if key == "start" { "Open Player View" } else { "north entrance" })
             let .Some(box) = scene.rect_of(id) else { assert false; return }
             assert box.w == 148.0 && box.h > s.theme.control
             scene.input_with(mut s, .Focus(id), wide_actions, record)

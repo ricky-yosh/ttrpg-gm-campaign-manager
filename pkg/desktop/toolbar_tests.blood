@@ -1,0 +1,99 @@
+namespace desktop;
+
+test "Present starts once from both compact and wide headers without changing editors" {
+    for width in [410.0f32, 1180.0] {
+        let s = chrome_fixture(width, 760.0, 1.0)?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let present = ui.key("root").child("toolbar").child("present")
+        let .Some(bounds) = scene.rect_of(present) else { fail mismatch() }
+        assert bounds.right() <= s.width
+        assert scene.control(present).is_some()
+        assert scene.a11y.speak(present).contains("Present")
+        let editor = s.active
+        scene.input_with(mut s, .Activate(present), command_view, command_input)
+        assert s.press is .Some(request) && request.action is .Start && s.active == editor
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.control(present).is_none()
+    }
+}
+
+test "an active Show Window has one global End Show control and a session bar window action" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    s.table.current = presenter.Status {
+        generation: "show-one", mode: "running", frame: 1, live: "digest", pending: false,
+        stage: "", digest: "digest", width: 800, height: 600, reviewed: true, stale: false,
+    }
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let root = ui.key("root")
+    let endShow = root.child("toolbar").child("end-show")
+    let showWindow = root.child("player").child("show-window")
+    let .Some(endBounds) = scene.rect_of(endShow) else { fail mismatch() }
+    let .Some(windowBounds) = scene.rect_of(showWindow) else { fail mismatch() }
+    assert scene.control(endShow).is_some() && scene.control(showWindow).is_some()
+    assert endBounds.right() <= s.width && windowBounds.right() <= s.width
+    assert scene.rect_of(root.child("player").child("stop")).is_none()
+    assert scene.a11y.speak(endShow).contains("End Show")
+    scene.input_with(mut s, .Activate(showWindow), command_view, command_input)
+    assert s.press is .Some(request) && request.action is .ShowView
+    scene.input_with(mut s, .Activate(endShow), command_view, command_input)
+    assert s.press.is_none() && stopping(s)
+}
+
+test "presentation keys leave editing alone and route only explicit start and blackout" {
+    for active in [false, true] {
+        for typing in [true, false] {
+            let s = chrome_fixture(1180.0, 760.0, 1.0)?
+            if active { s.table.current = frame_test() }
+            s.typing = typing
+            let editor = s.active
+            let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            if active {
+                scene.input_with(mut s, .Key { key: .Char { ch: 98 } }, command_view, command_input)
+            } else {
+                scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, command_view, command_input)
+            }
+            assert s.active == editor
+            if typing { assert s.press.is_none(); continue }
+            let .Some(intent) = s.press.take() else { fail mismatch() }
+            let request = command(s.table, intent, 123)?
+            assert request.method == (if active { "presenter.blackout" } else { "presenter.start" })
+        }
+    }
+}
+
+test "restoring blackout keeps the held frame and private preview" {
+    let t = Table { current: frame_test(), live: tested_picture(3), next: tested_picture(4) }
+    let hidden = t.current.clone()
+    hidden.mode = "blackout"
+    hidden.blackout = true
+    status_update(mut t, "presenter.status", hidden)?
+    assert player_label(t) == "Blackout" && !settled(t.current)
+    let request = command(t, observed(t, .Blackout), 124)?
+    assert request.method == "presenter.blackout" && t.live.id.raw == 3 && t.next.id.raw == 4
+    status_update(mut t, "presenter.status", frame_test())?
+    assert settled(t.current) && t.live.id.raw == 3 && t.next.id.raw == 4
+}
+
+test "closing Player View normally leaves Present ready while a lost window explains recovery" {
+    for reason in ["closed", "lost"] {
+        let s = chrome_fixture(1180.0, 760.0, 1.0)?
+        s.table.current = frame_test()
+        let status = stopped()
+        status.endReason = reason.clone()
+        response(mut s, gmview.Reply { method: "presenter.renew", value: std.json.encode(status) }, 150)?
+        assert !session_bar(s) && player_off(s.table.current)
+        if reason == "closed" { assert s.notice.is_empty() }
+        else { assert s.notice.contains("Present") }
+        assert command(s.table, observed(s.table, .Start), 160)?.method == "presenter.start"
+    }
+}

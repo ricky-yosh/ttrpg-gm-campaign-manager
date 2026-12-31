@@ -3,7 +3,7 @@ namespace trial;
 priv fn introduction_output(events: Vec<J>, generation: str, leases: J, portrait: str) needs { OS } {
     assert leases.len() == 3 && generation.len() == 32 && lowercase_hex(generation)
     let prior = events[0].get("value").num("deadline")
-    assert prior > 0 && events[0] == wire(lease(generation,prior).s("route",display_route()))
+    assert prior > 0 && events[0] == wire(lease(generation,prior))
     let pos = check_ready(events,generation,1)
     for index in 0..3 {
         pos = bridge_renewals(events,generation,pos,mut prior)

@@ -1,0 +1,18 @@
+namespace desktop;
+
+priv fn can_blackout(s: State) -> bool {
+    stable_output(s.table.current) && !s.table.stop && s.press.is_none() &&
+        s.table.motion.tool.is_empty() && !fence_waiting(s) && s.ctrl.method != "presenter.blackout" &&
+        s.safe && s.ctrl.trusted && client.ready(s.c) && !s.c.shielded && !s.c.isolated
+}
+
+priv fn presentation_keys(s: State, mut v: ui.View<Msg>) {
+    if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.closeAsked || s.askEditor != 0 ||
+        s.reverse.is_some() || s.tab == .Import || layout_pending(s) || layout_composing(s) ||
+        s.typing || s.focus == query_id() || s.ctx.view.typing || s.table.inspect.is_some() || s.table.check { return }
+    if player_off(s.table.current) && !session_bar(s) && s.press.is_none() {
+        v.key(.Enter, ui.Mods { cmd: true }, press(s.table, .Start))
+    } else if can_blackout(s) {
+        v.key(.Char { ch: 98 }, ui.Mods {}, press(s.table, .Blackout))
+    }
+}

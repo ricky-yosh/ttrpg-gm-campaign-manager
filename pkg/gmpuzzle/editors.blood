@@ -110,11 +110,6 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     }
 }
 
-pub fn suspend(mut s: State) -> gmview.Effect {
-    let .Some(i) = game_index(s) else { return .None }
-    suspend_page(mut s.pages[i])
-}
-
 pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
     let .Some(i) = game_index(s) else { return .None }
     poll_page(mut s.pages[i], nowMs)

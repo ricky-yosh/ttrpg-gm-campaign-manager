@@ -48,7 +48,8 @@ test "J2-U.5 restart revalidates two detached editors and recovers an unavailabl
                 layout_service(mut s)
                 assert s.layout.tree == first.layout.tree && s.layoutScope == first.layoutScope
                 assert s.hosts.entries.len() == 1 && s.hosts.queries.is_empty() && s.query.value.is_empty()
-                assert place(s,2).screen == left.screen && place(s,2).x == left.x && place(s,3).screen == right.screen
+                assert gmlayout.placement(s.layout,2).screen == left.screen &&
+                    gmlayout.placement(s.layout,2).x == left.x && gmlayout.placement(s.layout,3).screen == right.screen
                 assert layout_access(s,session) && layout_access(s,npc) == livePeer
                 assert s.editors.get_view(session) is .Some(e) && gmforms.selected(e.forms) == "session:s"
                 let label = tab_item(s,npc,110.0,true,true)
@@ -104,7 +105,7 @@ test "J2-U.5 restart revalidates two detached editors and recovers an unavailabl
                 } else {
                     assert !layout_access(s,npc) && !tab_item(s,npc,110.0,true,true).meaning.contains("npc:mara")
                 }
-                assert s.table.current == stopped() && s.table.route.is_none() && s.press.is_none()
+                assert s.table.current == stopped() && s.press.is_none()
                 assert s.privateCall.is_none() && s.ordinary.is_none() && s.c.cache.cursor == 1
                 assert std.sys.Fs.read_text(path)? == bytes
                 layout_service(mut s)
@@ -172,6 +173,6 @@ test "J2-U.5 a lost return slot keeps the restored editor private until the GM c
         assert gmlayout.pane(s.layout,other) == pane && gmlayout.pane(s.layout,selected) == target
         assert s.active == editor && gmforms.selected(s.forms) == "session:s" && s.layout.tree.detached.is_empty()
         assert s.c.cache.cursor == 1 && s.privateCall.is_none() && s.ordinary.is_none() && s.press.is_none()
-        assert s.table.current == stopped() && s.table.route.is_none()
+        assert s.table.current == stopped()
     }
 }

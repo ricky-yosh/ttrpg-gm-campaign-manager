@@ -31,7 +31,7 @@ priv struct Siblings {
 }
 
 priv fn sibling_guard(s: State, pair: Siblings) fails { contract.Problem } {
-    if !s.safe || !s.ctrl.trusted || s.table.route.is_none() || s.table.current != pair.held ||
+    if !s.safe || !s.ctrl.trusted || s.table.current != pair.held ||
         !held_pixels(s.table.live,s.table.current.live,pair.live) ||
         !held_pixels(s.table.next,s.table.current.digest,pair.next) { fail issue("sibling.approval") }
     if s.layout.tree != pair.layout || !accepts(s,pair.home) || !accepts(s,pair.copy) ||
@@ -94,7 +94,7 @@ priv fn sibling_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     if r.is_open(2) { r.invalidate(2) }
-    let stop = ui.key("root").child("player").child("stop")
+    let stop = ui.key("root").child("toolbar").child("end-show")
     mounted_step(mut r,mut s,mut channel,mut link,revision,stop,false)?
 }
 
@@ -161,7 +161,6 @@ priv fn sibling_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     let observed = false
     deadline = ipc.now_ms()+8000
     while ipc.now_ms() < deadline {
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) || !r.is_open(2) { fail issue("sibling.closed") }
         service(mut s,mut r,mut link,mut channel)
         frozen_copy(s,pair)?

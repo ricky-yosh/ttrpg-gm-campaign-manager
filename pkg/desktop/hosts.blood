@@ -22,13 +22,6 @@ priv struct Host {
     dock: u64 = 0,
 }
 
-priv struct DisplayChoice {
-    origin: Ticket,
-    display: routing.Display,
-    role: routing.Role,
-    confirmed: bool = false,
-}
-
 priv struct Input {
     field: ui.Id,
     editor: u64,
@@ -45,8 +38,6 @@ priv struct Hosts {
     intent: Ticket = Ticket {},
     control: Ticket = Ticket {},
     copy: Ticket = Ticket {},
-    displays: Vec<routing.Display> = [],
-    choice: Option<DisplayChoice> = .None,
     preferences: routing.Preferences = routing.Preferences {},
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     mounts: Map<u64, u64> = Map.new(),
@@ -54,15 +45,12 @@ priv struct Hosts {
     queries: Map<u64, ui.TextField> = Map.new(),
     activityFocus: Option<PanelFocus> = .None,
     quit: bool = false,
-    restored: bool = false,
 }
 
+@derive(Copy)
 priv enum HostMsg {
     Changed(Ticket, ui.WindowInfo)
     Close(Ticket)
-    Choose(routing.Display, routing.Role)
-    Confirm(routing.Display, routing.Role)
-    Cancel
     Reconcile
     Retry(Ticket, u64, u64)
     Retire(ui.Id)
@@ -170,32 +158,6 @@ priv fn layout_dock(mut s: State, editor: u64, pane: u64, mut _cmds: ui.Cmds<Msg
     }
 }
 
-priv fn picker(s: State, display: routing.Display, mut v: ui.View<Msg>) {
-    let label: str = match display.role {
-        .Unassigned => "Unassigned"
-        .Private => "Private GM display"
-        .Audience => "Player display"
-    }
-    v.label("$label · ${display.name}")
-    if display.role == .Unassigned {
-        v.button("private", "Use for GM", .Host(.Choose(display.clone(), .Private)))
-        v.describe(0, display.name)
-        if !display.internal {
-            v.button("audience", "Use for players", .Host(.Choose(display.clone(), .Audience)))
-            v.describe(0, display.name)
-        }
-    } else if display.role == .Audience || private_count(s.hosts) > 1 {
-        v.button("forget", "Remove role", .Host(.Choose(display.clone(), .Unassigned)))
-        v.describe(0, display.name)
-    }
-}
-
-priv fn private_count(h: Hosts) -> u64 {
-    let count: u64 = 0
-    for d in h.displays { if d.role == .Private { count += 1 } }
-    count
-}
-
 priv fn recovery_host(s: State) -> Option<Host> {
     if s.closeAsked || !s.ctrl.trusted { return .None }
     for h in s.hosts.entries {
@@ -216,25 +178,6 @@ priv fn host_recovery(s: State, mut v: ui.View<Msg>) -> bool {
         if target != 0 { gmstyle.button(mut row, t, "dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
     }
     true
-}
-
-priv fn display_picker(s: State, mut v: ui.View<Msg>) {
-    if s.hosts.choice is .Some(pick) {
-        v.label(pick.display.name)
-        let label: str = match pick.role {
-            .Private => "Confirm private GM display"
-            .Audience => "Confirm blank fullscreen destination"
-            .Unassigned => "Confirm removal"
-        }
-        v.row("confirm-display", ui.Box.row(8.0)) { mut controls =>
-            controls.button("cancel", "Cancel", .Host(.Cancel))
-            controls.button("confirm", label, .Host(.Confirm(pick.display.clone(), pick.role)))
-        }
-        return
-    }
-    for i in 0..s.hosts.displays.len() {
-        v.row("screen-$i", ui.Box.row(8.0)) { mut row => picker(s, s.hosts.displays[i], mut row) }
-    }
 }
 
 priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
@@ -284,16 +227,6 @@ priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
                 if h.id == t.host { h.phase = .Returning }
             }
         }
-        .Choose(d, role) => {
-            if s.table.route.is_none() && s.ctrl.trusted && s.hosts.displays.contains(d) {
-                s.hosts.choice = .Some(DisplayChoice { origin:s.hosts.dispatch, display: move d, role })
-            }
-        }
-        .Confirm(display, role) => if s.hosts.choice.take() is .Some(pick) {
-            pick.confirmed = pick.display == display && pick.role == role && pick.origin == s.hosts.dispatch
-            s.hosts.choice = .Some(move pick)
-        }
-        .Cancel => s.hosts.choice = .None
         .Reconcile => layout_changed(mut s, mut cmds)
         .Retry(t, target, seen) => {
             if !s.safe || !s.ctrl.trusted || seen != s.layout.generation ||

@@ -2,7 +2,7 @@ namespace desktop;
 
 priv fn save_guard(s: State, view: WatchView) fails { contract.Problem } {
     let .Some(map) = s.editors.get_view(view.board.editor) else { fail issue("save.board") }
-    if !s.safe || !s.ctrl.trusted || s.table.route.is_none() || s.table.current != view.held ||
+    if !s.safe || !s.ctrl.trusted || s.table.current != view.held ||
         !held_pixels(s.table.live,s.table.current.live,view.live) ||
         !held_pixels(s.table.next,s.table.current.digest,view.next) { fail issue("save.review") }
     if s.layout.tree != view.layout || !accepts(s,view.board) || !accepts(s,view.record) ||
@@ -98,7 +98,6 @@ priv fn uncertain_window(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut chann
     let observed = false
     let deadline = ipc.now_ms()+8000
     while ipc.now_ms() < deadline {
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("save.closed") }
         service(mut s,mut r,mut link,mut channel)
         save_guard(s,view)?

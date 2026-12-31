@@ -174,8 +174,8 @@ priv fn resources(mut s: State, mut r: ui.app.Runner<u64, Msg>)
     if !s.copy.is_empty() {
         let frozen = std.mem.replace(mut s.copy, "")
         let origin = std.mem.replace(mut s.hosts.copy, Ticket {})
-        if s.tab != .Settings || !accepts(s, origin) || !routing.guard() || !origin_available(s, origin) { fail issue("display.unsafe") }
-        let .Some(index) = r.find_slot(origin.host) else { fail issue("display.unsafe") }
+        if s.tab != .Settings || !accepts(s, origin) || !origin_available(s, origin) { fail issue("window.unavailable") }
+        let .Some(index) = r.find_slot(origin.host) else { fail issue("window.closed") }
         let slot = r.take_slot(index)
         if move slot is .Some(w) {
             defer r.restore_slot(index, move w)
@@ -192,49 +192,13 @@ priv fn resources(mut s: State, mut r: ui.app.Runner<u64, Msg>)
         let slot = r.take_slot(index)
         let .Some(w) = move slot else { fail issue("window.closed") }
         defer r.restore_slot(index, move w)
-        if w.sh.host_handle() != host.handle { fail issue("display.unsafe") }
+        if w.sh.host_handle() != host.handle { fail issue("window.unavailable") }
         for editor in gmlayout.editors(s.layout) {
             if gmlayout.host(s.layout, editor) == host.id { editor_resource(mut s, editor, mut w.sh, .Upload) }
         }
         if host.id == 1 { images(mut s.table, mut w.sh)? }
     }
     if uploading(s) { r.wake_now() }
-}
-
-priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
-    needs { routing.Native, ipc.Native, diagnostics.Log } {
-    let wasSafe = s.safe
-    let ok = routing.guard()
-    if s.safe != ok { s.safe = ok; s.changed = true }
-    if !ok {
-        s.hint = gmstyle.Hint.new()
-        s.copy = ""
-        s.press = .None
-        let _ = cancel_reversal(mut s)
-        s.hosts.choice = .None
-        s.hosts.control = Ticket {}
-        s.hosts.intent = Ticket {}
-        s.hosts.copy = Ticket {}
-        s.hosts.activityFocus = .None
-        cancel_hosts(mut s)
-        if s.privateCall.take() is .Some(req) { reject_request(mut s, req, "display.unsafe") }
-        if s.ordinary.take() is .Some(req) { reject_outgoing(mut s, req, "display.unsafe") }
-        if wasSafe && s.ctrl.trusted {
-            s.suspended = s.ctrl.port == .Puzzle && !s.ctrl.method.is_empty()
-            suspend(mut s)
-        }
-        if s.table.route.is_some() {
-            disarm(mut s, mut channel) catch { contract.Problem { .. } => lose(mut s, mut link, mut channel) }
-        }
-        let _ = gmactivity.service(mut s.activity, false)
-        if routing.lost_private() {
-            lose(mut s, mut link, mut channel)
-            if host_at(s.hosts, 1) is .Some(main) && routing.recover(main.handle) {
-                s.safe = true
-                s.changed = true
-            }
-        }
-    }
 }
 
 priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.Link, mut channel: ipc.Client)
@@ -258,8 +222,7 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
             e => {
                 s.notice = explain(e.kind)
                 s.changed = true
-                if e.kind == "display.unsafe" { guard(mut s, mut link, mut channel) }
-                else { lose(mut s, mut link, mut channel) }
+                if e.kind != "window.unavailable" { lose(mut s, mut link, mut channel) }
             }
         }
     }
@@ -283,13 +246,11 @@ priv fn window(mut channel: ipc.Client, mut link: gmdata.Link, title: str)
     }
     r.wake_now()
     if !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("window.open") }
-    if !bind_primary(mut s, mut r) { fail issue("display.unsafe") }
+    if !bind_primary(mut s, mut r) { fail issue("window.open") }
     resize(mut s)
     r.wake_now()
     while true {
-        guard(mut s, mut link, mut channel)
         if !r.next(mut s, shell, draw, on) { break }
-        guard(mut s, mut link, mut channel)
         service(mut s, mut r, mut link, mut channel)
     }
 }

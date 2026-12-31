@@ -67,13 +67,13 @@ priv fn fence_waiting(s: State) -> bool { blank_waiting(s) || pause_waiting(s) }
 priv fn inspection_ready(s: State) -> bool {
     s.press.is_none() && !fence_waiting(s) && s.ctrl.method != "presenter.start" &&
         s.ctrl.method != "presenter.inspect" && s.ctrl.method != "presenter.dismiss" &&
-        preview_state(s.table.current, s.table.route.is_some())
+        preview_state(s.table.current)
 }
 
 priv fn stop_presenting(mut s: State) {
     s.press = .None
     clear_motion(mut s)
-    if s.table.route.is_some() { s.table.stop = true }
+    if !player_off(s.table.current) || s.ctrl.method == "presenter.start" { s.table.stop = true }
 }
 
 priv fn cancel_presenter(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
@@ -92,6 +92,7 @@ priv fn cancel_presenter(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
 priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     if !s.ctrl.trusted || !s.safe || stopping(s) || intent.seen != s.table.current { fail blocked() }
     if intent.action is .Pause | .Blank {
+        s.table.content = .None
         if blank_waiting(s) || (intent.action is .Pause && pause_waiting(s)) { return }
         if intent.action is .Pause && !pausable(s.table.current) &&
             s.ctrl.method != "presenter.publish" && s.ctrl.method != "presenter.resume" { fail blocked() }
@@ -104,6 +105,8 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
     if s.hosts.dispatch.host != 1 { fail issue("access.denied") }
     if intent.action is .Dismiss | .CancelLive { let _ = cancel_presenter(mut s, mut cmds); return }
     if s.press.is_some() || fence_waiting(s) || !s.table.motion.tool.is_empty() { fail blocked() }
+    if s.table.content.is_some() && !(intent.action is .Blackout) { fail blocked() }
+    if intent.action is .Blackout { s.table.content = .None }
     if intent.action is .Arm(tool) {
         arm(mut s, tool)?
         cmds.focus(layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas"))
@@ -165,6 +168,24 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
         intent.choice = .Some(move source)
         dismiss(mut s.table)
         navigate(mut s, .Table)
+    } else if intent.action is .ShowContent {
+        let .Some(i) = s.table.inspect else { fail blocked() }
+        if !inspection_ready(s) || i.loading || i.picture.id.is_none() || i.status.stage.is_empty() ||
+            i.status.stage != intent.inspected || i.status.stale || !s.table.current.stage.is_empty() ||
+            !valid_selection(s, i.source) || private_portrait(s, i.source) ||
+            s.table.current.mode == "paused" || i.status.digest.len() != 64 ||
+            i.status.width != i.picture.width || i.status.height != i.picture.height { fail blocked() }
+        s.table.content = .Some(ContentIntent {
+            connection: s.ctx.generation, editor: s.active, choice: i.source.clone(),
+            digest: i.status.digest.clone(), width: i.status.width, height: i.status.height,
+        })
+        dismiss(mut s.table)
+        if player_off(s.table.current) {
+            s.press = .Some(Press { action: .Start, seen: s.table.current.clone() })
+        } else {
+            advance_content(mut s)?
+        }
+        return
     } else if intent.action is .Return {
         if !s.table.current.stage.is_empty() || !s.table.current.canReturn { fail blocked() }
         dismiss(mut s.table)
@@ -178,7 +199,7 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
     } else if intent.action is .Review | .Publish | .Resume | .Continue {
         if s.tab != .Table || s.table.inspect.is_some() || s.table.check || !client.ready(s.c) { fail blocked() }
     } else if intent.action is .Start {
-        if s.ctrl.method == "presenter.start" || !player_off(s.table.current, s.table.route.is_some()) { fail blocked() }
+        if s.ctrl.method == "presenter.start" || !player_off(s.table.current) { fail blocked() }
         dismiss(mut s.table)
     }
     if !(intent.action is .Start | .Discard) { intent.connection = s.ctx.generation }

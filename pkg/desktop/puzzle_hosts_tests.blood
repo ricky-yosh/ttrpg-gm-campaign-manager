@@ -359,7 +359,7 @@ test "Close during an unsent Finish keeps the last confirmed turn and a separate
     assert s.hosts.control == Ticket {} && s.privateCall.is_none()
     assert selected(s) == "puzzle:board_1" && !gmpuzzle.dirty_for(s.puzzle, editor)
     on(mut s, .Native(side, .Puzzle(.Finish { session: "board", turn: 1 })), mut cmds)
-    assert s.privateCall.is_none() && s.endPuzzle.is_none() && s.ctrl.trusted
+    assert s.privateCall.is_none() && s.ctrl.trusted
     assert s.ordinary is .Some(queued) && queued.editor == 4 && queued.method == "campaign.edit"
     assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.table.current == held && s.press.is_none()
     let .Some(status) = idle_call(mut s, 4000) else { assert false; return }
@@ -395,8 +395,7 @@ test "a still mounted puzzle drops an unsent Start on disconnect and never repla
         s.c.cache.stale = true
         s.safe = false
         refresh(mut s)
-        suspend(mut s)
-        assert s.endPuzzle is .Some(cleanup) && cleanup.method == "puzzle.finish" && cleanup.editor == origin.editor
+        assert gmpuzzle.game_editor(s.puzzle) == origin.editor
         assert s.privateCall.is_none() && !gmpuzzle.dirty(s.puzzle)
         assert s.table.current == held && s.press.is_none() && s.ordinary.is_none() && s.c.drafts.is_empty()
     }
@@ -431,7 +430,7 @@ test "an outstanding startup poll can revoke a queued Cancel on a still mounted 
             assert next.is_none()
             on(mut s, .Native(origin, .Puzzle(.Start)), mut cmds)
         }
-        assert s.privateCall.is_none() && s.hosts.control == Ticket {} && s.endPuzzle.is_none()
+        assert s.privateCall.is_none() && s.hosts.control == Ticket {}
         assert s.table.current == held && s.press.is_none() && s.ordinary.is_none() && s.c.drafts.is_empty()
     }
 }

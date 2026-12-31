@@ -1,0 +1,61 @@
+namespace presenter;
+
+test "blackout and restore preserve the approved frame" {
+    let h = published()?
+    let before = status(h.owner, h.rows)
+    player_event(mut h.owner, PlayerEvent { generation: before.generation.clone(), event: "blackout" }, 110)?
+    let frames = take_output(mut h.owner)
+    assert frames.len() == 1 && frames[0].contains("blackout")
+    let blackoutFence = read<Fence>(frames[0].trim())?
+    let hidden = status(h.owner, h.rows)
+    assert hidden.pending && hidden.mode == "pending"
+    let blackoutReceipt = line(Receipt {
+        generation: before.generation.clone(), fence: "blackout", sequence: blackoutFence.sequence,
+        frame: before.frame, digest: before.live.clone(),
+    })
+    ack(mut h.owner, blackoutReceipt, 111)?
+    let blacked = status(h.owner, h.rows)
+    assert blacked.blackout && blacked.mode == "blackout" && blacked.live == before.live
+    assert rejection(mut h, "continue", std.json.encode(Control { generation: before.generation.clone() })) == "presenter.state"
+    player_event(mut h.owner, PlayerEvent { generation: before.generation.clone(), event: "blackout" }, 112)?
+    let restoreFrames = take_output(mut h.owner)
+    assert restoreFrames.len() == 1 && restoreFrames[0].contains("restore")
+    let restoreFence = read<Fence>(restoreFrames[0].trim())?
+    ack(mut h.owner, line(Receipt {
+        generation: before.generation.clone(), fence: "restore", sequence: restoreFence.sequence,
+        frame: before.frame, digest: before.live.clone(),
+    }), 113)?
+    let restored = status(h.owner, h.rows)
+    assert !restored.blackout && restored.mode == "running" && restored.live == before.live
+}
+
+test "GM blackout preserves the paused display and upcoming reviewed image" {
+    let h = published()?
+    pause(mut h)?
+    let _ = review(mut h, B)?
+    let before = status(h.owner, h.rows)
+    for effect in ["blackout", "restore"] {
+        let toggle = Control { generation: G1, sequence: h.owner.sequence + 1 }
+        let _ = call(mut h, "blackout", std.json.encode(toggle))?
+        let shown = swap(mut h)?
+        assert shown.effect == effect && shown.redraw
+        let after = status(h.owner, h.rows)
+        assert after.stage == before.stage && after.reviewed && after.live == before.live
+        if effect == "blackout" {
+            assert image(h.receiver).pixels.is_empty() && size(h.receiver) == (0, 0)
+        } else {
+            assert after.mode == "paused" && image(h.receiver).pixels == A
+        }
+    }
+}
+
+test "normal close and delivery loss return different stopped statuses to the same GM" {
+    for closed in [false, true] {
+        let h = running()?
+        if closed { player_event(mut h.owner, PlayerEvent { generation: G1, event: "close" }, 110)? }
+        else { player_lost(mut h.owner) }
+        let lease = Lease { generation: G1, deadline: 100 + LEASE_MS }
+        let result = read<Status>(call(mut h, "renew", std.json.encode(lease))?)?
+        assert result.mode == "stopped" && result.endReason == (if closed { "closed" } else { "lost" })
+    }
+}

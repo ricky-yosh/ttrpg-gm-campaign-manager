@@ -88,7 +88,7 @@ priv fn gesture_delivery(mut t: Trial, phase: str, checkpoint: J, name: str, mut
     assert checkpoint.num("gesture") == (if held { gesture } else { 0 })
     if starting {
         t.deadline = events[0].get("value").num("deadline")
-        assert t.deadline > 0 && events[0] == wire(lease(generation,t.deadline).s("route",display_route()))
+        assert t.deadline > 0 && events[0] == wire(lease(generation,t.deadline))
         i = check_ready(events,generation,1)
     }
     i = bridge_renewals(events,generation,i,mut t.deadline)

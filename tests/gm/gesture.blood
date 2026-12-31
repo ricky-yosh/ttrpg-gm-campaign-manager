@@ -80,12 +80,12 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
     }
     let fence = safety_fence(name)
     if phase == "terminal" && !fence.is_empty() {
-        let expected = if fence == "pause" { "Paused" } else { "Player blank" }
+        let expected = if fence == "pause" { "Paused" } else { "Presenting · Waiting" }
         if !w.session.scene.a11y.speak(bar.child("state")).contains(expected) ||
             w.session.scene.control(bar.child("cancel")).is_some() ||
             w.session.scene.control(bar.child("pause")).is_some() ||
             w.session.scene.control(bar.child("blank")).is_none() ||
-            w.session.scene.control(bar.child("stop")).is_none() { fail issue("gesture.safety-bar") }
+            w.session.scene.control(ui.key("root").child("toolbar").child("end-show")).is_none() { fail issue("gesture.safety-bar") }
     } else if phase == "terminal" {
         let status = ui.key("root").child("status").child("message")
         let .Some(node) = w.session.scene.a11y.node(status) else { fail issue("gesture.missing-status") }
@@ -138,10 +138,9 @@ priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < until {
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("gesture.window") }
         service(mut s,mut r,mut link,mut channel)
-        if !s.ctrl.trusted || s.table.route.is_none() || s.table.stop || s.ordinary.is_some() || s.writing ||
+        if !s.ctrl.trusted || s.table.current.mode == "stopped" || s.table.stop || s.ordinary.is_some() || s.writing ||
             s.c.cache.cursor > revision { fail issue("gesture.boundary-$phase") }
         let t = s.table
         let current = t.current
@@ -209,7 +208,7 @@ priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
     if !r.send(mut s,1,.Open(.Table),on) { fail issue("gesture.table") }
     let start = layout_parent(s.active).child("workspace").child("display").child("start")
     mounted_step(mut r,mut s,mut channel,mut link,2,start,true)?
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,ui.key("root").child("toolbar").child("end-show"),false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("gesture.start") }
     held_map(mut r,mut s,"map:m")?
     let edge = name == "live-reveal-edge"
@@ -416,10 +415,10 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     let camera = gmmap.bookmark(s.board)
     let .Some(bounds) = editor_area(s,s.active) else { fail issue("gesture.original-bounds") }
     let canvas = bridge_canvas(s)
-    mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("stop"),true)?
+    mounted_step(mut r,mut s,mut channel,mut link,end,ui.key("root").child("toolbar").child("end-show"),true)?
     if !stopping(s) { fail issue("gesture.stop-request") }
     mounted_step(mut r,mut s,mut channel,mut link,end,canvas,false)?
-    if s.table.current != stopped() || s.table.route.is_some() || session_bar(s) { fail issue("gesture.stop") }
+    if s.table.current != stopped() || session_bar(s) { fail issue("gesture.stop") }
     if !accepts(s,board) || s.active != board.editor || s.tab != .Map { fail issue("gesture.parked") }
     let .Some(area) = editor_area(s,s.active) else { fail issue("gesture.stopped-bounds") }
     let theme = layout_theme(s)

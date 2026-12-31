@@ -333,19 +333,11 @@ priv fn run(args: Vec<str>, home: str) -> u8
     runner.set_idle_wait_ms(200)
     runner.wake_now()
     while true {
-        if s.visible && !routing.guard() { s.visible = false }
         if !runner.next(mut s, shell, draw, update) { return 0 }
         if !runner.is_open(1) { return 1 }
         if !bound {
-            if !routing.bind_private(runner.window_handle(1), 1, true, routing.Placement {}) { return 1 }
+            if !routing.bind_private(runner.window_handle(1), 1) { return 1 }
             bound = true
-        }
-        if !routing.guard() {
-            s.visible = false
-            s.pending = .None
-            s.visit = .None
-            s.page = .None
-            if !routing.recover(runner.window_handle(1)) { continue }
         }
         let prefs = routing.preferences()
         let theme = gmstyle.Preferences { scale: prefs.scale, contrast: prefs.contrast, reduced: prefs.reduced }
@@ -363,12 +355,10 @@ priv fn run(args: Vec<str>, home: str) -> u8
         }
         if s.pending.is_none() { s.pending = event }
         if std.mem.take(mut s.pending) is .Some(request) {
-            routing.conceal()
             if submit(mut s, request) { return 0 }
             runner.invalidate(1)
         }
         if s.browser.pending {
-            routing.conceal()
             launchpad.load(mut s.browser)
             runner.invalidate(1)
         }

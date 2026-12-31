@@ -131,8 +131,6 @@ priv struct State {
     table: Table = Table { current: stopped() },
     press: Option<Press> = .None,
     privateCall: Option<Request> = .None,
-    endPuzzle: Option<Request> = .None,
-    suspended: bool = false,
     copy: str = "",
     ordinary: Option<Outgoing> = .None,
     destination: Port = .Records,
@@ -244,12 +242,11 @@ priv fn explain(kind: str) -> str {
         "binding.mismatch" => "The campaign has changed. Reopen it to start a new session."
         "ipc.closed" | "ipc.timeout" | "ipc.unavailable" => "Connection interrupted. Unsaved work stays here."
         "invalid.response" => "Unexpected response. Reopen the campaign before trying again."
-        "presenter.delivery" => "Player disconnected. Check the projector, then start again."
+        "presenter.delivery" => "The player window disconnected. Choose Present to reopen it."
         "cancelled" => "Import cancelled."
         "settings.cancelled" => "Settings action cancelled."
         "owner.busy" => "Another request is finishing. Try again."
         "access.denied" => "Unavailable. Check sharing and GM access."
-        "display.unsafe" => "Confirm your private displays and one separate, extended player display."
         "conflict.version" => "This changed since you last saw it. Compare the latest version."
         "presenter.state" => "The player state changed. Check Live and Next before trying again."
         "proposal.pending" => "Check the proposal receipt before saving related changes.",

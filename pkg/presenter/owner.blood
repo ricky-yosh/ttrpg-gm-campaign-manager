@@ -30,6 +30,8 @@ pub struct Owner {
     priv queued: bool = false,
     priv purge: bool = false,
     priv paused: bool = false,
+    priv blackout: bool = false,
+    priv endReason: str = "",
     priv interrupted: bool = false,
     priv number: u64 = 0,
     priv serial: u64 = 0,
@@ -98,7 +100,7 @@ pub fn attach(mut p: Owner, gm: u64) fails { contract.Problem } {
 
 pub fn player_lost(mut p: Owner) {
     if armed(p) {
-        p = Owner { gm: p.gm, lastGm: p.lastGm, previous: p.generation, lastStart: p.lastStart }
+        p = Owner { gm: p.gm, lastGm: p.lastGm, previous: p.generation, lastStart: p.lastStart, endReason: "lost" }
     } else {
         p.inspection = Next {}
     }
@@ -152,6 +154,7 @@ priv fn mode(p: Owner) -> str {
     if !armed(p) { return "stopped" }
     if p.fence == "ready" { return "starting" }
     if p.pendingUntil != 0 { return "pending" }
+    if p.blackout { return "blackout" }
     if p.paused { return "paused" }
     if p.live.frame == 0 { "blank" } else { "running" }
 }
@@ -174,6 +177,8 @@ priv fn describe(p: Owner, next: Next, rows: Map<str, contract.Row>) -> Status {
         reviewed: next.reviewed && !outOfDate, stale: outOfDate,
         scope: next.image.scope.clone(), scopeDigest: next.scopeDigest.clone(),
         exposedDigest: next.exposedDigest.clone(),
+        blackout: p.blackout,
+        endReason: p.endReason.clone(),
         liveScope: if p.paused || (p.pendingUntil != 0 && p.gesture == 0) || stale(p.live.image, rows) { "" } else { p.live.image.scope.clone() },
     }
 }
@@ -338,6 +343,7 @@ priv fn restore(mut p: Owner, rows: Map<str, contract.Row>, digest: str -> str) 
 
 priv fn transition(mut p: Owner, method: str, params: str, candidate: Candidate,
     rows: Map<str, contract.Row>, now: u64, digest: str -> str) fails { contract.Problem } {
+    if method == "presenter.pause" && p.blackout { fail contract.Problem { kind: "presenter.state" } }
     if method == "presenter.pause" || method == "presenter.blank" {
         let _ = read<Control>(params)?
         if method == "presenter.blank" {
@@ -349,6 +355,18 @@ priv fn transition(mut p: Owner, method: str, params: str, candidate: Candidate,
             fence(mut p, "pause", now)?
         }
         return
+    }
+    if method == "presenter.blackout" {
+        let control = read<Control>(params)?
+        same(p, control.generation)?
+        if p.gesture != 0 { fail contract.Problem { kind: "presenter.state" } }
+        if p.pendingUntil != 0 { fail contract.Problem { kind: "presenter.pending" } }
+        let effect = if p.blackout { "restore" } else { "blackout" }
+        fence(mut p, effect, now)?
+        return
+    }
+    if p.blackout && method != "presenter.stage" && method != "presenter.discard" {
+        fail contract.Problem { kind: "presenter.state" }
     }
     if p.pendingUntil != 0 { fail contract.Problem { kind: "presenter.pending" } }
     if p.gesture != 0 { fail contract.Problem { kind: "presenter.state" } }
@@ -378,6 +396,19 @@ priv fn transition(mut p: Owner, method: str, params: str, candidate: Candidate,
     }
 }
 
+pub fn player_event(mut p: Owner, event: PlayerEvent, nowMs: u64) fails { contract.Problem } {
+    if !armed(p) { fail contract.Problem { kind: "presenter.state" } }
+    same(p, event.generation)?
+    if event.event == "close" {
+        player_lost(mut p)
+        p.endReason = "closed"
+    } else if event.event == "blackout" {
+        if p.pendingUntil != 0 || p.gesture != 0 { return }
+        let effect = if p.blackout { "restore" } else { "blackout" }
+        fence(mut p, effect, nowMs)?
+    } else { fail contract.Problem { kind: "invalid.params" } }
+}
+
 pub fn decision(p: Owner, method: str, params: str) -> u64 fails { contract.Problem } {
     let id = read<Identity>(params)?
     same(p, id.generation)?
@@ -405,17 +436,18 @@ pub fn handle(
     } else if method == "presenter.start" {
         if armed(p) { fail contract.Problem { kind: "presenter.state" } }
         let start = read<Start>(params)?
-        if !hex(freshGeneration, 32) || freshGeneration == p.previous || start.route.len() > 4096 ||
+        if !hex(freshGeneration, 32) || freshGeneration == p.previous ||
             start.deadline <= p.lastStart || !valid_deadline(nowMs, start.deadline) {
             fail contract.Problem { kind: "invalid.params" }
         }
         p.inspection = Next {}
+        p.endReason = ""
         p.generation = freshGeneration.clone()
         p.lastStart = start.deadline
         p.pendingUntil = std.num.min(start.deadline, nowMs.saturating_add(ACK_MS))
         p.fence = "ready"
         p.queued = true
-        renew(mut p, nowMs, Lease { generation: freshGeneration.clone(), deadline: start.deadline, route: start.route })?
+        renew(mut p, nowMs, Lease { generation: freshGeneration.clone(), deadline: start.deadline })?
     } else if method == "presenter.inspect" {
         stage(mut p, stage_request(params)?, candidate, rows, digest, true)?
         return std.json.encode(describe(p, p.inspection, rows))
@@ -430,15 +462,21 @@ pub fn handle(
     } else if method == "presenter.dismiss" {
         same(p, read<Control>(params)?.generation)?
         p.inspection = Next {}
+    } else if method == "presenter.renew" && !armed(p) {
+        let lease = read<Lease>(params)?
+        if lease.generation != p.previous { fail contract.Problem { kind: "presenter.state" } }
     } else if !armed(p) {
         fail contract.Problem { kind: "presenter.state" }
+    } else if method == "presenter.show" {
+        same(p, read<Control>(params)?.generation)?
+        p.output.push(line(ShowWindow { show: p.generation.clone() }))
     } else if method == "presenter.stop" {
         same(p, read<Control>(params)?.generation)?
         player_lost(mut p)
+        p.endReason = "closed"
     } else if method == "presenter.renew" {
         let lease = read<Lease>(params)?
         same(p, lease.generation)?
-        if !lease.route.is_empty() { fail contract.Problem { kind: "invalid.params" } }
         renew(mut p, nowMs, lease)?
     } else {
         let sequence = decision(p, method, params)?

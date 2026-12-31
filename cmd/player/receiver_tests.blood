@@ -1,0 +1,75 @@
+namespace player;
+
+test "Player View fits the same approved frame across window sizes without stretching" {
+    for (width, height) in [(960.0f32, 540.0f32), (1440.0f32, 900.0f32), (400.0f32, 800.0f32), (1.0f32, 1.0f32)] {
+        let size = fit(ui.Size.new(width, height), 1600, 800)
+        assert size.w <= width && size.h <= height
+        assert size.w == width || size.h == height
+        assert size.w == 2.0 * size.h
+    }
+}
+
+test "Escape closes the native player while B requests blackout and repeat events are ignored" {
+    let escape = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ESCAPE, b: 0, t_ns: 0 }
+    let blackout = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 98, b: 11, t_ns: 0 }
+    let repeated = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT, a: 98, b: 11, t_ns: 0 }
+    assert key_action(escape) == "close"
+    assert key_action(blackout) == "blackout"
+    assert key_action(repeated).is_empty()
+    assert key_action(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 98, t_ns: 0 }) == "blackout"
+    assert key_action(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 98, b: 11, t_ns: 0 }).is_empty()
+    assert event_line("generation", "close") == "{\"generation\":\"generation\",\"event\":\"close\"}\n"
+}
+
+test "a resize changes the viewport without creating any player controls" {
+    let scene = ui.Scene.open<u64>(8, 640.0, 480.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let picture = Picture { id: ui.ImageId { raw: 1 }, width: 1200, height: 600 }
+    let _ = scene.step_with(picture, mut host, ui.OutlineText {}, paint)
+    for (width, height) in [(400.0f32, 600.0f32), (1200.0f32, 600.0f32), (640.0f32, 480.0f32)] {
+        scene.input_with(mut picture, .Resize { width, height }, paint, read_only)
+        let _ = scene.step_with(picture, mut host, ui.OutlineText {}, paint)
+        let art = scene.rect_of(ui.key("surface").child("art")) ?? fail stopped()
+        assert art.w == width && art.h == width / 2.0
+        assert art.y == (height - art.h) / 2.0
+        assert scene.slab.v.msgs.is_empty() && scene.slab.v.fields.is_empty()
+    }
+}
+
+@tag("extended")
+test "a standard Player View can enter and leave native fullscreen with its own frame" {
+    provide { ui.WindowHost, ipc.Native } {
+        let window = ui.Window.open(480.0, 270.0, "Player View", .Dark, .Standard { start_hidden: true })
+        let output = Output { window: move window, width: 480.0, height: 270.0 }
+        defer output.window.close()
+        let scene = ui.Scene.open<u64>(8, output.width, output.height)
+        defer scene.close()
+        let picture = Picture { id: output.window.upload_image([35, 80, 130, 255], 1, 1), width: 1, height: 1 }
+        assert !picture.id.is_none()
+        defer output.window.release_image(picture.id)
+        let pixels = output.window.pixel_size()
+        let kind = draw(mut scene, mut output.window, picture)
+        assert submit(mut output, kind)
+        reveal(mut output)
+        let settle = ipc.now_ms() + 700
+        while ipc.now_ms() < settle {
+            assert poll_window(mut output, 30, mut scene, picture, mut pixels)?.is_empty()
+        }
+        let original = ui.Size.new(output.width, output.height)
+        for fullscreen in [true, false] {
+            assert ui.WindowHost.toggle_fullscreen(output.window.host_handle()) != 0
+            let until = ipc.now_ms() + 1800
+            while ipc.now_ms() < until {
+                assert poll_window(mut output, 30, mut scene, picture, mut pixels)?.is_empty()
+            }
+            assert valid(output, true)
+            if fullscreen {
+                assert output.width > original.w || output.height > original.h
+            } else {
+                assert output.width == original.w
+                assert output.height == original.h
+            }
+        }
+    }
+}

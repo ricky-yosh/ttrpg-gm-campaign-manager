@@ -1,15 +1,11 @@
 namespace trial;
 
-priv fn display_route() -> str {
-    "1|1|1,1.2.3.4,0,0,1920,1080,2,3,0,3840,2160|-|2,5.6.7.8,1920,0,1280,720,1,2,0,1280,720"
-}
-
 priv fn window_blank(events: Vec<J>) {
     assert events.len() >= 4
     let generation = events[0].get("value").text("generation")
     assert generation.len() == 32 && lowercase_hex(generation)
     let deadline = events[0].get("value").num("deadline")
-    assert deadline > 0 && events[0] == wire(lease(generation,deadline).s("route",display_route()))
+    assert deadline > 0 && events[0] == wire(lease(generation,deadline))
     let begin = check_ready(events,generation,1)
     for i in begin..events.len()-1 {
         let next = events[i].get("value").num("deadline")
@@ -47,8 +43,7 @@ priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
             assert packet.num("deadline") > deadline
             deadline = packet.num("deadline")
             if i == 0 {
-                let route = display_route()
-                assert events[i] == wire(lease(generation,deadline).s("route",route))
+                assert events[i] == wire(lease(generation,deadline))
                 i = check_ready(events,generation,i+1)
                 continue
             }
@@ -136,35 +131,51 @@ priv fn player_packet(generation: str, frame: u64, limit: u64, pixel: str) -> J 
 }
 
 priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
-    let (child, socket) = pair(true)
-    let cmd = command(root,[probe("player"),loss.clone()])
-    cmd.pass = [child]
-    let player = cmd.start()
-    close(child)
-    let peer = Stream { fd: socket }
-    let generation = repeat("a",32)
-    let active = obj().s("generation",generation)
-    send(socket,"${active.n("deadline",now()+4500).raw()}\n")
-    let ready = fence_reply(generation,"ready",0,0,"")
-    assert peer.line_by(MAX_FRAME,now()+6000) == "${ready.raw()}\n"
-    for i in 0..4 {
-        let n = if i == 0 { 1 } else { i }
-        let pixel = if i == 0 { "ff0000" } else if i == 3 { "00ff00" } else { "0000ff" }
-        let packet = player_packet(if i == 0 { repeat("c",32) } else { generation },n,now()+1900,pixel)
-        let ack = packet.only(["generation","frame","digest"])
-        send(socket,"${packet.raw()}\n")
-        if i > 0 && !(n == 3 && loss == "route") {
-            assert peer.line_by(MAX_FRAME,now()+6000) == "${ack.raw()}\n"
+    let repeats: u64 = if loss == "reopen" { 2 } else { 1 }
+    for run in 0..repeats {
+        let (child, socket) = pair(true)
+        let cmd = command(root,[probe("player"),loss.clone()])
+        cmd.pass = [child]
+        let player = cmd.start()
+        close(child)
+        let peer = Stream { fd: socket }
+        let generation = repeat(if run == 0 { "a" } else { "b" },32)
+        let active = obj().s("generation",generation)
+        send(socket,"${active.n("deadline",now()+4500).raw()}\n")
+        let ready = fence_reply(generation,"ready",0,0,"")
+        assert peer.line_by(MAX_FRAME,now()+6000) == "${ready.raw()}\n"
+        send(socket,"${obj().s("show",generation).raw()}\n")
+        for i in 0..4 {
+            let n = if i == 0 { 1 } else { i }
+            let pixel = if i == 0 { "ff0000" } else if i == 3 { "00ff00" } else { "0000ff" }
+            let packet = player_packet(if i == 0 { repeat("c",32) } else { generation },n,now()+1900,pixel)
+            let ack = packet.only(["generation","frame","digest"])
+            send(socket,"${packet.raw()}\n")
+            if i > 0 { assert peer.line_by(MAX_FRAME,now()+6000) == "${ack.raw()}\n" }
+            if i == 1 {
+                for effect in ["blackout","restore"] {
+                    let sequence: u64 = if effect == "blackout" { 1 } else { 2 }
+                    let control = obj().s("generation",generation).s("fence",effect).n("sequence",sequence)
+                        .n("through",1).n("deadline",now()+1900)
+                    send(socket,"${control.raw()}\n")
+                    let receipt = fence_reply(generation,effect,sequence,1,ack.text("digest"))
+                    assert peer.line_by(MAX_FRAME,now()+6000) == "${receipt.raw()}\n"
+                }
+            }
         }
+        if loss == "reopen" {
+            let closed = obj().s("generation",generation).s("event","close")
+            assert peer.line_by(MAX_FRAME,now()+6000) == "${closed.raw()}\n"
+        }
+        if loss == "owner" { assert OS.shutdown(socket,1) == 0 }
+        if loss == "lease" {
+            let wrong = obj().s("generation",repeat("b",32)).n("deadline",now()+4800)
+            send(socket,"${wrong.raw()}\n")
+        }
+        assert peer.pending.is_empty() && chunk(socket,1,now()+6000).is_empty()
+        peer.close()
+        assert player.finish_by(now()+6000).code == 0
     }
-    if loss == "owner" { assert OS.shutdown(socket,1) == 0 }
-    if loss == "lease" {
-        let wrong = obj().s("generation",repeat("b",32)).n("deadline",now()+4800)
-        send(socket,"${wrong.raw()}\n")
-    }
-    assert peer.pending.is_empty() && chunk(socket,1,now()+6000).is_empty()
-    peer.close()
-    assert player.finish_by(now()+6000).code == 0
 }
 
 priv fn role(root: str, exe: str, name: str, handles: Vec<i32>) -> Job needs { OS } {

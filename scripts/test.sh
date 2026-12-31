@@ -22,9 +22,9 @@ esac
 routing_checks() (
     [ "$(uname -s)" = Darwin ] || exit 0
     work=$(mktemp -d "${TMPDIR:-/tmp}/cgm-routing.XXXXXXXX")
-    trap 'rm -f "$work/claims"; rmdir "$work"' EXIT
-    clang -fobjc-arc -framework AppKit -framework CoreGraphics tests/gm/claims.m tests/gm/route_window.m -o "$work/claims"
-    "$work/claims"
+    trap 'rm -f "$work/window-check"; rmdir "$work"' EXIT
+    clang -fobjc-arc -framework AppKit -framework CoreGraphics pkg/routing/route.m tests/gm/route_window.m -o "$work/window-check"
+    "$work/window-check"
 )
 
 native_checks() {

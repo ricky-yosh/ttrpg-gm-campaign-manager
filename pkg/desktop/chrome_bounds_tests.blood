@@ -60,9 +60,12 @@ test "small GM windows retain privacy, a centered command area and the measured 
         let access = bar.child("access")
         let .Some(lock) = scene.rect_of(access.child("lock")) else { fail mismatch() }
         let .Some(privacy) = scene.rect_of(access.child("privacy")) else { fail mismatch() }
-        let .Some(hint) = scene.rect_of(access.child("inactive")) else { fail mismatch() }
-        assert cue.right() <= lock.x && lock.right() <= privacy.x && privacy.right() <= hint.x
-        assert hint.right() <= s.width && scene.control(access.child("inactive")).is_none()
+        let .Some(play) = scene.rect_of(bar.child("present")) else { fail mismatch() }
+        assert cue.right() <= lock.x && lock.right() <= privacy.x && privacy.right() <= play.x
+        assert play.right() <= s.width && scene.control(bar.child("present")).is_some()
+        if scene.rect_of(access.child("inactive")) is .Some(hint) {
+            assert privacy.right() <= hint.x && hint.right() <= play.x && scene.control(access.child("inactive")).is_none()
+        }
         let .Some(body) = scene.rect_of(root.child("arrangement")) else { fail mismatch() }
         let .Some(actual) = scene.rect_of(layout_parent(4)) else { fail mismatch() }
         let .Some(bounds) = layout_bounds(s, 4) else { fail mismatch() }
@@ -142,7 +145,7 @@ test "the private header previews a saved row and restores focus without resizin
         let query = scene.rect_of(query_id())
         let cue = scene.rect_of(cue_id())
         let .Some(rect) = scene.rect_of(trigger) else { fail mismatch() }
-        assert scene.control(trigger).is_some() && scene.a11y.speak(trigger).contains("Player preview")
+        assert scene.control(trigger).is_some() && scene.a11y.speak(trigger).contains("Preview")
         assert rect.right() <= s.width && cue.is_some() && query.is_some() && area.is_some()
         s.ctx.frame.quiet = true
         scene.invalidate()
@@ -233,7 +236,7 @@ test "a quiet cue keeps the wide command input and its IME mark beside a retaine
     assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
 }
 
-test "starting a player route retires private preview triggers and refuses delayed inspection" {
+test "opening Player View retires private preview triggers and refuses delayed inspection" {
     let s = chrome_fixture(940.0, 600.0, 1.0)?
     gmforms.refresh(mut s.forms, s.c, s.ctx)
     gmforms.select(mut s.forms, s.c, "session:s")?
@@ -248,8 +251,8 @@ test "starting a player route retires private preview triggers and refuses delay
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.control(idle).is_some() && scene.control(active).is_none()
     let target = selection(s, "session:s")
-    assert preview_state(stopped(), false) && !preview_state(stopped(), true)
-    assert preview_state(frame_test(), true)
+    assert preview_state(stopped())
+    assert preview_state(frame_test())
     let start = observed(s.table, .Start)
     present(mut s, start, mut cmds)?
     for queued in [true, false] {
@@ -277,7 +280,7 @@ test "starting a player route retires private preview triggers and refuses delay
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.control(idle).is_none() && scene.control(active).is_none()
-    assert scene.control(root.child("player").child("stop")).is_some()
+    assert scene.control(root.child("toolbar").child("end-show")).is_some()
     let transition = selection(s, "session:s")
     let delayed = observed(s.table, .Inspect(transition.clone()))
     assert (try present(mut s, delayed, mut cmds)).is_err()
@@ -514,7 +517,7 @@ test "Q26 Pause and Blank retire private Preview until the owner settles, even b
             }
             scene.invalidate()
             let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-            assert scene.control(preview).is_none() && scene.control(player.child("stop")).is_some()
+            assert scene.control(preview).is_none() && scene.control(ui.key("root").child("toolbar").child("end-show")).is_some()
             assert scene.control(player.child("pause")).is_none()
             assert scene.control(player.child("blank")).is_some() != blank
             assert scene.control(player.child("stage")).is_none() && scene.control(player.child("check")).is_none()
@@ -539,7 +542,7 @@ test "Q26 Pause and Blank retire private Preview until the owner settles, even b
         }
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.control(preview).is_some() && scene.control(player.child("stop")).is_some()
+        assert scene.control(preview).is_some() && scene.control(ui.key("root").child("toolbar").child("end-show")).is_some()
         let before = s.table.current.clone()
         let fresh = selection(s, "session:s")
         let request = observed(s.table, .Inspect(fresh))
@@ -558,7 +561,7 @@ test "Q26 main display safety buttons keep their visible names and focus as text
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let player = ui.key("root").child("player")
-    let stop = player.child("stop")
+    let stop = ui.key("root").child("toolbar").child("end-show")
     for scale in [1.0f32, 1.25, 1.5, 2.0] {
         s.hosts.preferences.scale = scale
         resize(mut s)
@@ -568,8 +571,9 @@ test "Q26 main display safety buttons keep their visible names and focus as text
         let .Some(state) = scene.rect_of(player.child("state")) else { fail mismatch() }
         assert strip.bottom() <= workspace_insets(s).top && state.w >= 120.0 * scale
         let previous = state.right()
-        for key in ["pause", "blank", "stop"] {
-            let label = if key == "pause" { "Pause" } else if key == "blank" { "Blank" } else { "Stop" }
+        assert scene.control(stop).is_some() && scene.a11y.speak(stop).contains("End Show")
+        for key in ["pause", "blank"] {
+            let label = if key == "pause" { "Pause" } else { "Blackout" }
             let id = player.child(key)
             let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
             assert scene.control(id).is_some() && scene.a11y.speak(id).contains(label)
@@ -855,16 +859,16 @@ test "UX-81 a short stacked inspector scrolls through its choices without coveri
         let options = card.child("options")
         w.session.scene.input_with(mut s,.Focus(card.child("close")),command_view,command_input)
         let bar = ui.key("root").child("player")
-        for key in ["pause","blank","stop"] {
-            let .Some(rect) = w.session.scene.rect_of(bar.child(key)) else { fail mismatch() }
-            assert w.session.scene.control(bar.child(key)).is_some() && rect.bottom() < bounds.y
+        for id in [bar.child("pause"),bar.child("blank"),ui.key("root").child("toolbar").child("end-show")] {
+            let .Some(rect) = w.session.scene.rect_of(id) else { fail mismatch() }
+            assert w.session.scene.control(id).is_some() && rect.bottom() < bounds.y
         }
         runner.restore_slot(index,move w)
         feedback(mut s,mut runner,100)
         assert s.focus == card.child("close")
         for reverse in [false,true] {
-            let order = if reverse { [options.child("alias"),options.child("name"),options.child("image"),card.child("close")] }
-                else { [options.child("image"),options.child("name"),options.child("alias"),card.child("stage")] }
+            let order = if reverse { [card.child("present-content"),options.child("alias"),options.child("name"),options.child("image"),card.child("close")] }
+                else { [options.child("image"),options.child("name"),options.child("alias"),card.child("present-content"),card.child("stage")] }
             for node in order {
                 let current = runner.take_slot(index)
                 let .Some(input) = move current else { fail mismatch() }

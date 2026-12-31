@@ -51,7 +51,7 @@ test "J3-V.1 a dropped release cannot be retried or resolved by switching panes 
             let next = recoverable()?
             open_release(mut next)
             assert next.session != first.session && next.release.key == key && !next.release.awaiting
-            assert next.table.current == stopped() && next.table.route.is_none() && next.press.is_none()
+            assert next.table.current == stopped() && next.press.is_none()
             assert next.notice == CHECK_RELEASE && release_busy(next)
             client.edit_for(mut next.c, next.active, "session:s", r#"{"name":"Private draft"}"#)?
             let drafts = next.c.drafts.clone()

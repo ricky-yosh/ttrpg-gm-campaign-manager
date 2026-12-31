@@ -523,9 +523,9 @@ test "UX-59 docked close centers one decision, shields pane tools and leaves Sto
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert s.askEditor == editor && !layout_pending(s) && s.layout.tree == tree && s.c.drafts == draft
         assert_held(s, mut h)
-        let stop = ui.key("root").child("player").child("stop")
+        let stop = ui.key("root").child("toolbar").child("end-show")
         let .Some(r) = scene.rect_of(stop) else { fail mismatch() }
-        assert r.bottom() <= area.y && scene.a11y.speak(stop).contains("Stop")
+        assert r.bottom() <= area.y && scene.a11y.speak(stop).contains("End Show")
         let held: Option<Msg> = .None
         let hit = r.x + r.w * 0.5
         let middle = r.y + r.h * 0.5

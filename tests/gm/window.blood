@@ -37,7 +37,7 @@ priv fn settle_until(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
         let refresh = s.proposals.reload
         service(mut s, mut r, mut link, mut channel)
         if !s.ctrl.trusted { fail issue("probe.lost-trust") }
-        if s.press.is_some() || s.table.current != stopped() || s.table.route.is_some() {
+        if s.press.is_some() || s.table.current != stopped() {
             fail issue("probe.player-output")
         }
         if !private_control(s.ctrl, refresh, mut inboxReads) || !s.proposals.page.next.is_empty() ||
@@ -125,7 +125,6 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < deadline {
-        guard(mut s, mut link, mut channel)
         if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
         service(mut s, mut r, mut link, mut channel)
         if !s.ctrl.trusted { fail issue("probe.control") }
@@ -141,7 +140,7 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
         let .Some(window) = move slot else { fail issue("probe.slot") }
         defer r.restore_slot(index, move window)
         let .Some(rect) = window.session.scene.rect_of(id) else { continue }
-        if s.tab == .Puzzle && s.table.route.is_some() && selected(s).is_empty() &&
+        if s.tab == .Puzzle && s.table.current.mode != "stopped" && selected(s).is_empty() &&
             window.session.scene.rect_of(ui.key("root").child("player").child("stage")).is_some() {
             fail issue("probe.early-stage")
         }
@@ -161,6 +160,7 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     let bar = ui.key("root").child("player")
     let label = if id == root.child("start") { "start" } else { "other" }
     for key in ["stage","stop","pause","blank"] { if id == bar.child(key) { label = key.clone() } }
+    if id == ui.key("root").child("toolbar").child("end-show") { label = "stop" }
     for key in ["review","publish","resume"] { if id == next.child(key) { label = key.clone() } }
     if id == root.child("previews").child("live").child("keep") { label = "continue-live" }
     let x = s.table.current
@@ -175,10 +175,10 @@ priv fn stop_under_menu(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channe
     fails { contract.Problem } {
     if !r.send(mut s, 1, .Open(.Table), on) { fail issue("probe.presenter") }
     let start = layout_parent(s.active).child("workspace").child("display").child("start")
-    let stop = ui.key("root").child("player").child("stop")
+    let stop = ui.key("root").child("toolbar").child("end-show")
     mounted_step(mut r, mut s, mut channel, mut link, 3, start, true)?
     mounted_step(mut r, mut s, mut channel, mut link, 3, stop, false)?
-    if s.table.current.mode != "blank" || s.table.current.frame != 0 || s.table.route.is_none() {
+    if s.table.current.mode != "blank" || s.table.current.frame != 0 {
         fail issue("probe.ready")
     }
     let pane = gmlayout.current_pane(s.layout)
@@ -191,7 +191,7 @@ priv fn stop_under_menu(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channe
     mounted_step(mut r, mut s, mut channel, mut link, 3, stop, true)?
     if !stopping(s) { fail issue("probe.menu-stop") }
     mounted_step(mut r, mut s, mut channel, mut link, 3, start, false)?
-    if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.stop") }
+    if s.table.current != stopped() { fail issue("probe.stop") }
 }
 
 priv fn new_setup(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.WindowHost } fails { contract.Problem } {
@@ -217,7 +217,7 @@ priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel
     let panels = display.child("previews")
     let next = panels.child("next")
     mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), true)?
-    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, ui.key("root").child("toolbar").child("end-show"), false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("probe.ready") }
     let generation = s.table.current.generation.clone()
     let live = ""
@@ -248,14 +248,15 @@ priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel
             mounted_step(mut r, mut s, mut channel, mut link, 4, panels.child("live").child("keep"), false)?
         }
     }
-    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("blank"), true)?
-    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("clear-display"), true)?
+    if !(s.press is .Some(p) && p.action is .Blank) { fail issue("probe.clear-display-action") }
+    mounted_step(mut r, mut s, mut channel, mut link, 4, ui.key("root").child("toolbar").child("end-show"), false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 || !s.table.current.stage.is_empty() ||
         s.table.current.generation != generation || s.table.current.reviewed || s.table.current.canContinue ||
         !s.table.live.id.is_none() || !s.table.next.id.is_none() { fail issue("probe.blank") }
-    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, ui.key("root").child("toolbar").child("end-show"), true)?
     mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), false)?
-    if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.stop") }
+    if s.table.current != stopped() { fail issue("probe.stop") }
     if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
     barriers
 }

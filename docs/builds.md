@@ -110,9 +110,15 @@ GitHub issue. Keep raw traces private. Use matching synthetic fixtures.
   reconnect, stale callbacks, editor teardown and draft recovery. The hidden GM
   Continue timeout remains open in [Mac comparisons](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/62).
   The retired reference drivers are available in Git at `cc248596`.
-- With a separate observer on [physical displays](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/61), check Pause during CLI edits,
-  Live gestures, portrait return, emergency blanking and blank reconnect. Confirm
-  that no private pixels appear during route changes. Ricky reviews UI designs manually.
+- For [physical display checks](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/61),
+  use a synthetic campaign and an independent observer. Rehearse side by side on
+  one Mac, move Player View to an external display, enter and exit native fullscreen,
+  then move it back. Check GM drafts and selection, switch Spaces while typing in
+  another app, and confirm that no window follows or steals focus.
+  Check Pause during CLI edits, live gestures, portrait return and emergency blanking.
+  Verify that Player View never shows private material. Close and reopen it, then
+  interrupt and reconnect the session. Each fresh session must stay blank until
+  review and publication. Record unavailable hardware checks separately.
 - Track permission revocation before an offer reply separately. The earlier
   unidentified trial remains on hold. Do not rerun it.
 - Verify the pinned runner on Mac arm64 and Linux x86-64. Keep extended storage,
