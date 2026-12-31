@@ -126,8 +126,14 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     r.wake_now()
     while ipc.now_ms() < deadline {
         if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
+        let displayed = s.table.current.clone()
         service(mut s, mut r, mut link, mut channel)
         if !s.ctrl.trusted { fail issue("probe.control") }
+        if displayed != s.table.current {
+            r.invalidate(1)
+            r.wake_now()
+            continue
+        }
         if s.press.is_some() || s.table.current.pending { continue }
         if !s.ready || s.c.cache.cursor != revision || !s.ctrl.method.is_empty() ||
             s.privateCall.is_some() || s.ordinary.is_some() || s.writing { continue }
@@ -245,7 +251,11 @@ priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel
         if s.table.current.frame != frame || live != preview.digest || s.table.live.id.is_none() ||
             !s.table.next.id.is_none() { fail issue("probe.delivery") }
         if frame == 1 {
+            if !(s.press is .Some(pause) && pause.action is .Pause) { fail issue("probe.pause-action") }
             mounted_step(mut r, mut s, mut channel, mut link, 4, panels.child("live").child("keep"), false)?
+            if s.table.current.mode != "paused" || s.table.current.live != live || s.table.current.frame != frame {
+                fail issue("probe.pause-frame")
+            }
         }
     }
     mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("clear-display"), true)?
