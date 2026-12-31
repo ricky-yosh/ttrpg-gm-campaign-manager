@@ -38,7 +38,9 @@ priv fn note_list<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move M
         if client.draft(c, s.editor, other) is .Some(draft) && draft.local == "null" { continue }
         let name = entry_label(s, c, other, "")
         let suffix = if name == other { "" } else { " · $other" }
-        row_button(s, mut v, other, "${entry_mark(s, c, other)}$name$suffix", send(.Open(other.clone())))
+        let status = entry_mark(s, c, other)
+        let detail = if status.is_empty() { "" } else { " · $status" }
+        row_button(s, mut v, other, "$name$suffix$detail", send(.Open(other.clone())))
         found = true
     }
     if !found { gmstyle.text(mut v, s.theme, "empty", "Create a session or note in Records.", .Status) }
