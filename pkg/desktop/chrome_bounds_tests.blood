@@ -233,7 +233,7 @@ test "a quiet cue keeps the wide command input and its IME mark beside a retaine
     assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
 }
 
-test "starting a player route retires private preview triggers and refuses delayed inspection" {
+test "opening Player View retires private preview triggers and refuses delayed inspection" {
     let s = chrome_fixture(940.0, 600.0, 1.0)?
     gmforms.refresh(mut s.forms, s.c, s.ctx)
     gmforms.select(mut s.forms, s.c, "session:s")?
@@ -248,8 +248,8 @@ test "starting a player route retires private preview triggers and refuses delay
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.control(idle).is_some() && scene.control(active).is_none()
     let target = selection(s, "session:s")
-    assert preview_state(stopped(), false) && !preview_state(stopped(), true)
-    assert preview_state(frame_test(), true)
+    assert preview_state(stopped())
+    assert preview_state(frame_test())
     let start = observed(s.table, .Start)
     present(mut s, start, mut cmds)?
     for queued in [true, false] {

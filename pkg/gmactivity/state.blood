@@ -233,7 +233,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
 priv fn collection_notice(result: gmview.Reply) -> str {
     if !result.error.is_empty() {
         if result.error == "owner.busy" { return "Removal is busy. Review and try again." }
-        if result.error == "display.unsafe" || result.error == "access.denied" || result.error == "conflict.version" {
+        if result.error == "access.denied" || result.error == "conflict.version" {
             return "Removal cancelled. Check the private GM connection and review again."
         }
         return "Removal could not be confirmed. Some artwork may already be gone."

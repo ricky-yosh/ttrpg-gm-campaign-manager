@@ -67,13 +67,13 @@ priv fn fence_waiting(s: State) -> bool { blank_waiting(s) || pause_waiting(s) }
 priv fn inspection_ready(s: State) -> bool {
     s.press.is_none() && !fence_waiting(s) && s.ctrl.method != "presenter.start" &&
         s.ctrl.method != "presenter.inspect" && s.ctrl.method != "presenter.dismiss" &&
-        preview_state(s.table.current, s.table.route.is_some())
+        preview_state(s.table.current)
 }
 
 priv fn stop_presenting(mut s: State) {
     s.press = .None
     clear_motion(mut s)
-    if s.table.route.is_some() { s.table.stop = true }
+    if !player_off(s.table.current) || s.ctrl.method == "presenter.start" { s.table.stop = true }
 }
 
 priv fn cancel_presenter(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
@@ -178,7 +178,7 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
     } else if intent.action is .Review | .Publish | .Resume | .Continue {
         if s.tab != .Table || s.table.inspect.is_some() || s.table.check || !client.ready(s.c) { fail blocked() }
     } else if intent.action is .Start {
-        if s.ctrl.method == "presenter.start" || !player_off(s.table.current, s.table.route.is_some()) { fail blocked() }
+        if s.ctrl.method == "presenter.start" || !player_off(s.table.current) { fail blocked() }
         dismiss(mut s.table)
     }
     if !(intent.action is .Start | .Discard) { intent.connection = s.ctx.generation }

@@ -23,6 +23,38 @@ priv fn status_update(mut t: Table, method: str, x: presenter.Status) fails { co
     apply_status(mut t, gmview.Reply { method: method.clone(), value: std.json.encode(x) }, 10)?
 }
 
+test "open player view starts with only a lease deadline" {
+    let t = Table { current: stopped() }
+    let start = command(t, observed(t, .Start), 123)?
+    assert start.method == "presenter.start"
+    let params = std.json.decode<presenter.Start>(start.params)?
+    assert params.deadline == 123 + presenter.LEASE_MS
+}
+
+test "show player view sends a generation only and accepts the ordinary status" {
+    let t = Table { current: frame_test() }
+    let show = command(t, observed(t, .ShowView), 9)?
+    assert show.method == "presenter.show"
+    let control = std.json.decode<presenter.Control>(show.params)?
+    assert control.generation == "abc" && control.sequence == 0
+    let same = t.current.clone()
+    status_update(mut t, "presenter.show", same)?
+    assert t.current.generation == "abc" && t.current.sequence == 4
+    t.current = stopped()
+    assert (try command(t, observed(t, .ShowView), 10)).is_err()
+}
+
+test "starting the player can be stopped in flight and cannot be started twice" {
+    let s = connected()?
+    s.safe = true
+    s.ctrl.method = "presenter.start"
+    let intent = observed(s.table, .Start)
+    let cmds = ui.Cmds.new<Msg>()
+    assert (try present(mut s, move intent, mut cmds)).is_err()
+    stop_presenting(mut s)
+    assert s.table.stop
+}
+
 test "public and exposed images are independent gates, with blank Publish separate from Review" {
     let t = Table { current: stopped(), renewAt: 2000 }
     t.current.mode = "blank"

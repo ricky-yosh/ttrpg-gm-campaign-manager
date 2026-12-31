@@ -16,7 +16,7 @@ priv fn plans_content(s: State) -> ui.Id {
 
 priv fn visit_control(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, routing.Native } {
     let .Some(step) = s.controlVisit.take() else { return }
-    if !s.safe || !routing.guard() || !origin_available(s,step.origin) { return }
+    if !s.safe || !origin_available(s,step.origin) { return }
     control_focus(mut s,mut r,move step)
 }
 

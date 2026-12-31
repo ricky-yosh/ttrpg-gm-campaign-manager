@@ -245,17 +245,17 @@ priv fn show(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
         return
     }
     if x.mode == "stopped" {
-        if t.route.is_some() {
-            gmstyle.text(mut v, theme, "starting", "Starting · Waiting for a confirmed blank display…", .Pending)
+        if s.ctrl.method == "presenter.start" {
+            gmstyle.text(mut v, theme, "starting", "Opening Player View…", .Pending)
             return
         }
-        gmstyle.text(mut v, theme, "title", "Start with a blank display", .Title)
-        v.scroll("displays", ui.Box.fill().with_gap(8.0)) { mut roles => display_picker(s, mut roles) }
-        gmstyle.text(mut v, theme, "private", "Keep GM windows private. Turn off mirroring and hide notifications.", .Text)
-        gmstyle.action(mut v, theme, "start", "I checked the displays · Start blank",
+        gmstyle.text(mut v, theme, "title", "Player View", .Title)
+        gmstyle.text(mut v, theme, "private", "The separate window opens blank. Review and publish when you’re ready.", .Text)
+        gmstyle.action(mut v, theme, "start", "Open Player View",
             gmstyle.Control { role: .Confirm, w: .Fill }, press(t, .Start))
         return
     }
+    gmstyle.button(mut v, theme, "show-player", "Show Player View", press(t, .ShowView))
     let wide = width >= 530.0 * theme.scale
     let room = std.num.max(48.0, width - 24.0)
     let h = std.num.max(96.0, height - 196.0 * theme.scale)
@@ -278,7 +278,7 @@ priv fn player_label(t: Table) -> str {
     let x = t.current
     if t.stop { return "Stopping…" }
     if t.motion.cancelled { return "Cancelling Live…" }
-    if x.mode == "stopped" { return if t.route.is_some() { "Starting…" } else { "Player off" } }
+    if x.mode == "stopped" { return "Player off" }
     if x.pending {
         return match x.action {
             "ready" => "Starting · Checking black"
@@ -313,7 +313,7 @@ priv fn bar_action(mut v: ui.View<Msg>, theme: gmstyle.Theme, key: str, label: s
 priv fn emergency(s: State, theme: gmstyle.Theme, compact: bool, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
-    if x.mode == "stopped" && t.route.is_none() { return }
+    if x.mode == "stopped" && s.ctrl.method != "presenter.start" { return }
     let waiting = s.ctrl.method == "presenter.publish" || s.ctrl.method == "presenter.resume"
     let pause = !t.stop && !fence_waiting(s) && (pausable(x) || waiting)
     let blankReady = !t.stop && !blank_waiting(s) && !x.generation.is_empty() && x.mode != "starting"
@@ -338,6 +338,7 @@ priv fn transition_label(s: State) -> str {
     if stopping(s) { return "Stopping…" }
     if blank_waiting(s) { return "Blanking…" }
     if pause_waiting(s) { return "Pausing…" }
+    if s.ctrl.method == "presenter.start" { return "Opening Player View…" }
     player_label(s.table)
 }
 

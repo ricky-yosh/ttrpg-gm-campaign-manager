@@ -22,17 +22,6 @@ priv fn lose(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client) needs
     s.changed = true
 }
 
-priv fn suspend(mut s: State) {
-    if gmpuzzle.suspend(mut s.puzzle) is .Call { method, params, .. } && method == "puzzle.finish" {
-        s.endPuzzle = .Some(Request { editor: gmpuzzle.game_editor(s.puzzle), port: .Puzzle, method, params })
-    }
-}
-
-priv fn routed(t: Table) -> bool needs { routing.Native } {
-    let .Some(route) = t.route else { return false }
-    routing.unchanged(route)
-}
-
 priv fn disarm(mut s: State, mut channel: ipc.Client) needs { ipc.Native } fails { contract.Problem } {
     s.press = .None
     if s.ctrl.method == "presenter.start" { s.ctrl.cancelStart = true }
@@ -51,33 +40,9 @@ priv fn disarm(mut s: State, mut channel: ipc.Client) needs { ipc.Native } fails
     }
 }
 
-@derive(std.Json)
-priv struct RoutedStart { deadline: u64, route: str }
-
 priv fn transmit(mut s: State, mut channel: ipc.Client, move request: Request, now: u64)
-    needs { ipc.Native, routing.Native, std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } fails { contract.Problem } {
+    needs { ipc.Native, std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } fails { contract.Problem } {
     let method = request.method
-    if method == "presenter.start" {
-        s.table.route = routing.preflight()
-        if s.table.route.is_none() {
-            s.notice = explain("display.unsafe")
-            s.changed = true
-            return
-        }
-        if s.table.route is .Some(route) {
-            request.params = std.json.encode(RoutedStart {
-                deadline: now + presenter.LEASE_MS, route: routing.choice(route),
-            })
-        }
-    }
-    let privatePreview = s.table.route.is_none() && (method == "presenter.inspect" ||
-        method == "presenter.inspectPart" || method == "presenter.dismiss")
-    if !privatePreview && method.starts_with("presenter.") && method != "presenter.stop" &&
-        method != "presenter.status" && !routed(s.table) {
-        s.notice = explain("display.unsafe")
-        disarm(mut s, mut channel)?
-        return
-    }
     if method == "presenter.start" || method == "presenter.renew" {
         s.table.renewAt = now + presenter.RENEW_MS
     }
@@ -87,9 +52,9 @@ priv fn transmit(mut s: State, mut channel: ipc.Client, move request: Request, n
             disarm(mut s, mut channel)?
             return
         }
-        if !routed(s.table) || ipc.now_ms() >= s.table.renewAt + presenter.LEASE_MS - presenter.RENEW_MS {
+        if ipc.now_ms() >= s.table.renewAt + presenter.LEASE_MS - presenter.RENEW_MS {
             s.release.awaiting = false
-            s.notice = explain("display.unsafe")
+            s.notice = explain("presenter.delivery")
             disarm(mut s, mut channel)?
             return
         }
@@ -100,10 +65,6 @@ priv fn transmit(mut s: State, mut channel: ipc.Client, move request: Request, n
 priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.Problem } {
     if s.ctrl.port != .Table {
         editor_reply(mut s, s.ctrl.editor, s.ctrl.space, s.ctrl.port, result)
-        if s.ctrl.port == .Puzzle && s.suspended {
-            s.suspended = false
-            suspend(mut s)
-        }
         return
     }
     let method = result.method
@@ -202,7 +163,7 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
     needs { ipc.Native, routing.Native, std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } fails { contract.Problem } {
     if !s.ctrl.trusted { return }
     if !s.safe && (s.table.inspect.is_some() || s.table.check) { dismiss(mut s.table) }
-    if s.table.stop || (s.table.route.is_some() && (!s.safe || !routed(s.table))) {
+    if s.table.stop || (s.table.current.mode != "stopped" && !s.safe) {
         disarm(mut s, mut channel)?
     }
     if poll(mut s.ctrl, mut channel, now)? is .Some(result) {
@@ -224,9 +185,8 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
     }
     if !s.ctrl.method.is_empty() { return }
     if s.table.stop { disarm(mut s, mut channel)?; return }
-    if s.endPuzzle.take() is .Some(finish) { transmit(mut s, mut channel, move finish, now)?; return }
     if !s.safe { return }
-    if s.table.route.is_some() && now >= s.table.renewAt {
+    if s.table.current.mode != "stopped" && now >= s.table.renewAt {
         if upkeep(s.table, now) is .Some(req) { transmit(mut s, mut channel, move req, now)?; return }
     }
     if s.table.inspect is .Some(i) && !valid_selection(s, i.source) {
@@ -290,10 +250,6 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
                 reject_request(mut s, req, "owner.busy")
                 return
             }
-            if !routing.guard() {
-                reject_request(mut s, req, "display.unsafe")
-                return
-            }
         }
         transmit(mut s, mut channel, move req, now)?
         return
@@ -307,7 +263,6 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
     if upkeep(s.table, now) is .Some(req) {
         transmit(mut s, mut channel, move req, now)?
     } else if proposal_request(mut s) is .Some(req) {
-        if !routing.guard() { reject_request(mut s, req, "display.unsafe"); return }
         transmit(mut s, mut channel, move req, now)?
     } else if idle_call(mut s, now) is .Some(req) {
         transmit(mut s, mut channel, move req, now)?

@@ -93,15 +93,6 @@ priv fn call(mut s: Page, method: str, move params: str, nowMs: u64) -> gmview.E
     gmview.Effect.Call { method: method.clone(), params }
 }
 
-priv fn suspend_page(mut s: Page) -> gmview.Effect {
-    if s.game.session.is_empty() { return .None }
-    let finish = puzzle.Finish { session: s.game.session.clone() }
-    s.game = puzzle.Status {}
-    s.notice = "The display changed. Start a new game to play again."
-    if s.pending == "puzzle.finish" { return .None }
-    call(mut s, "puzzle.finish", std.json.encode(finish), s.checked)
-}
-
 priv fn poll_page(mut s: Page, nowMs: u64) -> gmview.Effect {
     let interval: u64 = if s.game.starting { 200 } else { 2000 }
     if s.game.session.is_empty() || !s.pending.is_empty() || nowMs < s.checked || nowMs - s.checked < interval {
@@ -240,10 +231,7 @@ priv fn receive(mut s: Page, result: gmview.Reply) fails { contract.Problem } {
         return
     }
     if !result.error.is_empty() {
-        if result.error == "display.unsafe" {
-            s.game = puzzle.Status { session: s.game.session.clone() }
-        }
-        else if result.error != "owner.busy" { ended(mut s, result.error) }
+        if result.error != "owner.busy" { ended(mut s, result.error) }
         return
     }
     let next = std.json.decode<puzzle.Status>(result.value) catch {

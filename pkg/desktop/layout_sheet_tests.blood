@@ -527,14 +527,13 @@ test "large text tools scroll to Close and the player safety controls stay above
         assert scene.rect_of(chooser.child("cancel")) == .Some(before)
         let issued = s.serial
         if action == "stop" {
-            assert s.table.route.is_none()
             activity_click(mut s, mut scene, root.child("player").child("blank"))?
             assert s.press is .Some(p) && p.action is .Blank
         }
         activity_click(mut s, mut scene, id)?
         if action == "pause" { assert s.press is .Some(p) && p.action is .Pause }
         if action == "blank" { assert s.press is .Some(p) && p.action is .Blank }
-        if action == "stop" { assert s.press.is_none() && s.serial == issued + 2 && !stopping(s) }
+        if action == "stop" { assert s.press.is_none() && s.serial == issued + 2 && stopping(s) }
         assert s.ordinary.is_none() && s.c.cache.cursor == 1 && s.table.current == frame_test()
     }
 }

@@ -47,7 +47,7 @@ priv fn header_height(t: gmstyle.Theme) -> f32 {
 priv fn session_height(t: gmstyle.Theme) -> f32 { std.num.max(36.0, chrome_bar(t)) }
 
 priv fn session_bar(s: State) -> bool {
-    s.table.current.mode != "stopped" || s.table.route.is_some() || stopping(s)
+    s.table.current.mode != "stopped" || s.ctrl.method == "presenter.start" || stopping(s)
 }
 
 priv fn status_height(s: State, t: gmstyle.Theme) -> f32 {

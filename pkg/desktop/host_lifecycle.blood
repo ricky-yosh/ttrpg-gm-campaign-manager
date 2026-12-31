@@ -1,18 +1,12 @@
 namespace desktop;
 
-priv fn place(s: State, id: u64) -> routing.Placement {
-    let p = gmlayout.placement(s.layout, id)
-    routing.Placement { screen:p.screen, x:p.x, y:p.y, width:p.width, height:p.height }
-}
-
 priv fn bind_primary(mut s: State, mut r: ui.app.Runner<u64, Msg>) -> bool
     needs { routing.Native } {
     let handle = r.window_handle(1)
-    if !routing.bind_private(handle, 1, true, place(s, 1)) || !routing.guard() { return false }
+    if !routing.bind_private(handle, 1) { return false }
     s.hosts.entries[0].handle = handle
     s.hosts.entries[0].phase = .Mounted
     s.hosts.preferences = routing.preferences()
-    s.hosts.displays = routing.displays()
     s.safe = true
     s.changed = true
     r.invalidate(1)
@@ -30,24 +24,6 @@ priv fn appearance_changed(mut s: State, preferences: routing.Preferences) {
     layout_lost(mut s)
     resize(mut s)
     s.changed = true
-}
-
-priv fn display_service(mut s: State) needs { routing.Native } {
-    appearance_changed(mut s, routing.preferences())
-    if s.hosts.choice is .Some(confirmed) && confirmed.confirmed {
-        if s.table.route.is_some() || !s.ctrl.trusted || !origin_available(s, confirmed.origin) ||
-            !routing.assign(confirmed.display, confirmed.role) {
-            s.notice = "Couldn’t change that display. Check roles and move any private windows first."
-        } else { s.notice = "Display roles updated. Player output is off." }
-        s.hosts.choice = .None
-        s.changed = true
-    }
-    let list = routing.displays()
-    if list != s.hosts.displays {
-        s.hosts.displays = move list
-        s.hosts.choice = .None
-        s.changed = true
-    }
 }
 
 @derive(Copy)
@@ -133,14 +109,6 @@ priv fn close_hosts(mut s: State, mut r: ui.app.Runner<u64, Msg>)
         let _ = r.with_window(host) { mut w => editor_resource(mut s, editor, mut w, .Close) }
     }
     let _ = r.with_window(1) { mut w => release(mut s.table, mut w) }
-}
-
-priv fn save_position(mut s: State, h: Host) needs { routing.Native } {
-    if routing.placement(h.handle, h.generation) is .Some(p) {
-        gmlayout.place(mut s.layout, h.id, gmlayout.Placement {
-            screen:p.screen, x:p.x, y:p.y, width:p.width, height:p.height,
-        })
-    }
 }
 
 priv fn editor_focus(s: State, editor: u64) -> ui.Id {
@@ -329,7 +297,7 @@ priv fn open_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     if !r.is_open(h.id) { r.wake_now(); return }
     let handle = r.window_handle(h.id)
     s.hosts.entries[i].handle = handle
-    if !routing.bind_private(handle, h.generation, false, place(s, h.id)) || !routing.guard() {
+    if !routing.bind_private(handle, h.generation) {
         missing_host(mut s, mut r, i)
         return
     }
@@ -370,7 +338,7 @@ priv fn host_service(mut s: State, mut r: ui.app.Runner<u64, Msg>)
     let quit = std.mem.replace(mut s.hosts.quit, false)
     if quit { let _ = r.send(mut s, 1, .Close, on) }
     if !s.safe || r.should_exit() { return }
-    display_service(mut s)
+    appearance_changed(mut s, routing.preferences())
     let remaining: Vec<Host> = []
     for item in s.hosts.entries {
         if item.phase != .Retired || r.is_open(item.id) { remaining.push(item) }
@@ -386,22 +354,15 @@ priv fn host_service(mut s: State, mut r: ui.app.Runner<u64, Msg>)
         match h.phase {
             .Opening | .Restoring => open_host(mut s, mut r, i)
             .Mounted => {
-                if h.handle != r.window_handle(h.id) {
-                    routing.conceal()
-                    s.safe = false
-                    return
-                }
-                if !s.layoutScope.is_empty() {
-                    if h.id == 1 && !s.hosts.restored {
-                        s.hosts.restored = true
-                        let saved = place(s, 1)
-                        if !saved.screen.is_empty() {
-                            let _ = routing.restore(h.handle, h.generation, saved)
-                            if !routing.guard() { s.safe = false; return }
-                            r.invalidate(1)
-                        }
+                let handle = r.window_handle(h.id)
+                if h.handle != handle {
+                    routing.retire(h.handle, h.generation)
+                    if !routing.bind_private(handle, h.generation) {
+                        missing_host(mut s, mut r, i)
+                        continue
                     }
-                    save_position(mut s, h)
+                    s.hosts.entries[i].handle = handle
+                    s.changed = true
                 }
                 restore_input(mut s, mut r, h)
             }

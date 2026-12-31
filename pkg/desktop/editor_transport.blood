@@ -51,9 +51,9 @@ priv fn restricted_edit(c: client.State, item: Outgoing) -> bool fails { contrac
 }
 
 priv fn issue_control(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, item: Outgoing)
-    needs { ipc.Native, routing.Native } fails { contract.Problem } {
+    needs { ipc.Native } fails { contract.Problem } {
     if !s.safe || !s.ctrl.trusted || item.generation != s.ctx.generation || !client.ready(s.c) ||
-        (item.ticket.host != 0 && !mounted(s, item.ticket)) || !routing.guard() {
+        (item.ticket.host != 0 && !mounted(s, item.ticket)) {
         reject_outgoing(mut s, item, "access.denied")
         return
     }

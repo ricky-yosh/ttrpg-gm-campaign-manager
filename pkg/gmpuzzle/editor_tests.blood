@@ -89,7 +89,8 @@ test "an optional result requires an explicit current session and never follows 
     assert std.json.decode<model.Note>(note.rows[0].body)?.visibility == "private"
     reply(mut s, response("puzzle.start", puzzle.Status { session: "next" }))?
     assert game_editor(s) == 9 && busy_for(s, 0) && busy_for(s, 9)
-    assert suspend(mut s) is .Call { method: "puzzle.finish", .. }
+    bind(mut s, 9)
+    assert update(mut s, mut c, context(), .Finish { session: "next", turn: 0 })? is .Call { method: "puzzle.finish", .. }
     reply(mut s, response("puzzle.finish", puzzle.Status {}))?
     assert !dirty_for(s, 9) && dirty_for(s, 0)
 }

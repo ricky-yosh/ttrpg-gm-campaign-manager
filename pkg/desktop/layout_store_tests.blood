@@ -197,7 +197,7 @@ test "J2-U.5 restart rejects nonprivate and damaged layout files before installi
                 assert next.notice == "Private layout unavailable. Opened one safe pane."
                 assert next.layout.tree.spaces[0].name == "World" && gmlayout.binding(next.layout,4).target.is_empty()
                 assert !tab_item(next,4,110.0,true,true).meaning.contains("Private rehearsal")
-                assert next.table.current == stopped() && next.table.route.is_none() && next.press.is_none()
+                assert next.table.current == stopped() && next.press.is_none()
                 assert next.ordinary.is_none() && next.privateCall.is_none() && next.c.cache.cursor == 1
             }
             if linked || kind == "permissions" {
@@ -265,7 +265,7 @@ test "J2-U.5 restart binds saved records only after a fresh baseline for this ep
                     assert !names.contains("Inn") && !names.contains("session:s") && names.contains("Choose a record")
                     assert scene.control(layout_parent(editor).child("choose")).is_some()
                 }
-                assert s.table.current == stopped() && s.press.is_none() && s.table.route.is_none()
+                assert s.table.current == stopped() && s.press.is_none()
                 assert s.c.cache.cursor == 1 && s.privateCall.is_none() && s.ordinary.is_none()
                 assert std.sys.Fs.read_text(path)? == raw
             }

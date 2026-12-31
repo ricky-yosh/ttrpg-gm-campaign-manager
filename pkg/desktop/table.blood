@@ -2,6 +2,7 @@ namespace desktop;
 
 priv enum Action {
     Start
+    ShowView
     Stage(str)
     Inspect(presenter.Stage)
     Check
@@ -44,7 +45,6 @@ priv struct Inspection {
 
 priv struct Table {
     current: presenter.Status,
-    route: Option<routing.Route> = .None,
     startedAt: u64 = 0,
     renewAt: u64 = 0,
     pollAt: u64 = 0,
@@ -109,23 +109,27 @@ priv fn settled(x: presenter.Status) -> bool {
     !x.pending && x.gesture == 0 && (x.mode == "blank" || x.mode == "running" || x.mode == "paused")
 }
 
-priv fn player_off(x: presenter.Status, routed: bool) -> bool {
-    x.mode == "stopped" && !routed && !x.pending && x.gesture == 0
+priv fn player_off(x: presenter.Status) -> bool {
+    x.mode == "stopped" && !x.pending && x.gesture == 0
 }
 
-priv fn preview_state(x: presenter.Status, routed: bool) -> bool {
-    player_off(x, routed) || settled(x)
+priv fn preview_state(x: presenter.Status) -> bool {
+    player_off(x) || settled(x)
 }
 
 priv fn command(t: Table, press: Press, now: u64) -> Request fails { contract.Problem } {
     let s = t.current
     if s != press.seen || t.stop || s.sequence == std.u64.MAX { fail blocked() }
     if press.action is .Start {
-        if !player_off(s, t.route.is_some()) { fail blocked() }
+        if !player_off(s) { fail blocked() }
         return Request { method: "presenter.start", params: std.json.encode(presenter.Start { deadline: now + presenter.LEASE_MS }) }
     }
+    if press.action is .ShowView {
+        if s.generation.is_empty() || s.mode == "stopped" { fail blocked() }
+        return Request { method: "presenter.show", params: std.json.encode(presenter.Control { generation: s.generation.clone() }) }
+    }
     if press.action is .Inspect(candidate) {
-        if !preview_state(s, t.route.is_some()) || candidate.generation != s.generation ||
+        if !preview_state(s) || candidate.generation != s.generation ||
             candidate.sequence != 0 { fail blocked() }
         return Request { method: "presenter.inspect", params: std.json.encode(candidate) }
     }
