@@ -41,6 +41,47 @@ priv fn access_call(mut owner: Owner, session: wire.Session, method: str, raw: s
     route(mut owner, session, method, raw, 1) { _key => .None }?
 }
 
+test "map proposals survive author exit, while eviction and policy changes retire only lost authority" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-plan-author-")?
+        defer tmp.close()?
+        let path = tmp.join("map.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let local = test_client(owner)
+        let map = maps.MapRecord { name: "Ford", width: 64, height: 32 }
+        let _ = submit(mut owner, local, test_edit(local, "ford", [
+            contract.Put { id: "map:m", body: std.json.encode(map) },
+        ]))?
+        let gm = gm_authority(mut owner)?
+        let editor = linked_data(owner, gm)?
+        editor.capabilities.push("structure.author")
+        connected(mut owner, editor)?
+        let peer = test_client(owner)
+        peer.id = 2
+        peer.caller = "scope-2"
+        peer.capabilities = ["state.read", "structure.author"]
+        connected(mut owner, peer)?
+        let plan = r#"{"map":"map:m","version":"1","sceneVersion":"0","operations":[{"site":{"id":"plot","x":20,"y":4,"width":12,"height":8}}]}"#
+        let offered = decode<structure.Offer>(access_call(mut owner, peer, "map.propose", plan)?)?
+        let own = decode<structure.Offer>(access_call(mut owner, editor, "map.propose", plan)?)?
+        let ref = std.json.encode(structure.Ref { id: offered.id.clone(), version: offered.version.clone() })
+        let privateRef = std.json.encode(structure.Ref { id: own.id.clone(), version: own.version.clone() })
+        disconnect(mut owner, peer)
+        set_restricted(mut owner, gm, false)?
+        assert access_call(mut owner, gm, "map.review", ref)?.contains(offered.digest)
+        forget_author(mut owner, peer.caller)
+        assert (try access_call(mut owner, gm, "map.review", ref)).is_err()
+        assert access_call(mut owner, gm, "map.review", privateRef)?.contains(own.digest)
+        set_restricted(mut owner, gm, true)?
+        assert access_call(mut owner, gm, "map.review", privateRef)?.contains(own.digest)
+        assert owner.state.head == 1 && !owner.state.rows.contains("scene:m") && take_output(mut owner).is_empty()
+    }
+}
+
 test "ordinary scan approval fails atomically while the linked GM can grant it once" {
     provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
         let tmp = std.r#test.TempDir.with_prefix("cgm-approval-")?

@@ -145,6 +145,34 @@ priv fn verify_site_copy(seed: J, applied: J) -> J {
     scene
 }
 
+priv fn site_policy(mut t: Trial, request: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let offer = t.cli("map.propose",request)
+    let ref = offer.only(["id","version"])
+    assert t.control.call("map.review",ref).get("offer") == offer
+    t.disconnect()
+    t.ensure_editor()
+    let own = t.editor.call("map.propose",request)
+    let ownRef = own.only(["id","version"])
+    assert t.control.call("map.review",ownRef).get("offer") == own
+    let head = t.editor.get("state.head")
+    let history = t.editor.get("history.status")
+    let display = t.status()
+    for restricted in [true,false] {
+        let policy = t.control.call("access.restrict",obj().put("restricted",flag(restricted)))
+        assert policy.yes("restricted") == restricted
+        t.control.deny("map.review",ref,"access.denied")
+        t.control.deny("map.apply",plan_apply(t,offer,"revoked-plan"),"access.denied")
+        assert t.control.call("map.review",ownRef).get("offer") == own
+        assert t.editor.get("state.head") == head && t.editor.get("history.status") == history
+        assert t.status() == display
+    }
+    assert t.control.call("map.cancel",ownRef) == obj()
+    let fresh = t.cli("map.propose",request)
+    assert fresh.text("id") != offer.text("id")
+    assert t.control.call("map.cancel",fresh.only(["id","version"])) == obj()
+    event("site-revocation",obj().n("policies",2).n("refusals",4))
+}
+
 priv fn site_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let ready = prepare_site(mut t)
     let (request,discarded) = offer_site_copy(mut t,ready)
@@ -166,6 +194,7 @@ priv fn site_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert undone.text("revision") == "4"
     assert restored.get("rows").get("scene:m").get("body") == ready.get("rows").get("scene:m").get("body")
     event("site-review",obj().s("offer",chosen.text("id")).s("revision","3").s("undo","4"))
+    site_policy(mut t,request.s("sceneVersion",restored.get("rows").get("scene:m").text("version")))
 }
 
 priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {

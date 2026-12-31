@@ -37,11 +37,13 @@ pub fn set_restricted(mut owner: Owner, session: wire.Session, restricted: bool)
     owner.state.restricted = restricted
     owner.state.policy = next
     owner.authors.clear()
+    structure.retain_gm_offers(mut owner.plans, session.id, session.caller)
     audit.invalidate(mut owner.registry)
 }
 
 pub fn forget_author(mut owner: Owner, caller: str) {
     let _ = owner.authors.remove(caller)
+    structure.revoke(mut owner.plans, caller)
     audit.forget_caller(mut owner.registry, caller)
 }
 

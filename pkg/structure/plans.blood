@@ -47,6 +47,10 @@ pub fn revoke(mut plans: Plans, caller: str) {
     plans.active.retain { _, p => p.owner.caller != caller }
 }
 
+pub fn retain_gm_offers(mut plans: Plans, window: u64, caller: str) {
+    plans.active.retain { _, p => p.owner.window == window && p.owner.caller == caller }
+}
+
 priv fn authorized(p: Plan, ctx: Context, nowMs: u64) -> bool {
     let owner = p.owner
     ctx.campaign == owner.campaign && ctx.epoch == owner.epoch && ctx.nonce == owner.nonce &&
