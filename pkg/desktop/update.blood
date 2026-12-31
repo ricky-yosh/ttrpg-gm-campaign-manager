@@ -179,7 +179,15 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             }
             if live_input(mut s, m)? { return }
             if m is .Choose(.Author) { s.authoring = true; display_plan(mut s) }
+            let displayChange = m is .FogOpacity(_) | .PlayerOpacity(_) | .FogColor(_)
             let effect = gmmap.update(mut s.board, mut s.c, s.ctx, move m)?
+            if displayChange && !s.mapDisplayScope.is_empty() && gmmap.selected(s.board) == s.mapDisplayMap {
+                s.mapDisplayPending = .Some(SavedMapDisplay {
+                    format: 1, scope: s.mapDisplayScope.clone(), gmOpacity: s.board.gmOpacity,
+                    playerOpacity: s.board.playerOpacity, fogColor: s.board.fogColor,
+                })
+                s.mapDisplayChangedAt = s.ctx.nowMs
+            }
             if gmmap.selected(s.board) != s.ctx.map { refresh(mut s) }
             let path = gmmap.drawn(mut s.board)
             if !path.is_empty() {

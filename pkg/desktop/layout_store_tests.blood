@@ -60,6 +60,61 @@ test "legacy private layouts keep sidebar visibility and normalize navigation ed
     }
 }
 
+test "map display preferences are private, map scoped and saved after a quiet period" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "map-display")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR", root.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let s = connected()?
+            s.safe = true
+            s.layoutIdentity = "fixture"
+            s.layoutScope = layout_scope("fixture", "c", "e")
+            for id in ["map:a", "map:b"] {
+                s.c.cache.rows.insert(id.clone(), contract.Row { id:id.clone(), version:"1",
+                    body:std.json.encode(maps.MapRecord { name:id.clone(), width:64, height:64 }) })
+            }
+            gmmap.select(mut s.board, s.c, "map:a")?
+            map_display_service(mut s)
+            assert s.board.gmOpacity == 40 && s.board.playerOpacity == 100 && s.board.fogColor == 0x24282c
+            let firstScope = s.mapDisplayScope.clone()
+            s.board.gmOpacity = 12
+            s.board.playerOpacity = 63
+            s.board.fogColor = 0x123456
+            s.mapDisplayPending = .Some(SavedMapDisplay {
+                format:1, scope:firstScope.clone(), gmOpacity:12, playerOpacity:63, fogColor:0x123456,
+            })
+            s.mapDisplayChangedAt = 100
+            s.ctx.nowMs = 699
+            map_display_service(mut s)
+            assert std.sys.Fs.exists(std.path.join(root, map_display_file(firstScope)?))? == false
+            s.ctx.nowMs = 700
+            map_display_service(mut s)
+            let firstPath = std.path.join(root, map_display_file(firstScope)?)
+            let firstSaved = map_display_read(root, firstScope)?
+            assert firstSaved.gmOpacity == 12 && firstSaved.playerOpacity == 63 && firstSaved.fogColor == 0x123456
+            assert std.sys.Fs.read_text(firstPath)?.contains(firstScope)
+            s.mapDisplayPending = .Some(SavedMapDisplay {
+                format:1, scope:firstScope.clone(), gmOpacity:22, playerOpacity:44, fogColor:0xabcdef,
+            })
+            s.mapDisplayChangedAt = 900
+            gmmap.select(mut s.board, s.c, "map:b")?
+            map_display_service(mut s)
+            let secondScope = s.mapDisplayScope.clone()
+            assert secondScope != firstScope
+            assert s.board.gmOpacity == 40 && s.board.playerOpacity == 100 && s.board.fogColor == 0x24282c
+            let switchedSaved = map_display_read(root, firstScope)?
+            assert switchedSaved.gmOpacity == 22 && switchedSaved.playerOpacity == 44 && switchedSaved.fogColor == 0xabcdef
+            gmmap.select(mut s.board, s.c, "map:a")?
+            map_display_service(mut s)
+            assert s.board.gmOpacity == 22 && s.board.playerOpacity == 44 && s.board.fogColor == 0xabcdef
+            assert std.sys.Fs.exists(std.path.join(root, map_display_file(secondScope)?))? == false
+        }
+    }
+}
+
 test "layout writes refuse campaign paths, traversal, bad scopes and non-private destinations" {
     provide { std.sys.Host, std.os.Libc, vault.Native } {
         let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }

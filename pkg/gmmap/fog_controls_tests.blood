@@ -14,6 +14,14 @@ test "fog settings clamp opacity, retain RGB presets and render distinct GM and 
     assert fog_ink(f.s,true) == ui.Color.from_rgb(0x12ab34,0.82)
 }
 
+test "switching maps restores opaque player fog before saved preferences are loaded" {
+    let f = fixture()?
+    f.s.playerOpacity = 0
+    put(mut f.c.cache.rows, "map:next", maps.MapRecord { name: "Night", width: 8, height: 8 })
+    select(mut f.s, f.c, "map:next")?
+    assert f.s.playerOpacity == 100
+}
+
 test "changing fog color invalidates cached tile ink and rebuilds RGB pixels" {
     let f = fixture()?
     f.s.board.map = maps.MapRecord { name:"Mill",width:320,height:200,fogWidth:260,fogHeight:132 }

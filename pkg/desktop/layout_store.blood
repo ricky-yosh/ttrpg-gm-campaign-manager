@@ -8,7 +8,19 @@ priv struct SavedLayout {
     tree: gmlayout.Tree,
 }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SavedMapDisplay {
+    format: u64,
+    scope: str,
+    gmOpacity: u64,
+    playerOpacity: u64,
+    fogColor: u64,
+}
+
 priv const LAYOUT_LIMIT: u64 = 1024 * 1024
+priv const MAP_DISPLAY_LIMIT: u64 = 4096
+priv const MAP_DISPLAY_DELAY_MS: u64 = 600
 
 priv fn layout_scope(identity: str, campaign: str, epoch: str) -> str needs { vault.Native } {
     if identity.is_empty() || campaign.is_empty() || epoch.is_empty() { return "" }
@@ -35,14 +47,23 @@ priv fn layout_file(scope: str) -> str fails { std.os.Errno } {
     "layout-$scope.json"
 }
 
+priv fn map_display_scope(layoutScope: str, map: str) -> str needs { vault.Native } {
+    if layoutScope.len() != 64 || !std.enc.is_lower_hex(layoutScope) || !map.starts_with("map:") || map.len() > 4096 { return "" }
+    vault.digest(std.json.encode<Vec<str>>([layoutScope.clone(), map.clone(), "map-display"]))
+}
+
+priv fn map_display_file(scope: str) -> str fails { std.os.Errno } {
+    if scope.len() != 64 || !std.enc.is_lower_hex(scope) { fail std.os.Errno { code: std.os.EINVAL } }
+    "map-display-$scope.json"
+}
+
 priv fn layout_private(info: std.sys.CStat) -> bool {
     std.sys.stat_meta(info).kind is .File && std.sys.stat_nlink(info) == 1 &&
         std.os.current_euid() == .Some(std.sys.stat_uid(info)) && (std.sys.stat_mode(info) & 63) == 0
 }
 
-priv fn layout_read(root: str, scope: str) -> gmlayout.State
+priv fn private_read(root: str, name: str, limit: u64) -> str
     needs { std.os.Libc } fails { std.os.Errno } {
-    let name = layout_file(scope)?
     let dir = layout_dir(root, false)?
     defer std.os.DirFd.close_quiet(move dir)
     let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
@@ -50,11 +71,41 @@ priv fn layout_read(root: str, scope: str) -> gmlayout.State
     let bad = std.os.Errno { code: std.os.EINVAL }
     let info = fd.fstat()?
     let size = std.sys.stat_meta(info).len
-    if !layout_private(info) || size == 0 || size > LAYOUT_LIMIT { fail bad }
+    if !layout_private(info) || size == 0 || size > limit { fail bad }
     let bytes = Vec.filled<u8>(size + 1, 0)
     let count = std.os.read(fd, mut bytes.items.slice_mut(0, size + 1))?
     if count != size { fail bad }
-    let raw = std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
+    std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
+}
+
+priv fn private_write(root: str, name: str, pendingPrefix: str, raw: str)
+    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    let dir = layout_dir(root, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let _ = try {
+        let prior = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !layout_private(prior) { fail bad }
+        true
+    } catch {
+        std.os.Errno { code } => if code == std.os.ENOENT { false } else { fail std.os.Errno { code } }
+    }
+    let pending = ".${pendingPrefix}-${vault.nonce()}"
+    let fd = dir.open_at_bytes(pending, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 384)?
+    errdefer { let _ = try dir.unlink_at(pending, 0) }
+    {
+        defer std.os.close(move fd)?
+        std.os.write_all(fd, raw)?
+        std.os.sync(fd)?
+    }
+    dir.rename_at_bytes(pending, dir, name)?
+}
+
+priv fn layout_read(root: str, scope: str) -> gmlayout.State
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let name = layout_file(scope)?
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    let raw = private_read(root, name, LAYOUT_LIMIT)?
     let saved = std.json.decode<SavedLayout>(raw) catch { std.json.Bad { .. } => fail bad }
     let canonical = std.json.encode(saved)
     let legacyCanonical = canonical.replace(r#","sidebarWidth":208"#, "").replace(r#","directory":"""#, "")
@@ -72,25 +123,76 @@ priv fn layout_save(root: str, scope: str, tree: gmlayout.Tree)
     if !gmlayout.valid(tree) { fail bad }
     let raw = std.json.encode(SavedLayout { format: 1, scope: scope.clone(), tree: tree.clone() })
     if raw.len() > LAYOUT_LIMIT { fail bad }
-    let dir = layout_dir(root, true)?
-    defer std.os.DirFd.close_quiet(move dir)
-    let _ = try {
-        let prior = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !layout_private(prior) { fail bad }
-        true
-    } catch {
-        std.os.Errno { code } => if code == std.os.ENOENT { false } else { fail std.os.Errno { code } }
+    private_write(root, name, "layout", raw)?
+}
+
+priv fn map_display_read(root: str, scope: str) -> SavedMapDisplay
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let name = map_display_file(scope)?
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    let raw = private_read(root, name, MAP_DISPLAY_LIMIT)?
+    let saved = std.json.decode<SavedMapDisplay>(raw) catch { std.json.Bad { .. } => fail bad }
+    if std.json.encode(saved) != raw || saved.format != 1 || saved.scope != scope ||
+        saved.gmOpacity > 100 || saved.playerOpacity > 100 || saved.fogColor > 0xffffff { fail bad }
+    saved
+}
+
+priv fn map_display_save(root: str, scope: str, gmOpacity: u64, playerOpacity: u64, fogColor: u64)
+    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
+    let name = map_display_file(scope)?
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    if gmOpacity > 100 || playerOpacity > 100 || fogColor > 0xffffff { fail bad }
+    let raw = std.json.encode(SavedMapDisplay {
+        format: 1, scope: scope.clone(), gmOpacity, playerOpacity, fogColor,
+    })
+    if raw.len() > MAP_DISPLAY_LIMIT { fail bad }
+    private_write(root, name, "map-display", raw)?
+}
+
+priv fn map_display_selected(mut s: State) needs { std.sys.Env, vault.Native, std.os.Libc } {
+    let map = gmmap.selected(s.board)
+    if map == s.mapDisplayMap && s.layoutIdentity == s.mapDisplayIdentity &&
+        s.ctx.campaign == s.mapDisplayCampaign && s.ctx.epoch == s.mapDisplayEpoch { return }
+    map_display_flush(mut s)
+    let context = layout_scope(s.layoutIdentity, s.ctx.campaign, s.ctx.epoch)
+    let scope = map_display_scope(context, map)
+    s.board.gmOpacity = 40
+    s.board.playerOpacity = 100
+    s.board.fogColor = 0x24282c
+    if s.mapDisplayPending.is_none() { s.mapDisplayChangedAt = 0 }
+    s.mapDisplayMap = map.clone()
+    s.mapDisplayIdentity = s.layoutIdentity.clone()
+    s.mapDisplayCampaign = s.ctx.campaign.clone()
+    s.mapDisplayEpoch = s.ctx.epoch.clone()
+    s.mapDisplayScope = scope.clone()
+    if scope.is_empty() { return }
+    let saved = map_display_read(diagnostics.state_root(), s.mapDisplayScope) catch {
+        std.os.Errno { .. } => return
     }
-    let pending = ".layout-${vault.nonce()}"
-    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
-    let fd = dir.open_at_bytes(pending, flags, 384)?
-    errdefer { let _ = try dir.unlink_at(pending, 0) }
-    {
-        defer std.os.close(move fd)?
-        std.os.write_all(fd, raw)?
-        std.os.sync(fd)?
+    s.board.gmOpacity = saved.gmOpacity
+    s.board.playerOpacity = saved.playerOpacity
+    s.board.fogColor = saved.fogColor
+}
+
+priv fn map_display_flush(mut s: State) needs { std.sys.Env, vault.Native, std.os.Libc } {
+    let .Some(pending) = std.mem.replace(mut s.mapDisplayPending, .None) else { return }
+    map_display_save(diagnostics.state_root(), pending.scope.clone(), pending.gmOpacity,
+        pending.playerOpacity, pending.fogColor) catch {
+        std.os.Errno { .. } => {
+            s.notice = "Could not save map display preferences."
+            s.changed = true
+            s.mapDisplayPending = .Some(move pending)
+            return
+        }
     }
-    dir.rename_at_bytes(pending, dir, name)?
+    s.mapDisplayChangedAt = 0
+}
+
+priv fn map_display_service(mut s: State) needs { std.sys.Env, vault.Native, std.os.Libc } {
+    map_display_selected(mut s)
+    if s.mapDisplayPending.is_some() && s.ctx.nowMs >= s.mapDisplayChangedAt + MAP_DISPLAY_DELAY_MS {
+        map_display_flush(mut s)
+    }
 }
 
 priv fn layout_service(mut s: State) needs { std.sys.Env, vault.Native, std.os.Libc } {

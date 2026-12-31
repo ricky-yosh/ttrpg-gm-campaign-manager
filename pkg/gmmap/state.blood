@@ -209,6 +209,9 @@ priv fn install(mut s: State, move next: Board) {
     art_install(mut s, next)
     if s.board.id != next.id {
         cancel(mut s)
+        s.gmOpacity = 40
+        s.playerOpacity = 100
+        s.fogColor = gmstyle.FOG_CHARCOAL
         s.author = .None
         s.path = []
         s.marker = ""
