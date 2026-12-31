@@ -1,0 +1,79 @@
+namespace gmactivity;
+
+@derive(std.Eq)
+pub struct ComparisonSelection {
+    pub revision: u64,
+    pub target: str,
+}
+
+pub fn open_comparison(revision: u64, target: str) -> ComparisonSelection {
+    ComparisonSelection { revision, target: target.clone() }
+}
+
+pub fn close_comparison(mut selection: ComparisonSelection) {
+    selection.revision = 0
+    selection.target = ""
+}
+
+pub fn resolve_comparison(mut selection: ComparisonSelection, c: client.State, view: client.View,
+    authorized: bool) -> Option<client.Detail>
+{
+    if !authorized || selection.revision == 0 || selection.target.is_empty() {
+        close_comparison(mut selection)
+        return .None
+    }
+    let .Some(detail) = client.follow_detail(c, selection.revision, selection.target, view) else {
+        close_comparison(mut selection)
+        return .None
+    }
+    .Some(detail)
+}
+
+priv fn side<M>(detail: client.Detail, before: bool, theme: gmstyle.Theme,
+    mut v: ui.View<M>)
+{
+    gmstyle.text(mut v, theme, if before { "before-title" } else { "after-title" },
+        if before { "Before" } else { "After" }, .PanelTitle)
+    if detail.fields.is_empty() {
+        gmstyle.text(mut v, theme, if before { "before-empty" } else { "after-empty" }, "No readable field changes.", .Status)
+        return
+    }
+    for field in detail.fields {
+        let value = if before { field.before } else { field.after }
+        let row = v.open_col("field-${field.name}", ui.Box.col(gmstyle.space(.Related)))
+        defer v.end(move row)
+        gmstyle.text(mut v, theme, "name", field.name, .RowTitle)
+        gmstyle.text(mut v, theme, "value", field_value(value), .Text)
+    }
+}
+
+pub fn draw_comparison<M>(selection: ComparisonSelection, c: client.State, view: client.View,
+    authorized: bool, theme: gmstyle.Theme, mut v: ui.View<M>)
+{
+    let selected = selection.clone()
+    let .Some(detail) = resolve_comparison(mut selected, c, view, authorized) else {
+        gmstyle.text(mut v, theme, "unavailable", "This comparison is no longer available.", .Status)
+        return
+    }
+    gmstyle.text(mut v, theme, "heading", "Revision ${detail.revision} · ${detail.id}", .Title)
+    if v.vw >= 640.0 {
+        v.row("sides", ui.Box.row(gmstyle.space(.Section))) { mut row =>
+            row.col("before", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                side(detail, true, theme, mut column)
+            }
+            row.col("after", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                side(detail, false, theme, mut column)
+            }
+        }
+    } else {
+        v.col("sides", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+            column.col("before", ui.Box.col(gmstyle.space(.Group))) { mut side_column =>
+                side(detail, true, theme, mut side_column)
+            }
+            gmstyle.divider(mut column, theme, "comparison-divider")
+            column.col("after", ui.Box.col(gmstyle.space(.Group))) { mut side_column =>
+                side(detail, false, theme, mut side_column)
+            }
+        }
+    }
+}

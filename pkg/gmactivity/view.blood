@@ -9,7 +9,7 @@ priv fn feedback<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Ms
     let line = if s.width >= 275.0 * t.scale { v.open_row("feedback", ui.Box.row(t.gap)) }
         else { v.open_col("feedback", ui.Box.col(t.gap)) }
     defer v.end(move line)
-    gmstyle.switch_control(mut v, t, "follow", "Follow", c.follow, .Quiet, send(.Follow(!c.follow)))
+    gmstyle.switch_control(mut v, t, "follow", "Change cues", c.follow, .Quiet, send(.Follow(!c.follow)))
     gmstyle.switch_control(mut v, t, "motion", "Reduce motion", c.reduced, .Quiet, send(.Reduced(!c.reduced)))
 }
 
@@ -61,6 +61,8 @@ priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
         gmstyle.text(mut v, t, "before/${field.name}", "Before · ${field_value(field.before)}", .Text)
         gmstyle.text(mut v, t, "after/${field.name}", "After · ${field_value(field.after)}", .Difference)
     }
+    gmstyle.action(mut v, t, "pop-out", "Pop out comparison", gmstyle.Control { w: .Fill },
+        send(.PopOutComparison { revision, id: selected.id.clone() }))
     gmstyle.action(mut v, t, "dismiss", "Dismiss comparison", gmstyle.Control { w: .Fill, role: .Link }, send(.Dismiss))
 }
 
@@ -103,6 +105,13 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
             gmstyle.text(mut panel, t, "waiting", "Waiting for current Activity.", .Pending)
             return
         }
+        if !s.work.agents.is_empty() {
+            panel.col("agent-work", ui.Box.col(gmstyle.space(.Related))) { mut work =>
+                draw_agent_work(s, c, ctx, mut work) { move action => move send(.AgentWork(move action)) }
+            }
+            gmstyle.divider(mut panel, t, "activity-divider")
+            gmstyle.text(mut panel, t, "history", "Committed changes", .PanelTitle)
+        }
         let recovery = client.summary(c)
         if !recovery.is_empty() {
             gmstyle.text(mut panel, t, "recovery", recovery, .Status)
@@ -113,7 +122,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
         let entries = client.entries(c)
         if entries.is_empty() {
             if c.panel.actor.is_empty() {
-                gmstyle.text(mut panel, t, "empty", "No retained changes.", .Status)
+                gmstyle.text(mut panel, t, "empty", "No retained changes. Activity shows campaign edits after you edit a session or NPC.", .Status)
             } else {
                 gmstyle.text(mut panel, t, "empty", "No retained changes match this filter.", .Status)
                 gmstyle.action(mut panel, t, "clear-filter", "Clear filter", gmstyle.Control { role: .Link }, send(.Filter("")))

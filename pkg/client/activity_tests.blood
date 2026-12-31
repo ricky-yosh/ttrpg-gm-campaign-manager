@@ -33,6 +33,21 @@ test "Agent Activity command, pin and actor filters preserve editor layout and s
     assert state.panel.open && state.panel.pinned && state.panel.selected == 0
 }
 
+test "private Follow lookup ignores the Activity actor filter but rechecks current access" {
+    let state = fixture()?
+    move_mill(mut state, 5, 5, 100)?
+    filter(mut state, "human")?
+    assert entries(state).is_empty()
+    assert follow_entry(state, 21).is_some()
+    assert follow_detail(state, 21, "pin:mill", full_view()).is_some()
+    let group = change(committed(state, "pin:mill"), mill(6, 6), 22, "agent")?
+    group.changes[0].oldAccess = contract.Access {}
+    pull(mut state, [group], 200)?
+    assert follow_entry(state, 22).is_none()
+    assert follow_detail(state, 22, "pin:mill", full_view()).is_none()
+    assert state.panel.actor == "human" && state.panel.selected == 0
+}
+
 test "explicit Show on Map reuses one tab and returns to the composing draft, leaving later pin selectable" {
     let state = fixture()?
     move_mill(mut state, 5, 5, 100)?

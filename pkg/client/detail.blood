@@ -103,10 +103,27 @@ priv fn find(state: State, revision: u64, id: str, filtered: bool) -> Option<Det
     .None
 }
 
-pub fn detail_for(state: State, revision: u64, id: str, view: View) -> Option<Detail> {
-    let .Some(result) = find(state, revision, id, true) else { return .None }
+priv fn view_detail(state: State, revision: u64, id: str, view: View, filtered: bool) -> Option<Detail> {
+    let .Some(result) = find(state, revision, id, filtered) else { return .None }
     if result.movement is .Some(path) { result.overlay = visible(state, view, id, path) }
     .Some(result)
+}
+
+pub fn detail_for(state: State, revision: u64, id: str, view: View) -> Option<Detail> {
+    view_detail(state, revision, id, view, true)
+}
+
+pub fn follow_entry(state: State, revision: u64) -> Option<Entry> {
+    if state.cache.stale || state.isolated || state.shielded { return .None }
+    for item in state.activity.items {
+        if item.revision == revision { return entry(state, item) }
+    }
+    .None
+}
+
+pub fn follow_detail(state: State, revision: u64, id: str, view: View) -> Option<Detail> {
+    if !ready(state) { return .None }
+    view_detail(state, revision, id, view, false)
 }
 
 pub fn inspect(mut state: State, revision: u64, id: str, view: View) -> Detail fails { contract.Problem } {

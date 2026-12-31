@@ -1,0 +1,90 @@
+namespace gmactivity;
+
+test "comparison selection keeps its requested revision when newer edits arrive" {
+    let c = fixture()?
+    let view = context().view
+    let editor = c.editor.clone()
+    let selection = open_comparison(2, "pin:a")
+    move_pin(mut c, "agent", 3)?
+    let .Some(detail) = resolve_comparison(mut selection, c, view, true) else { assert false; return }
+    assert detail.revision == 2 && detail.id == "pin:a"
+    assert selection.revision == 2 && selection.target == "pin:a"
+    assert c.cache.cursor == 3 && c.editor == editor && c.panel.selected == 0 && !c.mapOpen
+}
+
+test "explicit pop out request is bound to the selected current readable detail" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    let editor = c.editor.clone()
+    let _ = update(mut s, mut c, ctx, .Inspect { revision: 2, id: "pin:a" })?
+    assert update(mut s, mut c, ctx, .PopOutComparison { revision: 2, id: "pin:a" })? is .None
+    assert c.panel.selected == 2 && c.panel.target == "pin:a" && c.editor == editor && !c.mapOpen
+    assert (try update(mut s, mut c, ctx, .PopOutComparison { revision: 2, id: "pin:other" })).is_err()
+    client.refresh(mut c, binding(), [], "2")?
+    assert (try update(mut s, mut c, ctx, .PopOutComparison { revision: 2, id: "pin:a" })).is_err()
+    assert c.editor == editor && !c.mapOpen
+}
+
+test "comparison expires and clears its selection when permission is lost" {
+    let c = fixture()?
+    let view = context().view
+    let selection = open_comparison(2, "pin:a")
+    assert resolve_comparison(mut selection, c, view, true).is_some()
+    client.refresh(mut c, binding(), [], "2")?
+    assert resolve_comparison(mut selection, c, view, true).is_none()
+    assert selection.revision == 0 && selection.target.is_empty()
+    let stale = open_comparison(2, "pin:a")
+    assert resolve_comparison(mut stale, c, view, false).is_none()
+    assert stale.revision == 0 && stale.target.is_empty()
+}
+
+priv struct ComparisonWindow {
+    c: client.State,
+    view: client.View,
+    selection: ComparisonSelection,
+    authorized: bool,
+    theme: gmstyle.Theme,
+}
+
+priv fn comparison_view(w: ComparisonWindow, mut v: ui.View<()>) {
+    v.col("root", ui.Box.fill()) { mut body =>
+        draw_comparison(w.selection, w.c, w.view, w.authorized, w.theme, mut body)
+    }
+}
+
+test "comparison presents readable before and after fields in native read-only content" {
+    let w = ComparisonWindow {
+        c: fixture()?, view: context().view, selection: open_comparison(2, "pin:a"),
+        authorized: true, theme: gmstyle.sea_glass(gmstyle.Preferences {}),
+    }
+    let scene = ui.Scene.open<()>(256, 680.0, 420.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, comparison_view)
+    let before = ui.key("root").child("sides").child("before").child("before-title")
+    let after = ui.key("root").child("sides").child("after").child("after-title")
+    assert scene.a11y.speak(before).contains("Before")
+    assert scene.a11y.speak(after).contains("After")
+    assert scene.a11y.speak(ui.key("root").child("sides").child("before").child("field-x").child("value")).contains("2")
+    assert scene.a11y.speak(ui.key("root").child("sides").child("after").child("field-x").child("value")).contains("5")
+    assert scene.a11y.node(ui.key("root").child("heading")).is_some()
+    assert !w.c.editor.composition.is_empty() && w.c.panel.selected == 0 && !w.c.mapOpen
+}
+
+test "compact comparison stacks before and after sections accessibly" {
+    let w = ComparisonWindow {
+        c: fixture()?, view: context().view, selection: open_comparison(2, "pin:a"),
+        authorized: true, theme: gmstyle.sea_glass(gmstyle.Preferences { scale: 1.5 }),
+    }
+    let scene = ui.Scene.open<()>(256, 380.0, 560.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, comparison_view)
+    let before = ui.key("root").child("sides").child("before").child("before-title")
+    let after = ui.key("root").child("sides").child("after").child("after-title")
+    assert scene.a11y.speak(before).contains("Before")
+    assert scene.a11y.speak(after).contains("After")
+    assert scene.a11y.speak(ui.key("root").child("sides").child("before").child("field-x").child("value")).contains("2")
+    assert scene.a11y.speak(ui.key("root").child("sides").child("after").child("field-x").child("value")).contains("5")
+}

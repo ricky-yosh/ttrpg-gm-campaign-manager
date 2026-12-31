@@ -1,0 +1,421 @@
+namespace gmactivity;
+
+priv struct AgentSlot {
+    id: str,
+    number: u64,
+}
+
+priv struct AgentWorkFeed {
+    campaign: str = "",
+    epoch: str = "",
+    generation: u64 = 0,
+    items: Vec<contract.AgentWork> = [],
+    agents: Vec<AgentSlot> = [],
+    nextNumber: u64 = 1,
+    selected: str = "",
+    following: bool = false,
+    paused: bool = false,
+    revision: u64 = 0,
+    target: str = "",
+}
+
+priv const MAX_WORK_ITEMS: u64 = 128
+priv const MAX_AGENTS: u64 = 16
+
+pub struct WorkAgent {
+    pub number: u64,
+    pub label: str,
+    pub status: str,
+}
+
+@derive(Copy)
+pub enum AgentWorkMsg {
+    Select(u64)
+    Start(u64)
+    Pause
+    Resume
+    Stop
+    Earlier
+    Later
+    PreviousTarget
+    NextTarget
+}
+
+pub struct WorkPreview {
+    pub agent: str,
+    pub status: str,
+    pub revision: u64,
+    pub target: str,
+    pub index: u64,
+    pub count: u64,
+    pub detail: client.Detail,
+}
+
+priv fn parsed_revision(value: str) -> u64 {
+    if value.is_empty() { return 0 }
+    contract.version(value) catch { contract.Problem { .. } => 0 }
+}
+
+priv fn committed_work(state: contract.AgentWorkState) -> bool {
+    match state {
+        .Saved | .Completed => true
+        _ => false
+    }
+}
+
+priv fn cleared_work(state: contract.AgentWorkState) -> bool {
+    match state {
+        .Cleared => true
+        _ => false
+    }
+}
+
+priv fn target_index(targets: Vec<str>, selected: str) -> Option<u64> {
+    for index in 0..targets.len() {
+        if targets[index] == selected { return .Some(index) }
+    }
+    .None
+}
+
+priv fn empty_feed() -> AgentWorkFeed { AgentWorkFeed {} }
+
+priv fn trust_lost(c: client.State) -> bool {
+    c.isolated || c.shielded || c.cache.stale || c.cache.blocked
+}
+
+priv fn clear_follow(mut feed: AgentWorkFeed) {
+    feed.selected = ""
+    feed.following = false
+    feed.paused = false
+    feed.revision = 0
+    feed.target = ""
+}
+
+priv fn reset_scope(mut feed: AgentWorkFeed, ctx: gmview.Context) {
+    feed = empty_feed()
+    feed.campaign = ctx.campaign.clone()
+    feed.epoch = ctx.epoch.clone()
+    feed.generation = ctx.generation
+}
+
+priv fn scope_matches(feed: AgentWorkFeed, ctx: gmview.Context) -> bool {
+    feed.generation == ctx.generation && feed.campaign == ctx.campaign && feed.epoch == ctx.epoch
+}
+
+priv fn prepare(mut feed: AgentWorkFeed, ctx: gmview.Context) -> bool {
+    if ctx.generation == 0 || ctx.campaign.is_empty() || ctx.epoch.is_empty() {
+        feed = empty_feed()
+        return false
+    }
+    if !scope_matches(feed, ctx) { reset_scope(mut feed, ctx) }
+    true
+}
+
+priv fn agent_slot(feed: AgentWorkFeed, id: str) -> Option<AgentSlot> {
+    for slot in feed.agents {
+        if slot.id == id { return .Some(slot.clone()) }
+    }
+    .None
+}
+
+priv fn ensure_agent(mut feed: AgentWorkFeed, id: str) {
+    if agent_slot(feed, id).is_some() { return }
+    if feed.agents.len() >= MAX_AGENTS {
+        let oldest = feed.agents[0].id.clone()
+        feed.agents = feed.agents.slice(1, feed.agents.len())
+        feed.items.retain { item => item.agent != oldest }
+        if feed.selected == oldest { clear_follow(mut feed) }
+    }
+    feed.agents.push(AgentSlot { id: id.clone(), number: feed.nextNumber })
+    feed.nextNumber += 1
+}
+
+priv fn remove_agent(mut feed: AgentWorkFeed, id: str) {
+    feed.items.retain { item => item.agent != id }
+    feed.agents.retain { slot => slot.id != id }
+    if feed.selected == id { clear_follow(mut feed) }
+}
+
+priv fn clear_feed(mut feed: AgentWorkFeed) {
+    feed.items.clear()
+    feed.agents.clear()
+    clear_follow(mut feed)
+}
+
+pub fn observe_work(mut s: State, ctx: gmview.Context, move event: contract.AgentWork) {
+    if !prepare(mut s.work, ctx) { return }
+    if cleared_work(event.state) {
+        if event.agent.is_empty() { clear_feed(mut s.work) }
+        else { remove_agent(mut s.work, event.agent) }
+        return
+    }
+    if event.id.is_empty() || event.agent.is_empty() { return }
+    ensure_agent(mut s.work, event.agent)
+    for index in 0..s.work.items.len() {
+        if s.work.items[index].id != event.id { continue }
+        let old = s.work.items[index]
+        if old.agent != event.agent || event.updatedAt < old.updatedAt { return }
+        let revision = if event.revision.is_empty() { old.revision.clone() } else { event.revision.clone() }
+        s.work.items[index] = contract.AgentWork {
+            id: event.id.clone(), agent: event.agent.clone(), state: event.state,
+            startedAt: if event.startedAt == 0 { old.startedAt } else { event.startedAt },
+            updatedAt: event.updatedAt, revision,
+        }
+        return
+    }
+    s.work.items.push(move event)
+    if s.work.items.len() > MAX_WORK_ITEMS {
+        let start = s.work.items.len() - MAX_WORK_ITEMS
+        s.work.items = s.work.items.slice(start, s.work.items.len())
+    }
+}
+
+pub fn clear_all_agent_work(mut s: State, ctx: gmview.Context) {
+    if !prepare(mut s.work, ctx) { return }
+    clear_feed(mut s.work)
+}
+
+priv fn work_status(state: contract.AgentWorkState) -> str {
+    match state {
+        .Receiving => "Receiving changes"
+        .Saved => "Saved to Activity"
+        .Completed => "Completed"
+        .Offered => "Proposal offered"
+        .Rejected => "Rejected"
+        .Unknown => "Status unknown"
+        .Cleared => "Cleared"
+    }
+}
+
+priv fn latest_work(feed: AgentWorkFeed, agent: str) -> Option<contract.AgentWork> {
+    let result: Option<contract.AgentWork> = .None
+    for item in feed.items {
+        if item.agent != agent { continue }
+        if result is .Some(current) && current.updatedAt > item.updatedAt { continue }
+        result = .Some(item.clone())
+    }
+    result
+}
+
+pub fn work_summary(s: State, c: client.State, ctx: gmview.Context) -> str {
+    if trust_lost(c) || !scope_matches(s.work, ctx) || waiting(s, c) { return "" }
+    let latest: Option<contract.AgentWork> = .None
+    for item in s.work.items {
+        if latest is .Some(previous) && previous.updatedAt > item.updatedAt { continue }
+        latest = .Some(item.clone())
+    }
+    let .Some(item) = latest else { return "" }
+    let .Some(slot) = agent_slot(s.work, item.agent) else { return "" }
+    "Agent ${slot.number} · ${work_status(item.state)}"
+}
+
+pub fn work_agents(s: State) -> Vec<WorkAgent> {
+    let result: Vec<WorkAgent> = []
+    for slot in s.work.agents {
+        let .Some(item) = latest_work(s.work, slot.id) else { continue }
+        result.push(WorkAgent {
+            number: slot.number, label: "Agent ${slot.number}",
+            status: work_status(item.state),
+        })
+    }
+    result
+}
+
+priv fn slot_by_number(feed: AgentWorkFeed, number: u64) -> Option<AgentSlot> {
+    for slot in feed.agents {
+        if slot.number == number { return .Some(slot.clone()) }
+    }
+    .None
+}
+
+priv fn revisions(s: State, c: client.State) -> Vec<u64> {
+    let result: Vec<u64> = []
+    if s.work.selected.is_empty() { return result }
+    for item in s.work.items {
+        if item.agent != s.work.selected || item.revision.is_empty() { continue }
+        if !committed_work(item.state) { continue }
+        let revision = parsed_revision(item.revision)
+        if revision == 0 || client.follow_entry(c, revision).is_none() || result.contains(revision) { continue }
+        result.push(revision)
+    }
+    result.sort()
+    result
+}
+
+priv fn latest_revision(s: State, c: client.State) -> u64 {
+    let available = revisions(s, c)
+    if available.is_empty() { return 0 }
+    available[available.len() - 1]
+}
+
+pub fn update_work(mut s: State, c: client.State, ctx: gmview.Context, move msg: AgentWorkMsg) {
+    if trust_lost(c) || !prepare(mut s.work, ctx) {
+        clear_feed(mut s.work)
+        return
+    }
+    match move msg {
+        .Select(number) => {
+            if slot_by_number(s.work, number) is .Some(slot) {
+                if s.work.selected != slot.id { clear_follow(mut s.work) }
+                s.work.selected = slot.id.clone()
+            }
+            else { clear_follow(mut s.work) }
+        }
+        .Start(number) => {
+            let .Some(slot) = slot_by_number(s.work, number) else { clear_follow(mut s.work); return }
+            s.work.selected = slot.id.clone()
+            s.work.following = true
+            s.work.paused = false
+            s.work.revision = latest_revision(s, c)
+            s.work.target = ""
+        }
+        .Pause => { if s.work.following { s.work.paused = true } },
+        .Resume => {
+            if s.work.following {
+                s.work.paused = false
+                s.work.revision = latest_revision(s, c)
+                s.work.target = ""
+            }
+        },
+        .Stop => clear_follow(mut s.work),
+        .Earlier => {
+            let available = revisions(s, c)
+            for index in 0..available.len() {
+                if available[index] == s.work.revision && index > 0 {
+                    s.work.revision = available[index - 1]
+                    s.work.target = ""
+                    break
+                }
+            }
+        },
+        .Later => {
+            let available = revisions(s, c)
+            for index in 0..available.len() {
+                if available[index] == s.work.revision && index + 1 < available.len() {
+                    s.work.revision = available[index + 1]
+                    s.work.target = ""
+                    break
+                }
+            }
+        },
+        .PreviousTarget => { change_target(mut s, c, ctx.view, false) },
+        .NextTarget => { change_target(mut s, c, ctx.view, true) },
+    }
+}
+
+priv fn change_target(mut s: State, c: client.State, view: client.View, next: bool) {
+    let .Some(entry) = client.follow_entry(c, s.work.revision) else { return }
+    let available: Vec<str> = []
+    for id in entry.targets {
+        if client.follow_detail(c, s.work.revision, id, view).is_some() { available.push(id.clone()) }
+    }
+    if available.is_empty() { s.work.target = ""; return }
+    let index = target_index(available, s.work.target) ?? 0
+    if next && index + 1 < available.len() { s.work.target = available[index + 1].clone() }
+    else if !next && index > 0 { s.work.target = available[index - 1].clone() }
+}
+
+pub fn refresh_work(mut s: State, c: client.State, ctx: gmview.Context) {
+    if trust_lost(c) || !prepare(mut s.work, ctx) {
+        s.work = empty_feed()
+        return
+    }
+    if !client.ready(c) { return }
+    if !s.work.following { return }
+    if latest_work(s.work, s.work.selected).is_none() {
+        clear_follow(mut s.work)
+        return
+    }
+    if s.work.paused { return }
+    let newest = latest_revision(s, c)
+    if newest > s.work.revision {
+        s.work.revision = newest
+        s.work.target = ""
+    }
+    if s.work.revision != 0 && client.follow_entry(c, s.work.revision).is_none() {
+        clear_follow(mut s.work)
+    }
+}
+
+pub fn work_preview(s: State, c: client.State, view: client.View) -> Option<WorkPreview> {
+    if !s.work.following || s.work.selected.is_empty() || !client.ready(c) || s.work.revision == 0 {
+        return .None
+    }
+    let .Some(entry) = client.follow_entry(c, s.work.revision) else { return .None }
+    let available: Vec<str> = []
+    for id in entry.targets {
+        if client.follow_detail(c, entry.revision, id, view).is_some() { available.push(id.clone()) }
+    }
+    if available.is_empty() { return .None }
+    let target = if available.contains(s.work.target) { s.work.target.clone() } else { available[0].clone() }
+    let .Some(detail) = client.follow_detail(c, entry.revision, target, view) else { return .None }
+    let .Some(slot) = agent_slot(s.work, s.work.selected) else { return .None }
+    let .Some(status) = latest_work(s.work, slot.id) else { return .None }
+    let index = target_index(available, target) ?? 0
+    .Some(WorkPreview {
+        agent: "Agent ${slot.number}", status: work_status(status.state),
+        revision: entry.revision, target: target.clone(), index: index + 1,
+        count: available.len(), detail,
+    })
+}
+
+pub fn draw_agent_work<M>(s: State, c: client.State, ctx: gmview.Context,
+    mut v: ui.View<M>, send: |move AgentWorkMsg| -> M)
+{
+    if trust_lost(c) || !scope_matches(s.work, ctx) || s.work.agents.is_empty() { return }
+    let t = s.theme
+    gmstyle.text(mut v, t, "agent-work-title", "Agent work", .PanelTitle)
+    for agent in work_agents(s) {
+        let .Some(slot) = slot_by_number(s.work, agent.number) else { continue }
+        let selected = s.work.selected == slot.id
+        let label = "${agent.label} · ${agent.status}"
+        gmstyle.action(mut v, t, "agent-${agent.number}", label, gmstyle.Control {
+            role: .Tab, selected, w: .Fill,
+        }, send(.Select(agent.number)))
+        if !s.work.following && selected {
+            gmstyle.action(mut v, t, "start-${agent.number}", "Follow ${agent.label}",
+                gmstyle.Control { role: .Confirm, w: .Fill }, send(.Start(agent.number)))
+        }
+    }
+    if !s.work.following { return }
+    let .Some(slot) = agent_slot(s.work, s.work.selected) else { return }
+    if s.work.paused {
+        gmstyle.text(mut v, t, "following", "Following Agent ${slot.number} · Paused", .Status)
+        gmstyle.button(mut v, t, "resume", "Resume following", send(.Resume))
+    } else {
+        gmstyle.text(mut v, t, "following", "Following Agent ${slot.number}", .Status)
+        gmstyle.button(mut v, t, "pause", "Pause following", send(.Pause))
+    }
+    gmstyle.button(mut v, t, "stop", "Stop following", send(.Stop))
+    if !client.ready(c) {
+        gmstyle.text(mut v, t, "pending", "Waiting for current campaign data.", .Pending)
+        return
+    }
+    let .Some(preview) = work_preview(s, c, ctx.view) else {
+        gmstyle.text(mut v, t, "pending", "Waiting for an authorized committed change.", .Pending)
+        return
+    }
+    gmstyle.text(mut v, t, "commit", "Committed Activity · Revision ${preview.revision}", .RowTitle)
+    if preview.count > 1 {
+        gmstyle.text(mut v, t, "target", "Record ${preview.index} of ${preview.count} · ${preview.target}", .Text)
+        if preview.index > 1 { gmstyle.button(mut v, t, "previous-target", "Previous record", send(.PreviousTarget)) }
+        if preview.index < preview.count { gmstyle.button(mut v, t, "next-target", "Next record", send(.NextTarget)) }
+    }
+    if preview.detail.removed { gmstyle.text(mut v, t, "removed", "Removed", .Status) }
+    if preview.detail.movement is .Some(path) {
+        gmstyle.text(mut v, t, "map", "Map ${path.map} · ${position(path)}", .Difference)
+    }
+    for field in preview.detail.fields {
+        if preview.detail.movement.is_some() && (field.name == "x" || field.name == "y") { continue }
+        gmstyle.text(mut v, t, "field/${field.name}", field.name, .Status)
+        gmstyle.text(mut v, t, "before/${field.name}", "Before · ${field_value(field.before)}", .Text)
+        gmstyle.text(mut v, t, "after/${field.name}", "After · ${field_value(field.after)}", .Difference)
+    }
+    let availableRevisions = revisions(s, c)
+    if availableRevisions.len() > 1 {
+        if preview.revision > availableRevisions[0] { gmstyle.button(mut v, t, "earlier", "Earlier change", send(.Earlier)) }
+        if preview.revision < availableRevisions[availableRevisions.len() - 1] {
+            gmstyle.button(mut v, t, "later", "Later change", send(.Later))
+        }
+    }
+}

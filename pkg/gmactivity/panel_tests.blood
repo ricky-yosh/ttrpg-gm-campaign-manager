@@ -173,6 +173,8 @@ test "Activity keeps filters visible, explains empty results and shows the confi
         scene.invalidate()
         let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
         assert scene.a11y.speak(list.child("empty")).contains("No retained changes.")
+        assert scene.a11y.speak(list.child("empty")).contains("Activity shows campaign edits")
+        assert scene.a11y.speak(list.child("empty")).contains("session or NPC")
         assert scene.a11y.node(list.child("clear-filter")).is_none()
         assert !w.c.follow && !w.rejected
     }
