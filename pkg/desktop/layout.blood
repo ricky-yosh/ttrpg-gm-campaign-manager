@@ -41,6 +41,8 @@ priv enum LayoutMsg {
     Destination(str)
     SidebarDrag(ui.DragEvent)
     SidebarStep(f32)
+    ActivityDrag(ui.DragEvent)
+    ActivityStep(f32)
     Retract
     Select(u64)
     Add { pane: u64, kind: gmlayout.Kind }
@@ -90,6 +92,7 @@ priv struct Arrangement {
     focus: ui.Id = ui.Id.none(),
     preview: Option<Preview> = .None,
     sidebar: u64 = 0,
+    activity: u64 = 0,
     resize: gmlayout.Resize = gmlayout.Resize {},
 }
 
@@ -134,13 +137,14 @@ priv fn layout_run(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) -> bool {
 }
 
 priv fn layout_pending(s: State) -> bool {
-    !(s.arrange.panel is .Closed) || s.arrange.preview.is_some() || s.arrange.resize.id != 0 || s.arrange.sidebar != 0
+    !(s.arrange.panel is .Closed) || s.arrange.preview.is_some() || s.arrange.resize.id != 0 ||
+        s.arrange.sidebar != 0 || s.arrange.activity != 0
 }
 
 priv fn layout_lost(mut s: State) {
     s.layoutVisit += 1
     s.arrange.submit = .None
-    if s.arrange.preview.is_some() || s.arrange.resize.id != 0 || s.arrange.sidebar != 0 {
+    if s.arrange.preview.is_some() || s.arrange.resize.id != 0 || s.arrange.sidebar != 0 || s.arrange.activity != 0 {
         s.arrange = Arrangement {}
         s.changed = true
     }
@@ -425,6 +429,29 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
                 s.arrange = Arrangement {}
                 if event.kind is .End { gmlayout.resize_sidebar(mut s.layout, width) }
             } else { s.arrange.sidebar = width }
+            resize(mut s)
+        }
+        .ActivityStep(delta) => {
+            if !panel(s) || activity_handle(s) == 0.0 || layout_pending(s) { return }
+            gmlayout.resize_activity(mut s.layout, activity_adjust(s, delta))
+            resize(mut s)
+        }
+        .ActivityDrag(event) => {
+            if !panel(s) || activity_handle(s) == 0.0 {
+                if s.arrange.activity != 0 { s.arrange = Arrangement {} }
+                return
+            }
+            if event.kind is .Start {
+                if layout_pending(s) { return }
+                s.arrange.generation = s.layout.generation
+                s.arrange.activity = s.layout.tree.activityWidth ?? gmlayout.DEFAULT_ACTIVITY_WIDTH
+            }
+            if s.arrange.activity == 0 { return }
+            let width = activity_adjust(s, -event.dx)
+            if event.kind is .End | .Cancel {
+                s.arrange = Arrangement {}
+                if event.kind is .End { gmlayout.resize_activity(mut s.layout, width) }
+            } else { s.arrange.activity = width }
             resize(mut s)
         }
         .Switch(id) => if gmlayout.switch_to(mut s.layout, id) { s.arrange = Arrangement {} }

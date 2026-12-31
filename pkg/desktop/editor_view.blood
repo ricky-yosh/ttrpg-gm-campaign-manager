@@ -93,11 +93,28 @@ priv fn resize(mut s: State) {
     if s.panelOwner.host > 1 && host_at(s.hosts, s.panelOwner.host) is .Some(h) && has_panel(s, s.panelOwner) {
         let side = side_area(s, h)
         gmactivity.configure(mut s.activity, t, side.history, side.editor.h)
-    } else { gmactivity.configure(mut s.activity, t, activity_width(s), layout_frame(s).h) }
+    } else { gmactivity.configure(mut s.activity, t, activity_width(s) - activity_handle(s), layout_frame(s).h) }
+}
+
+priv fn activity_limit(s: State) -> f32 { layout_frame(s).w * 0.44 }
+
+priv fn activity_handle(s: State) -> f32 {
+    if activity_limit(s) <= gmlayout.MIN_ACTIVITY_WIDTH.to_f32() * layout_theme(s).scale { return 0.0 }
+    gmstyle.space(.Related)
 }
 
 priv fn activity_width(s: State) -> f32 {
-    std.num.min(346.0 * layout_theme(s).scale, s.width * 0.36)
+    let t = layout_theme(s)
+    let preferred = s.layout.tree.activityWidth ?? gmlayout.DEFAULT_ACTIVITY_WIDTH
+    let chosen = if s.arrange.activity == 0 { preferred } else { s.arrange.activity }
+    std.num.min(chosen.to_f32() * t.scale, activity_limit(s))
+}
+
+priv fn activity_adjust(s: State, delta: f32) -> u64 {
+    let scale = layout_theme(s).scale
+    let limit = std.num.min(gmlayout.MAX_ACTIVITY_WIDTH.to_f32(), activity_limit(s) / scale)
+    let current = std.num.min((s.layout.tree.activityWidth ?? gmlayout.DEFAULT_ACTIVITY_WIDTH).to_f32(), limit)
+    std.f32.clamp(current + delta / scale, gmlayout.MIN_ACTIVITY_WIDTH.to_f32(), limit).to_u64()
 }
 
 priv fn panel(s: State) -> bool {
@@ -135,10 +152,34 @@ priv fn activity_content(s: State, mut v: ui.View<Msg>) {
 priv fn draw_activity(s: State, mut v: ui.View<Msg>) {
     if !panel(s) { return }
     let width = activity_width(s)
-    let x = std.num.max(0.0, layout_frame(s).w - width)
-    v.col_at("history", s.space, ui.Box.fill().with_pad(ui.Insets { left: x })) { mut body =>
-        activity_content(s, mut body)
-    }
+    let frame = layout_frame(s)
+    let x = frame.w - width
+    let grip = activity_handle(s)
+    if grip > 0.0 { activity_splitter(s, x, grip, frame.h, mut v) }
+    let body = v.open_col_at("history", s.space,
+        layout_place(gmlayout.Rect { x: x + grip, w: width - grip, h: frame.h }))
+    activity_content(s, mut v)
+    v.end(move body)
+}
+
+priv fn activity_splitter(s: State, x: f32, width: f32, height: f32, mut v: ui.View<Msg>) {
+    let resize = v.open_col_at("activity-resize", s.space,
+        layout_place(gmlayout.Rect { x, w: width, h: height }))
+    let handle = gmstyle.appearance(layout_theme(s), .Splitter)
+    handle.bg = .Some(ui.Color.clear())
+    handle.hover_bg = gmstyle.appearance(layout_theme(s), .Inset).bg
+    handle.focus_for = v.scope_id().child("action")
+    let rule = gmstyle.appearance(layout_theme(s), .Rule)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new((width - 1.0) * 0.5, 0.0, 1.0, height), fill: rule.bg ?? ui.Color.clear(),
+    })
+    let step = gmstyle.space(.Inset)
+    v.button_box("action", "", .Fill, .Fill, v.style(handle), .Layout(.ActivityStep(step)))
+    v.describe_label("Resize Activity with Left and Right, or activate to widen")
+    v.on_drag { event => .Some(.Layout(.ActivityDrag(event))) }
+    v.on_key(.Left, ui.Mods {}, .Layout(.ActivityStep(step)))
+    v.on_key(.Right, ui.Mods {}, .Layout(.ActivityStep(-step)))
+    v.end(move resize)
 }
 
 priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Context,

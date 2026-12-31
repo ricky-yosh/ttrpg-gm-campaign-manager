@@ -52,9 +52,18 @@ test "sidebar width is bounded and legacy trees decode at the default width" {
     assert s.tree.sidebarWidth == 280
     resize_sidebar(mut s, 900)
     assert s.tree.sidebarWidth == 320
+    resize_activity(mut s, 180)
+    assert s.tree.activityWidth == .Some(240)
+    resize_activity(mut s, 420)
+    assert s.tree.activityWidth == .Some(420)
+    resize_activity(mut s, 900)
+    assert s.tree.activityWidth == .Some(480)
     let invalid = s.tree.clone()
     invalid.sidebarWidth = 321
     assert !valid(invalid)
+    let invalidActivity = s.tree.clone()
+    invalidActivity.activityWidth = .Some(481)
+    assert !valid(invalidActivity)
     let encoded = std.json.encode(s.tree)
     assert std.json.decode<Tree>(encoded)? == s.tree
     let prior = encoded.replace(r#","sidebarWidth":320"#, "")
