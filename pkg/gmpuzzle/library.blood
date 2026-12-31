@@ -26,11 +26,12 @@ priv fn presets<M>(s: Page, definitions: Vec<puzzle.Definition>, t: gmstyle.Them
                 let play = if d.digest == classic && i == 0 { Msg.Start } else { Msg.Launch(choice.clone()) }
                 gmstyle.text(mut v, t, "preset", name, .Text)
                 let w: ui.Sizing = if narrow { .Fill } else { .Hug }
-                gmstyle.action(mut v, t, "start", "Start private game", gmstyle.Control {
-                    role: .Confirm, w, disabled: !enabled || pane.anotherGame, name: "Start $label",
+                gmstyle.action(mut v, t, "start", "Play", gmstyle.Control {
+                    role: .Confirm, w, h: .Fixed(t.control), disabled: !enabled || pane.anotherGame,
+                    name: "Start private game · $label",
                 }, send(play))
                 gmstyle.action(mut v, t, "new", "New setup", gmstyle.Control {
-                    w, disabled: !enabled, name: "New setup for $label",
+                    w, h: .Fixed(t.control), disabled: !enabled, name: "New setup for $label",
                 }, send(.NewSetup(choice)))
             }
         }
@@ -40,7 +41,7 @@ priv fn presets<M>(s: Page, definitions: Vec<puzzle.Definition>, t: gmstyle.Them
 priv fn library<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabled: bool,
     mut v: ui.View<M>, send: |move Msg| -> M) {
     let definitions = puzzle.definitions()
-    gmstyle.text(mut v, t, "privacy", "Private play · 30 minutes or ${puzzle.TURNS} moves. Only a reviewed board can reach the table.", .Status)
+    gmstyle.text(mut v, t, "privacy", "Play privately or customize a setup. A game lasts up to 30 minutes or ${puzzle.TURNS} moves.", .Status)
     if pane.anotherGame {
         gmstyle.text(mut v, t, "busy", "A private game is open in another editor. Finish it there before starting another.", .Pending)
     }
@@ -84,13 +85,13 @@ priv fn library<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabl
         if !combinationIssue.is_empty() { gmstyle.text(mut v, t, "combination-error", combinationIssue, .Conflict) }
         let w: ui.Sizing = if narrow { .Fill } else { .Hug }
         gmstyle.action(mut v, t, "play", "Play", gmstyle.Control {
-            w, role: .Confirm, disabled: !ready || pane.anotherGame || !combinationIssue.is_empty(), name: "Play ${setup.name}, $release",
+            w, h: .Fixed(t.control), role: .Confirm, disabled: !ready || pane.anotherGame || !combinationIssue.is_empty(), name: "Play ${setup.name}, $release",
         }, send(.Play(saved.clone())))
         gmstyle.action(mut v, t, "edit", "Edit setup", gmstyle.Control {
-            w, disabled: !ready, name: "Edit ${setup.name}, $release",
+            w, h: .Fixed(t.control), disabled: !ready, name: "Edit ${setup.name}, $release",
         }, send(.OpenSetup(saved)))
     }
-    gmstyle.section(mut v, t, "installed", "Installed puzzles")
+    if found { gmstyle.section(mut v, t, "installed", "Installed puzzles") }
     presets(s, definitions, t, pane, enabled, mut v, send)
 }
 

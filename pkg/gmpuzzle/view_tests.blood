@@ -118,6 +118,9 @@ test "Bellwater dials are tactile keyboard buttons with compact layout and priva
         assert rect.w >= 90.0 && rect.h >= 88.0 && rect.x >= 0.0 && rect.x + rect.w <= 340.0
         assert node.role is .Button && scene.a11y.speak(id).contains("Dial ${cell + 1}, Closed")
     }
+    let opening = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert opening.contains("1 · Closed") && opening.contains("4 · Closed")
+    assert scene.slab.v.decl.paints.len() >= 4 * (5 + 8)
     let .Some(anchor) = scene.slab.shown.find(first) else { assert false; return }
     assert scene.slab.shown.style[anchor].transition is .Snap
     let .Some(dialIndex) = scene.slab.shown.find(first) else { assert false; return }
@@ -131,6 +134,7 @@ test "Bellwater dials are tactile keyboard buttons with compact layout and priva
     scene.invalidate()
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.a11y.speak(first).contains("Dial 1, Moon")
+    assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains("1 · Moon")
     assert selected(f.s) == "puzzle:private-lock_1" && !selected(f.s).contains("3214")
     assert scene.a11y.speak(ui.key("puzzle").child("play").child("inspector").child("answer")).contains("3214")
     assert !selected(f.s).contains("3214")
@@ -150,6 +154,10 @@ test "Bellwater dials are tactile keyboard buttons with compact layout and priva
     scene.invalidate()
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.a11y.speak(ui.key("puzzle").child("play").child("inspector").child("solved")).contains("opens")
+    assert scene.a11y.speak(board.child("unlocked")).contains("Unlocked in 4 moves")
+    assert scene.a11y.node(board.child("dial-hint")).is_none()
+    let .Some(plate) = scene.slab.shown.find(board.index(0).child("cell-0")) else { assert false; return }
+    assert scene.slab.shown.style[plate].bg is .Some(background) && background.a == 1.0
     let .Some(solved) = scene.a11y.node(first) else { assert false; return }
     assert (solved.flags & ui.DISABLED) != 0
     assert f.calls.len() == 2
@@ -691,6 +699,9 @@ test "library keeps actions beside their preset on a wide page and stacks them i
         let .Some(start) = scene.rect_of(row.child("start")) else { assert false; return }
         let .Some(setup) = scene.rect_of(row.child("new")) else { assert false; return }
         assert scene.a11y.speak(row.child("start")).contains("Classic")
+        assert scene.a11y.speak(row.child("start")).contains("Start private game")
+        assert start.h == setup.h && start.h == gmstyle.sea_glass(f.prefs).control
+        assert scene.rect_of(ui.key("library").child("installed")).is_none()
         if width > 1000.0 {
             assert name.x > 200.0 && setup.right() < width - 200.0
             assert name.right() < start.x && start.right() < setup.x
