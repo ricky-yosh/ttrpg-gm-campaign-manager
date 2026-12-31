@@ -126,14 +126,8 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     r.wake_now()
     while ipc.now_ms() < deadline {
         if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
-        let displayed = s.table.current.clone()
         service(mut s, mut r, mut link, mut channel)
         if !s.ctrl.trusted { fail issue("probe.control") }
-        if displayed != s.table.current {
-            r.invalidate(1)
-            r.wake_now()
-            continue
-        }
         if s.press.is_some() || s.table.current.pending { continue }
         if !s.ready || s.c.cache.cursor != revision || !s.ctrl.method.is_empty() ||
             s.privateCall.is_some() || s.ordinary.is_some() || s.writing { continue }

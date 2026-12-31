@@ -185,9 +185,19 @@ priv fn cancel_presenter(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
     true
 }
 
+priv fn refresh_safety(mut intent: Press, status: presenter.Status) {
+    if intent.action is .Pause | .Blank && !status.generation.is_empty() &&
+        intent.seen.generation == status.generation && intent.seen != status {
+        intent.seen = status.clone()
+    }
+}
+
 priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
-    if !s.ctrl.trusted || !s.safe || stopping(s) || intent.seen != s.table.current { fail blocked() }
+    if !s.ctrl.trusted || !s.safe || stopping(s) { fail blocked() }
+    refresh_safety(mut intent, s.table.current)
+    if intent.seen != s.table.current { fail blocked() }
     if intent.action is .Pause | .Blank {
+        if s.table.current.generation.is_empty() { fail blocked() }
         s.table.content = .None
         if blank_waiting(s) || (intent.action is .Pause && pause_waiting(s)) { return }
         if intent.action is .Pause && !pausable(s.table.current) &&

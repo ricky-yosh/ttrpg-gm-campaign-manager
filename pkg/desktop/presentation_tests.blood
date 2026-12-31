@@ -542,6 +542,47 @@ test "each ordered motion retains its original packet identity until one release
     assert s.table.motion.tool.is_empty()
 }
 
+test "Pause and Clear Display follow a publication acknowledgement in the same player window only" {
+    let s = connected()?
+    s.safe = true
+    s.hosts.dispatch = Ticket { host: 1 }
+    let cmds = ui.Cmds.new<Msg>()
+    s.table.current = frame_test()
+    s.table.current.mode = "pending"
+    s.table.current.pending = true
+    s.table.current.action = "publish"
+    s.table.current.pendingFrame = 2
+    s.table.current.pendingDigest = "2222222222222222222222222222222222222222222222222222222222222222"
+    let pause = observed(s.table, .Pause)
+    let clear = observed(s.table, .Blank)
+    let publish = observed(s.table, .Publish)
+    let resume = observed(s.table, .Resume)
+    let review = observed(s.table, .Review)
+    s.table.current = frame_test()
+    s.table.current.live = pause.seen.pendingDigest.clone()
+    s.table.current.frame = 2
+    s.table.current.sequence = 5
+    assert (try present(mut s, publish, mut cmds)).is_err()
+    assert (try present(mut s, resume, mut cmds)).is_err()
+    assert (try present(mut s, review, mut cmds)).is_err() && s.press.is_none()
+    present(mut s, pause.clone(), mut cmds)?
+    let .Some(hold) = s.press.take() else { fail mismatch() }
+    let request = command(s.table, hold, 10)?
+    assert request.method == "presenter.pause" && std.json.decode<presenter.Control>(request.params)?.sequence == 6
+    present(mut s, clear.clone(), mut cmds)?
+    let .Some(hide) = s.press.take() else { fail mismatch() }
+    assert command(s.table, hide, 11)?.method == "presenter.blank"
+    s.ctrl.stopQueued = true
+    assert (try present(mut s, clear.clone(), mut cmds)).is_err()
+    s.ctrl.stopQueued = false
+    s.table.current.generation = "replacement"
+    assert (try present(mut s, pause, mut cmds)).is_err()
+    assert (try present(mut s, clear, mut cmds)).is_err()
+    s.table.current = stopped()
+    let closed = observed(s.table, .Blank)
+    assert (try present(mut s, closed, mut cmds)).is_err() && s.press.is_none()
+}
+
 test "a queued safety action supersedes a private stage, and Blank wins over Pause" {
     let s = connected()?
     s.safe = true

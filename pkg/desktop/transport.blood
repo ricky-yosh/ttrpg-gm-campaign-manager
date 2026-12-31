@@ -251,9 +251,7 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
     if s.press.take() is .Some(intent) {
         let origin = std.mem.replace(mut s.hosts.intent, Ticket {})
         if origin.host != 0 && !origin_available(s, origin) { return }
-        if intent.action is .Pause | .Blank && intent.seen.generation == s.table.current.generation {
-            intent.seen = s.table.current.clone()
-        }
+        refresh_safety(mut intent, s.table.current)
         if !current_press(s, intent) {
             s.table.content = .None
             if intent.action is .Inspect(_) { dismiss(mut s.table) }
