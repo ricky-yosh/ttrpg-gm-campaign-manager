@@ -56,6 +56,8 @@ test "delayed agent work stays separate from a typing GM, their own Save and the
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert gmactivity.work_preview(s.activity, s.c, s.ctx.view) is .Some(preview) && preview.revision == 2
     assert scene.a11y.speak(work.child("map")).contains("Map map:m")
+    assert scene.a11y.speak(work.child("map")).contains("After (4, 5)")
+    assert scene.rect_of(work.child("movement-preview")).is_some()
     scene.input_with(mut s, .Activate(work.child("pause")), command_view, command_input)
     observe_operations(mut s, [operation("second", .Unknown, 8, "")])
     refresh(mut s)
