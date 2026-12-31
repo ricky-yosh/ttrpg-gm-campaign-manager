@@ -1,0 +1,27 @@
+namespace desktop;
+
+test "map preview includes the current artwork and binds only player fog settings" {
+    let s = arranged()?
+    s.tab = .Map
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "3",
+        body: std.json.encode(maps.MapRecord {
+            name: "Harbor", width: 8, height: 8, fogWidth: 4, fogHeight: 4,
+            image: std.text.repeat("ab", 32),
+        }) })
+    gmmap.select(mut s.board, s.c, "map:m")?
+    assert selection(s, "map:m").fogOpacity == 0
+    s.c.cache.rows.insert("fog:f", contract.Row { id: "fog:f", version: "1",
+        body: std.json.encode(maps.Fog { map: "map:m", cells: "0000" }) })
+    gmmap.refresh(mut s.board, s.c, s.ctx)
+    assert selection(s, "map:m").fogOpacity == 100
+    s.board.playerOpacity = 30
+    s.board.fogColor = 0x404040
+    let choice = selection(s, "map:m")
+    assert choice.includeBase && !choice.omitImage && choice.version == "3"
+    assert choice.fogOpacity == 30 && choice.fogColor == 0x404040
+    s.board.gmOpacity = 75
+    assert valid_selection(s, choice)
+    s.board.playerOpacity = 0
+    assert !valid_selection(s, choice)
+    assert s.press.is_none() && s.table.content.is_none()
+}
