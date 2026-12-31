@@ -120,6 +120,15 @@ pub struct Status {
     pub scopeDigest: str = "",
     pub liveScope: str = "",
     pub exposedDigest: str = "",
+    pub blackout: bool = false,
+    pub endReason: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct PlayerEvent {
+    pub generation: str,
+    pub event: str,
 }
 
 @derive(std.Json)

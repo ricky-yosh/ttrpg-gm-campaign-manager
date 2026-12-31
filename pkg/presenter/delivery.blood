@@ -62,7 +62,7 @@ priv fn fence(mut p: Owner, effect: str, now: u64) fails { contract.Problem } {
     if p.flight.action == "release" || p.waiting.action == "release" { p.interrupted = true }
     p.waiting = Flight {}
     p.gesture = 0
-    p.paused = false
+    if effect != "blackout" && effect != "restore" { p.paused = false }
     p.barrier += 1
     p.fence = effect.clone()
     p.pendingUntil = until
@@ -80,6 +80,7 @@ priv fn fence(mut p: Owner, effect: str, now: u64) fails { contract.Problem } {
         p.inspection = Next {}
         p.flight = Flight {}
         p.interrupted = false
+        p.blackout = false
         p.retired = p.number
     }
 }
@@ -89,6 +90,9 @@ priv fn confirm_fence(mut p: Owner, a: Receipt) fails { contract.Problem } {
     if a.sequence != p.barrier || a.fence != p.fence || p.fence.is_empty() || p.queued { fail delivery() }
     if p.fence == "ready" || p.fence == "blank" {
         if a.frame != 0 || !a.digest.is_empty() { fail delivery() }
+    } else if p.fence == "blackout" || p.fence == "restore" {
+        if a.frame != p.live.frame || a.digest != p.live.digest { fail delivery() }
+        p.blackout = p.fence == "blackout"
     } else {
         if a.frame != p.live.frame || a.digest != p.live.digest {
             if p.fence != "pause" || p.flight.action == "sample" || p.flight.action.is_empty() ||

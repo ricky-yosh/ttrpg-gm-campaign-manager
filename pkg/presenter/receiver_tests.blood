@@ -20,6 +20,24 @@ test "receiver exposes the complete extent and the earliest safety deadline" {
     assert deadline(h.receiver) == 5100
 }
 
+test "blackout hides the approved image and restore redraws the same publication" {
+    let h = published()?
+    let before = image(h.receiver)
+    player_event(mut h.owner, PlayerEvent { generation: G1, event: "blackout" }, 110)?
+    let command = receive(mut h.receiver, take_output(mut h.owner)[0], 110, sha)?
+    assert command.effect == "blackout" && command.redraw
+    assert image(h.receiver).pixels.is_empty()
+    applied(mut h.receiver, command.ack, 111)?
+    ack(mut h.owner, command.ack, 111)?
+    assert image(h.receiver).pixels.is_empty() && status(h.owner, h.rows).blackout
+    player_event(mut h.owner, PlayerEvent { generation: G1, event: "blackout" }, 112)?
+    let restore = receive(mut h.receiver, take_output(mut h.owner)[0], 112, sha)?
+    assert restore.effect == "restore" && restore.redraw && image(h.receiver).pixels == before.pixels
+    applied(mut h.receiver, restore.ack, 113)?
+    ack(mut h.owner, restore.ack, 113)?
+    assert image(h.receiver).pixels == before.pixels && !status(h.owner, h.rows).blackout
+}
+
 test "closed player envelopes, known exact digest, plane, ordered ack and duplicate rejection" {
     let h = running()?
     let proof = review(mut h, A)?
