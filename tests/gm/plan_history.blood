@@ -104,6 +104,19 @@ priv fn plan_ready(s: State, name: str) -> bool {
 priv fn plan_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let status = ui.key("root").child("status")
     let confirm = status.child("confirm")
+    if name == "plan-comparison" {
+        let placement = false
+        let entrance = false
+        let apply = false
+        for id in scene.slab.v.decl.id {
+            if id.is_none() { continue }
+            let label = accessible(scene,id)
+            if label == "Place agent-copy at 20,10" { placement = true }
+            if label == "door door · private" { entrance = true }
+            if label == "Apply to campaign" { apply = true }
+        }
+        if !placement || !entrance || !apply { fail issue("probe.plan-copy-review") }
+    }
     if plan_prompt(name) {
         let verb = if name.starts_with("plan-undo-") { "Undo" } else { "Redo" }
         if accessible(scene,confirm) != verb || accessible(scene,status.child("cancel")) != "Cancel" ||
