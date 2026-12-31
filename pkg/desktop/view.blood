@@ -90,6 +90,21 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     } else {
         gmstyle.text(mut v, t, "status", state_label(s), if s.writing { .Pending } else { .Status })
     }
+    if !s.safe || !s.ctrl.trusted || layout_pending(s) { return }
+    let work = gmactivity.work_summary(s.activity, s.c, s.ctx)
+    if work.is_empty() { return }
+    let line = if has_notice(s) { notice_label(s) } else { state_label(s) }
+    let occupied = v.measure_text(line, gmstyle.appearance(t, .Status).font) +
+        (if s.tab == .Map { 144.0 * t.scale } else { 0.0 }) +
+        (if dismissible(s) { 96.0 * t.scale } else { 0.0 }) + gmstyle.space(.Spread)
+    let available = s.width - occupied
+    if available < 96.0 * t.scale { return }
+    let text = gmstyle.fit_caption(mut v, work, gmstyle.appearance(t, .Link).font, available - gmstyle.space(.Section))
+    gmstyle.action(mut v, t, "agent-work", text, gmstyle.Control {
+        role: .Link,
+    }, .Layout(.Destination("Activity")))
+    v.describe_label("$work · Open Agent Activity")
+    v.describe_live_polite()
 }
 
 priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {

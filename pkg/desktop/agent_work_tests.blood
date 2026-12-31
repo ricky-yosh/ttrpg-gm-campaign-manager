@@ -1,0 +1,74 @@
+namespace desktop;
+
+priv fn operation(agent: str, state: contract.AgentWorkState, stamp: u64, revision: str) -> contract.AgentWork {
+    contract.AgentWork {
+        id: "opaque-operation-$agent", agent: agent.clone(), state, startedAt: 1, updatedAt: stamp,
+        revision: revision.clone(),
+    }
+}
+
+test "delayed agent work stays separate from a typing GM, their own Save and the paused display" {
+    let s = activity_desk(1180.0)?
+    let held = hold_display(mut s)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let body = layout_parent(s.active).child("workspace").child("forms").child("records").child("session:s").child("body")
+    let field = activity_type(mut s, mut scene, mut host, body)?
+    let drafts = s.c.drafts.clone()
+    let input = client.input(s.c, s.active)
+    let camera = gmmap.bookmark(s.board)
+    let status = ui.key("root").child("status").child("agent-work")
+    observe_operations(mut s, [operation("private-id", .Receiving, 2, "")])
+    refresh(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert gmactivity.work_summary(s.activity, s.c, s.ctx) == "Agent 1 · Receiving changes"
+    assert scene.control(status).is_some()
+    assert scene.a11y.speak(status).contains("Agent 1") && scene.a11y.speak(status).contains("Receiving changes")
+    assert !scene.a11y.speak(status).contains("private-id") && !s.c.panel.open && client.entries(s.c).is_empty()
+    assert client.input(s.c, s.active) == input && scene.focused() == field && s.c.drafts == drafts
+    scene.input_with(mut s, .Commit { text: "typing", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let _ = gmforms.capture_input(mut s.forms, mut s.c, scene)
+    let next = client.input(s.c, s.active)
+    let changed = s.c.drafts.clone()
+    assert next.caret != input.caret && changed != drafts
+    observe_operations(mut s, [operation("private-id", .Saved, 7, "2")])
+    activity_move(mut s, "agent", 4, 5)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(status).contains("Agent 1") && scene.a11y.speak(status).contains("Saved to Activity")
+    assert s.notice != EDIT_SAVED && !s.writing && s.ordinary.is_none() && s.privateCall.is_none()
+    assert client.input(s.c, s.active) == next && scene.focused() == field && s.c.drafts == changed
+    assert gmmap.bookmark(s.board) == camera && !s.c.panel.open
+    assert_held(s, mut held)
+    scene.input_with(mut s, .Activate(status), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.c.panel.open && gmactivity.work_preview(s.activity, s.c, s.ctx.view).is_none()
+    let sideBySide = gmmap.bookmark(s.board)
+    let work = activity_parent(s.space).child("activity").child("agent-work")
+    scene.input_with(mut s, .Activate(work.child("agent-1")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Activate(work.child("start-1")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert gmactivity.work_preview(s.activity, s.c, s.ctx.view) is .Some(preview) && preview.revision == 2
+    assert scene.a11y.speak(work.child("map")).contains("Map map:m")
+    scene.input_with(mut s, .Activate(work.child("pause")), command_view, command_input)
+    observe_operations(mut s, [operation("second", .Unknown, 8, "")])
+    refresh(mut s)
+    assert gmactivity.work_summary(s.activity, s.c, s.ctx).contains("Status unknown")
+    assert gmactivity.work_preview(s.activity, s.c, s.ctx.view) is .Some(preview) && preview.agent == "Agent 1"
+    observe_operations(mut s, [operation("private-id", .Cleared, 10, "")])
+    refresh(mut s)
+    assert gmactivity.work_preview(s.activity, s.c, s.ctx.view).is_none()
+    assert s.c.drafts == changed
+    assert gmmap.bookmark(s.board) == sideBySide
+    assert s.c.cache.cursor == 2
+    s.c.shielded = true
+    observe_operations(mut s, [operation("hidden", .Receiving, 12, "")])
+    assert gmactivity.work_agents(s.activity).is_empty()
+    assert_held(s, mut held)
+}
