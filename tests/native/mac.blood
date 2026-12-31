@@ -130,7 +130,8 @@ priv fn player_packet(generation: str, frame: u64, limit: u64, pixel: str) -> J 
     header(generation,plane,limit).n("offset",0).s("pixels",pixel)
 }
 
-priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
+priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let restore = loss.ends_with("-restore") || loss == "reopen"
     let repeats: u64 = if loss == "reopen" { 2 } else { 1 }
     for run in 0..repeats {
         let (child, socket) = pair(true)
@@ -144,15 +145,19 @@ priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
         send(socket,"${active.n("deadline",now()+4500).raw()}\n")
         let ready = fence_reply(generation,"ready",0,0,"")
         assert peer.line_by(MAX_FRAME,now()+6000) == "${ready.raw()}\n"
-        send(socket,"${obj().s("show",generation).raw()}\n")
+        let acknowledged: u64 = 0
+        if restore { send(socket,"${obj().s("show",generation).raw()}\n") }
         for i in 0..4 {
             let n = if i == 0 { 1 } else { i }
             let pixel = if i == 0 { "ff0000" } else if i == 3 { "00ff00" } else { "0000ff" }
             let packet = player_packet(if i == 0 { repeat("c",32) } else { generation },n,now()+1900,pixel)
             let ack = packet.only(["generation","frame","digest"])
             send(socket,"${packet.raw()}\n")
-            if i > 0 { assert peer.line_by(MAX_FRAME,now()+6000) == "${ack.raw()}\n" }
-            if i == 1 {
+            if i > 0 && !(loss == "route" && i == 3) {
+                assert peer.line_by(MAX_FRAME,now()+6000) == "${ack.raw()}\n"
+                acknowledged += 1
+            }
+            if restore && i == 1 {
                 for effect in ["blackout","restore"] {
                     let sequence: u64 = if effect == "blackout" { 1 } else { 2 }
                     let control = obj().s("generation",generation).s("fence",effect).n("sequence",sequence)
@@ -167,14 +172,16 @@ priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
             let closed = obj().s("generation",generation).s("event","close")
             assert peer.line_by(MAX_FRAME,now()+6000) == "${closed.raw()}\n"
         }
-        if loss == "owner" { assert OS.shutdown(socket,1) == 0 }
-        if loss == "lease" {
+        if loss == "owner" || loss == "owner-restore" { assert OS.shutdown(socket,1) == 0 }
+        if loss == "lease" || loss == "lease-restore" {
             let wrong = obj().s("generation",repeat("b",32)).n("deadline",now()+4800)
             send(socket,"${wrong.raw()}\n")
         }
         assert peer.pending.is_empty() && chunk(socket,1,now()+6000).is_empty()
         peer.close()
         assert player.finish_by(now()+6000).code == 0
+        event("player-loss",obj().s("case",loss).n("session",run+1).put("restored",flag(restore))
+            .n("acknowledgedFrames",acknowledged))
     }
 }
 

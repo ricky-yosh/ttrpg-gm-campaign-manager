@@ -76,7 +76,7 @@ priv fn cases(suite: str) -> Vec<str> {
             "live-reveal-snap-fit-burst","live-reveal-snap-zoom-burst",
             "live-move","live-escape","live-lost","live-reveal","live-reveal-escape","live-reveal-lost","live-reveal-edge","live-reveal-pause","live-reveal-blank"] } else { [] },
         "gm-visible" => if mac() { ["private-editing","record-review","record-fields","link-return","link-rename","link-unlink","link-delete","linked-save","map-note","history-window","initiative","statblock","stat-instances","plan-history","maximize","workspace-path","artwork-clean","artwork-loss"] } else { [] },
-        "player" => if mac() { ["owner","lease","reopen"] } else { [] },
+        "player" => if mac() { ["owner","lease","route","owner-restore","lease-restore","reopen"] } else { [] },
         "gate-r" => if mac() { ["dev","release"] } else { [] },
         "incident" => if mac() { ["media-denial"] } else { [] },
         "gate-h" => if mac() { helper_cases() } else { [] },

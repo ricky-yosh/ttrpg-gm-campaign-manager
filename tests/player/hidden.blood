@@ -6,12 +6,14 @@ priv struct Output {
     height: f32 = 32.0,
     waiting: bool = true,
     reveals: u64 = 0,
-    closeAfterFrame: bool,
+    loss: str,
+    restore: bool,
     trace: str = "",
 }
 
 priv fn valid(output: Output, visible: bool) -> bool needs { ui.WindowHost } {
-    output.window.is_open() && visible == (output.reveals != 0)
+    output.window.is_open() && visible == (output.reveals != 0) &&
+        !(output.loss == "route" && output.trace == "KAB")
 }
 
 priv fn reveal(mut output: Output) needs { ui.WindowHost } {
@@ -25,8 +27,9 @@ priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui
     let n = size.w.to_u64() * size.h.to_u64()
     let bytes = Vec.filled<u8>(n * 4, 0)
     if output.window.read_pixels(mut bytes.items.slice_mut(0, n * 4)) != n * 4 { return false }
-    let blue: u8 = if output.trace == "K" || output.trace == "KAK" { 255 } else { 0 }
-    let green: u8 = if output.trace == "KAKA" { 255 } else { 0 }
+    let blue: u8 = if output.trace == "K" || (output.restore && output.trace == "KAK") { 255 } else { 0 }
+    let beforeGreen = if output.restore { "KAKA" } else { "KA" }
+    let green: u8 = if output.trace == beforeGreen { 255 } else { 0 }
     for i in 0..n {
         let at = i * 4
         if output.trace.is_empty() && bytes[at] == bytes[at+1] && bytes[at] == bytes[at+2] && bytes[at+3] == 255 { continue }
@@ -35,27 +38,30 @@ priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui
         }
     }
     output.trace.push(if blue > 0 { "A" } else if green > 0 { "B" } else { "K" })
-    if output.closeAfterFrame && output.trace == "KAKAB" {
+    if output.loss == "reopen" && output.trace == "KAKAB" {
         return output.window.post_event(ui.engine.EV_QUIT, 0, 0, 0)
     }
     true
 }
 
-priv fn trial(closeAfterFrame: bool) -> bool needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract.Problem } {
+priv fn trial(loss: str) -> bool needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract.Problem } {
     let channel = ipc.channel(3)?
     defer ipc.close(move channel)
     let (receiver, generation) = arm(mut channel)?
     let window = ui.Window.open(32.0, 32.0, "Campaign Player", .Dark,
         .Standard { start_hidden: true })
-    let out = Output { window: move window, closeAfterFrame }
+    let restore = loss.ends_with("-restore") || loss == "reopen"
+    let out = Output { window: move window, loss: loss.clone(), restore }
     defer out.window.close()
     if !out.window.is_open() { return false }
-    let _ = try serve(mut channel, mut out, generation, move receiver)
-    out.trace == "KAKABK" && out.reveals == 2
+    let result = try serve(mut channel, mut out, generation, move receiver)
+    if loss == "route" && !(result is .Err(contract.Problem { kind: "presenter.delivery", .. })) { return false }
+    if restore { out.trace == "KAKABK" && out.reveals == 2 }
+    else { out.trace == "KABK" && out.reveals == 1 }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ipc.Native, vault.Native, ui.WindowHost } {
-        if (trial(std.os.args()[0] == "reopen") ?? false) { 0 } else { 1 }
+        if (trial(std.os.args()[0]) ?? false) { 0 } else { 1 }
     }
 }
