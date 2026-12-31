@@ -1,0 +1,183 @@
+namespace gmauthor;
+
+priv struct InnUi {
+    author: State,
+    client: client.State,
+    failed: bool = false,
+}
+
+priv fn inn_ui_draw(f: InnUi, mut v: ui.View<Msg>) {
+    draw(f.author, f.client, context(), gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move msg => move msg }
+}
+
+priv fn inn_ui_input(mut f: InnUi, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    try { let _ = update(mut f.author, mut f.client, context(), move msg)? }
+    catch { contract.Problem { .. } => f.failed = true }
+    cmds
+}
+
+priv fn inn_ui_step(mut scene: ui.Scene<Msg>, f: InnUi) {
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, inn_ui_draw)
+}
+
+priv fn inn_ui_target(mut scene: ui.Scene<Msg>, mut f: InnUi, label: str) -> ui.Id fails { contract.Problem } {
+    let seen: Set<ui.Id> = Set.new()
+    for _ in 0..64 {
+        let focused = scene.focused()
+        if !focused.is_none() && scene.a11y.speak(focused).contains(label) { return focused }
+        if !seen.insert(focused) { fail invalid() }
+        scene.input_with(mut f, .Key { key: .Tab }, inn_ui_draw, inn_ui_input)
+    }
+    fail invalid()
+}
+
+priv fn inn_ui_press(mut scene: ui.Scene<Msg>, mut f: InnUi, label: str) fails { contract.Problem } {
+    let id = inn_ui_target(mut scene, mut f, label)?
+    assert scene.rect_of(id).is_some()
+    assert scene.control(id).is_some()
+    scene.input_with(mut f, .Activate(id), inn_ui_draw, inn_ui_input)
+    inn_ui_step(mut scene, f)
+    assert !f.failed
+}
+
+priv fn inn_ui_field_id(s: State, field: str) -> ui.Id {
+    ui.Id.root().child("author-${s.map}").child("content-${s.draft.page}-${s.draft.tool}")
+        .child("tools").child("input-${field}").child("value")
+}
+
+priv fn inn_ui_choose(mut scene: ui.Scene<Msg>, mut f: InnUi, field: str) {
+    let id = ui.Id.root().child("author-${f.author.map}").child("content-${f.author.draft.page}-${f.author.draft.tool}")
+        .child("tools").child("input-${field}").child("pick")
+    assert scene.rect_of(id).is_some() && scene.control(id).is_some()
+    scene.input_with(mut f, .Activate(id), inn_ui_draw, inn_ui_input)
+    inn_ui_step(mut scene, f)
+    assert !f.failed
+}
+
+priv fn inn_ui_enter(mut scene: ui.Scene<Msg>, mut f: InnUi, field: str, value: str) {
+    let id = inn_ui_field_id(f.author, field)
+    assert scene.rect_of(id).is_some() && scene.control(id).is_some()
+    scene.input_with(mut f, .Focus(id), inn_ui_draw, inn_ui_input)
+    assert scene.focused() == id
+    scene.input_with(mut f, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, inn_ui_draw, inn_ui_input)
+    scene.input_with(mut f, .Commit { text: value.clone(), composed: false }, inn_ui_draw, inn_ui_input)
+    inn_ui_step(mut scene, f)
+    assert !f.failed
+}
+
+priv fn inn_ui_fixture() -> InnUi fails { contract.Problem, std.NotFound } {
+    let c = town()?
+    let map = c.cache.rows.get("map:m")?
+    map.body = map.body.replace(r#""height":90"#,
+        r#""height":90,"image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publicImage":false,"gridSize":8,"originX":2,"originY":1,"snap":true,"fogWidth":2,"fogHeight":1"#)
+    c.cache.rows.insert("map:m", map)
+    c.cache.rows.insert("location:hall", contract.Row { id: "location:hall", version: "2", body: r#"{"name":"Hall"}"# })
+    c.cache.rows.insert("asset:inn", contract.Row {
+        id: "asset:inn", version: "1",
+        body: r#"{"id":"asset:inn","name":"Stone inn","version":"1","kind":"group","origin":"tracing","width":8,"height":8,"parts":[{"id":"floor","kind":"floor","x":0,"y":0,"width":8,"height":8,"color":"c5c1cc"},{"id":"entry","kind":"door","x":2,"y":7,"width":2,"height":1,"color":"443311"},{"id":"step","kind":"steps","x":0,"y":1,"width":2,"height":1,"color":"445544","parent":"entry"},{"id":"window","kind":"window","x":7,"y":2,"width":1,"height":2,"color":"d9e6ef"},{"id":"roof","kind":"roof","x":0,"y":0,"width":8,"height":8,"color":"334455"}]}"#,
+    })
+    let scene = structure.Scene { map: "map:m" }
+    let halls = Map.new<str, str>()
+    halls.insert("entry", "location:hall")
+    scene.groups.insert("inn", structure.Group {
+        id: "inn", asset: "asset:inn", sourceVersion: "1", x: 20, y: 8, width: 8, height: 8,
+        parts: [
+            structure.Piece { id: "floor", kind: "floor", color: "c5c1cc", x: 0, y: 0, width: 8, height: 8 },
+            structure.Piece { id: "entry", kind: "door", color: "443311", x: 2, y: 7, width: 2, height: 1 },
+            structure.Piece { id: "step", parent: "entry", kind: "steps", color: "445544", x: 0, y: 1, width: 2, height: 1 },
+            structure.Piece { id: "window", kind: "window", color: "d9e6ef", x: 7, y: 2, width: 1, height: 2 },
+            structure.Piece { id: "roof", kind: "roof", color: "334455", x: 0, y: 0, width: 8, height: 8 },
+        ],
+        halls,
+    })
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: std.json.encode(scene) })
+    let author = open()
+    refresh(mut author, c, context())
+    InnUi { author, client: c }
+}
+
+test "native author controls inspect parts, lift a roof, and queue linked building edits" {
+    let f = inn_ui_fixture()?
+    assert f.author.map == "map:m" && f.author.current.is_some() && f.author.scene.is_some()
+    let scene = ui.Scene.open<Msg>(4096, 720.0, 2200.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    inn_ui_step(mut scene, f)
+    inn_ui_press(mut scene, mut f, "floor")?
+    assert f.author.draft.tool == "Move part" && text(f.author.draft, "Part") == "floor"
+
+    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "roof")?
+    assert f.author.draft.tool == "Move part" && text(f.author.draft, "Part") == "roof"
+    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "Lift roof")?
+    assert f.author.lifted.is_some()
+    let .Some(lifted) = f.author.lifted else { fail invalid() }
+    assert lifted.len() == 4 && lifted.filter { p => p.kind == "roof" }.is_empty() &&
+        lifted.filter { p => p.kind == "floor" }.len() == 1
+    inn_ui_press(mut scene, mut f, "Put the roof back")?
+    assert f.author.lifted.is_none()
+
+    inn_ui_press(mut scene, mut f, "window")?
+    assert text(f.author.draft, "Part") == "window"
+    inn_ui_enter(mut scene, mut f, "Offset X", "6")
+    inn_ui_enter(mut scene, mut f, "Offset Y", "3")
+    inn_ui_press(mut scene, mut f, "Add to draft")?
+    let windowMove = decode<structure.Move>(std.json.encode(f.author.draft.steps[0].actions[0].get("move")?))?
+    assert windowMove.group == "inn" && windowMove.part == "window" && windowMove.x == 6 && windowMove.y == 3
+
+    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "door")?
+    assert text(f.author.draft, "Part") == "entry" && text(f.author.draft, "Hall") == "location:hall"
+    inn_ui_enter(mut scene, mut f, "Offset X", "4")
+    inn_ui_enter(mut scene, mut f, "Offset Y", "6")
+    inn_ui_press(mut scene, mut f, "Add to draft")?
+    let doorMove = decode<structure.Move>(std.json.encode(f.author.draft.steps[1].actions[0].get("move")?))?
+    assert doorMove.group == "inn" && doorMove.part == "entry" && doorMove.x == 4 && doorMove.y == 6
+    assert text(f.author.draft, "Hall") == "location:hall" && f.author.draft.steps.len() == 2
+
+    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "Swap part")?
+    inn_ui_enter(mut scene, mut f, "Group", "inn")
+    inn_ui_enter(mut scene, mut f, "Part", "roof")
+    inn_ui_enter(mut scene, mut f, "Asset", "roof-slate")
+    inn_ui_press(mut scene, mut f, "Add to draft")?
+    let roofSwap = decode<structure.Swap>(std.json.encode(f.author.draft.steps[2].actions[0].get("swap")?))?
+    assert roofSwap.group == "inn" && roofSwap.part == "roof" && roofSwap.asset == "asset:roof-slate"
+
+    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "New building")?
+    stroke(mut f.author, f.client, context(), [maps.Point { x: 32, y: 16 }, maps.Point { x: 39, y: 23 }])?
+    inn_ui_choose(mut scene, mut f, "Part kind")
+    inn_ui_choose(mut scene, mut f, "Part kind")
+    inn_ui_choose(mut scene, mut f, "Part kind")
+    assert text(f.author.draft, "Part kind") == "wall"
+    for (field, value) in [("Group", "annex"), ("Asset", "annex"), ("Name", "Courtyard wing"),
+        ("Part", "wall"), ("Color", "c5c1cc")] { inn_ui_enter(mut scene, mut f, field, value) }
+    inn_ui_press(mut scene, mut f, "Add to draft")?
+    let annex = decode<structure.Asset>(std.json.encode(f.author.draft.steps[3].actions[0].get("asset")?))?
+    let annexPlace = decode<structure.Place>(std.json.encode(f.author.draft.steps[3].actions[1].get("place")?))?
+    assert annex.id == "asset:annex" && annex.parts[0].kind == "wall"
+    assert annexPlace.id == "annex" && annexPlace.x == 32 && annexPlace.y == 16
+
+    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "Flat stamp")?
+    stroke(mut f.author, f.client, context(), [maps.Point { x: 20, y: 8 }, maps.Point { x: 27, y: 15 }])?
+    for (field, value) in [("Group", "trace"), ("Asset", "trace-ink"), ("Name", "Inn trace"),
+        ("Part", "ink"), ("Color", "556655")] { inn_ui_enter(mut scene, mut f, field, value) }
+    inn_ui_press(mut scene, mut f, "Add to draft")?
+    let trace = decode<structure.Asset>(std.json.encode(f.author.draft.steps[4].actions[0].get("asset")?))?
+    assert trace.kind == "stamp" && trace.parts[0].kind == "stamp"
+    assert decode<structure.Place>(std.json.encode(f.author.draft.steps[4].actions[1].get("place")?))?.id == "trace"
+
+    inn_ui_press(mut scene, mut f, "Sites")?
+    inn_ui_press(mut scene, mut f, "Patch scan")?
+    for (field, value) in [("Patch", "lot"), ("X", "20"), ("Y", "8"), ("Width", "8"),
+        ("Height", "8"), ("Color", "c4cc99")] { inn_ui_enter(mut scene, mut f, field, value) }
+    inn_ui_press(mut scene, mut f, "Add to draft")?
+    let patch = decode<structure.Patch>(std.json.encode(f.author.draft.steps[5].actions[0].get("patch")?))?
+    assert patch.id == "lot" && patch.x == 20 && patch.y == 8 && patch.image ==
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert f.author.draft.steps.len() == 6 && dirty(f.author)
+}
