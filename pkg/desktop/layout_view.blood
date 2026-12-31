@@ -200,7 +200,7 @@ priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
     let allowed = if full { room - extra } else { room }
     TabStrip {
         first: (selected + 1).saturating_sub(std.num.max(count, 1)), selected, count,
-        width: std.num.min(160.0 * t.scale + gap, allowed / slots),
+        width: std.num.min(192.0 * t.scale + gap, allowed / slots),
         overflow: if full { t.control + extra } else { t.control },
     }
 }

@@ -106,6 +106,29 @@ test "mounted tabs retain the saved title and editor kind while private document
     assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
 }
 
+test "a roomy saved-title tab shows the full title beside its close action" {
+    let s = demo_desk()?
+    s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+    open_demo_session(mut s)
+    let pane = s.layout.tree.panes[0]
+    let tab = pane.tabs[0]
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let heading = ui.key("root").child("arrangement").child("heading").index(pane.id)
+    let tabId = heading.child("tabs").child("tab-${tab.id}")
+    let close = heading.child("tabs").child("close-${tab.id}").child("action")
+    let caption = heading.child("faces").child("tab-${tab.id}").child("caption")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(index) = scene.slab.shown.find(caption) else { fail mismatch() }
+    let decl = scene.slab.v.decl
+    let at = decl.text_at[index].to_u64()
+    let end = at + decl.text_len[index].to_u64()
+    assert (std.text.from_utf8_slice(decl.bytes[at..end]) ?? "") == "The Bell Below"
+    assert scene.control(tabId).is_some() && scene.control(close).is_some()
+    assert scene.a11y.speak(close).contains("Close tab") && scene.a11y.speak(close).contains("The Bell Below")
+}
+
 test "pane dividers have a full drag target and an aligned ratio in either direction" {
     for edge in [gmlayout.Edge.Right, .Bottom, .Left, .Top] {
         let s = chrome_fixture(940.0, 600.0, 1.5)?
