@@ -130,6 +130,15 @@ pub fn player_lost(mut owner: Owner) needs { puzzlerun.Native } {
     end_puzzle(mut owner)
 }
 
+pub fn player_event(mut owner: Owner, event: presenter.PlayerEvent, nowMs: u64)
+    needs { puzzlerun.Native } fails { contract.Problem } {
+    presenter.player_event(mut owner.display, event, nowMs)?
+    if event.event == "close" {
+        owner.motion = Motion {}
+        end_puzzle(mut owner)
+    }
+}
+
 pub fn ack(mut owner: Owner, frame: str, nowMs: u64) fails { contract.Problem } {
     presenter.ack(mut owner.display, frame, nowMs)?
 }

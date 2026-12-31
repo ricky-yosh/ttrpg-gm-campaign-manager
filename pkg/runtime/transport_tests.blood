@@ -1,5 +1,13 @@
 namespace runtime;
 
+test "native player close and blackout messages retain their generation" {
+    let closed = std.json.decode<presenter.PlayerEvent>(r#"{"generation":"g1","event":"close"}"#)?
+    let blanked = std.json.decode<presenter.PlayerEvent>(r#"{"generation":"g2","event":"blackout"}"#)?
+    assert closed.generation == "g1" && closed.event == "close"
+    assert blanked.generation == "g2" && blanked.event == "blackout"
+    assert (try std.json.decode<presenter.PlayerEvent>(r#"{"generation":"g1","event":"close","extra":true}"#)).is_err()
+}
+
 test "activity clears notify watchers even without a new revision" {
     let clients = bindings()
     let update = wire.parse_request(changed(clients, 18, 0)?)?

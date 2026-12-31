@@ -114,6 +114,27 @@ priv fn player_event(mut clients: Sessions, mut server: ipc.Server, mut owner: e
     }
     if event.kind == "open" { return }
     if event.kind == "frame" {
+        if event.frame.contains("\"event\"") {
+            let message = std.json.decode<presenter.PlayerEvent>(event.frame) catch {
+                std.json.Bad { .. } => {
+                    close_player(mut clients, mut server)
+                    engine.player_lost(mut owner)
+                    return
+                }
+            }
+            engine.player_event(mut owner, message, now) catch {
+                contract.Problem { kind, .. } => {
+                    if (kind == "conflict.version" || kind == "presenter.pending") && engine.player_active(owner) {
+                        return
+                    }
+                    close_player(mut clients, mut server)
+                    engine.player_lost(mut owner)
+                    return
+                }
+            }
+            if message.event == "close" { close_player(mut clients, mut server) }
+            return
+        }
         let ack = try engine.ack(mut owner, event.frame, now)
         if ack.is_ok() { return }
         if ack is .Err(e) {
