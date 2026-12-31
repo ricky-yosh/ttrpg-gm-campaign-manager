@@ -367,6 +367,10 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
     let ink = gmstyle.style(mut v, theme, if x.pending { .Pending } else { .Status })
     v.text_box("state", label, .Fill, .Fixed { pt: std.num.min(32.0, 20.0 * theme.scale) }, ink)
     if !s.ctrl.trusted || stopping(s) { return }
+    if s.width < 760.0 {
+        emergency(s, theme, true, mut v)
+        return
+    }
     let compact = s.width < 1040.0 * theme.scale
     if !t.motion.tool.is_empty() {
         bar_action(mut v, theme, "cancel", "Cancel Live  ·  Esc", "xmark.circle", press(t, .CancelLive))
