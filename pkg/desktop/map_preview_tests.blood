@@ -25,3 +25,34 @@ test "map preview includes the current artwork and binds only player fog setting
     assert !valid_selection(s, choice)
     assert s.press.is_none() && s.table.content.is_none()
 }
+
+test "Map hover preserves a sibling editor's focus while captured movement stays with the pressed map" {
+    let s = editor_pair()?
+    let editor = s.active
+    let map = gmlayout.editors(s.layout)[1]
+    let origin = ticket(s, 1, map)
+    assert accepts(s, origin)
+    let input = client.Editor { focus: "records/search", search: "Inn", anchor: 1, caret: 3 }
+    client.set_input(mut s.c, editor, input.clone())
+    let cmds = ui.Cmds.new<Msg>()
+    for kind in [ui.InputKind.Move, .Leave, .Blur, .Cancel] {
+        on(mut s, .Native(origin, .Board(conceal_input(kind, 96.0, 72.0))), mut cmds)
+        assert s.active == editor && gmlayout.active(s.layout) == editor && client.input(s.c, editor) == input
+    }
+    on(mut s, .Native(origin, .Board(.Choose(.Pan))), mut cmds)
+    assert s.active == map && s.tab == .Map
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let canvas = layout_parent(map).child("workspace").child("map").child("panel").child("canvas")
+    let .Some(rect) = scene.rect_of(canvas) else { fail mismatch() }
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+    assert !gmmap.focus_idle(s.board)
+    scene.input_with(mut s, .Move { x: rect.x - 12.0, y }, command_view, command_input)
+    assert s.active == map && !gmmap.focus_idle(s.board)
+    scene.input_with(mut s, .Up { x: rect.x - 12.0, y }, command_view, command_input)
+    assert gmmap.focus_idle(s.board) && s.ordinary.is_none() && client.input(s.c, editor) == input
+}
