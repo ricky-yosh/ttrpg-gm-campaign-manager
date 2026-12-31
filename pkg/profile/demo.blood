@@ -1,0 +1,37 @@
+namespace profile;
+
+priv fn valid_demo_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let byte = id.byte(i)
+        if byte == '-' || byte == '_' || (byte >= '0' && byte <= '9') { continue }
+        if (byte < 'a' || byte > 'z') && (byte < 'A' || byte > 'Z') { return false }
+    }
+    true
+}
+
+priv fn demo_marker(campaign: str, epoch: str) -> str needs { vault.Native } fails { std.os.Errno } {
+    if !valid_demo_id(campaign) || !valid_demo_id(epoch) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let identity: Vec<str> = [campaign.clone(), epoch.clone()]
+    let digest = vault.digest(std.bytes.of_str(std.json.encode(identity)))
+    "demo-$digest"
+}
+
+pub fn remember_demo(root: str, campaign: str, epoch: str)
+    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
+    write(root, demo_marker(campaign, epoch)?, "1")?
+}
+
+pub fn is_demo(root: str, campaign: str, epoch: str) -> bool
+    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
+    let name = demo_marker(campaign, epoch) catch {
+        std.os.Errno { .. } => return false
+    }
+    let value = read(root, name, 1) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return false
+        std.os.Errno { code } => fail std.os.Errno { code }
+    }
+    value == "1"
+}
