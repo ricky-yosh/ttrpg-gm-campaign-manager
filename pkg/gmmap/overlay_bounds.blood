@@ -4,9 +4,9 @@ priv const TOOL_SIZE: f32 = 36.0
 priv const ZOOM_SIZE: f32 = 32.0
 priv const GAP: f32 = 4.0
 priv const PAD: f32 = 4.0
-priv const ZOOM_PAD: f32 = 6.0
-priv const ZOOM_GAP: f32 = 2.0
-priv const INSET: f32 = 14.0
+priv const ZOOM_PAD: f32 = 4.0
+priv const ZOOM_GAP: f32 = 4.0
+priv const INSET: f32 = 16.0
 
 priv fn tool_rect(s: State) -> ui.Rect {
     let scale = s.theme.scale

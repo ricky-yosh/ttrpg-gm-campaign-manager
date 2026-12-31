@@ -66,7 +66,11 @@ priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample
 priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample,
     keyboard: bool, approvedCells: Option<maps.Fog>) fails { contract.Problem } {
     cancel(mut s)
-    if !inside(s.board.map, p) || !current(s, c, ctx) { return }
+    if !current(s, c, ctx) { return }
+    if !inside(s.board.map, p) {
+        s.missedMarker = s.tool == .Move
+        return
+    }
     if s.tool != .Pan && !s.sheet.todo.is_empty() {
         s.status = "Wait for the visible artwork to load."
         return
@@ -77,7 +81,7 @@ priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: map
     let g = Gesture { active: true, keyboard, origin: p }
     if s.tool == .Move {
         let chosen = if keyboard { find(s.board, s.marker) } else { hit(s.board, p, transform(s.camera, s.board.map)) }
-        let .Some(index) = chosen else { return }
+        let .Some(index) = chosen else { s.missedMarker = true; return }
         let a = s.board.markers[index]
         s.marker = a.id.clone()
         g.id = a.id.clone()
@@ -87,14 +91,7 @@ priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: map
         g.grab = maps.Sample { x: at.x - p.x, y: at.y - p.y }
         if token { g.drag = .Some(maps.begin_drag(binding(ctx), c.cache.rows, a.id)?) }
     } else if s.tool == .Reveal || s.tool == .Conceal {
-        if s.fog.failed {
-            s.status = "Fog is unavailable. Reopen the map before painting."
-            return
-        }
-        if s.board.fog.is_empty() {
-            s.status = "Add a fog layer in Records to use the brush."
-            return
-        }
+        if !can_reveal(s) { s.status = fog_guidance(s); return }
         g.id = s.board.fog.clone()
         g.version = s.board.fogVersion.clone()
         if approvedCells is .Some(mask) {

@@ -78,6 +78,11 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
         let token = a.id.starts_with("token:")
         let p = center(s.board.map, token, a.point)
         let color = if token { ui.Color.srgb(30, 102, 187, 1.0) } else { ui.Color.srgb(174, 73, 18, 1.0) }
+        if a.id == s.hoveredMarker && s.tool == .Move {
+            let (dark, light) = gmstyle.map_outline(s.theme)
+            badge(mut v, t, p, token, ui.Color.clear(), dark, 16.0)
+            badge(mut v, t, p, token, ui.Color.clear(), light, 14.0)
+        }
         if a.id == s.marker { badge(mut v, t, p, token, ui.Color.clear(), selection, 12.0) }
         let ink = if a.hidden { ui.Color.srgb(34, 40, 55, 1.0) } else { color }
         let edge = if a.hidden { color } else { ui.Color.srgb(255, 255, 255, 1.0) }
@@ -312,7 +317,7 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     }
     let stamp = fog_cursor(mut v, s, t)
     mark(mut v, s, t)
-    fog_label(mut v, s, c, t, stamp)
+    let fogLabel = fog_label(mut v, s, c, t, stamp)
     let labels = if measurement(s) is .Some(span) && span.pixels != 0 {
         ruler(mut v, s, c, t, span)
     } else { marker_labels(mut v,s,t,stamp) }
@@ -337,6 +342,9 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
         }
     }
     v.end(move figures)
+    if ctx.detail.is_none() && ctx.frame.highlights.is_empty() {
+        tool_guidance(mut v, s, c, t, labels, stamp, fogLabel)
+    }
     draw_brush(mut v, s, t, at)
     if ctx.detail is .Some(detail) {
         if detail.overlay && detail.movement is .Some(path) { history(mut v, s, c, t, labels, path, detail.id, 1.0, style) }

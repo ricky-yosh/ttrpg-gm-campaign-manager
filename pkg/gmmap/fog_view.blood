@@ -97,16 +97,16 @@ priv fn fog_cursor<M>(mut v: ui.View<M>, s: State, t: Transform) -> ui.Rect {
     area
 }
 
-priv fn fog_label<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, area: ui.Rect) {
-    if area.w <= 0.0 || area.h <= 0.0 { return }
+priv fn fog_label<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, area: ui.Rect) -> ui.Rect {
+    if area.w <= 0.0 || area.h <= 0.0 { return ui.Rect.zero() }
     let active = gmstyle.appearance(s.theme,.Active)
-    let .Some(light) = active.color else { return }
-    let .Some(dark) = gmstyle.appearance(s.theme,.Text).color else { return }
-    let text = if s.gesture.presenting { "Live reveal" }
-        else if s.tool == .Reveal { "Private reveal" } else { "Private conceal" }
+    let .Some(light) = active.color else { return ui.Rect.zero() }
+    let .Some(dark) = gmstyle.appearance(s.theme,.Text).color else { return ui.Rect.zero() }
+    let scope = if s.gesture.presenting { "Live" } else { "Private" }
+    let text = if s.tool == .Reveal { "$scope reveal" } else { "$scope conceal" }
     let width = v.measure_text(text,active.font) + 3.0*s.theme.gap
     let at = callout_box(mut v, s, c, t, area, width, s.theme.control, area)
-    if at.w == 0.0 { return }
+    if at.w == 0.0 { return at }
     let style = v.style(ui.Style { color:active.color, font:active.font })
     let height = 16.0 * s.theme.scale
     let pad = ui.Insets { left:at.x + 1.5*s.theme.gap, top:at.y + (at.h - height) / 2.0 }
@@ -115,4 +115,5 @@ priv fn fog_label<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform,
             border_w:1.0, border_color:light })
         v.text_box("label",text,.Fixed { pt:at.w - 3.0*s.theme.gap },.Fixed { pt:height },style)
     }
+    at
 }
