@@ -12,15 +12,23 @@ pub fn page<M>(mut scene: ui.Scene<M>, down: bool) -> bool {
         let .Some(view) = scene.rect_of(id) else { return false }
         let .Some(range) = scene.scroll_range(view.x + view.w * 0.5, view.y + view.h * 0.5) else { return false }
         if range.key != id.bits { return false }
-        let distance = range.height * 0.85
-        let moved = scene.eph.scroll_by(id, if down { distance } else { -distance }, range.most, scene.now_ns)
-        if moved {
-            scene.scroll_moved = true
-            scene.invalidate()
-        }
-        return moved
+        return page_view(mut scene, id, range.height, range.most, down)
     }
     false
+}
+
+pub fn page_scroll<M>(mut scene: ui.Scene<M>, id: ui.Id, down: bool) -> bool {
+    if scene.eph.grip.is_some() || scene.eph.drag.is_some() || scene.eph.input_grip.is_some() { return false }
+    let .Some(range) = scene.scroll_range_of(id) else { return false }
+    page_view(mut scene, id, range.height, range.most, down)
+}
+
+priv fn page_view<M>(mut scene: ui.Scene<M>, id: ui.Id, height: f32, most: f32, down: bool) -> bool {
+    let distance = height * 0.85
+    if !scene.eph.scroll_by(id, if down { distance } else { -distance }, most, scene.now_ns) { return false }
+    scene.scroll_moved = true
+    scene.invalidate()
+    true
 }
 
 pub fn reveal_stop<M>(mut scene: ui.Scene<M>, panel: ui.Id, previous: ui.Id) -> bool {

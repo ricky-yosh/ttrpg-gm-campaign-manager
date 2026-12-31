@@ -224,13 +224,24 @@ test "a new CLI edit leaves the read-only comparison on its selected change thro
     assert s.auxiliary.comparison.open && s.auxiliary.comparisonSelection == .Some(gmactivity.open_comparison(2, "pin:p"))
     activity_move(mut s, "agent", 23, 15)?
     auxiliary_reconcile(mut s)
-    let scene = ui.Scene.open<Msg>(1024, 680.0, 560.0)
+    let generation = s.auxiliary.comparison.generation
+    s.auxiliary.comparison = auxiliary_bound_window(s.auxiliary.comparison, 19, true)
+    let scene = ui.Scene.open<Msg>(1024, 380.0, 200.0)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw_comparison_test)
     assert scene.a11y.speak(ui.key("auxiliary").child("heading")).contains("Revision 2")
     assert s.c.cache.cursor == 3 && !s.auxiliary.comparison.expired
+    let sides = ui.key("auxiliary").child("sides")
+    assert scene.scroll_of(sides) == 0.0
+    on(mut s, .Auxiliary(.ComparisonPage(generation - 1, true)), mut cmds)
+    assert s.auxiliary.comparison.page.is_none()
+    scene.input_with(mut s, .Key { key: .PageDown }, draw_comparison_test, command_input)
+    assert page_comparison(mut s, mut scene) && scene.scroll_of(sides) > 0.0
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw_comparison_test)
+    scene.input_with(mut s, .Key { key: .PageUp }, draw_comparison_test, command_input)
+    assert page_comparison(mut s, mut scene) && scene.scroll_of(sides) == 0.0
     scene.input_with(mut s, .Key { key: .Escape }, draw_comparison_test, command_input)
     assert !s.auxiliary.comparison.open && s.auxiliary.comparisonSelection.is_none()
     assert s.auxiliaryFocusReturn == .Some(AuxiliaryOrigin { owner:origin, focus:key })

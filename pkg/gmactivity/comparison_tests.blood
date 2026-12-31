@@ -53,6 +53,40 @@ priv fn comparison_view(w: ComparisonWindow, mut v: ui.View<()>) {
     }
 }
 
+priv struct DetailWindow { detail: client.Detail, theme: gmstyle.Theme }
+
+priv fn detail_view(w: DetailWindow, mut v: ui.View<()>) {
+    v.col("root", ui.Box.fill()) { mut body => draw_detail(w.detail, w.theme, mut body) }
+}
+
+priv fn comparison_input_view(w: ComparisonWindow, mut v: ui.View<()>) { comparison_view(w, mut v) }
+
+priv fn comparison_input(mut _w: ComparisonWindow, move _msg: (), move cmds: ui.Cmds<()>) -> ui.Cmds<()> { cmds }
+
+priv fn comparison_fixture(before_value: str, after_value: str) -> client.State fails { contract.Problem } {
+    let c = client.open()
+    let cursor = client.attach(mut c, binding(), 0)?
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1",
+        body: std.json.encode(maps.MapRecord { name: "Map", width: 64, height: 64 }) })
+    let before = contract.Row { id: "pin:a", version: "1",
+        body: std.json.encode(maps.Pin { map: "map:m", label: before_value.clone(), x: 2, y: 3 }) }
+    let after = contract.Row { id: "pin:a", version: "2",
+        body: std.json.encode(maps.Pin { map: "map:m", label: after_value.clone(), x: 5, y: 5 }) }
+    rows.insert("pin:a", after.clone())
+    let stream = sync.stream()
+    let request = sync.Request { binding: binding(), allowed: true, nowMs: 1 }
+    let part = sync.start(mut stream, request, true, cursor, 2, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, binding(), part, 1, sync.Limits {})?
+    let access = audit.classify(after, maps.links(after)?, rows)?
+    let change = contract.Change { before, after, oldAccess: access.clone(), newAccess: access, geometry: "1" }
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "2", key: "k",
+        actor: "agent", origin: "cli", method: "pin.move", changes: [change] }
+    client.refresh(mut c, binding(), [group], "0")?
+    let _ = client.command(mut c, "Agent Activity")
+    c
+}
+
 test "comparison presents readable before and after fields in native read-only content" {
     let w = ComparisonWindow {
         c: fixture()?, view: context().view, selection: open_comparison(2, "pin:a"),
@@ -62,12 +96,12 @@ test "comparison presents readable before and after fields in native read-only c
     defer scene.close()
     let shell = ui.FakeShell {}
     let _ = scene.step_with(w, mut shell, ui.OutlineText {}, comparison_view)
-    let before = ui.key("root").child("sides").child("before").child("before-title")
-    let after = ui.key("root").child("sides").child("after").child("after-title")
+    let before = ui.key("root").child("sides").child("columns").child("before").child("before-title")
+    let after = ui.key("root").child("sides").child("columns").child("after").child("after-title")
     assert scene.a11y.speak(before).contains("Before")
     assert scene.a11y.speak(after).contains("After")
-    assert scene.a11y.speak(ui.key("root").child("sides").child("before").child("field-x").child("value")).contains("2")
-    assert scene.a11y.speak(ui.key("root").child("sides").child("after").child("field-x").child("value")).contains("5")
+    assert scene.a11y.speak(ui.key("root").child("sides").child("field-x").child("before").child("value")).contains("2")
+    assert scene.a11y.speak(ui.key("root").child("sides").child("field-x").child("after").child("value")).contains("5")
     assert scene.a11y.node(ui.key("root").child("heading")).is_some()
     assert !w.c.editor.composition.is_empty() && w.c.panel.selected == 0 && !w.c.mapOpen
 }
@@ -87,4 +121,84 @@ test "compact comparison stacks before and after sections accessibly" {
     assert scene.a11y.speak(after).contains("After")
     assert scene.a11y.speak(ui.key("root").child("sides").child("before").child("field-x").child("value")).contains("2")
     assert scene.a11y.speak(ui.key("root").child("sides").child("after").child("field-x").child("value")).contains("5")
+}
+
+test "wide comparison pairs asymmetric fields before the next field row" {
+    let beforeValue = "Before a long synthetic field value "
+    for _ in 0..48 { beforeValue.push("before text ") }
+    let w = DetailWindow {
+        detail: client.Detail { id: "pin:a", revision: 2, removed: false, fields: [
+            audit.Field { name: "y", before: .Some(.Str("3")), after: .Some(.Str("5")) },
+            audit.Field { name: "label", before: .Some(.Str(beforeValue)), after: .Some(.Str("After")) },
+            audit.Field { name: "x", before: .Some(.Str("2")), after: .Some(.Str("5")) },
+        ] },
+        theme: gmstyle.sea_glass(gmstyle.Preferences {}),
+    }
+    let scene = ui.Scene.open<()>(512, 680.0, 760.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, detail_view)
+    let sides = ui.key("root").child("sides")
+    let beforeX = sides.child("field-x").child("before")
+    let afterX = sides.child("field-x").child("after")
+    let beforeLabel = sides.child("field-label").child("before")
+    let afterLabel = sides.child("field-label").child("after")
+    let beforeY = sides.child("field-y").child("before")
+    let afterY = sides.child("field-y").child("after")
+    let .Some(beforeXRect) = scene.rect_of(beforeX) else { fail stale() }
+    let .Some(afterXRect) = scene.rect_of(afterX) else { fail stale() }
+    let .Some(beforeLabelRect) = scene.rect_of(beforeLabel) else { fail stale() }
+    let .Some(afterLabelRect) = scene.rect_of(afterLabel) else { fail stale() }
+    let .Some(beforeYRect) = scene.rect_of(beforeY) else { fail stale() }
+    let .Some(afterYRect) = scene.rect_of(afterY) else { fail stale() }
+    assert beforeXRect.y == afterXRect.y
+    assert beforeLabelRect.y == afterLabelRect.y
+    assert beforeYRect.y == afterYRect.y
+    let .Some(longValue) = scene.rect_of(beforeLabel.child("value")) else { fail stale() }
+    let .Some(shortValue) = scene.rect_of(afterLabel.child("value")) else { fail stale() }
+    assert longValue.h > shortValue.h
+    assert beforeLabelRect.y >= beforeYRect.bottom() && afterLabelRect.y >= afterYRect.bottom()
+    assert beforeXRect.y >= beforeLabelRect.bottom() && afterXRect.y >= afterLabelRect.bottom()
+}
+
+test "long comparison values wrap and remain reachable in the native scroll viewport" {
+    let beforeLabel = "Before a long synthetic field value "
+    let afterLabel = "After a long synthetic field value "
+    for _ in 0..40 {
+        beforeLabel.push("before text ")
+        afterLabel.push("after text ")
+    }
+    let w = ComparisonWindow {
+        c: comparison_fixture(beforeLabel, afterLabel)?, view: context().view,
+        selection: open_comparison(2, "pin:a"), authorized: true,
+        theme: gmstyle.sea_glass(gmstyle.Preferences { scale: 1.5 }),
+    }
+    let scene = ui.Scene.open<()>(512, 420.0, 240.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, comparison_view)
+    let sides = ui.key("root").child("sides")
+    let .Some(viewport) = scene.rect_of(sides) else { fail stale() }
+    assert scene.a11y.node(sides) is .Some(node) && node.role == .ScrollView
+    assert scene.scroll_of(sides) == 0.0
+    let .Some(range) = scene.scroll_range_of(sides) else { fail stale() }
+    assert range.most > 0.0
+    scene.input_with(mut w, .Wheel { x: viewport.x + 8.0, y: viewport.y + 8.0, dy: 180.0 },
+        comparison_input_view, comparison_input)
+    assert scene.scroll_of(sides) > 0.0
+    assert scene.a11y.speak(sides.child("before").child("field-label").child("value")).contains("Before")
+}
+
+test "comparison access loss shows only unavailable state" {
+    let w = ComparisonWindow {
+        c: fixture()?, view: context().view, selection: open_comparison(2, "pin:a"),
+        authorized: false, theme: gmstyle.sea_glass(gmstyle.Preferences {}),
+    }
+    let scene = ui.Scene.open<()>(256, 420.0, 280.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, comparison_view)
+    assert scene.a11y.speak(ui.key("root").child("unavailable")).contains("no longer available")
+    assert scene.a11y.node(ui.key("root").child("heading")).is_none()
+    assert scene.a11y.node(ui.key("root").child("sides")).is_none()
 }

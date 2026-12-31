@@ -23,6 +23,7 @@ priv struct AuxiliaryWindow {
     bound: bool = false,
     visible: bool = false,
     reveal: bool = false,
+    page: Option<bool> = .None,
 }
 
 @derive(Copy, std.Eq)
@@ -49,6 +50,7 @@ priv struct AuxiliaryReturn {
 priv enum AuxiliaryMessage {
     Close(AuxiliaryKind, u64)
     Settings(u64, gmactivity.Msg)
+    ComparisonPage(u64, bool)
 }
 
 priv fn auxiliary_id(kind: AuxiliaryKind) -> u64 {
@@ -112,6 +114,7 @@ priv fn auxiliary_open_comparison(mut windows: AuxiliaryWindows, origin: Auxilia
     if result != .Rejected {
         windows.comparisonSelection = .Some(gmactivity.open_comparison(revision, target))
         windows.comparison.expired = false
+        windows.comparison.page = .None
     }
     result
 }
@@ -184,6 +187,13 @@ priv fn auxiliary_event(mut s: State, move message: AuxiliaryMessage, mut cmds: 
                 s.auxiliaryFocusReturn = .Some(returned.origin)
             }
         }
+        .ComparisonPage(generation, down) => {
+            let slot = s.auxiliary.comparison
+            if slot.open && slot.generation == generation && slot.bound && !slot.expired &&
+                auxiliary_allowed(s) && client.ready(s.c) {
+                s.auxiliary.comparison.page = .Some(down)
+            }
+        }
         .Settings(generation, child) => {
             if !auxiliary_current(s.auxiliary.settings, s.auxiliary.comparison, .Settings, generation) || !auxiliary_allowed(s) { return }
             let slot = s.auxiliary.settings
@@ -225,6 +235,8 @@ priv fn draw_comparison_auxiliary(s: State, mut v: ui.View<Msg>) {
     v.describe_pane_title("Activity comparison")
     let generation = s.auxiliary.comparison.generation
     v.key(.Escape, ui.Mods {}, .Auxiliary(.Close(.Comparison, generation)))
+    v.key(.PageDown, ui.Mods {}, .Auxiliary(.ComparisonPage(generation, true)))
+    v.key(.PageUp, ui.Mods {}, .Auxiliary(.ComparisonPage(generation, false)))
     let .Some(selection) = s.auxiliary.comparisonSelection.clone() else { return }
     let view = client.View { editor: s.active, ..s.ctx.view.clone() }
     gmactivity.draw_comparison(selection, s.c, view,
@@ -262,6 +274,12 @@ priv fn auxiliary_drain_retired(mut windows: AuxiliaryWindows) needs { routing.N
     for binding in move retired { routing.retire(binding.handle, binding.generation) }
 }
 
+priv fn page_comparison(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(down) = std.mem.replace(mut s.auxiliary.comparison.page, .None) else { return false }
+    if !auxiliary_allowed(s) || !client.ready(s.c) || s.auxiliary.comparison.expired { return false }
+    gmstyle.page_scroll(mut scene, ui.key("auxiliary").child("sides"), down)
+}
+
 priv fn auxiliary_service(mut s: State, mut runner: ui.app.Runner<u64, Msg>)
     needs { routing.Native, ui.WindowHost } {
     auxiliary_drain_retired(mut s.auxiliary)
@@ -285,6 +303,13 @@ priv fn auxiliary_service(mut s: State, mut runner: ui.app.Runner<u64, Msg>)
                 current.visible = true
                 auxiliary_set(mut s.auxiliary, kind, current)
                 s.changed = true
+            }
+            if kind == .Comparison && slot.page.is_some() && runner.find_slot(id) is .Some(index) {
+                let window = runner.take_slot(index)
+                if move window is .Some(w) {
+                    defer runner.restore_slot(index, move w)
+                    if page_comparison(mut s, mut w.session.scene) { w.session.dirty = true }
+                }
             }
             continue
         }

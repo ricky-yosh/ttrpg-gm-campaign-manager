@@ -29,21 +29,70 @@ pub fn resolve_comparison(mut selection: ComparisonSelection, c: client.State, v
     .Some(detail)
 }
 
+priv fn side_heading<M>(before: bool, theme: gmstyle.Theme, mut v: ui.View<M>) {
+    gmstyle.text(mut v, theme, if before { "before-title" } else { "after-title" },
+        if before { "Before" } else { "After" }, .PanelTitle)
+}
+
+priv fn comparison_card<M>(key: str, name: str, value: Option<std.json.Value>, theme: gmstyle.Theme,
+    mut v: ui.View<M>) {
+    let card = v.open_col(key, ui.Box {
+        w: .Fill, gap: gmstyle.space(.Related), pad: ui.Insets.all(gmstyle.space(.Related)),
+        style: v.style(gmstyle.appearance(theme, .Inset)),
+    })
+    defer v.end(move card)
+    gmstyle.text(mut v, theme, "name", name, .RowTitle)
+    gmstyle.text(mut v, theme, "value", field_value(value), .Text)
+}
+
 priv fn side<M>(detail: client.Detail, before: bool, theme: gmstyle.Theme,
     mut v: ui.View<M>)
 {
-    gmstyle.text(mut v, theme, if before { "before-title" } else { "after-title" },
-        if before { "Before" } else { "After" }, .PanelTitle)
+    side_heading(before, theme, mut v)
     if detail.fields.is_empty() {
         gmstyle.text(mut v, theme, if before { "before-empty" } else { "after-empty" }, "No readable field changes.", .Status)
         return
     }
     for field in detail.fields {
         let value = if before { field.before } else { field.after }
-        let row = v.open_col("field-${field.name}", ui.Box.col(gmstyle.space(.Related)))
-        defer v.end(move row)
-        gmstyle.text(mut v, theme, "name", field.name, .RowTitle)
-        gmstyle.text(mut v, theme, "value", field_value(value), .Text)
+        comparison_card("field-${field.name}", field.name, value, theme, mut v)
+    }
+}
+
+priv fn draw_detail<M>(detail: client.Detail, theme: gmstyle.Theme, mut v: ui.View<M>)
+{
+    gmstyle.text(mut v, theme, "heading", "Revision ${detail.revision} · ${detail.id}", .Title)
+    let wide = v.vw >= 640.0 * theme.scale
+    v.scroll("sides", ui.Box { w: .Fill, h: .Fill, gap: gmstyle.space(.Group) }) { mut sides =>
+        sides.describe_label("Comparison details · scroll to review all fields")
+        if wide {
+            sides.row("columns", ui.Box.row(gmstyle.space(.Section))) { mut row =>
+                row.col("before", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                    side_heading(true, theme, mut column)
+                }
+                row.col("after", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                    side_heading(false, theme, mut column)
+                }
+            }
+            if detail.fields.is_empty() {
+                gmstyle.text(mut sides, theme, "empty", "No readable field changes.", .Status)
+            } else {
+                for field in detail.fields {
+                    sides.row("field-${field.name}", ui.Box { w: .Fill, gap: gmstyle.space(.Section), align: .Start }) { mut pair =>
+                        comparison_card("before", field.name, field.before, theme, mut pair)
+                        comparison_card("after", field.name, field.after, theme, mut pair)
+                    }
+                }
+            }
+        } else {
+            sides.col("before", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                side(detail, true, theme, mut column)
+            }
+            gmstyle.divider(mut sides, theme, "comparison-divider")
+            sides.col("after", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                side(detail, false, theme, mut column)
+            }
+        }
     }
 }
 
@@ -55,25 +104,5 @@ pub fn draw_comparison<M>(selection: ComparisonSelection, c: client.State, view:
         gmstyle.text(mut v, theme, "unavailable", "This comparison is no longer available.", .Status)
         return
     }
-    gmstyle.text(mut v, theme, "heading", "Revision ${detail.revision} · ${detail.id}", .Title)
-    if v.vw >= 640.0 {
-        v.row("sides", ui.Box.row(gmstyle.space(.Section))) { mut row =>
-            row.col("before", ui.Box.col(gmstyle.space(.Group))) { mut column =>
-                side(detail, true, theme, mut column)
-            }
-            row.col("after", ui.Box.col(gmstyle.space(.Group))) { mut column =>
-                side(detail, false, theme, mut column)
-            }
-        }
-    } else {
-        v.col("sides", ui.Box.col(gmstyle.space(.Group))) { mut column =>
-            column.col("before", ui.Box.col(gmstyle.space(.Group))) { mut side_column =>
-                side(detail, true, theme, mut side_column)
-            }
-            gmstyle.divider(mut column, theme, "comparison-divider")
-            column.col("after", ui.Box.col(gmstyle.space(.Group))) { mut side_column =>
-                side(detail, false, theme, mut side_column)
-            }
-        }
-    }
+    draw_detail(detail, theme, mut v)
 }
