@@ -24,8 +24,10 @@ test "J2-U.6 a protected detached window conceals the pending Dock destination a
             let (main, owner) = shield_pair(mut s, mut runner)?
             let held = hold_display(mut s)?
             let side = write_sibling(mut s, mut runner, owner, "WestX", "Ag")?
-            assert runner.send(mut s, 2, .Native(owner, .Layout(.Menu(.Dock(owner.editor)))), on)
             let primary = write_sibling(mut s, mut runner, main, "EastX", "Map")?
+            assert runner.send(mut s, 2, .Native(owner, .Layout(.Menu(.Dock(owner.editor)))), on)
+            assert runner.send(mut s, 1, .Native(main, .Find), on)
+            assert !s.palette.open
             s.notice = "Saved revision 1"
             s.changed = true
             sibling_frame(mut s, mut runner)
@@ -41,7 +43,8 @@ test "J2-U.6 a protected detached window conceals the pending Dock destination a
             let slot = runner.take_slot(at)
             let .Some(w) = move slot else { fail mismatch() }
             assert !hidden.is_empty() && w.session.scene.a11y.speak(destination).contains(hidden)
-            assert w.session.scene.rect_of(body).is_some() && w.session.scene.control(query_id()).is_some()
+            assert w.session.scene.rect_of(body).is_some() && w.session.scene.control(query_id()).is_none()
+            assert w.session.scene.control(cue_id()).is_some()
             assert w.session.scene.a11y.speak(root.child("message")).contains(s.notice)
             runner.restore_slot(at, move w)
             assert s.active == main.editor && s.arrange.panel is .Dock(id) && id == owner.editor
@@ -52,7 +55,7 @@ test "J2-U.6 a protected detached window conceals the pending Dock destination a
             sibling_frame(mut s, mut runner)
             let visible = runner.take_slot(at)
             let .Some(protected) = move visible else { fail mismatch() }
-            for label in [destination, root.child("dock"), root.child("cancel"), root.child("message"), body, query_id()] {
+            for label in [destination, root.child("dock"), root.child("cancel"), root.child("message"), body, query_id(), cue_id()] {
                 assert protected.session.scene.rect_of(label).is_none() && protected.session.scene.a11y.node(label).is_none()
             }
             let names = std.text.from_utf8_slice(protected.session.scene.a11y.curr.name_bytes())?

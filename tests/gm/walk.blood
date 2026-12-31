@@ -54,7 +54,7 @@ priv fn private_walk() -> Vec<WalkPhase> {
             .Capture("map"),
             .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
             .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve").child("action")),
-            .Click(query_id()), .Type("Agent Activity"), .Capture("search"), .Click(cue_id()), .Capture("activity"),
+            .Click(cue_id()), .Type("Agent Activity"), .Capture("search"), .Key(13,0), .Capture("activity"),
             .Key('k',1), .Type("Agent Activity"), .Key(13,0), .Capture("again"),
             .Click(activity_parent(1).child("actors").child("options").child("action")),
             .Click(activity_parent(1).child("feedback").child("follow")), .Click(gmactivity.focus_id(activity_parent(1))),

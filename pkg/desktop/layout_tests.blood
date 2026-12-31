@@ -121,7 +121,7 @@ test "search toggles independent Focus and Maximize with unchanged saved layout 
     assert before.is_some() && layout_bounds(s, 4).is_some()
     for name in ["Maximize", "Focus mode", "Restore Layout", "Focus mode"] {
         s.query.set(name)
-        assert search(s) == name
+        assert palette_select_name(s) == name
         update(mut s, .Run, mut cmds)?
         assert s.layout.tree == old && s.table.current == held && s.query.value.is_empty()
         assert s.press.is_none() && !s.table.stop && s.ordinary.is_none() && s.privateCall.is_none()

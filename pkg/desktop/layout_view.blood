@@ -482,4 +482,6 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     preview_overlay(s, mut v)
     if close_visible(s) { close_decision(s, t, mut v) }
     draw_hint(s, t, mut v)
+    let frame = layout_frame(s)
+    palette_draw(s, 1, 0, frame.w, frame.h, mut v)
 }

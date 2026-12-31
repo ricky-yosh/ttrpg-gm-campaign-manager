@@ -99,6 +99,7 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             if s.active != 0 && gmlayout.host(s.layout, s.active) == host.id && gmforms.restore_link_scroll(mut s.forms) {
                 if gmforms.restore_scroll(s.forms, s.c, mut w.session.scene, r.now_ns()) { w.session.dirty = true }
             }
+            if host.id == 1 && reveal_command(mut s, mut w.session.scene) { w.session.dirty = true }
             if host.id == 1 && inspecting_editor(s) != 0 && gmstyle.reveal_stop(mut w.session.scene,preview_id(),s.focus) {
                 w.session.dirty = true
             }

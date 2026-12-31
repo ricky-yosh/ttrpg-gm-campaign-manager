@@ -1,41 +1,34 @@
 namespace desktop;
 
-test "command search feedback spans its input and keeps the cue independent" {
+test "the full command trigger opens the focused palette and Escape returns focus" {
     for scale in [1.0f32, 1.5, 2.0] {
         let s = chrome_fixture(1180.0, 760.0, scale)?
+        s.layout.focus = false
         let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
         defer scene.close()
+        scene.prefer(.Instant)
         let host = ui.FakeShell {}
-        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let field = query_id()
-        let cue = cue_id()
-        let .Some(field_bounds) = scene.rect_of(field) else { fail mismatch() }
-        let .Some(cue_bounds) = scene.rect_of(cue) else { fail mismatch() }
-        let field_style = shown_style(scene, field)?
-        let cue_style = shown_style(scene, cue)?
-        assert field_style.focus_for == field
-        assert field_style.bg == .Some(ui.Color.clear())
-        assert field_style.hover_bg.is_some() && field_style.pressed_bg.is_some()
-        assert field_style.hover_bg != field_style.pressed_bg
-        assert cue_style.focus_for == cue
-        assert field_bounds.right() <= cue_bounds.x && cue_bounds.right() <= s.width
-
-        let middle = field_bounds.y + field_bounds.h * 0.5
-        for x in [field_bounds.x + 1.0, field_bounds.right() - 1.0] {
-            scene.input_with(mut s, .Move { x, y: middle }, command_view, command_input)
-            assert scene.hovered() == field
+        let trigger = cue_id()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(trigger_bounds) = scene.rect_of(trigger) else { fail mismatch() }
+        let trigger_style = shown_style(scene, trigger)?
+        assert trigger_style.focus_for == trigger && scene.control(trigger).is_some()
+        assert scene.control(field).is_none() && scene.a11y.speak(trigger).contains("Find a command")
+        for x in [trigger_bounds.x + 1.0, trigger_bounds.right() - 1.0] {
+            scene.input_with(mut s, .Move { x, y: trigger_bounds.y + trigger_bounds.h * 0.5 }, command_view, command_input)
+            assert scene.hovered() == trigger
         }
-        scene.input_with(mut s, .Focus(field), command_view, command_input)
-        assert scene.focused() == field
-        scene.input_with(mut s, .Move { x: 1.0, y: 1.0 }, command_view, command_input)
-        assert scene.hovered() != field && scene.focused() == field
-
-        scene.input_with(mut s, .Activate(cue), command_view, command_input)
-        assert scene.focused() == field && s.press.is_none()
+        scene.input_with(mut s, .Activate(trigger), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == field && scene.control(field).is_some()
+        scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == trigger && scene.control(field).is_none()
     }
 }
 
-test "command search cancels releases over the field and runs only the adjacent action" {
+test "palette cancellation preserves the query and Enter activates its selected command" {
     for width in [410.0f32, 1180.0] {
         let s = chrome_fixture(width, 760.0, 1.0)?
         s.query.set("Settings")
@@ -44,25 +37,18 @@ test "command search cancels releases over the field and runs only the adjacent 
         scene.prefer(.Instant)
         let host = ui.FakeShell {}
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        let .Some(field) = scene.rect_of(query_id()) else { fail mismatch() }
-        let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
-        let x = cue.x + 2.0
-        let y = cue.y + cue.h * 0.5
-        let inside = field.right() - 2.0
-        let original = s.tab
-        assert original != .Settings
-        scene.input_with(mut s, .Move { x, y }, command_view, command_input)
-        assert scene.hovered() == cue_id()
-        scene.input_with(mut s, .Down { x, y }, command_view, command_input)
-        assert scene.pressed() == cue_id() && s.tab == original
-        scene.input_with(mut s, .Move { x: inside, y }, command_view, command_input)
-        scene.input_with(mut s, .Up { x: inside, y }, command_view, command_input)
-        assert scene.pressed().is_none() && s.query.value == "Settings" && s.tab == original
-        scene.input_with(mut s, .Down { x: inside, y }, command_view, command_input)
-        scene.input_with(mut s, .Up { x: inside, y }, command_view, command_input)
-        assert scene.focused() == query_id() && s.tab == original
-        scene.input_with(mut s, .Down { x, y }, command_view, command_input)
-        scene.input_with(mut s, .Up { x, y }, command_view, command_input)
-        assert s.tab == .Settings && s.query.value.is_empty() && s.press.is_none()
+        scene.input_with(mut s, .Activate(cue_id()), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == query_id() && s.tab != .Settings
+        scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.tab == .Settings && s.query.value.is_empty() && s.notice == "Opened Settings."
+        s.query.set("Map")
+        scene.input_with(mut s, .Activate(cue_id()), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == query_id() && s.query.value == "Map"
+        scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == cue_id() && s.query.value == "Map" && s.tab == .Settings
     }
 }

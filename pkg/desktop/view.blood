@@ -1,10 +1,5 @@
 namespace desktop;
 
-priv fn command_label(command: str, quiet: bool) -> str {
-    if command.is_empty() { return if quiet { "Recent changes" } else { "Commands  ⌘K" } }
-    if quiet { "Changed · $command" } else { command.clone() }
-}
-
 priv fn state_label(s: State) -> str {
     if !s.ctrl.trusted {
         if !client.can_close(s.c) { return "GM control lost · Drafts retained · Reopen to edit" }
@@ -117,6 +112,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     let root = if quiet { v.open_stack("root", frame) } else { v.open_col("root", frame) }
     defer v.end(move root)
     let escape: Msg = if s.closeAsked { .KeepEditing(s.closeSerial) }
+        else if s.palette.open { .PaletteClose }
         else if layout_pending(s) { .Cancel } else { .Escape(layout_visit(s)) }
     v.key(.Escape, ui.Mods {}, move escape)
     if s.c.shielded || s.c.isolated {

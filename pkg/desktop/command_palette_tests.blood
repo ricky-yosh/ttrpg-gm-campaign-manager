@@ -1,0 +1,143 @@
+namespace desktop;
+
+test "Cmd K and the whole toolbar target open the same keyboard palette without moving the workspace" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    s.layout.focus = false
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let trigger = cue_id()
+    let workspace = ui.key("root").child("arrangement")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let initialBounds = scene.rect_of(workspace)
+    let initialTrigger = scene.rect_of(trigger)
+    assert initialBounds.is_some() && initialTrigger.is_some() && scene.control(query_id()).is_none()
+    let .Some(rect) = initialTrigger else { fail mismatch() }
+    let x = rect.right() - 4.0
+    let y = rect.y + rect.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id() && scene.control(query_id()).is_some()
+    assert scene.rect_of(workspace) == initialBounds && scene.rect_of(trigger) == initialTrigger
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == trigger && scene.control(query_id()).is_none()
+    scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id()
+    assert scene.rect_of(workspace) == initialBounds
+}
+
+test "command palette filters results, moves selection and reports an empty query without leaving drafts" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let field = layout_parent(s.active).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert client.draft(s.c, s.active, "session:s") is .Some(d) && d.local.contains("Inn private")
+    let drafts = s.c.drafts.clone()
+    s.focus = scene.focused()
+    assert s.focus == field
+    scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id()
+    scene.input_with(mut s, .Commit { text: "Settings", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert palette_names(s, s.query.value, false).len() == 1 && palette_select_name(s) == "Settings"
+    assert scene.a11y.speak(query_id()).contains("Settings")
+    scene.input_with(mut s, .Key { key: .Down }, command_view, command_input)
+    assert palette_state(s).highlighted == .Some(0u32)
+    scene.input_with(mut s, .Activate(palette_id().child("heading").child("clear").child("action")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.query.value.is_empty() && scene.focused() == query_id()
+    scene.input_with(mut s, .Commit { text: "no such command", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert palette_names(s, s.query.value, false).is_empty()
+    assert scene.a11y.speak(palette_id().child("empty")).contains("No matching command")
+    scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+    assert s.palette.open && s.tab == .Records && s.c.drafts == drafts
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == field && s.c.drafts == drafts && !s.palette.open
+}
+
+test "navigation command feedback distinguishes opening from an already open destination" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    for message in ["Opened Map.", "Already in Map."] {
+        scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Commit { text: "Map", composed: false }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.tab == .Map && s.notice == message && s.query.value.is_empty() && !s.palette.open
+    }
+}
+
+test "scaled compact commands fit the arrangement and announce arrow selection without changing focus" {
+    let s = chrome_fixture(520.0, 440.0, 1.25)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Activate(cue_id()), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(panel) = scene.rect_of(palette_id()) else { fail mismatch() }
+    let .Some(result) = scene.rect_of(palette_id().child("results").child("result-0")) else { fail mismatch() }
+    assert panel.x >= 0.0 && panel.right() <= s.width && panel.bottom() <= s.height
+    assert result.w > 0.0 && result.h > 0.0 && result.bottom() <= panel.bottom()
+    scene.input_with(mut s, .Key { key: .Down }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id() && scene.a11y.speak(query_id()).contains("Agent Activity")
+    scene.input_with(mut s, .Key { key: .Down }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id() && scene.a11y.speak(query_id()).contains("Records")
+}
+
+test "keyboard navigation reveals the highlighted result while the query keeps focus" {
+    let s = chrome_fixture(940.0,600.0,1.0)?
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    scene.input_with(mut s,.Activate(cue_id()),command_view,command_input)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let list = palette_id().child("results")
+    let count = palette_names(s,"",false).len()
+    assert count > 8
+    for i in 0..count {
+        scene.input_with(mut s,.Key { key:.Down },command_view,command_input)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        let _ = reveal_command(mut s,mut scene)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        let .Some(view) = scene.rect_of(list) else { fail mismatch() }
+        let .Some(result) = scene.rect_of(list.child("result-$i")) else { fail mismatch() }
+        assert scene.focused() == query_id() && s.palette.highlighted == .Some(i.to_u32())
+        assert result.y >= view.y && result.bottom() <= view.bottom()
+    }
+    assert scene.scroll_of(list) > 0.0
+    scene.input_with(mut s,.Commit { text:"Agent",composed:false },command_view,command_input)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let _ = reveal_command(mut s,mut scene)
+    assert palette_select_name(s) == "Agent Activity"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s,.PalettePick("Map"),mut cmds)?
+    assert s.palette.open && s.tab == .Records && !s.c.panel.open
+}

@@ -23,7 +23,7 @@ test "UX-57 solo Map uses the private canvas and Esc restores the same layout" {
     let before = gmmap.bookmark(s.board)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let area = scene.rect_of(canvas)
-    assert area.is_some() && scene.control(query_id()).is_some()
+    assert area.is_some() && scene.control(query_id()).is_none() && scene.control(cue_id()).is_some()
     scene.input_with(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd:true, opt:true } }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.layout.focus && s.layout.tree == tree && s.layout.maximized == 0
@@ -53,18 +53,20 @@ test "UX-57 solo Map uses the private canvas and Esc restores the same layout" {
     let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
     let bounds = focus_bounds(s,layout_theme(s))
     assert chip == idle
-    assert field.x >= bounds.x && field.right() <= cue.x && cue.right() < chip.x
+    assert field.x >= 0.0 && field.right() <= s.width && field.w > 120.0 && field.y >= bounds.bottom()
+    assert cue.x >= bounds.x && cue.right() < chip.x
     assert chip.right() <= bounds.right()+0.25 && chip.y >= bounds.y && chip.bottom() <= bounds.bottom()
     scene.input_with(mut s,.Key { key:.Char { ch:'m' } },command_view,command_input)
     assert s.query.value == "m"
     scene.input_with(mut s,.Key { key:.Escape },command_view,command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    assert s.layout.focus && s.query.value.is_empty() && scene.focused() == canvas
+    assert s.layout.focus && s.query.value == "m" && scene.focused() == canvas
+    assert scene.control(query_id()).is_none() && scene.control(cue_id()).is_some()
     scene.input_with(mut s,.Key { key:.Escape },command_view,command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert !s.layout.focus && s.layout.tree == tree && s.layout.maximized == 0
     assert scene.rect_of(canvas) == area && gmmap.bookmark(s.board) == before
-    assert scene.control(query_id()).is_some() && scene.control(exit).is_none()
+    assert scene.control(query_id()).is_none() && scene.control(cue_id()).is_some() && scene.control(exit).is_none()
     assert scene.focused() == canvas && s.table.current == stopped()
     assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
 }
@@ -127,7 +129,7 @@ test "UX-57 Focus keeps paused Live, reviewed Next, notices and dirty-close acti
             layout_update(mut s,.Focus,mut cmds)
             scene.invalidate()
             let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
-            assert !canvas_focus(s) && scene.control(query_id()).is_some()
+            assert !canvas_focus(s) && scene.control(query_id()).is_none() && scene.control(cue_id()).is_some()
             for name in ["blank","stop"] {
                 let id = if name == "stop" { root.child("toolbar").child("end-show") } else { player.child(name) }
                 assert scene.control(id).is_some()
@@ -169,16 +171,19 @@ test "UX-57 minimum main window retains command entry and a reachable exit at en
     let .Some(idle) = scene.rect_of(exit) else { fail mismatch() }
     scene.input_with(mut s,.Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },command_view,command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    assert scene.focused() == query_id() && scene.control(exit).is_some()
+    assert s.palette.open
+    assert scene.control(query_id()).is_some()
+    assert scene.focused() == query_id()
+    assert scene.control(exit).is_some()
     scene.input_with(mut s,.Key { key:.Char { ch:'m' } },command_view,command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.query.value == "m" && layout_theme(s).scale == 2.0
     let .Some(field) = scene.rect_of(query_id()) else { fail mismatch() }
-    let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
+    assert scene.control(cue_id()).is_none()
     let .Some(chip) = scene.rect_of(exit) else { fail mismatch() }
     let bounds = focus_bounds(s,layout_theme(s))
     assert chip == idle && chip.right() <= s.width && chip.bottom() < s.height
-    assert field.x >= bounds.x && field.w >= 120.0 && field.right() <= cue.x && cue.right() < chip.x
+    assert field.x >= 0.0 && field.w >= 120.0 && field.right() <= s.width && field.y >= bounds.bottom()
     assert scene.a11y.speak(exit).contains("Exit focus mode")
     activity_click(mut s,mut scene,exit)?
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)

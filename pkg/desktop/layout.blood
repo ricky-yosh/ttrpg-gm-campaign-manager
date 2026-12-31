@@ -106,15 +106,6 @@ priv fn layout_kind_name(kind: gmlayout.Kind) -> str {
     }
 }
 
-priv fn layout_command(s: State, q: str) -> str {
-    if q.is_empty() || s.tab == .Import { return "" }
-    for name in ["Maximize", "Restore Layout", "Focus mode", "New workspace", "Workspace navigation",
-            "New tab", "Move tab", "Move pane", "Split right", "Split below", "Detach tab", "Close tab"] {
-        if std.text.lower(name).contains(q) { return name.clone() }
-    }
-    ""
-}
-
 priv fn layout_run(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) -> bool {
     let id = gmlayout.active(s.layout)
     let m: LayoutMsg = match name {
@@ -500,7 +491,7 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Maximize(yes) => gmlayout.maximize(mut s.layout, yes)
         .Focus => {
-            s.focusSearch = false
+            palette_dismiss(mut s)
             gmlayout.focus_mode(mut s.layout, !focus)
         }
         .Split(edge) => {

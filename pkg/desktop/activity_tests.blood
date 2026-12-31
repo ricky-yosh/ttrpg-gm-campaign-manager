@@ -161,11 +161,7 @@ test "J2-L.9 a pinned filter updates beside a scrolled composition without movin
             let host = ui.FakeShell {}
             scene.prefer(.Instant)
             let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-            activity_click(mut s, mut scene, query_id())?
-            scene.input_with(mut s, .Commit { text:"Agent Activity", composed:false }, command_view, command_input)
-            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-            activity_click(mut s, mut scene, cue_id())?
-            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            activity_search(mut s, mut scene, mut host)
             let pin = gmactivity.focus_id(activity_parent(s.space))
             let list = activity_parent(s.space).child("activity")
             assert scene.focused() == pin

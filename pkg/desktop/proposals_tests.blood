@@ -1270,7 +1270,7 @@ test "map plans from the record inbox respect panel stamps and retain the Record
     let map = s.active
     let cmds = ui.Cmds.new<Msg>()
     s.query.set("Review map proposals")
-    run_search(mut s, mut cmds)
+    update(mut s, .Run, mut cmds)?
     assert plans(s) && s.active == map && s.query.value.is_empty() && !s.notice.contains("Open Plans")
     assert s.proposals.pending.is_none() && s.c.cache.cursor == 1 && s.table.current == stopped()
 }

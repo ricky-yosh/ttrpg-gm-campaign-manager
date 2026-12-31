@@ -30,7 +30,10 @@ priv enum Msg {
     Escape(LayoutVisit)
     Changed(ui.WindowInfo)
     Find
-    Recent
+    PaletteClose
+    PaletteMove(bool)
+    PalettePick(str)
+    PaletteClear
     Review(Direction)
     Reverse(Reversal)
     Query(ui.FieldChange)
@@ -112,7 +115,9 @@ priv struct State {
     importPort: Option<Port> = .None,
     reverse: Option<Reversal> = .None,
     query: ui.TextField = ui.TextField {},
-    focusSearch: bool = false,
+    palette: ui.kit.MenuState = ui.kit.MenuState {},
+    paletteReturn: ui.Id = ui.Id.none(),
+    revealCommand: bool = false,
     tab: Pane = .Records,
     authoring: bool = false,
     notes: bool = false,
@@ -239,9 +244,13 @@ priv fn allowed_source(s: State, source: str) -> bool {
     false
 }
 
-priv fn query_id() -> ui.Id { ui.key("root").child("toolbar").child("search") }
+priv fn palette_id() -> ui.Id {
+    ui.key("root").child("arrangement").child("overlay").child("command-palette").child("frame").child("middle").child("panel")
+}
 
-priv fn cue_id() -> ui.Id { ui.key("root").child("toolbar").child("cue") }
+priv fn query_id() -> ui.Id { palette_id().child("heading").child("search") }
+
+priv fn cue_id() -> ui.Id { ui.key("root").child("toolbar").child("command").child("cue") }
 
 priv fn explain(kind: str) -> str {
     match kind {

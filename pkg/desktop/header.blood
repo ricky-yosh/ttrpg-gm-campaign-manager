@@ -97,40 +97,34 @@ priv fn brand(s: State, t: gmstyle.Theme, side: f32, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn commands(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
+priv fn commands(t: gmstyle.Theme, width: f32, quiet: bool, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 107 }, ui.Mods { cmd: true }, .Find)
-    let command = search(s)
-    let quiet = s.ctx.frame.quiet && command_host(s) == 1
-    let size = gmstyle.icon_size(t.control)
-    let room = width - size - 6.0 * gmstyle.space(.Tight)
-    let key = if command.is_empty() { 22.0 + 24.0 * t.scale } else { std.num.min(room * 0.60, 168.0 * t.scale) }
-    let ink = gmstyle.appearance(t, if quiet { .Selected } else { .Tool })
-    v.spacer("leading", .Fixed { pt: gmstyle.space(.Tight) }, .Fixed { pt: 1.0 })
-    gmstyle.symbol(mut v, "glass", "magnifyingglass", size, ink.color ?? ui.Color.clear())
-    let spec = gmstyle.field_spec(mut v, t, "search")
-    let input = v.lookup_style(spec.style)
-    input.border = .Some(ui.Color.clear())
-    input.bg = .Some(ui.Color.clear())
-    input.hover_bg = gmstyle.appearance(t, .Inset).bg
-    input.pressed_bg = gmstyle.appearance(t, .Header).bg
-    spec.style = v.style(input)
-    spec.w = .Fixed { pt: room - key }
-    v.text_field("search", "Find command", s.query, spec) { move change => .Query(move change) }
-    v.on_key(.Enter, ui.Mods {}, .Run)
+    let gap = gmstyle.space(.Related)
+    let side = gmstyle.icon_size(t.control)
+    let shortcut = width >= 224.0 * t.scale
+    let hint = if shortcut { gmstyle.space(.Spread) * t.scale } else { gap }
+    let label = if quiet { "Recent changes" } else { "Find a command…" }
+    let ink = gmstyle.appearance(t, .Field)
+    ink.hover_bg = gmstyle.appearance(t, .Tool).hover_bg
+    ink.pressed_bg = gmstyle.appearance(t, .Inset).bg
+    if quiet { ink.bg = gmstyle.appearance(t, .Selected).bg }
     ink.focus_for = cue_id()
-    ink.pad = ui.Insets.all(gmstyle.space(.Tight))
-    if !quiet { ink.bg = .Some(ui.Color.clear()) }
-    if quiet && command.is_empty() && !t.prefs.reduced && ink.color is .Some(c) {
-        ink.color = .Some(ui.Color { a: s.ctx.frame.opacity, ..c })
+    ink.pad = ui.Insets { left: side + 2.0 * gap, right: hint }
+    let caption = gmstyle.fit_caption(mut v, label, ink.font, std.num.max(0.0, width - side - 2.0 * gap - hint))
+    v.stack("command", ui.Box.fixed(std.num.max(1.0, width), t.control)) { mut layer =>
+        layer.button_box("cue", caption, .Fill, .Fill, layer.style(ink), .Find)
+        layer.describe_label(if quiet { "Recent changes · Find a command" } else { "Find a command" })
+        layer.describe(0, "Open command palette · ⌘K")
+        layer.row("symbols", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(gap, 0.0) }) { mut row =>
+            row.decorative()
+            gmstyle.symbol(mut row, "search", "magnifyingglass", side, ink.color ?? ui.Color.clear())
+            if shortcut {
+                row.spacer("space", .Fill, .Fixed { pt: 0.0 })
+                row.text_box("shortcut", "⌘K", .Hug, .Hug, gmstyle.style(mut row, t, .Caption))
+                row.decorative()
+            }
+        }
     }
-    let label = if !command.is_empty() {
-        let matchLabel = if quiet { "• $command" } else { command.clone() }
-        gmstyle.fit_caption(mut v, matchLabel, ink.font, key - 8.0)
-    } else if quiet { "New" } else { "⌘K" }
-    let action: Msg = if !command.is_empty() { .Run } else if quiet { .Recent } else { .Find }
-    v.button_box("cue", label, .Fixed { pt: key }, .Fixed { pt: t.control }, v.style(ink), move action)
-    v.describe(0, command_label(command, quiet))
-    v.spacer("trailing", .Fixed { pt: gmstyle.space(.Tight) }, .Fixed { pt: 1.0 })
 }
 
 priv fn preview_ready(s: State, id: str) -> bool {
@@ -203,14 +197,8 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
     }
     let side = (s.width - center - pad.left - pad.right - 2.0 * gmstyle.space(.Tight)) * 0.5
-    let base = gmstyle.appearance(t, .Field)
-    let _ = v.paint_rect(ui.PaintRect {
-        pin_x: if narrow { .Start } else { .Center }, at: ui.Rect.new(if narrow { pad.left } else { 0.0 }, pad.top, center, chrome_bar(t)),
-        fill: base.bg ?? ui.Color.clear(), radius: base.radius, border_w: base.border_w,
-        border_color: gmstyle.appearance(t, .Rule).bg ?? ui.Color.clear(),
-    })
     if !narrow { brand(s, t, side, mut v) }
-    commands(s, t, center, mut v)
+    commands(t, center, s.ctx.frame.quiet && command_host(s) == 1, mut v)
     if narrow {
         if preview {
             v.row("access", ui.Box.fixed(t.control, t.control)) { mut row =>

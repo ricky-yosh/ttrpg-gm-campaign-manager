@@ -1,0 +1,212 @@
+namespace desktop;
+
+priv fn palette_query(s: State) -> str {
+    let t = s.hosts.dispatch
+    if t.host > 1 {
+        if s.hosts.queries.get_view(t.editor) is .Some(query) { return query.value.clone() }
+        return ""
+    }
+    s.query.value.clone()
+}
+
+priv fn palette_query_for(s: State, host: u64, editor: u64) -> ui.TextField {
+    if host > 1 { return s.hosts.queries.lookup(editor) ?? ui.TextField {} }
+    s.query.clone()
+}
+
+priv fn palette_state_for(s: State, host: u64, editor: u64) -> ui.kit.MenuState {
+    if host > 1 { return s.hosts.palettes.lookup(editor) ?? ui.kit.MenuState {} }
+    s.palette
+}
+
+priv fn palette_state(s: State) -> ui.kit.MenuState {
+    let t = s.hosts.dispatch
+    if t.host > 1 { return s.hosts.palettes.lookup(t.editor) ?? ui.kit.MenuState {} }
+    s.palette
+}
+
+priv fn palette_names(s: State, query: str, detached: bool) -> Vec<str> {
+    let q = std.text.lower(query.trim())
+    let names: Vec<str> = []
+    let choices: Vec<str> = []
+    if detached { choices.push("Agent Activity") }
+    else {
+        for name in ["Agent Activity", "Records", "Map", "Review map proposals", "Puzzles", "Presenter", "Settings",
+            "Maximize", "Restore Layout", "Focus mode", "New workspace", "Workspace navigation", "New tab",
+            "Move tab", "Move pane", "Split right", "Split below", "Detach tab", "Close tab"] { choices.push(name.clone()) }
+    }
+    for name in choices {
+        if !detached && s.tab == .Import && name != "Agent Activity" { continue }
+        if name == "Maximize" && s.layout.maximized != 0 { continue }
+        if name == "Restore Layout" && s.layout.maximized == 0 { continue }
+        if !q.is_empty() && !std.text.lower(name).contains(q) { continue }
+        names.push(name.clone())
+    }
+    names
+}
+
+priv fn palette_entries(s: State, query: str, detached: bool) -> Vec<ui.kit.MenuEntry> {
+    let entries: Vec<ui.kit.MenuEntry> = []
+    for name in palette_names(s, query, detached) {
+        entries.push(ui.kit.MenuEntry.Action { id: name.clone(), label: name.clone() })
+    }
+    entries
+}
+
+priv fn palette_select_first(mut menu: ui.kit.MenuState, entries: [ui.kit.MenuEntry], query: str) -> ui.kit.MenuState {
+    menu.set_open(true)
+    if query.trim().is_empty() { menu.highlighted = .None }
+    else { let _ = menu.move_first(entries) }
+    menu
+}
+
+priv fn palette_open(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let t = s.hosts.dispatch
+    if t.host > 1 {
+        let menu = s.hosts.palettes.remove(t.editor) ?? ui.kit.MenuState {}
+        if !menu.open {
+            let origin = if s.focus.is_none() || s.focus == query_id() || s.focus == cue_id() { cue_id() } else { s.focus }
+            s.hosts.paletteReturns.insert(t.editor, origin)
+        }
+        let query = palette_query(s)
+        menu = palette_select_first(mut menu, palette_entries(s, query, true).view_of(), query)
+        s.hosts.palettes.insert(t.editor, move menu)
+    } else {
+        if !s.palette.open {
+            s.paletteReturn = if canvas_focus(s) { focus_canvas_id(s) }
+                else if s.focus.is_none() || s.focus == query_id() || s.focus == cue_id() { cue_id() } else { s.focus }
+        }
+        let query = palette_query(s)
+        s.palette = palette_select_first(mut s.palette, palette_entries(s, query, false).view_of(), query)
+        s.revealCommand = true
+    }
+    cmds.focus(query_id())
+}
+
+priv fn palette_dismiss(mut s: State) {
+    let t = s.hosts.dispatch
+    if t.host > 1 {
+        let _ = s.hosts.palettes.remove(t.editor)
+        let _ = s.hosts.paletteReturns.remove(t.editor)
+    } else {
+        s.palette.close()
+        s.revealCommand = false
+        s.paletteReturn = ui.Id.none()
+    }
+}
+
+priv fn palette_close(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let t = s.hosts.dispatch
+    let origin = if t.host > 1 { s.hosts.paletteReturns.lookup(t.editor) ?? cue_id() } else { s.paletteReturn }
+    palette_dismiss(mut s)
+    cmds.focus(if origin.is_none() { cue_id() } else { origin })
+}
+
+priv fn palette_move(mut s: State, forward: bool) {
+    let t = s.hosts.dispatch
+    let entries = palette_entries(s, palette_query(s), t.host > 1)
+    if t.host > 1 {
+        let menu = s.hosts.palettes.remove(t.editor) ?? ui.kit.MenuState {}
+        if forward { let _ = menu.move_next(entries.view_of()) } else { let _ = menu.move_prev(entries.view_of()) }
+        s.hosts.palettes.insert(t.editor, move menu)
+    } else {
+        s.revealCommand = true
+        if forward { let _ = s.palette.move_next(entries.view_of()) } else { let _ = s.palette.move_prev(entries.view_of()) }
+    }
+}
+
+priv fn palette_clear(mut s: State) {
+    let t = s.hosts.dispatch
+    if t.host > 1 {
+        let query = s.hosts.queries.remove(t.editor) ?? ui.TextField {}
+        query.set("")
+        s.hosts.queries.insert(t.editor, move query)
+    } else { s.query.set("") }
+    let entries = palette_entries(s, "", t.host > 1)
+    if t.host > 1 {
+        let menu = s.hosts.palettes.remove(t.editor) ?? ui.kit.MenuState {}
+        menu = palette_select_first(mut menu, entries.view_of(), "")
+        s.hosts.palettes.insert(t.editor, move menu)
+    } else {
+        s.palette = palette_select_first(mut s.palette, entries.view_of(), "")
+        s.revealCommand = true
+    }
+}
+
+priv fn palette_select_name(s: State) -> str {
+    let t = s.hosts.dispatch
+    let names = palette_names(s, palette_query(s), t.host > 1)
+    let menu = palette_state(s)
+    let .Some(index) = menu.select_highlighted(palette_entries(s, palette_query(s), t.host > 1).view_of()) else {
+        if palette_query(s).trim().is_empty() { return "" }
+        if !names.is_empty() { return names[0].clone() }
+        return ""
+    }
+    if index.to_u64() < names.len() { return names[index.to_u64()].clone() }
+    if !names.is_empty() { return names[0].clone() }
+    ""
+}
+
+priv fn reveal_command(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
+    if !s.palette.open { return false }
+    let list = palette_id().child("results")
+    if !s.revealCommand { return gmstyle.reveal_stop(mut scene,list,s.focus) }
+    let index = s.palette.highlighted ?? 0u32
+    let option = list.child("result-$index")
+    if scene.rect_of(option).is_none() { return false }
+    s.revealCommand = false
+    gmstyle.reveal_row(mut scene,list,option,ui.Id.none())
+}
+
+priv fn palette_draw(s: State, host: u64, editor: u64, width: f32, height: f32, mut v: ui.View<Msg>) {
+    let menu = palette_state_for(s, host, editor)
+    if !menu.open { return }
+    let detached = host > 1
+    let query = palette_query_for(s, host, editor)
+    let names = palette_names(s, query.value, detached)
+    let t = layout_theme(s)
+    let pad = gmstyle.space(.Group)
+    let margin = gmstyle.space(.Inset)
+    let panelWidth = std.num.min(560.0 * t.scale, std.num.max(1.0, width - margin))
+    let top = if !detached && canvas_focus(s) { focus_bounds(s, t).bottom() } else { 0.0 }
+    let panelHeight = std.num.max(1.0, height - margin - top)
+    let gap = gmstyle.space(.Tight)
+    let available = std.num.max(1.0, panelHeight - gmstyle.field_height(t) - 2.0 * pad - gmstyle.space(.Related))
+    let rows = std.num.min(8, names.len()).to_f32()
+    let listHeight = std.num.min(available, (t.control + gap) * rows - gap)
+    let overlay = v.open_col("overlay", ui.Box.fill().with_pad(ui.Insets { top }))
+    defer v.end(move overlay)
+    ui.kit.popover(mut v, "command-palette", true, gmstyle.window_theme(), ui.kit.PopoverConfig {
+        width: panelWidth, max_height: panelHeight, side: .Top, align: .Center,
+        pad, dismiss_on_outside: true, dismiss_on_escape: false,
+    }, .PaletteClose, |mut panel| {
+        panel.row("heading", ui.Box { h: .Hug, gap: gmstyle.space(.Tight), align: .Center }) { mut row =>
+            gmstyle.field(mut row, t, "search", "Find a command", query) { move change => .Query(move change) }
+            let selection = if menu.highlighted is .Some(index) && index.to_u64() < names.len() {
+                "Find a command · ${names[index.to_u64()]} · ${index.to_u64()+1} of ${names.len()}"
+            } else if names.is_empty() { "Find a command · No matching command" } else { "Find a command" }
+            row.describe_label(selection)
+            row.describe_live_polite()
+            row.on_key(.Down, ui.Mods {}, .PaletteMove(true))
+            row.on_key(.Up, ui.Mods {}, .PaletteMove(false))
+            row.on_key(.Enter, ui.Mods {}, .Run)
+            if !query.value.is_empty() { gmstyle.icon(mut row, t, "clear", "xmark", "Clear search", false, t.control, .PaletteClear) }
+            gmstyle.icon(mut row, t, "close", "escape", "Close command palette", false, t.control, .PaletteClose)
+        }
+        panel.describe_pane_title("Command palette")
+        if names.is_empty() {
+            gmstyle.text(mut panel, layout_theme(s), "empty", "No matching command", .Status)
+        } else {
+            panel.scroll("results", ui.Box { h: .Fixed { pt: listHeight }, gap }) { mut list =>
+                for i in 0..names.len() {
+                    let name = names[i].clone()
+                    let selected = menu.highlighted is .Some(ix) && ix.to_u64() == i
+                    gmstyle.action(mut list, t, "result-$i", name.clone(), gmstyle.Control {
+                        role: .List, w: .Fill, h: .Fixed { pt: t.control }, selected,
+                        name: "Command · $name",
+                    }, .PalettePick(name))
+                }
+            }
+        }
+    })
+}
