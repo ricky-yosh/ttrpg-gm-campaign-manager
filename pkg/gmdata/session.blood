@@ -9,6 +9,7 @@ pub struct Update {
     pub reply: Option<gmview.Reply> = .None,
     pub release: Option<ReleaseResult> = .None,
     pub work: Vec<contract.AgentWork> = [],
+    pub workspace: Option<contract.WorkspaceQuery> = .None,
     pub error: str = "",
 }
 
@@ -31,6 +32,8 @@ priv struct Data {
     releaseKey: str = "",
     releaseResult: Option<ReleaseResult> = .None,
     work: Vec<contract.AgentWork> = [],
+    workspaceTicket: str = "",
+    workspaceNotice: Option<contract.WorkspaceQuery> = .None,
     pending: Pending = Pending {},
     reply: Option<gmview.Reply> = .None,
 }
@@ -88,6 +91,8 @@ priv fn detach(mut link: Link, mut c: client.State, nowMs: u64, reason: str) {
         link.owner.proof = ""
         c.shielded = true
     }
+    link.state.workspaceTicket = ""
+    link.state.workspaceNotice = .None
     let pending = link.state.pending.clone()
     let reply = link.state.reply.take()
     if !pending.method.is_empty() && pending.key.is_empty() {
@@ -122,6 +127,15 @@ priv fn receive(mut link: Link, mut c: client.State, event: Event, nowMs: u64) -
         }
         link.state.work.push(work)
         return true
+    }
+    if event.method == "workspace.query" {
+        if !link.state.attached { return false }
+        let query = decode<contract.WorkspaceQuery>(event.value)?
+        if !contract.valid_workspace_query(query) { fail problem("invalid.response") }
+        if link.state.workspaceTicket == query.ticket { return false }
+        link.state.workspaceTicket = query.ticket.clone()
+        link.state.workspaceNotice = .Some(query)
+        return false
     }
     if event.method != link.state.waiting { fail problem("invalid.response") }
     link.state.waiting = ""
@@ -233,11 +247,26 @@ pub fn pump(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) -> Upd
     let editor = link.state.pending.editor
     let reply = deliver(mut link.state, c)
     let release = deliver_release(mut link, c)
+    let workspace = std.mem.take(mut link.state.workspaceNotice)
     if reply.is_some() || release.is_some() { changed = true }
     if error.is_empty() { error = std.mem.take(mut link.state.notice) }
     Update {
         changed, binding: link.state.binding.clone(), ready: ready(link, c),
         proposals: proposals && !c.cache.stale && !c.shielded, editor, reply, release, error,
-        work: std.mem.take(mut link.state.work),
+        work: std.mem.take(mut link.state.work), workspace,
     }
+}
+
+pub fn answer_workspace(mut link: Link, reply: contract.WorkspaceReply) -> bool {
+    if !link.state.active || !link.state.attached || link.state.workspaceTicket.is_empty() ||
+        reply.ticket != link.state.workspaceTicket || !contract.valid_workspace_reply(reply) ||
+        link.state.reset || link.output.is_closed() {
+        return false
+    }
+    let work = Work {
+        generation: link.state.binding.connection, method: "workspace.reply", params: std.json.encode(reply),
+    }
+    link.state.workspaceTicket = ""
+    if link.input.try_send(move work).is_err() { return false }
+    true
 }

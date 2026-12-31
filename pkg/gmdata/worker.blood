@@ -34,6 +34,21 @@ priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Chan
         if input.try_recv() is .Ok(work) {
             if work.generation != generation { continue }
             if work.method == "close" { return }
+            if work.method == "workspace.reply" {
+                let reply = std.json.decode<contract.WorkspaceReply>(work.params) catch {
+                    std.json.Bad { .. } => {
+                        let _ = output.send(Event { generation, method: "state.changed", error: "invalid.response" })
+                        return
+                    }
+                }
+                remote.workspace_reply(mut session, reply) catch {
+                    e => {
+                        let _ = output.send(Event { generation, method: "state.changed", error: e.kind })
+                        return
+                    }
+                }
+                continue
+            }
             event.method = work.method.clone()
             event.value = try {
                 if work.method == "image.import" {

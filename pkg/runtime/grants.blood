@@ -57,6 +57,10 @@ priv fn issue(mut clients: Sessions, request: Delegate) -> Issued
             fail problem("invalid.params")
         }
         if !rule.version.is_empty() { let _ = contract.version(rule.version)? }
+        if rule.operation == "workspace.inspect" &&
+            (rule.target != "current" || !rule.field.is_empty() || !rule.version.is_empty()) {
+            fail problem("invalid.params")
+        }
         if rule.operation.starts_with("media.") && rule.version.is_empty() {
             fail problem("invalid.params")
         }
@@ -64,7 +68,7 @@ priv fn issue(mut clients: Sessions, request: Delegate) -> Issued
     }
     let names: Set<str> = Set.new()
     for cap in request.capabilities {
-        if !names.insert(cap.clone()) || !clients.owner.capabilities.contains(cap) ||
+        if !names.insert(cap.clone()) || (cap != "workspace.inspect" && !clients.owner.capabilities.contains(cap)) ||
             (!basic(cap) && !ops.contains(cap)) { fail problem("invalid.params") }
         if contract.complete_access(cap) && !basic(cap) || cap == "record.preview" || cap == "terrain.tile" {
             fail problem("access.denied")
@@ -166,6 +170,10 @@ priv fn manage(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.
 }
 
 priv fn exposed(session: wire.Session, method: str) -> bool {
+    if method == "workspace.inspect" {
+        return session.role == "data" && session.scope.restricted && session.caller.starts_with("delegate-") &&
+            wire.allows(session, method, "current", "", "")
+    }
     if (method == "record.preview" || method == "terrain.tile") && session.role != "gm-data" { return false }
     if session.role == "gm-data" && (method == "history.undo" || method == "history.redo" ||
         method.starts_with("proposal.")) { return false }

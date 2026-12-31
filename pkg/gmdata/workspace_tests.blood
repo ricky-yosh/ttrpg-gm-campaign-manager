@@ -1,0 +1,108 @@
+namespace gmdata;
+
+priv linear struct WorkspaceFixture {
+    link: Link,
+    client: client.State,
+    input: std.sync.Channel<Work>,
+    output: std.sync.Sink<Event>,
+}
+
+priv fn workspace_hello() -> wire.Hello {
+    wire.Hello {
+        packageId: "pkg", nonce: "nonce", campaign: "campaign", epoch: "epoch",
+        proof: "synthetic", capabilities: ["gm.control"],
+    }
+}
+
+priv fn workspace_fixture() -> WorkspaceFixture {
+    let input = std.sync.Channel.new<Work>(2)
+    let output = std.sync.Channel.new<Event>(4)
+    let sender = output.sink()
+    let trusted = workspace_hello()
+    let link = Link {
+        input: input.sink(), output: move output, owner: trusted.clone(),
+        state: initial(trusted),
+    }
+    link.state.active = true
+    link.state.attached = true
+    link.state.binding.connection = 7
+    WorkspaceFixture { link: move link, client: client.open(), input: move input, output: move sender }
+}
+
+priv fn finish_workspace(move f: WorkspaceFixture) {
+    let WorkspaceFixture { link, input, output, .. } = move f
+    close(move link)
+    std.sync.Channel.release(move input)
+    std.sync.Sink.release(move output)
+}
+
+priv fn query(ticket: str) -> str {
+    std.json.encode(contract.WorkspaceQuery { ticket: ticket.clone() })
+}
+
+test "workspace read returns once without changing client state or blocking reply routing" {
+    let f = workspace_fixture()
+    defer finish_workspace(move f)
+    f.client.panel.open = true
+    f.client.panel.selected = 3
+    let ticket = "0123456789abcdef0123456789abcdef"
+    let before = f.client.cache.cursor
+    assert f.output.try_send(Event { generation: 7, method: "workspace.query", value: query(ticket) }).is_ok()
+    let update = pump(mut f.link, mut f.client, 1, true)
+    let .Some(workspace) = update.workspace else { assert false; return }
+    assert workspace.ticket == ticket && update.work.is_empty() && !update.proposals && !update.changed
+    assert f.client.cache.cursor == before && f.client.drafts.is_empty()
+    assert f.client.panel.open && f.client.panel.selected == 3
+    assert pump(mut f.link, mut f.client, 2, false).workspace.is_none()
+
+    let .Ok(pendingRead) = f.input.try_recv() else { assert false; return }
+    assert pendingRead.method == "activity.list"
+    assert !answer_workspace(mut f.link, contract.WorkspaceReply { ticket: "fedcba9876543210fedcba9876543210" })
+    assert answer_workspace(mut f.link, contract.WorkspaceReply { ticket: ticket.clone(), summary: .None })
+    let .Ok(work) = f.input.try_recv() else { assert false; return }
+    assert work.method == "workspace.reply" && work.generation == 7
+    let reply = std.json.decode<contract.WorkspaceReply>(work.params)?
+    assert reply.ticket == ticket && reply.summary.is_none()
+    assert !answer_workspace(mut f.link, contract.WorkspaceReply { ticket: ticket.clone(), summary: .None })
+}
+
+test "workspace hints from detached and expired generations cannot be answered" {
+    let f = workspace_fixture()
+    defer finish_workspace(move f)
+    let ticket = "0123456789abcdef0123456789abcdef"
+    assert f.output.try_send(Event { generation: 6, method: "workspace.query", value: query(ticket) }).is_ok()
+    assert pump(mut f.link, mut f.client, 1, false).workspace.is_none()
+    f.link.state.attached = false
+    assert f.output.try_send(Event { generation: 7, method: "workspace.query", value: query(ticket) }).is_ok()
+    assert pump(mut f.link, mut f.client, 2, false).workspace.is_none()
+    assert !answer_workspace(mut f.link, contract.WorkspaceReply { ticket: ticket.clone(), summary: .None })
+
+    f.link.state.attached = true
+    assert f.output.try_send(Event { generation: 7, method: "workspace.query", value: query(ticket) }).is_ok()
+    assert pump(mut f.link, mut f.client, 3, false).workspace.is_some()
+    f.link.state.reset = true
+    assert pump(mut f.link, mut f.client, 4, false).workspace.is_none()
+    assert !answer_workspace(mut f.link, contract.WorkspaceReply { ticket: ticket.clone(), summary: .None })
+    let .Ok(work) = f.input.try_recv() else { assert false; return }
+    assert work.method == "close"
+    assert f.input.len() == 0
+}
+
+test "a newer workspace ticket replaces only the earlier pending workspace answer" {
+    let f = workspace_fixture()
+    defer finish_workspace(move f)
+    let first = "0123456789abcdef0123456789abcdef"
+    let second = "fedcba9876543210fedcba9876543210"
+    assert f.output.try_send(Event { generation: 7, method: "workspace.query", value: query(first) }).is_ok()
+    let firstUpdate = pump(mut f.link, mut f.client, 1, false)
+    let .Some(firstWorkspace) = firstUpdate.workspace else { assert false; return }
+    assert firstWorkspace.ticket == first
+    assert f.output.try_send(Event { generation: 7, method: "workspace.query", value: query(second) }).is_ok()
+    let secondUpdate = pump(mut f.link, mut f.client, 2, false)
+    let .Some(secondWorkspace) = secondUpdate.workspace else { assert false; return }
+    assert secondWorkspace.ticket == second
+    assert !answer_workspace(mut f.link, contract.WorkspaceReply { ticket: first.clone(), summary: .None })
+    assert answer_workspace(mut f.link, contract.WorkspaceReply { ticket: second.clone(), summary: .None })
+    let .Ok(work) = f.input.try_recv() else { assert false; return }
+    assert std.json.decode<contract.WorkspaceReply>(work.params)?.ticket == second
+}

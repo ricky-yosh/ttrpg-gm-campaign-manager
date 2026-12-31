@@ -1,0 +1,89 @@
+namespace runtime;
+
+priv struct Inspection {
+    requester: u64,
+    watcher: u64,
+    request: str,
+    ticket: str,
+    deadline: u64,
+}
+
+priv fn inspection_allowed(clients: Sessions, id: u64) -> bool {
+    let .Some(session) = clients.connections.get_view(id) else { return false }
+    let event = ipc.Event { id, kind: "frame", role: "data" }
+    if !clients.restricted || !exposed(session, "workspace.inspect") ||
+        (try validate_binding(clients, session, event)).is_err() { return false }
+    for grant in clients.scopes.values_view() {
+        if grant.caller == session.caller && grant.rules == session.scope.rules &&
+            same_grants(grant.grants, session.capabilities) { return true }
+    }
+    false
+}
+
+priv fn request_inspection(mut clients: Sessions, mut server: ipc.Server, event: ipc.Event, call: wire.Request)
+    needs { ipc.Native, vault.Native } fails { contract.Problem } {
+    ipc.verify(server)?
+    if event.role != "data" || !inspection_allowed(clients, event.id) { fail problem("access.denied") }
+    require_empty(call.params)?
+    if clients.inspection.is_some() { fail problem("owner.busy") }
+    if clients.gm == 0 || clients.gmProof.is_empty() { fail problem("workspace.unavailable") }
+    if !ipc.alive(server, clients.gm) { fail problem("workspace.disconnected") }
+    let watcher: u64 = 0
+    for id in clients.watchers.items_view() {
+        if gm_watcher(clients, id) && ipc.alive(server, id) { watcher = id; break }
+    }
+    if watcher == 0 { fail problem("workspace.unavailable") }
+    let query = contract.WorkspaceQuery { ticket: vault.nonce() }
+    let frame = wire.request("", "workspace.query", std.json.encode(query))?
+    if !ipc.send(mut server, watcher, frame) { fail problem("workspace.disconnected") }
+    clients.inspection = .Some(Inspection {
+        requester: event.id, watcher, request: call.id.clone(), ticket: query.ticket,
+        deadline: ipc.now_ms().saturating_add(3000),
+    })
+}
+
+priv fn fail_inspection(mut clients: Sessions, mut server: ipc.Server, reason: str) needs { ipc.Native } {
+    let .Some(pending) = clients.inspection.take() else { return }
+    let _ = ipc.send(mut server, pending.requester, wire.error(pending.request, problem(reason)))
+}
+
+priv fn expire_inspection(mut clients: Sessions, mut server: ipc.Server, now: u64) needs { ipc.Native } {
+    if clients.inspection is .Some(pending) && now >= pending.deadline {
+        fail_inspection(mut clients, mut server, "workspace.disconnected")
+    }
+}
+
+priv fn inspection_lost(mut clients: Sessions, mut server: ipc.Server, id: u64) needs { ipc.Native } {
+    let .Some(pending) = clients.inspection else { return }
+    if pending.requester == id { clients.inspection = .None }
+    else if pending.watcher == id || clients.gm == id {
+        fail_inspection(mut clients, mut server, "workspace.disconnected")
+    }
+}
+
+priv fn answer_inspection(mut clients: Sessions, mut server: ipc.Server, event: ipc.Event, raw: str)
+    needs { ipc.Native } {
+    let .Some(pending) = clients.inspection else { return }
+    if event.id != pending.watcher || !gm_watcher(clients, event.id) { return }
+    let .Some(session) = clients.connections.get_view(event.id) else { return }
+    if (try validate_binding(clients, session, event)).is_err() { return }
+    let reply = parameters<contract.WorkspaceReply>(raw) catch { contract.Problem { .. } => return }
+    if pending.ticket != reply.ticket || !contract.valid_workspace_reply(reply) { return }
+    if ipc.now_ms() >= pending.deadline || !ipc.alive(server, clients.gm) || !ipc.alive(server, event.id) {
+        fail_inspection(mut clients, mut server, "workspace.disconnected")
+        return
+    }
+    if !inspection_allowed(clients, pending.requester) {
+        fail_inspection(mut clients, mut server, "access.denied")
+        return
+    }
+    let .Some(summary) = reply.summary else {
+        fail_inspection(mut clients, mut server, "workspace.unavailable")
+        return
+    }
+    let frame = wire.result(pending.request, std.json.encode(summary)) catch {
+        e => wire.error(pending.request, e)
+    }
+    let _ = ipc.send(mut server, pending.requester, frame)
+    clients.inspection = .None
+}

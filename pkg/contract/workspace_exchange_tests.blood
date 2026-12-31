@@ -1,0 +1,19 @@
+namespace contract;
+
+test "workspace exchange tickets and replies are strict and bounded" {
+    let ticket = "0123456789abcdef0123456789abcdef"
+    let query = WorkspaceQuery { ticket: ticket.clone() }
+    let decoded = std.json.decode<WorkspaceQuery>(std.json.encode(query))?
+    assert valid_workspace_query(decoded)
+    assert !valid_workspace_query(WorkspaceQuery { ticket: "0123456789ABCDEF0123456789ABCDEF" })
+    assert !valid_workspace_query(WorkspaceQuery { ticket: "0123456789abcdef" })
+    assert (try std.json.decode<WorkspaceQuery>(r#"{"ticket":"0123456789abcdef0123456789abcdef","extra":true}"#)).is_err()
+
+    let summary = WorkspaceSummary { current: 1, workspaces: 1, panes: [] }
+    let reply = WorkspaceReply { ticket: ticket.clone(), summary: .Some(summary) }
+    assert valid_workspace_reply(std.json.decode<WorkspaceReply>(std.json.encode(reply))?)
+    assert valid_workspace_reply(WorkspaceReply { ticket: ticket.clone(), summary: .None })
+    assert !valid_workspace_reply(WorkspaceReply { ticket: "bad", summary: .None })
+    assert !valid_workspace_reply(WorkspaceReply { ticket, summary: .Some(WorkspaceSummary { current: 2, workspaces: 1 }) })
+    assert (try std.json.decode<WorkspaceReply>(r#"{"ticket":"0123456789abcdef0123456789abcdef","summary":null,"extra":true}"#)).is_err()
+}

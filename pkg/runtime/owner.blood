@@ -50,6 +50,7 @@ priv fn serve_loop<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut
         let now = ipc.now_ms()
         expire_pending(mut clients, mut server, now)
         expire_delivery(mut clients, mut server, now)
+        expire_inspection(mut clients, mut server, now)
         if event.kind == "frame" && (event.role == "gm" || event.role == "player") {
             expire_data_links(mut clients, mut server, mut owner)
         }
@@ -83,6 +84,7 @@ priv fn serve_loop<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut
 
 priv fn disconnected(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, id: u64)
     needs { ipc.Native, puzzlerun.Native } {
+    inspection_lost(mut clients, mut server, id)
     if id == clients.gm {
         work_clear_all(mut clients, mut server)
         end_delivery(mut clients, mut server, true)
@@ -178,10 +180,20 @@ priv fn handle<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
             return
         }
     }
-    if call.id.is_empty() { return }
+    if call.id.is_empty() {
+        if call.method == "workspace.reply" {
+            ipc.verify(server)?
+            answer_inspection(mut clients, mut server, event, call.params)
+        }
+        return
+    }
     let revision = engine.revision(owner)
     let cutoff = engine.cutoff(owner)
     let response = try {
+        if call.method == "workspace.inspect" {
+            request_inspection(mut clients, mut server, event, call)?
+            return
+        }
         if !ready && (call.method == "terrain.paint" || call.method == "terrain.erase") &&
             queue_paint(mut queue, server, mut owner, clients, event, call)? { return }
         let value = invoke(mut server, mut owner, mut clients, mut host, event, call)?

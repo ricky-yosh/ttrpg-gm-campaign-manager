@@ -119,6 +119,13 @@ priv fn hint(frame: str, hello: wire.Hello) -> Event fails { contract.Problem } 
         }
         return Event { method: event.method, value: std.json.encode(work) }
     }
+    if event.method == "workspace.query" {
+        let query = std.json.decode<contract.WorkspaceQuery>(event.params) catch {
+            std.json.Bad { .. } => fail malformed()
+        }
+        if !contract.valid_workspace_query(query) { fail malformed() }
+        return Event { method: event.method, value: std.json.encode(query) }
+    }
     fail malformed()
 }
 

@@ -1,0 +1,14 @@
+namespace remote;
+
+priv fn workspace_frame(reply: contract.WorkspaceReply) -> str fails { contract.Problem } {
+    if !contract.valid_workspace_reply(reply) { fail contract.Problem { kind: "invalid.params" } }
+    wire.request("", "workspace.reply", std.json.encode(reply))?
+}
+
+pub fn workspace_reply(mut session: Session, reply: contract.WorkspaceReply)
+    needs { ipc.Native } fails { contract.Problem } {
+    if !session.usable { fail contract.Problem { kind: "ipc.closed" } }
+    let frame = workspace_frame(reply)?
+    errdefer { session.usable = false }
+    ipc.write(mut session.client, frame, TIMEOUT_MS)?
+}

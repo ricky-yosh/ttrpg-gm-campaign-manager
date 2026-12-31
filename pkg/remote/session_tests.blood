@@ -62,6 +62,41 @@ test "private agent work notices are typed, opaque and reject unbound or malform
     let _ = hint(changed, binding())?
 }
 
+test "workspace queries stay correlated beside coalesced state and agent hints" {
+    let a = contract.WorkspaceQuery { ticket: "0123456789abcdef0123456789abcdef" }
+    let b = contract.WorkspaceQuery { ticket: "fedcba9876543210fedcba9876543210" }
+    let first = hint(wire.request("", "workspace.query", std.json.encode(a))?, binding())?
+    let second = hint(wire.request("", "workspace.query", std.json.encode(b))?, binding())?
+    assert first.method == "workspace.query" && first.value == std.json.encode(a)
+    assert second.method == "workspace.query" && second.value == std.json.encode(b)
+    assert (try hint(wire.request("id", "workspace.query", std.json.encode(a))?, binding())).is_err()
+    assert (try hint(wire.request("", "workspace.query", r#"{"ticket":"0123456789ABCDEF0123456789ABCDEF"}"#)?, binding())).is_err()
+    assert (try hint(wire.request("", "workspace.query", r#"{"ticket":"0123456789abcdef0123456789abcdef","extra":1}"#)?, binding())).is_err()
+
+    let pending: Vec<Event> = []
+    queue_hint(mut pending, Event { method: "state.changed", value: "old" })?
+    queue_hint(mut pending, Event { method: "workspace.query", value: std.json.encode(a) })?
+    queue_hint(mut pending, Event { method: "agent.work", value: "work" })?
+    queue_hint(mut pending, Event { method: "state.changed", value: "new" })?
+    queue_hint(mut pending, Event { method: "workspace.query", value: std.json.encode(b) })?
+    assert pending.len() == 4
+    assert pending[0].method == "workspace.query" && pending[0].value == std.json.encode(a)
+    assert pending[1].method == "agent.work"
+    assert pending[2].method == "state.changed" && pending[2].value == "new"
+    assert pending[3].method == "workspace.query" && pending[3].value == std.json.encode(b)
+}
+
+test "workspace replies are idless private transport frames" {
+    let ticket = "0123456789abcdef0123456789abcdef"
+    let reply = contract.WorkspaceReply { ticket, summary: .None }
+    let frame = workspace_frame(reply)?
+    let request = wire.parse_request(frame)?
+    assert request.id.is_empty() && request.method == "workspace.reply"
+    assert std.json.decode<contract.WorkspaceReply>(request.params)? == reply
+    assert !catalog.has(request.method)
+    assert (try workspace_frame(contract.WorkspaceReply { ticket: "bad" })).is_err()
+}
+
 test "a result must belong to the requested record or operation" {
     let result = r#"{"key":"k","revision":"1","versions":{"note:a":"1"},"undoable":false}"#
     assert correlated("campaign.edit", r#"{"key":"k"}"#, result, binding())
