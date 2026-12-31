@@ -191,8 +191,10 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
                 let roof = false
                 for p in g.parts {
                     if p.kind == "roof" { roof = true }
-                    button(mut v, t, "part-${g.id}/${p.id}", cut("${p.kind} · ${p.id}"), send(.Pick { group: g.id.clone(), part: p.id.clone() }))
+                    let title = if p.kind == p.id { "Edit ${p.kind}" } else { "Edit ${p.kind} · ${p.id}" }
+                    button(mut v, t, "part-${g.id}/${p.id}", cut(title), send(.Pick { group: g.id.clone(), part: p.id.clone() }))
                 }
+                if s.lifted is .Some(view) && view.group == g.id { continue }
                 if roof { button(mut v, t, "lift-${g.id}", cut("Lift roof · ${g.id}"), send(.Lift(g.id.clone()))) }
             }
         }
@@ -347,6 +349,6 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     }
     if !s.draft.steps.is_empty() && s.review.is_none() {
         if behind(s) { primary(mut v, t, "replan", "Replan on updated map", ready, send(.Replan)) }
-        else { primary(mut v, t, "propose", "Propose ${s.draft.steps.len()} steps", ready, send(.Propose)) }
+        else { primary(mut v, t, "propose", "Propose draft", ready, send(.Propose)) }
     }
 }

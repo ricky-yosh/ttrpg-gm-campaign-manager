@@ -40,6 +40,11 @@ priv struct Review {
     page: u64 = 0,
 }
 
+priv struct RoofPreview {
+    group: str,
+    parts: Vec<structure.Part>,
+}
+
 pub struct State {
     priv map: str = "",
     priv campaign: str = "",
@@ -56,7 +61,7 @@ pub struct State {
     priv searchNumber: u64 = 0,
     priv hits: Option<structure.Candidates> = .None,
     priv brief: Option<structure.Brief> = .None,
-    priv lifted: Option<Vec<structure.Part>> = .None,
+    priv lifted: Option<RoofPreview> = .None,
     priv pieceStart: u64 = 0,
     priv notice: str = "",
 }
@@ -195,7 +200,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
 }
 
 pub fn preview(s: State) -> Option<Vec<structure.Part>> {
-    if s.draft.page == "Parts" && s.lifted.is_some() { return s.lifted.clone() }
+    if s.draft.page == "Parts" && s.lifted is .Some(view) { return .Some(view.parts.clone()) }
     if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.parts.clone() }
     .None
 }

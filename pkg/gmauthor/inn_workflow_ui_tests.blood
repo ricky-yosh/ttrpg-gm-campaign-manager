@@ -111,19 +111,23 @@ test "native author controls inspect parts, lift a roof, and queue linked buildi
     inn_ui_press(mut scene, mut f, "roof")?
     assert f.author.draft.tool == "Move part" && text(f.author.draft, "Part") == "roof"
     inn_ui_press(mut scene, mut f, "Back to Parts")?
+    let raise = inn_ui_target(mut scene, mut f, "Lift roof")?
     inn_ui_press(mut scene, mut f, "Lift roof")?
-    assert f.author.lifted.is_some()
-    let .Some(lifted) = f.author.lifted else { fail invalid() }
+    assert f.author.lifted is .Some(view) && view.group == "inn"
+    assert scene.control(raise).is_none()
+    let .Some(lifted) = preview(f.author) else { fail invalid() }
     assert lifted.len() == 4 && lifted.filter { p => p.kind == "roof" }.is_empty() &&
         lifted.filter { p => p.kind == "floor" }.len() == 1
     inn_ui_press(mut scene, mut f, "Put the roof back")?
-    assert f.author.lifted.is_none()
+    assert preview(f.author).is_none() && scene.control(raise).is_some()
 
     inn_ui_press(mut scene, mut f, "window")?
     assert text(f.author.draft, "Part") == "window"
     inn_ui_enter(mut scene, mut f, "Offset X", "6")
     inn_ui_enter(mut scene, mut f, "Offset Y", "3")
     inn_ui_press(mut scene, mut f, "Add to draft")?
+    let propose = ui.Id.root().child("author-map:m").child("propose")
+    assert scene.a11y.speak(propose).contains("Propose draft")
     let windowMove = decode<structure.Move>(std.json.encode(f.author.draft.steps[0].actions[0].get("move")?))?
     assert windowMove.group == "inn" && windowMove.part == "window" && windowMove.x == 6 && windowMove.y == 3
 
