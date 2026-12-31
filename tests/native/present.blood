@@ -4,7 +4,7 @@ priv fn blank_status(token: J) -> J {
     token.s("mode","blank").n("frame",0).s("live","").put("pending",flag(false))
         .n("sequence",0).n("pendingFrame",0).s("pendingDigest","").s("action","")
         .s("liveKind","").s("nextKind","").put("canReturn",flag(false)).put("canContinue",flag(false))
-        .n("gesture",0).s("scope","").s("scopeDigest","").s("liveScope","").s("exposedDigest","")
+        .n("gesture",0).s("scope","").s("scopeDigest","").s("liveScope","").s("exposedDigest","").put("blackout",flag(false)).s("endReason","")
         .s("stage","").s("digest","").n("width",0).n("height",0).put("reviewed",flag(false)).put("stale",flag(false))
 }
 pub fn Trial.begin_view(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {

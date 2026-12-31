@@ -6,7 +6,7 @@ priv const MOVED: str = "OOOTOFFFFFFFFFFF"
 priv const REVEALED: str = "TOOOOOOFFFOFFFFF"
 priv fn bridge(pattern: str, frame: u64, redraw: bool) -> Plane {
     assert pattern.len() == 16
-    let pixels = pattern.replace("O","000000").replace("T","00665e").replace("F","112c2d").replace("W","ffffff")
+    let pixels = pattern.replace("O","000000").replace("T","00665e").replace("F","24282c").replace("W","ffffff")
     Plane { width: 4, height: 4, pixels, frame, redraw }
 }
 priv fn bridge_scope() -> str {

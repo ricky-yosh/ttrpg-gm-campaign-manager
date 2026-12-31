@@ -80,7 +80,7 @@ priv fn clue_floor(side: u64) -> J {
     array([obj().put("asset",asset),place,reveal_part("field","ground"),reveal_part("field","clue")])
 }
 priv fn halves(side: u64) -> (str,str) {
-    let row = "${repeat("163344",side/2)}${repeat("0000ff",side/2)}"
+    let row = "${repeat("163344",side/2)}${repeat("24282c",side/2)}"
     let clue = (side/2)*side+side*3/4
     (repeat(row,side),"${repeat("163344",clue)}ffffff${repeat("163344",side*side-clue-1)}")
 }

@@ -33,7 +33,7 @@ priv fn fence_partial(mut t: Trial, first: bool, blank: bool) needs { OS, std.sy
     t.begin_view()
     if !first { let _ = t.publish() }
     let number: u64 = if first { 1 } else { 2 }
-    let view = Plane { pixels: repeat("0000ff",256*129), width: 256, height: 129, frame: number }
+    let view = Plane { pixels: repeat("24282c",256*129), width: 256, height: 129, frame: number }
     let proof = t.stage_plane("map:wide",view,true)
     relay.command("tail\n")
     assert t.control.call("presenter.publish",proof).yes("pending")

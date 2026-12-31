@@ -119,8 +119,8 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     mut channel: ipc.Client, mut link: gmdata.Link, begin: str, method: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
-    let a = "0000ff0000ff0000ff0000ff"
-    let b = "ffffff0000ff0000ff0000ff"
+    let a = "0000ff0000ff0000ff24282c"
+    let b = "ffffff0000ff0000ff24282c"
     let watch = method.starts_with("window.watch-")
     let base: u64 = if watch { 20 } else { 2 }
     let idle = method == "window.watch-idle" || method == "window.watch-idle-loss"

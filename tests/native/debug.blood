@@ -45,7 +45,7 @@ priv fn fault_one(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.lab_peer.get("debug.status").text("armed") == ""
 }
 priv fn large_plane(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
-    let view = Plane { width: 512, height: 383, frame: 1, pixels: repeat("${repeat("000000",256)}${repeat("0000ff",256)}",383) }
+    let view = Plane { width: 512, height: 383, frame: 1, pixels: repeat("${repeat("000000",256)}${repeat("24282c",256)}",383) }
     let data = json(r#"{"map:m":{"name":"Field","width":512,"height":383,"fogWidth":2,"fogHeight":1},"fog:m":{"map":"map:m","cells":"8"}}"#)
     let _ = t.data.call("campaign.edit",seed_edit(t.binding,"field",data))
     let _ = t.start()

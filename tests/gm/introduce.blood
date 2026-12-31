@@ -32,8 +32,9 @@ priv fn intro_pixels(mut r: ui.app.Runner<u64, Msg>, at: ui.Id, choice: str, foc
     if choice == "map" {
         let bytes = Vec.filled<u8>(1180*760*4,0)
         if w.sh.read_pixels(mut bytes) != 1180*760*4 { fail issue("intro.read") }
-        for (x,y) in [(30u64,30u64),(920,30),(480,300),(30,570),(920,570)] {
-            if portrait_sample(bytes,area,x,y) != 0x0000ff { fail issue("intro.map-pixels") }
+        for (x,y) in [(30u64,30u64),(920,30),(240,150),(30,570),(920,570)] {
+            let expected: u64 = if x > 480 && y > 300 { 0x24282c } else { 0x0000ff }
+            if portrait_sample(bytes,area,x,y) != expected { fail issue("intro.map-pixels") }
         }
     } else { portrait_surface(w.sh,area,choice)? }
 }
@@ -190,7 +191,7 @@ priv fn introduce_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>,
     mut channel: ipc.Client, mut link: gmdata.Link, begin: str, caption: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
-    let map = "0000ff0000ff0000ff0000ff"
+    let map = "0000ff0000ff0000ff24282c"
     let reads: u64 = 0
     settle(mut r,mut s,mut channel,mut link,mut reads,2)?
     if !r.send(mut s,1,.Open(.Table),on) { fail issue("intro.table") }

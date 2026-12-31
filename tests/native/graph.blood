@@ -23,7 +23,7 @@ priv fn graph(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     for id in basics { let _ = take_body(mut index,id) }
     let labels: Vec<str> = ["a","b"]
     for label in labels {
-        let img = ppm_plane(2,2,if label == "a" { A } else { B })
+        let img = ppm_plane(2,2,if label == "a" { SOURCE_A } else { SOURCE_B })
         assert take_body(mut index,"map:$label").text("image") == img.text("digest")
         assert t.data.call("media.get",img.only(["digest"])).text("hex") == img.text("hex")
     }
