@@ -73,7 +73,7 @@ test "mounted tabs retain the saved title and editor kind while private document
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let grip = list.child("tools").child("action")
     let style = shown_style(scene, grip)?
-    assert style.focus_for == grip && style.bg == .Some(ui.Color.clear()) && style.pressed_bg == style.hover_bg
+    assert style.focus_for == grip && style.bg == .Some(ui.Color.clear()) && style.pressed_bg != style.hover_bg
     assert style.font.size_pt > 0.0 && scene.a11y.node(grip) is .Some(tool) && (tool.flags & ui.SELECTABLE) == 0
     let name = scene.a11y.speak(tab)
     let savedMap = scene.a11y.speak(map)
