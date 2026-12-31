@@ -34,20 +34,41 @@ priv fn road_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let protected = native_road_piece(scene,"lane",["a","fork"],"lamp")
     let protectedPiece = protected.text("id")
     assert !protected.value.is_null() && protectedPiece.starts_with("lane/a/fork/")
+    let curb = native_road_piece(scene,"lane",["a","fork"],"left")
+    let curbPiece = curb.text("id")
+    assert !curb.value.is_null() && curbPiece.starts_with("lane/a/fork/")
     let version = installed.get("rows").get("map:m").text("version")
     let sceneVersion = installed.get("rows").get("scene:m").text("version")
-    let request = obj().s("map","map:m").s("version",version).s("sceneVersion",sceneVersion)
+    let deleteRequest = obj().s("map","map:m").s("version",version).s("sceneVersion",sceneVersion)
         .put("operations",array([
             json(r#"{"road":{"kind":"sample","id":"sampled","brush":"lane","line":["a","fork"]}}"#),
             json(r#"{"road":{"kind":"brush","id":"long","recipe":{"left":8,"spacing":4}}}"#),
-            json(r#"{"road":{"kind":"clear","id":"bay","opening":{"site":{"x":18,"y":18},"width":4,"height":1,"purpose":"loading"}}}"#),
             obj().put("road",obj().s("kind","protect").s("id","memorial").s("piece",protectedPiece)),
-            json(r#"{"road":{"kind":"reroute","id":"lane","brush":"long","line":["a","fork","b"]}}"#),
-            json(r#"{"road":{"kind":"access","id":"lane","access":{"mode":"cart","supported":true,"locked":true}}}"#),
-            json(r#"{"place":{"id":"inn-two","asset":"asset:inn","x":14,"y":42}}"#)
+            obj().put("road",obj().s("kind","delete").s("id","lane").s("piece",curbPiece))
         ]))
-    let (after,afterScene) = review_plan(mut t,installed,request,"road-reroute")
-    assert after.get("head").text("revision") == "3" && afterScene.get("groups").len() == 2
+    let (deleted,deletedScene) = review_plan(mut t,installed,deleteRequest,"road-delete-curb")
+    assert deleted.get("head").text("revision") == "3"
+    assert strings(deletedScene.get("roads").get("runs").get("lane").get("legs").at(1).get("omitted")).contains(curbPiece)
+    assert deletedScene.get("roads").get("runs").get("approach") == scene.get("roads").get("runs").get("approach")
+    let unsafeReroute = deleteRequest.s("version",deleted.get("rows").get("map:m").text("version"))
+        .s("sceneVersion",deleted.get("rows").get("scene:m").text("version"))
+        .put("operations",array([json(r#"{"road":{"kind":"reroute","id":"lane","brush":"long","line":["a","b"]}}"#)]))
+    let beforeUnsafeReroute = t.state()
+    let rejectedReroute = t.refuse("map.propose",unsafeReroute,"conflict.version")
+    assert strings(rejectedReroute.get("data").get("affected")).contains("fork")
+    assert t.state() == beforeUnsafeReroute
+    let openingWidth = curb.get("last").num("x") - curb.get("start").num("x") + 1
+    let openingHeight = curb.num("width")
+    let rerouteRequest = unsafeReroute.put("operations",array([
+        obj().put("road",obj().s("kind","clear").s("id","bay")
+            .put("opening",obj().put("site",curb.get("start")).n("width",openingWidth)
+                .n("height",openingHeight).s("purpose","loading"))),
+        json(r#"{"road":{"kind":"reroute","id":"lane","brush":"long","line":["a","fork","b"]}}"#),
+        json(r#"{"road":{"kind":"access","id":"lane","access":{"mode":"cart","supported":true,"locked":true}}}"#),
+        json(r#"{"place":{"id":"inn-two","asset":"asset:inn","x":14,"y":42}}"#)
+    ]))
+    let (after,afterScene) = review_plan(mut t,deleted,rerouteRequest,"road-reroute")
+    assert after.get("head").text("revision") == "4" && afterScene.get("groups").len() == 2
     assert afterScene.get("groups").get("inn-one") == scene.get("groups").get("inn-one")
     assert afterScene.get("roads").get("brushes").get("sampled") == scene.get("roads").get("brushes").get("stone")
     assert afterScene.get("roads").get("details") == scene.get("roads").get("details")
@@ -59,12 +80,16 @@ priv fn road_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert newLegs.at(0) == oldLegs.at(0) && newLegs.at(3) == oldLegs.at(3)
     assert newLegs.at(1).text("brush") == "long" && newLegs.at(2).text("brush") == "long"
     assert newLegs.at(1).get("omitted").len() == 0 && !afterScene.get("roads").get("runs").get("lane").yes("visible")
+    assert newLegs.at(1).get("pieces").list().filter { piece =>
+        piece.text("kind") == "left" && piece.get("start") == curb.get("start")
+    }.is_empty()
+    assert afterScene.get("roads").get("openings").get("bay").get("site") == curb.get("start")
     assert afterScene.get("roads").get("runs").get("approach") == scene.get("roads").get("runs").get("approach")
     assert afterScene.get("roads").get("runs").get("lane").get("access").yes("locked")
     let undone = t.control.call("history.undo",reviewed_reversal(t,after,"undo-road-reroute","road-reroute"))
     let undoState = t.state()
     assert undone.text("revision") == undoState.get("head").text("revision")
-    assert undoState.get("rows").get("scene:m").get("body") == scene
+    assert undoState.get("rows").get("scene:m").get("body") == deletedScene
     let redone = t.control.call("history.redo",reviewed_reversal(t,undoState,"redo-road-reroute","undo-road-reroute"))
     let redoState = t.state()
     assert redone.text("revision") == redoState.get("head").text("revision")

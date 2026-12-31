@@ -23,10 +23,14 @@ priv fn inn_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let protectedFog = seed.get("rows").get("fog:f").get("body")
 
     let inn = json(r#"{"id":"asset:inn","name":"Stone inn","version":"1","kind":"group","origin":"tracing","width":10,"height":8,"parts":[{"id":"floor","kind":"floor","x":0,"y":0,"width":10,"height":8,"color":"c5c1cc"},{"id":"entry","kind":"door","x":2,"y":7,"width":2,"height":1,"color":"443311"},{"id":"step","kind":"steps","x":0,"y":1,"width":2,"height":1,"color":"445544","parent":"entry"},{"id":"window","kind":"window","x":8,"y":2,"width":1,"height":2,"color":"d9e6ef"},{"id":"roof","kind":"roof","x":0,"y":0,"width":10,"height":8,"color":"334455"}]}"#)
+    let replacementFloor = json(r#"{"id":"asset:floor-new","name":"Oak floor","version":"1","kind":"part","origin":"tracing","width":10,"height":8,"parts":[{"id":"oak","kind":"floor","x":0,"y":0,"width":10,"height":8,"color":"9b7653"}]}"#)
+    let replacementRoof = json(r#"{"id":"asset:roof-new","name":"Slate roof","version":"1","kind":"part","origin":"tracing","width":10,"height":8,"parts":[{"id":"slate","kind":"roof","x":0,"y":0,"width":10,"height":8,"color":"667788"}]}"#)
     let stamp = json(r#"{"id":"asset:flat","name":"Inn trace","version":"1","kind":"stamp","origin":"tracing","width":10,"height":8,"parts":[{"id":"ink","kind":"stamp","x":0,"y":0,"width":10,"height":8,"color":"556655"}]}"#)
     let initialOps: Vec<J> = [
         obj().put("asset",inn), obj().put("asset",stamp),
+        obj().put("asset",replacementFloor), obj().put("asset",replacementRoof),
         json(r#"{"place":{"id":"inn","asset":"asset:inn","x":20,"y":8,"halls":{"entry":"location:hall"}}}"#),
+        json(r#"{"place":{"id":"inn-copy","asset":"asset:inn","x":40,"y":40}}"#),
         json(r#"{"place":{"id":"flat","asset":"asset:flat","x":20,"y":8}}"#),
         obj().put("patch",obj().s("id","lot").n("x",20).n("y",8).n("width",10).n("height",8)
             .s("color","c4cc99").s("image",source.digest)),
@@ -38,11 +42,13 @@ priv fn inn_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let initialRequest = inn_review_request(seed,initialOps)
     let (applied, initialScene) = review_plan(mut t,seed,initialRequest,"inn-build")
     assert applied.get("head").text("revision") == "2"
-    assert initialScene.get("groups").len() == 2 && initialScene.get("patches").get("lot").text("image") == source.digest
+    assert initialScene.get("groups").len() == 3 && initialScene.get("patches").get("lot").text("image") == source.digest
     assert initialScene.get("groups").get("inn").get("halls").text("entry") == "location:hall"
     assert initialScene.get("groups").get("inn").get("parts").at(2).text("parent") == "entry"
     assert initialScene.get("groups").get("flat").get("parts").at(0).text("kind") == "stamp"
     assert !initialScene.get("groups").get("flat").get("halls").has("ink")
+    let untouchedCopy = initialScene.get("groups").get("inn-copy")
+    assert untouchedCopy.get("parts").at(0).text("color") == "c5c1cc"
 
     let undoBuild = t.control.call("history.undo",reviewed_reversal(t,applied,"undo-inn-build","inn-build"))
     let withoutBuild = t.state()
@@ -54,6 +60,9 @@ priv fn inn_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert restoredBuild.get("rows").get("scene:m").get("body") == initialScene
 
     let firstMove = inn_review_request(restoredBuild,[
+        json(r#"{"swap":{"group":"inn","part":"floor","asset":"asset:floor-new"}}"#),
+        json(r#"{"swap":{"group":"inn","part":"roof","asset":"asset:roof-new"}}"#),
+        json(r#"{"move":{"group":"inn","part":"window","x":7,"y":2}}"#),
         json(r#"{"move":{"group":"inn","part":"entry","x":5,"y":7}}"#),
         json(r#"{"move":{"group":"inn","x":34,"y":20}}"#),
     ])
@@ -64,10 +73,19 @@ priv fn inn_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let (movedTwice, twiceScene) = review_plan(mut t,movedOnce,secondMove,"inn-move-again")
     assert twiceScene.get("groups").get("inn").get("halls").text("entry") == "location:hall"
     assert twiceScene.get("groups").get("inn").get("parts").at(2).text("parent") == "entry"
+    assert twiceScene.get("groups").get("inn").get("parts").at(0).text("color") == "9b7653"
+    assert twiceScene.get("groups").get("inn").get("parts").at(1).num("x") == 5
+    assert twiceScene.get("groups").get("inn").get("parts").at(1).num("y") == 7
+    assert twiceScene.get("groups").get("inn").get("parts").at(2).num("x") == 0
+    assert twiceScene.get("groups").get("inn").get("parts").at(2).num("y") == 1
+    assert twiceScene.get("groups").get("inn").get("parts").at(3).num("x") == 7
+    assert twiceScene.get("groups").get("inn").get("parts").at(4).text("color") == "667788"
+    assert twiceScene.get("groups").get("inn-copy") == untouchedCopy
     assert twiceScene.get("groups").get("flat").num("x") == 20 && twiceScene.get("groups").get("flat").num("y") == 8
     assert twiceScene.get("patches").get("lot").num("x") == 20 && twiceScene.get("patches").get("lot").num("y") == 8
     assert twiceScene.get("roads").get("nodes").get("fork").get("site").num("x") == 22 &&
         twiceScene.get("roads").get("nodes").get("fork").get("site").num("y") == 30
+    assert twiceScene.get("roads").get("nodes").get("inn-door").text("door") == "inn/entry"
     assert twiceScene.get("roads").get("runs").get("spur").get("legs").at(0) !=
         initialScene.get("roads").get("runs").get("spur").get("legs").at(0)
     assert onceScene.get("groups").get("flat") == twiceScene.get("groups").get("flat")
