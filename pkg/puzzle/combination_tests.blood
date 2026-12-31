@@ -1,0 +1,51 @@
+namespace puzzle;
+
+test "toll-lock custom combinations alter only the selected private goal" {
+    let lock = definitions().filter { definition => definition.id == "toll-lock" }[0]
+    let configured = for_setup(lock, 0, "1234")?
+    assert configured.settings[0].goal == 586
+    assert lock.settings[0].goal == 538
+    assert for_setup(lock, 0, "")?.settings[0].goal == 538
+    assert for_setup(classic(), 0, "")?.settings[0].goal == 511
+    assert for_setup(classic(), 0, "not an override")?.settings[0].goal == 511
+}
+
+test "toll-lock answer rejects malformed symbol combinations" {
+    let lock = definitions().filter { definition => definition.id == "toll-lock" }[0]
+    for answer in ["1", "123", "12345", "1204", "12x4", "１２３４", " 1234"] {
+        assert (try for_setup(lock, 0, answer)).is_err()
+    }
+}
+
+test "private toll-lock goal solves the owner game without entering public frames" {
+    let definition = definitions().filter { definition => definition.id == "toll-lock" }[0]
+    let launch = Launch { digest: definition.digest.clone(), setting: 0 }
+    let game = open_setup(launch, "1234")?
+    assert config(game).initial == 0
+    assert !status(game, "session").solved
+    let _ = press(mut game, 0)?
+    receive(mut game, reply(1, 586))?
+    assert status(game, "session").solved
+    let statusFrame = std.json.encode(status(game, "session"))
+    let launchFrame = std.json.encode(launch)
+    let initFrame = "${std.json.encode(launch)}\n"
+    assert !statusFrame.contains("1234")
+    assert !launchFrame.contains("1234") && !initFrame.contains("1234")
+
+    let defaultGame = open(launch)?
+    let _ = press(mut defaultGame, 0)?
+    receive(mut defaultGame, reply(1, 538))?
+    assert status(defaultGame, "session").solved
+}
+
+test "reset clears an active owner game to the configured initial board" {
+    let definition = definitions().filter { definition => definition.id == "toll-lock" }[0]
+    let launch = Launch { digest: definition.digest.clone(), setting: 0 }
+    let game = open_setup(launch, "1234")?
+    let _ = press(mut game, 0)?
+    receive(mut game, reply(1, 25))?
+    reset(mut game)?
+    let state = status(game, "session")
+    assert state.turn == 0 && state.lights == 0 && !state.solved
+    assert (try press(mut game, 4)).is_err()
+}

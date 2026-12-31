@@ -82,6 +82,7 @@ priv fn help(opts: Options, published: Vec<str>) -> str {
     if methods.contains("media.putPart") { usage.push("  media put-part JSON") }
     if methods.contains("map.replaceImage") { usage.push("  map replace-image JSON") }
     if methods.contains("gm.launch") { usage.push("  open  (request a GM window)") }
+    if methods.contains("workspace.inspect") { usage.push("  workspace summary  (read-only bounded ASCII view)") }
     let notes: Vec<str> = [
         "Use hello to discover campaign and epoch. IDs use kind:slug. Versions are decimal strings.",
         "Use --json for a result or structured error. rpc emits JSON by default.",
@@ -123,4 +124,13 @@ priv fn failure(problem: contract.Problem) -> str {
 priv fn render(value: str, machine: bool) -> str {
     if machine { return value.clone() }
     std.json.format_pretty(value) ?? value.clone()
+}
+
+priv fn workspace_result(value: str, machine: bool) -> str fails { contract.Problem } {
+    if machine { return value.clone() }
+    let summary = std.json.decode<contract.WorkspaceSummary>(value) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.response" }
+    }
+    if !contract.valid_workspace(summary) { fail contract.Problem { kind: "invalid.response" } }
+    contract.workspace_text(summary).trim()
 }

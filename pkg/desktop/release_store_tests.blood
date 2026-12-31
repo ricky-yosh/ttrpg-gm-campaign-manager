@@ -31,7 +31,7 @@ test "J3-V.4 a private Live receipt marker survives a restart without retaining 
                 let dir = marker_dir()?
                 defer std.os.DirFd.close_quiet(move dir)
                 let info = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
-                assert layout_private(info) && (std.sys.stat_mode(info) & 511) == 384
+                assert profile.private_file(info) && (std.sys.stat_mode(info) & 511) == 384
                 assert (try release_exchange(scope, .Clear(key.clone()))).is_err()
             }
             for changed in [layout_scope("new", "campaign", "epoch"), layout_scope("pkg", "next", "epoch"),

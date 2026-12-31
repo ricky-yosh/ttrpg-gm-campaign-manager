@@ -57,7 +57,7 @@ test "J2-U.7 both tool orientations retain the canvas, every tool and full map n
 test "accessible adjustments preview privately, cancel on layout and submit one explicit guarded move" {
     let f = fixture()?
     f.s.marker = "token:t"
-    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(768, f.s.width, f.s.height)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
@@ -96,7 +96,7 @@ test "accessible adjustments preview privately, cancel on layout and submit one 
 
 test "Map explains missing art, stale and denied edits without leaving the private pane" {
     let f = fixture()?
-    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(768, f.s.width, f.s.height)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}

@@ -4,11 +4,13 @@ priv enum State {
     Closed
     Gamelanterns(gamelanterns.State)
     Gamepairs(gamepairs.State)
+    Gametoll(gametoll.State)
 }
 
 priv fn start(digest: str, config: puzzlekit.Config) -> Option<State> {
     if digest == "61dce2181976bccc5fb39c61a1a139e35eacf7e27731054290c717e370fefa70" { return .Some(.Gamelanterns(gamelanterns.start(config))) }
     if digest == "695fcb2d50683bac07203e68b284e5a83cfc09a0fe10ea8f44737e51483f9cfc" { return .Some(.Gamepairs(gamepairs.start(config))) }
+    if digest == "f9f5fa156c5545b62ff35bf30954db1e65796a3e91f2ab52c530cda7b747620f" { return .Some(.Gametoll(gametoll.start(config))) }
     .None
 }
 
@@ -23,6 +25,11 @@ priv fn play(mut state: State, input: puzzlekit.Input) -> Option<puzzlekit.Scene
         .Gamepairs(game) => {
             let scene = gamepairs.play(mut game, input)?
             state = .Gamepairs(game)
+            .Some(scene)
+        }
+        .Gametoll(game) => {
+            let scene = gametoll.play(mut game, input)?
+            state = .Gametoll(game)
             .Some(scene)
         }
     }

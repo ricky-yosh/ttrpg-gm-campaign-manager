@@ -1,0 +1,80 @@
+namespace contract;
+
+@derive(Copy, std.Json, std.Eq)
+pub enum WorkspaceDestination { None, Records, NPCs, Notes, Map, Puzzle, Table, Settings }
+
+@derive(Copy, std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct WorkspaceSplitStep {
+    pub across: bool,
+    pub second: bool,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct WorkspacePane {
+    pub index: u64,
+    pub destination: WorkspaceDestination,
+    pub active: bool = false,
+    pub detached: bool = false,
+    pub path: Vec<WorkspaceSplitStep> = [],
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct WorkspaceSummary {
+    pub current: u64,
+    pub workspaces: u64,
+    pub panes: Vec<WorkspacePane> = [],
+    pub omitted: u64 = 0,
+}
+
+pub fn valid_workspace(summary: WorkspaceSummary) -> bool {
+    if summary.current == 0 || summary.workspaces == 0 || summary.current > summary.workspaces ||
+        summary.workspaces > 64 || summary.panes.len() > 64 || summary.omitted > 320 {
+        return false
+    }
+    let active: u64 = 0
+    let prior: u64 = 0
+    let ids: Set<u64> = Set.new()
+    for pane in summary.panes {
+        if pane.index == 0 || pane.index > 320 || pane.index <= prior || pane.path.len() > 24 ||
+            !ids.insert(pane.index) { return false }
+        prior = pane.index
+        if pane.active { active += 1 }
+    }
+    if active > 1 { return false }
+    summary.panes.len() + summary.omitted <= 320
+}
+
+pub fn workspace_text(summary: WorkspaceSummary) -> str {
+    let out = "Workspace ${summary.current}/${summary.workspaces}\n"
+    for pane in summary.panes {
+        out.push("Pane ${pane.index}: ${destination_text(pane.destination)}")
+        if pane.active { out.push(" active") }
+        if pane.detached { out.push(" detached") }
+        if !pane.path.is_empty() {
+            out.push(" path=")
+            for step in pane.path {
+                out.push(if step.across { if step.second { "R" } else { "L" } }
+                    else if step.second { "B" } else { "T" })
+            }
+        }
+        out.push("\n")
+    }
+    if summary.omitted > 0 { out.push("Omitted panes: ${summary.omitted}\n") }
+    out
+}
+
+priv fn destination_text(destination: WorkspaceDestination) -> str {
+    match destination {
+        .None => "empty"
+        .Records => "records"
+        .NPCs => "npcs"
+        .Notes => "notes"
+        .Map => "map"
+        .Puzzle => "puzzle"
+        .Table => "table"
+        .Settings => "settings"
+    }
+}

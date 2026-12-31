@@ -1,0 +1,119 @@
+namespace runtime;
+
+priv const WORK_LIMIT: u64 = 32
+
+priv fn packet(work: contract.AgentWork) -> str fails { contract.Problem } {
+    wire.request("", "agent.work", std.json.encode(work))?
+}
+
+priv fn gm_watcher(clients: Sessions, id: u64) -> bool {
+    if !clients.watchers.contains(id) || clients.gm == 0 { return false }
+    let .Some(session) = clients.connections.get_view(id) else { return false }
+    session.role == "gm-data" && session.caller == "gm-${clients.gm}"
+}
+
+priv fn watch_work(mut clients: Sessions, mut server: ipc.Server, id: u64)
+    needs { ipc.Native } fails { contract.Problem } {
+    if !clients.watchers.insert(id) || !gm_watcher(clients, id) { return }
+    for work in clients.work {
+        if !ipc.send(mut server, id, packet(work)?) { fail problem("ipc.closed") }
+    }
+}
+
+priv fn emit(clients: Sessions, mut server: ipc.Server, work: contract.AgentWork)
+    needs { ipc.Native } {
+    if clients.gm == 0 { return }
+    let frame = packet(work) catch { contract.Problem { .. } => return }
+    for id in clients.watchers.items_view() {
+        if gm_watcher(clients, id) { let _ = ipc.send(mut server, id, frame) }
+    }
+}
+
+priv fn retain(mut clients: Sessions, mut server: ipc.Server, work: contract.AgentWork) needs { ipc.Native } {
+    if work.state != .Cleared {
+        let updated = for index in 0..clients.work.len() {
+            if clients.work[index].id == work.id {
+                clients.work[index] = work.clone()
+                break true
+            }
+        } else { false }
+        if !updated {
+            if clients.work.len() >= WORK_LIMIT { clients.work = clients.work.slice(1, clients.work.len()) }
+            clients.work.push(work.clone())
+        }
+    } else if work.agent.is_empty() {
+        clients.work.clear()
+        clients.pendingWork.clear()
+        clients.agentIds.clear()
+        clients.connectionAgents.clear()
+    } else {
+        clients.work.retain { entry => entry.agent != work.agent }
+        let pending: Vec<u64> = []
+        clients.pendingWork.for_each { id, entry => if entry.agent == work.agent { pending.push(id) } }
+        for id in pending { let _ = clients.pendingWork.remove(id) }
+    }
+    emit(clients, mut server, work)
+}
+
+priv fn agent(mut clients: Sessions, session: wire.Session) -> str needs { vault.Native } {
+    if session.caller.starts_with("delegate-") {
+        if clients.agentIds.lookup(session.caller) is .Some(existing) { return existing }
+        let identifier = "agent-${vault.nonce()}"
+        clients.agentIds.insert(session.caller.clone(), identifier.clone())
+        return identifier
+    }
+    if clients.connectionAgents.lookup(session.id) is .Some(existing) { return existing }
+    let identifier = "agent-${vault.nonce()}"
+    clients.connectionAgents.insert(session.id, identifier.clone())
+    identifier
+}
+
+priv fn work_eligible(session: wire.Session, method: str) -> bool {
+    session.role == "data" && session.caller != "launch" &&
+        (catalog.capability(method) == "state.write" || catalog.proposal_write(method) ||
+            method == "map.propose" || method == "map.replaceImage")
+}
+
+priv fn work_start(mut clients: Sessions, mut server: ipc.Server, session: wire.Session, method: str,
+    now: u64) needs { ipc.Native, vault.Native } {
+    if !work_eligible(session, method) { return }
+    clients.workSerial += 1
+    let work = contract.AgentWork {
+        id: "work-${vault.nonce()}-${clients.workSerial}", agent: agent(mut clients, session),
+        state: .Receiving, startedAt: now, updatedAt: now,
+    }
+    retain(mut clients, mut server, work)
+    clients.pendingWork.insert(session.id, work)
+}
+
+priv fn work_finish(mut clients: Sessions, mut server: ipc.Server, id: u64, state: contract.AgentWorkState,
+    revision: u64, now: u64) needs { ipc.Native } {
+    let .Some(work) = clients.pendingWork.remove(id) else { return }
+    work.state = state
+    work.updatedAt = now
+    if state == .Saved { work.revision = "$revision" }
+    retain(mut clients, mut server, work)
+}
+
+priv fn work_rejected(mut clients: Sessions, mut server: ipc.Server, id: u64, kind: str, now: u64)
+    needs { ipc.Native } {
+    work_finish(mut clients, mut server, id,
+        if kind == "write.uncertain" || kind == "storage.unknown" || kind == "ipc.closed" { .Unknown } else { .Rejected },
+        0, now)
+}
+
+priv fn work_disconnected(mut clients: Sessions, mut server: ipc.Server, id: u64, now: u64)
+    needs { ipc.Native } {
+    if clients.pendingWork.contains(id) { work_finish(mut clients, mut server, id, .Unknown, 0, now) }
+    let _ = clients.connectionAgents.remove(id)
+}
+
+priv fn work_clear_caller(mut clients: Sessions, mut server: ipc.Server, caller: str)
+    needs { ipc.Native } {
+    let .Some(identifier) = clients.agentIds.remove(caller) else { return }
+    retain(mut clients, mut server, contract.AgentWork { agent: identifier, state: .Cleared })
+}
+
+priv fn work_clear_all(mut clients: Sessions, mut server: ipc.Server) needs { ipc.Native } {
+    retain(mut clients, mut server, contract.AgentWork { agent: "", state: .Cleared })
+}

@@ -1,0 +1,21 @@
+namespace puzzle;
+
+pub fn for_setup(definition: Definition, setting: u64, answer: str) -> Definition fails { contract.Problem } {
+    if setting >= definition.settings.len() { fail contract.Problem { kind: "invalid.params" } }
+    if definition.id != "toll-lock" || answer.is_empty() { return definition.clone() }
+    if answer.len() != 4 { fail contract.Problem { kind: "invalid.params" } }
+    let first: u8 = '1'
+    let last: u8 = '4'
+    let zero: u8 = '0'
+    let goal: u64 = 0
+    let place: u64 = 1
+    for index in 0..4 {
+        let symbol = answer.byte(index)
+        if symbol < first || symbol > last { fail contract.Problem { kind: "invalid.params" } }
+        goal += (symbol.to_u64() - zero.to_u64()) * place
+        place *= 5
+    }
+    let configured = definition.clone()
+    configured.settings[setting].goal = goal
+    configured
+}

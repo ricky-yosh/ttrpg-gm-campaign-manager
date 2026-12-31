@@ -6,5 +6,9 @@
   "rune-pairs@1": {
     "digest": "695fcb2d50683bac07203e68b284e5a83cfc09a0fe10ea8f44737e51483f9cfc",
     "name": "gamepairs"
+  },
+  "toll-lock@1": {
+    "digest": "f9f5fa156c5545b62ff35bf30954db1e65796a3e91f2ab52c530cda7b747620f",
+    "name": "gametoll"
   }
 }

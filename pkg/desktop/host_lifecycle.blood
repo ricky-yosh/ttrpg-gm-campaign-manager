@@ -103,6 +103,7 @@ priv fn close_hosts(mut s: State, mut r: ui.app.Runner<u64, Msg>)
     needs { ui.WindowHost, routing.Native, std.sys.Env, vault.Native, std.os.Libc } {
     map_display_flush(mut s)
     routing.conceal()
+    auxiliary_retire_all(mut s.auxiliary)
     release_retired(mut s, mut r)
     for h in s.hosts.entries { routing.retire(h.handle, h.generation) }
     for editor in gmlayout.editors(s.layout) {

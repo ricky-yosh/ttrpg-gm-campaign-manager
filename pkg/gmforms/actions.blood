@@ -63,13 +63,13 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         let _ = dismiss_preview(mut s)
         return .None
     }
-    if client.composing(c, s.editor) && !(msg is .Edit { .. } || msg is .Filter(_) || msg is .Compare || msg is .Read(_)) {
+    if client.composing(c, s.editor) && !(msg is .Edit { .. } || msg is .Filter(_) || msg is .ClearFilter || msg is .Compare || msg is .Read(_)) {
         fail conflict()
     }
     if s.access != .Ready && (msg is .Save | .SaveGroup | .Rebase(_) | .SaveAs) {
         fail contract.Problem { kind: "access.denied" }
     }
-    if c.isolated && !(msg is .Directory || msg is .Open(_) || msg is .Browse || msg is .Filter(_) || msg is .Compare || msg is .Discard) {
+    if c.isolated && !(msg is .Directory || msg is .Open(_) || msg is .Browse || msg is .Filter(_) || msg is .ClearFilter || msg is .Compare || msg is .Discard) {
         fail contract.Problem { kind: "access.denied" }
     }
     let id = selected(s)
@@ -80,7 +80,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
     s.saveIssue = ""
     let group = msg is .SaveGroup
     match move msg {
-        .ViewActivity => fail contract.Problem { kind: "access.denied" }
+        .ViewActivity | .ViewMaps => fail contract.Problem { kind: "access.denied" }
         .Follow(link) => { activate_link(mut s, c, ctx, link, .None); return .None }
         .ReturnLink => { return_link(mut s, mut c, ctx)?; return .None }
         .ResumeLink(editor) => {
@@ -109,6 +109,18 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             input.caret = s.search.selection.caret
             input.anchor = s.search.selection.anchor
             input.search = s.search.value.clone()
+            client.set_input(mut c, s.editor, move input)
+            return .None
+        }
+        .ClearFilter => {
+            s.search = ui.TextField {}
+            s.typing = false
+            s.focus = .Some(s.scope.child("records").child("browser").child("filter"))
+            let input = client.input(c, s.editor)
+            input.focus = "records/search"
+            input.caret = 0
+            input.anchor = 0
+            input.search = ""
             client.set_input(mut c, s.editor, move input)
             return .None
         }

@@ -4,6 +4,162 @@ priv fn records_root() -> ui.Id {
     ui.key("root").child("workspace").child("forms").child("records")
 }
 
+priv fn assert_action_bounds(scene: ui.Scene<Msg>, id: ui.Id, width: f32, height: f32) fails { contract.Problem } {
+    let .Some(bounds) = scene.rect_of(id) else { fail invalid() }
+    assert bounds.w > 0.0 && bounds.h > 0.0 && bounds.x >= 0.0 && bounds.y >= 0.0
+    assert bounds.right() <= width && bounds.bottom() <= height
+}
+
+test "fresh Records explains first steps and opens only a private session or NPC draft" {
+    let a = fixture()?
+    a.c.cache.rows.clear()
+    a.c.cache.cursor = 2
+    refresh(mut a.s, a.c, context())
+    let scene = ui.Scene.open<Msg>(512, 320.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    let actions = index.child("empty-actions")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(index.child("empty")).contains("Start with a session or NPC")
+    assert scene.a11y.speak(index.child("empty")).contains("Open Maps")
+    assert scene.control(actions.child("empty-session")).is_some()
+    assert scene.control(actions.child("empty-npc")).is_some()
+    assert_action_bounds(scene, actions.child("empty-session"), 320.0, 640.0)?
+    assert_action_bounds(scene, actions.child("empty-npc"), 320.0, 640.0)?
+    assert_action_bounds(scene, actions.child("empty-maps"), 320.0, 640.0)?
+    assert scene.a11y.speak(actions.child("empty-maps")).contains("Open Maps")
+    assert a.c.drafts.is_empty() && a.c.cache.cursor == 2 && !a.sent
+    scene.input_with(mut a, .Focus(actions.child("empty-session")), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    assert selected(a.s) == "session:gm1" && a.c.drafts.contains("session:gm1")
+    assert a.c.cache.cursor == 2 && !a.sent
+
+    let npc = fixture()?
+    npc.c.cache.rows.clear()
+    npc.c.cache.cursor = 2
+    refresh(mut npc.s, npc.c, context())
+    scene.invalidate()
+    let _ = scene.step_with(npc, mut host, ui.OutlineText {}, scene_draw)
+    scene.input_with(mut npc, .Activate(actions.child("empty-npc")), scene_draw, scene_update)
+    assert selected(npc.s) == "npc:gm1" && npc.c.drafts.contains("npc:gm1")
+    assert npc.c.cache.cursor == 2 && !npc.sent
+}
+
+test "filtered Records explain no matches and Clear filter restores the full index" {
+    let a = fixture()?
+    let scene = ui.Scene.open<Msg>(512, 320.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    local(mut a, .Filter(ui.FieldChange { operation: .Paste, selection: ui.doc.Selection {}, text: "no-such-record" }))?
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(index.child("empty")).contains("No matches")
+    let clear = index.child("clear-filter")
+    assert scene.a11y.speak(clear).contains("Clear filter") && a.c.cache.cursor == 1 && !a.sent
+    assert_action_bounds(scene, clear, 320.0, 640.0)?
+    scene.input_with(mut a, .Focus(clear), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Enter }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.search.value.is_empty() && scene.focused() == browser.child("filter")
+    assert scene.control(index.child("npc:ash").child("action")).is_some()
+    assert a.c.drafts.is_empty() && a.c.cache.cursor == 1 && !a.sent
+}
+
+test "blocked Records sync explains recovery and disables creation" {
+    let a = fixture()?
+    a.c.cache.rows.clear()
+    a.c.cache.cursor = 2
+    refresh(mut a.s, a.c, context())
+    a.c.cache.blocked = true
+    a.c.cache.stale = true
+    accessible(mut a.s, .Syncing)
+    let scene = ui.Scene.open<Msg>(512, 320.0, 640.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(index.child("empty")).contains("Campaign sync is blocked")
+    assert scene.a11y.speak(index.child("empty")).contains("Reopen the campaign")
+    assert scene.control(index.child("empty-actions").child("empty-maps")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-npc")).is_none()
+    assert scene.control(browser.child("heading").child("new")).is_none()
+    assert a.c.drafts.is_empty() && !a.sent
+}
+
+test "unavailable GM access explains recovery and keeps an empty private campaign inert" {
+    let a = fixture()?
+    a.c.cache.rows.clear()
+    a.c.cache.cursor = 2
+    refresh(mut a.s, a.c, context())
+    accessible(mut a.s, .Unavailable)
+    let scene = ui.Scene.open<Msg>(512, 320.0, 640.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(index.child("empty")).contains("GM access unavailable")
+    assert scene.a11y.speak(index.child("empty")).contains("Reopen the campaign")
+    assert scene.control(index.child("empty-actions").child("empty-maps")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-npc")).is_none()
+    assert scene.control(browser.child("heading").child("new")).is_none()
+    assert a.c.drafts.is_empty() && a.c.cache.cursor == 2 && !a.sent
+}
+
+test "empty scoped directories keep one in-context creation action" {
+    for recordKind in ["npc", "note"] {
+        let a = fixture()?
+        a.c.cache.rows.clear()
+        a.c.cache.cursor = 2
+        refresh(mut a.s, a.c, context())
+        local(mut a, .DirectoryKind(recordKind.clone()))?
+        let scene = ui.Scene.open<Msg>(512, 288.0, 640.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let browser = records_root().child("browser")
+        let index = browser.child("index")
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        assert scene.rect_of(browser.child("heading").child("new")).is_none()
+        let action = index.child("empty-new")
+        assert scene.control(action).is_some()
+        assert_action_bounds(scene, action, 288.0, 640.0)?
+        assert scene.a11y.speak(action).contains(if recordKind == "npc" { "New NPC" } else { "New note" })
+        scene.input_with(mut a, .Focus(action), scene_draw, scene_update)
+        scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+        let expected = if recordKind == "npc" { "npc:gm1" } else { "note:gm1" }
+        assert selected(a.s) == expected && a.c.drafts.contains(expected)
+        assert a.c.cache.cursor == 2 && !a.sent
+    }
+}
+
+test "Records do not show a campaign-empty state before sync is ready" {
+    let a = fixture()?
+    a.c.cache.rows.clear()
+    a.c.cache.cursor = 2
+    refresh(mut a.s, a.c, context())
+    a.c.cache.stale = true
+    accessible(mut a.s, .Syncing)
+    let scene = ui.Scene.open<Msg>(512, 320.0, 640.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let index = records_root().child("browser").child("index")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(index.child("empty")).contains("Waiting for current campaign records")
+    assert scene.control(index.child("empty-actions").child("empty-maps")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-npc")).is_none()
+    assert a.c.drafts.is_empty() && !a.sent
+}
+
 test "Narrow Records pairs each name with its kind and keeps focus through other commits" {
     let a = fixture()?
     local(mut a, .New("session"))?

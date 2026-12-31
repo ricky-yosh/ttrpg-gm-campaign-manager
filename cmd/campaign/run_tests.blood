@@ -8,3 +8,14 @@ test "machine descriptions preserve the catalog verbatim" {
     assert render(info, opts.json) == info
     assert !render(info, false).is_empty()
 }
+
+test "workspace summaries render bounded ASCII or preserve machine JSON" {
+    let raw = std.json.encode(contract.WorkspaceSummary {
+        current: 1, workspaces: 2,
+        panes: [contract.WorkspacePane { index: 1, destination: .Map, active: true }],
+    })
+    assert workspace_result(raw, false)? == "Workspace 1/2\nPane 1: map active"
+    assert workspace_result(raw, true)? == raw
+    assert (try workspace_result("{}", false)).is_err()
+    assert (try workspace_result(std.json.encode(contract.WorkspaceSummary { current: 3, workspaces: 1 }), false)).is_err()
+}

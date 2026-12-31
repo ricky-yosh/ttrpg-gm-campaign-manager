@@ -108,13 +108,13 @@ test "stale, cleared and forged Plans requests cannot submit or silently choose 
     s.c.cache.cursor += 1
     assert (try update(mut s, .Reverse(stale), mut cmds)).is_err() && s.privateCall.is_none()
     let before = plan_review(mut s, .Undo("k1"), keys)?
-    navigate(mut s, .Settings)
+    mount_test_settings(mut s)
     update(mut s, .Activity(.Ask(.Undo)), mut cmds)?
     update(mut s, .Activity(.Confirm(.Undo)), mut cmds)?
     let .Some(clear) = s.privateCall.take() else { assert false; return }
     assert clear.method == "history.clearUndo"
     reply(mut s, clear.port, gmview.Reply { method: clear.method, value: "{}" })?
-    navigate(mut s, .Map)
+    update(mut s, .Auxiliary(.Close(.Settings, s.auxiliary.settings.generation)), mut cmds)?
     assert (try update(mut s, .Reverse(before), mut cmds)).is_err()
     assert (try update(mut s, .Plan(.Undo("k1")), mut cmds)).is_err()
     assert s.reverse.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
@@ -147,7 +147,7 @@ test "both clears are confined to current private Settings even when queued" {
     for which in [gmactivity.Clear.Activity, gmactivity.Clear.Undo] {
         s.safe = true
         assert (try update(mut s, .Activity(.Ask(which)), mut cmds)).is_err()
-        navigate(mut s, .Settings)
+        mount_test_settings(mut s)
         s.safe = false
         assert (try update(mut s, .Activity(.Ask(which)), mut cmds)).is_err()
         s.safe = true
@@ -157,6 +157,8 @@ test "both clears are confined to current private Settings even when queued" {
         let .Some(req) = s.privateCall else { assert false; return }
         assert gmactivity.settings_ready(s.activity, s.c, s.ctx, req.method)
         navigate(mut s, .Records)
+        assert s.privateCall.is_some() && settings_active(s)
+        update(mut s, .Auxiliary(.Close(.Settings, s.auxiliary.settings.generation)), mut cmds)?
         assert s.notice == "Settings action cancelled."
         assert s.privateCall.is_none() && s.ordinary.is_none() && s.press.is_none()
         assert (try update(mut s, .Activity(.Confirm(which)), mut cmds)).is_err()

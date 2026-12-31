@@ -19,7 +19,7 @@ priv fn marker_read(dir: std.os.DirFd, name: str) -> Option<str>
     let bad = std.os.Errno { code: std.os.EINVAL }
     let info = fd.fstat()?
     let size = std.sys.stat_meta(info).len
-    if !layout_private(info) || size == 0 || size > 512 { fail bad }
+    if !profile.private_file(info) || size == 0 || size > 512 { fail bad }
     let bytes: [u8; 513] = [0; 513]
     if std.os.read(fd, mut bytes)? != size { fail bad }
     let raw = std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }

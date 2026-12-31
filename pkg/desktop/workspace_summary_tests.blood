@@ -1,0 +1,27 @@
+namespace desktop;
+
+test "inspection reads the active directory and never discloses drafts, moves focus or changes the table" {
+    let s = activity_desk(1120.0)?
+    s.ctx.generation = 11
+    let cmds = ui.Cmds.new<Msg>()
+    client.edit_for(mut s.c, s.active, "session:s", "Unsent private directions")?
+    open_destination(mut s, "NPCs", mut cmds)
+    let input = client.input(s.c, s.active)
+    let drafts = s.c.drafts.clone()
+    let focus = s.focus
+    let table = s.table.current.clone()
+    let cursor = s.c.cache.cursor
+    let layout = s.layout.tree.clone()
+    let query = contract.WorkspaceQuery { ticket: "0123456789abcdef0123456789abcdef" }
+    let answer = workspace_answer(s, query)
+    let .Some(summary) = answer.summary else { fail mismatch() }
+    assert contract.workspace_text(summary).contains("npcs active")
+    assert !std.json.encode(answer).contains("Unsent") && !std.json.encode(answer).contains("session:s")
+    assert s.layout.tree == layout && s.focus == focus && client.input(s.c, s.active) == input
+    assert s.c.drafts == drafts && !drafts.is_empty() && s.c.cache.cursor == cursor && s.table.current == table
+    s.c.shielded = true
+    assert workspace_answer(s, query).summary.is_none()
+    s.c.shielded = false
+    s.ctrl.trusted = false
+    assert workspace_answer(s, query).summary.is_none()
+}

@@ -23,6 +23,26 @@ priv fn assert_pending(mut t: Trial, status: J) needs { OS, std.sys.Fs, std.sys.
     assert t.data.call("proposal.get",status.only(["offer"])) == offer_ref(status).s("target","npc:mara").s("outcome","pending")
 }
 
+priv fn check_proposal_notice(notice: J) {
+    assert notice.without(["id","agent","state","startedAt","updatedAt","revision"]) == obj()
+    assert notice.text("agent").starts_with("agent-") && notice.text("id").starts_with("work-")
+    assert !notice.has("revision") || notice.text("revision").is_empty()
+    let payload = notice.raw()
+    for secret in ["npc:mara","Mara Venn","Head miller","Baker","proposal."] { assert !payload.contains(secret) }
+}
+
+priv fn proposal_work(mut peer: Peer, outcome: str) needs { OS } {
+    let receiving = peer.read()
+    let finished = peer.read()
+    assert receiving.text("method") == "agent.work" && finished.text("method") == "agent.work"
+    let first = receiving.get("params")
+    let last = finished.get("params")
+    check_proposal_notice(first)
+    check_proposal_notice(last)
+    assert first.text("state") == "Receiving" && last.text("state") == outcome
+    assert first.text("id") == last.text("id") && first.text("agent") == last.text("agent")
+}
+
 priv fn proposal_lifecycle(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,.Lab,false)
     let c = Cli { root: root.clone(), path: t.path.clone() }
@@ -51,16 +71,22 @@ priv fn proposal_lifecycle(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     }
     let _ = t.editor.get("state.watch")
     let _ = t.data.get("state.watch")
+    let initialWork = drain_notifications(mut t.editor)
+    assert initialWork.len() == 2 && observed_states(initialWork) == ["Offered","Rejected"]
+    for notice in observed_work(initialWork) { check_proposal_notice(notice) }
     let replace = request.s("key","replace").merge(offer_ref(pending)).put("changes",obj().s("text","Baker"))
     let replacement = c.call(["proposal","replace",replace.raw()])
+    proposal_work(mut t.editor,"Offered")
     t.editor.hint("1","0")
     assert replacement.text("version") == "2" && replacement.text("offer") == pending.text("offer")
     assert c.call(["proposal","replace",replace.raw()]) == replacement
+    proposal_work(mut t.editor,"Offered")
     let stale = acceptance(t.binding,"stale",initial)
     t.control.deny("proposal.accept",stale,"conflict.version")
     t.control.deny("proposal.reject",decision(t.binding,"old",pending),"conflict.version")
     let withdraw = decision(t.binding,"withdraw",replacement)
     let withdrawn = c.call(["proposal","withdraw",withdraw.raw()])
+    proposal_work(mut t.editor,"Completed")
     t.editor.hint("1","0")
     assert withdrawn.text("outcome") == "withdrawn" && c.call(["proposal","receipt","withdraw"]) == withdrawn
     assert t.state() == before && t.data.events.is_empty()

@@ -92,7 +92,7 @@ test "J3-V.1 a held authorized move alone draws its distance beside the private 
     f.s.board.markers[i].hidden = false
     f.s.marker = token.clone()
     authorize(mut f.s, "move")
-    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
@@ -119,7 +119,7 @@ test "J3-V.1 a held authorized move alone draws its distance beside the private 
     scene.invalidate()
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
-    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
+    event(mut scene, mut f, .Down { x: 182.5, y: canvas.y + 32.5 })
     event(mut scene, mut f, .Move { x, y })
     assert f.s.gesture.active && f.s.gesture.drag.is_some() && !capturing(f.s)
     assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
@@ -135,7 +135,7 @@ test "J3-V.1 a 6.5 pt displacement at fit scale keeps the ruler over overlapping
     refresh(mut f.s, f.c, f.ctx)
     f.s.marker = "token:t"
     authorize(mut f.s, "move")
-    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
@@ -268,7 +268,7 @@ test "J2-M.3 a straight Live ruler leaves its source caption clear at fit and zo
         let drag = live_event(.Move,left+5.0*pitch,3.0*pitch)
         assert contact(mut f.s,f.c,f.ctx,"token:t",[],down)? is .Begin { .. }
         assert contact(mut f.s,f.c,f.ctx,"token:t",[],drag)? is .Sample { .. }
-        let scene = ui.Scene.open<Msg>(512,560.0,380.0)
+        let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
         defer scene.close()
         scene.prefer(.Instant)
         let host = ui.FakeShell {}

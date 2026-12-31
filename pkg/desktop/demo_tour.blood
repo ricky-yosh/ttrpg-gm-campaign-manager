@@ -1,0 +1,318 @@
+namespace desktop;
+
+@derive(Copy, std.Eq)
+priv enum TourStep { Session, Npc, Map, Presenter }
+
+@derive(Copy, std.Eq)
+priv enum TourAnchor { Records, SessionLink, MapMove, Presenter }
+
+@derive(Copy, std.Eq)
+priv enum TourAction { Start, Back, Next, Skip, Restart }
+
+priv struct DemoTour {
+    campaign: str = "",
+    epoch: str = "",
+    target: Option<ui.Rect> = .None,
+    arrived: bool = false,
+    step: TourStep = .Session,
+    available: bool = false,
+    active: bool = false,
+    finished: bool = false,
+}
+
+priv fn begin_tour(campaign: str, epoch: str) -> DemoTour {
+    DemoTour { campaign: campaign.clone(), epoch: epoch.clone(), available: !campaign.is_empty() && !epoch.is_empty() }
+}
+
+priv fn tour_matches(s: DemoTour, campaign: str, epoch: str, hidden: bool) -> bool {
+    s.available && !hidden && s.campaign == campaign && s.epoch == epoch
+}
+
+priv fn tour_anchor(s: DemoTour) -> TourAnchor {
+    match s.step {
+        .Session => .Records
+        .Npc => .SessionLink
+        .Map => .MapMove
+        .Presenter => .Presenter
+    }
+}
+
+priv fn tour_action(mut s: DemoTour, move action: TourAction, campaign: str, epoch: str, hidden: bool) {
+    if !tour_matches(s, campaign, epoch, hidden) { return }
+    s.target = .None
+    s.arrived = false
+    match move action {
+        .Start | .Restart => {
+            s.step = .Session
+            s.active = true
+            s.finished = false
+        }
+        .Back if s.active => {
+            s.step = match s.step {
+                .Session => .Session
+                .Npc => .Session
+                .Map => .Npc
+                .Presenter => .Map
+            }
+        }
+        .Next if s.active => {
+            match s.step {
+                .Session => s.step = .Npc
+                .Npc => s.step = .Map
+                .Map => s.step = .Presenter
+                .Presenter => { s.active = false; s.finished = true }
+            }
+        }
+        .Skip => s.active = false
+        _ => {}
+    }
+}
+
+priv fn tour_placement(anchor: Option<ui.Rect>, viewport: ui.Rect, scale: f32) -> ui.Rect {
+    let margin = std.num.min(gmstyle.space(.Group), std.num.min(viewport.w, viewport.h) * 0.25)
+    let gap = gmstyle.space(.Related)
+    let width = std.f32.max(1.0, std.f32.min(336.0 * scale, viewport.w - 2.0 * margin))
+    let height = std.f32.max(1.0, std.f32.min(192.0 * scale, viewport.h - 2.0 * margin))
+    let left = viewport.x + margin
+    let top = viewport.y + margin
+    let right = viewport.right() - width - margin
+    let bottom = viewport.bottom() - height - margin
+    let x = left
+    let y = top
+    if anchor is .Some(target) {
+        let targetRight = target.right()
+        let targetBottom = target.bottom()
+        let below = viewport.bottom() - targetBottom - margin
+        let above = target.y - viewport.y - margin
+        if below >= height + gap {
+            x = std.f32.clamp(target.x, left, std.f32.max(left, right))
+            y = targetBottom + gap
+        } else if above >= height + gap {
+            x = std.f32.clamp(target.x, left, std.f32.max(left, right))
+            y = target.y - height - gap
+        } else if viewport.right() - targetRight >= width + gap + margin {
+            x = targetRight + gap
+            y = std.f32.clamp(target.y, top, std.f32.max(top, bottom))
+        } else if target.x - viewport.x >= width + gap + margin {
+            x = target.x - width - gap
+            y = std.f32.clamp(target.y, top, std.f32.max(top, bottom))
+        } else {
+            x = right
+            let beneath = below >= above
+            height = std.num.max(1.0, (if beneath { below } else { above }) - gap)
+            y = if beneath { std.num.min(targetBottom + gap, viewport.bottom() - height) } else { top }
+        }
+    } else {
+        x = right
+        y = top
+    }
+    ui.Rect.new(x, y, width, height)
+}
+
+priv fn step_title(step: TourStep) -> str {
+    match step {
+        .Session => "1 · The Bell Below"
+        .Npc => "2 · Inspect a linked NPC"
+        .Map => "3 · Try a private map edit"
+        .Presenter => "4 · Review before showing"
+    }
+}
+
+priv fn step_detail(tour: DemoTour) -> str {
+    if tour.arrived {
+        return match tour.step {
+            .Session => "Read the opening scene. Linked records lead to people and places in this private demo."
+            .Npc => "Mara knows the first half of the verse. Read her clue, then go back to the session."
+            .Map => "Choose Move and drag Mara to the other bank. Her hidden marker stays private."
+            .Presenter => "Review the preview here. Only Show to Players publishes the reviewed frame."
+        }
+    }
+    match tour.step {
+        .Session => "In Records, open The Bell Below. Follow the links to meet the people at the ford."
+        .Npc => "Follow Mara Vale from The Bell Below. Use Back to return to the session."
+        .Map => "Open Bellwater Ford in Maps. Look for Mara on the riverbank."
+        .Presenter => "Open Presenter to see what players can see. The tour never starts a display or publishes a frame."
+    }
+}
+
+priv fn step_location(step: TourStep) -> str {
+    match step {
+        .Session => "Records"
+        .Npc => "The Bell Below in Records"
+        .Map => "Maps"
+        .Presenter => "Presenter"
+    }
+}
+
+priv fn draw_tour<M>(s: DemoTour, campaign: str, epoch: str, hidden: bool, anchorVisible: bool,
+    viewport: ui.Size, t: gmstyle.Theme, mut v: ui.View<M>, send: |move TourAction| -> M) {
+    if !tour_matches(s, campaign, epoch, hidden) { return }
+    if !s.active {
+        gmstyle.action(mut v, t, "tour-start", if s.finished { "Restart tour" } else { "Start tour" },
+            gmstyle.Control { role: .Link }, send(if s.finished { .Restart } else { .Start }))
+        return
+    }
+    let style = v.style(ui.Style { blocks_input: true, ..gmstyle.surface(t, .Inspector) })
+    let panel = v.open_scroll("card", ui.Box.col(gmstyle.space(.Related)).with_max(0.0, viewport.h)
+        .with_pad_all(gmstyle.space(.Group)).with_style(style))
+    defer v.end(move panel)
+    gmstyle.text(mut v, t, "title", step_title(s.step), .PanelTitle)
+    v.describe_live_polite()
+    gmstyle.text(mut v, t, "detail", step_detail(s), .Text)
+    if !anchorVisible && !s.arrived {
+        gmstyle.text(mut v, t, "location", "Return to ${step_location(s.step)} or skip this step.", .Status)
+    }
+    let narrow = viewport.w < 288.0 * t.scale
+    if narrow {
+        let stacked = v.open_col("stacked-actions", ui.Box.col(gmstyle.space(.Tight)))
+        defer v.end(move stacked)
+        gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { w: .Fill, disabled: s.step == .Session }, send(.Back))
+        gmstyle.action(mut v, t, "next", if s.step == .Presenter { "Finish" } else { "Next" }, gmstyle.Control { w: .Fill, role: .Confirm }, send(.Next))
+        gmstyle.action(mut v, t, "skip", "Skip tour", gmstyle.Control { w: .Fill, role: .Link }, send(.Skip))
+    } else {
+        let actions = v.open_row("actions", ui.Box.row(gmstyle.space(.Tight)))
+        defer v.end(move actions)
+        gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { disabled: s.step == .Session }, send(.Back))
+        gmstyle.action(mut v, t, "next", if s.step == .Presenter { "Finish" } else { "Next" }, gmstyle.Control { role: .Confirm }, send(.Next))
+        gmstyle.action(mut v, t, "skip", "Skip tour", gmstyle.Control { role: .Link }, send(.Skip))
+    }
+}
+
+priv const GUIDE_SESSION: str = "session:the-bell-below"
+priv const GUIDE_NPC: str = "npc:mara-vale"
+priv const GUIDE_MAP: str = "map:bellwater-ford"
+
+priv fn identify_demo(mut s: State, root: str) needs { std.os.Libc, vault.Native } {
+    for id in [GUIDE_SESSION, GUIDE_NPC, GUIDE_MAP] {
+        if s.c.cache.rows.get_view(id).is_none() { return }
+    }
+    let marked = profile.is_demo(root, s.ctx.campaign, s.ctx.epoch) catch { std.os.Errno { .. } => false }
+    if marked {
+        s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+        s.changed = true
+    }
+}
+
+priv fn open_demo_session(mut s: State) {
+    if !tour_available(s) || s.tab != .Records || s.active == 0 || dirty(s) { return }
+    gmforms.select(mut s.forms, s.c, GUIDE_SESSION) catch { contract.Problem { .. } => return }
+    if gmforms.reading_text(s.forms).is_none() {
+        let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .Document) catch { contract.Problem { .. } => return }
+    }
+    navigate(mut s, .Records)
+    s.changed = true
+}
+
+priv fn tour_available(s: State) -> bool {
+    tour_matches(s.tour, s.ctx.campaign, s.ctx.epoch, s.c.shielded || s.c.isolated) &&
+        s.safe && s.ctrl.trusted && client.ready(s.c) && !s.closeAsked && s.askEditor == 0 &&
+        !layout_pending(s) && !s.palette.open && s.reverse.is_none() && !canvas_focus(s) &&
+        s.tab != .Import && (s.links.owner.host != 1 || s.links.node.is_none()) && inspecting_editor(s) == 0 &&
+        s.proposals.panel.is_none() && s.table.motion.tool.is_empty()
+}
+
+priv fn tour_destination_open(s: State) -> bool {
+    if s.active == 0 || gmlayout.host(s.layout, s.active) != 1 || s.unavailable { return false }
+    match s.tour.step {
+        .Session => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
+        .Npc => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC
+        .Map => s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP
+        .Presenter => s.tab == .Table
+    }
+}
+
+priv fn tour_card() -> ui.Id {
+    ui.key("root").child("arrangement").child("tour").child("card")
+}
+
+priv fn tour_step_id(s: State, action: str) -> ui.Id {
+    let frame = layout_frame(s)
+    let t = layout_theme(s)
+    let rect = tour_placement(s.tour.target, ui.Rect.new(0.0, 0.0, frame.w, frame.h), t.scale)
+    tour_card().child(if rect.w < 288.0 * t.scale { "stacked-actions" } else { "actions" }).child(action)
+}
+
+priv fn advance_tour(mut s: State, action: TourAction, mut cmds: ui.Cmds<Msg>) {
+    if s.hosts.dispatch.host > 1 || !tour_available(s) || layout_composing(s) { return }
+    if !s.tour.active && !(action is .Start | .Restart) { return }
+    tour_action(mut s.tour, action, s.ctx.campaign, s.ctx.epoch, false)
+    if s.tour.active { cmds.focus(tour_step_id(s, "next")) }
+    else { cmds.focus(ui.key("root").child("status").child("tour-start")) }
+    s.changed = true
+}
+
+priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
+    let sidebar = ui.key("root").child("arrangement").child("nav-frame").child("navigation").child("destinations")
+    let workspace = layout_parent(s.active).child("workspace")
+    match tour_anchor(s.tour) {
+        .Records => {
+            let records = workspace.child("forms").child("records")
+            let mode = records.child(GUIDE_SESSION).child("identity").child("tools").child("mode")
+            if scene.control(mode).is_some() { return mode }
+            let row = records.child("browser").child("index").child(GUIDE_SESSION).child("action")
+            if scene.control(row).is_some() { return row }
+            sidebar.child("Records").child("action")
+        }
+        .SessionLink => {
+            if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC {
+                let card = workspace.child("forms").child("records").child(GUIDE_NPC)
+                let back = card.child("return-link")
+                if scene.control(back).is_some() { return back }
+                return card.child("identity").child("directory")
+            }
+            if s.tab == .Records {
+                for link in gmforms.preview_links(s.forms) {
+                    if link.source == GUIDE_SESSION && link.target == GUIDE_NPC { return link.node }
+                }
+            }
+            ui.Id.none()
+        }
+        .MapMove => {
+            if s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP {
+                let map = workspace.child("map").child("panel")
+                let moveTool = map.child("dock").child("tools").child("Move").child("action")
+                if scene.control(moveTool).is_some() { return moveTool }
+                let compact = map.child("tools").child("Move")
+                if scene.control(compact).is_some() { return compact }
+            }
+            sidebar.child("Maps").child("action")
+        }
+        .Presenter => sidebar.child("Presenter").child("action")
+    }
+}
+
+priv fn tour_target(s: State, scene: ui.Scene<Msg>) -> Option<ui.Rect> {
+    let .Some(area) = scene.rect_of(ui.key("root").child("arrangement")) else { return .None }
+    let id = tour_control(s, scene)
+    if id.is_none() || scene.control(id).is_none() { return .None }
+    let .Some(control) = scene.rect_of(id) else { return .None }
+    let bounds = if s.tour.step == .Npc && s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION {
+        clipped(area, scene.rect_of(gmforms.link_body(s.forms)) ?? ui.Rect.zero())
+    } else { area }
+    let r = clipped(bounds, control)
+    if r.w <= 0.0 || r.h <= 0.0 { return .None }
+    .Some(ui.Rect.new(r.x - area.x, r.y - area.y, r.w, r.h))
+}
+
+priv fn track_tour(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
+    if !s.tour.active || !tour_available(s) { return false }
+    let anchor = tour_target(s, scene)
+    let arrived = tour_destination_open(s)
+    if anchor != s.tour.target || s.tour.arrived != arrived {
+        s.tour.target = anchor
+        s.tour.arrived = arrived
+        s.changed = true
+        return true
+    }
+    gmstyle.reveal_stop(mut scene, tour_card(), s.focus)
+}
+
+priv fn guide(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
+    if !s.tour.active || !tour_available(s) { return }
+    let frame = layout_frame(s)
+    let pos = tour_placement(s.tour.target, ui.Rect.new(0.0, 0.0, frame.w, frame.h), t.scale)
+    let layer = v.open_col("tour", layout_place(gmlayout.Rect { x:pos.x, y:pos.y, w:pos.w, h:pos.h }))
+    defer v.end(move layer)
+    draw_tour(s.tour, s.ctx.campaign, s.ctx.epoch, false, s.tour.target.is_some(), ui.Size { w: pos.w, h: pos.h }, t, mut v,
+        { move action => .Tour(move action) })
+}

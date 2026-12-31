@@ -1,0 +1,19 @@
+namespace desktop;
+
+priv fn sidebar_motion_enabled(s: State, t: gmstyle.Theme) -> bool {
+    !t.prefs.reduced && !panel(s) && s.arrange.sidebar == 0 && s.arrange.activity == 0 &&
+        s.arrange.resize.id == 0 && s.arrange.preview.is_none()
+}
+
+priv fn sidebar_motion_offset(mut v: ui.View<Msg>, s: State, t: gmstyle.Theme, target: f32) -> f32 {
+    if s.layout.focus || !sidebar_motion_enabled(s, t) { return target }
+    v.spring("sidebar-reflow", target, motion.SNAP)
+}
+
+priv fn sidebar_motion_surface(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        clip_children: true,
+        snap_children: true,
+        transition: .Snap,
+    })
+}

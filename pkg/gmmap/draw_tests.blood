@@ -29,6 +29,8 @@ priv fn fixture() -> Fixture fails { contract.Problem } {
     let _ = client.accept(mut c, conn, part, 1, sync.Limits {})?
     let ctx = gmview.Context { campaign: "c", epoch: "e", generation: 1, key: "edit1", map: "map:m" }
     let s = open()
+    let height = 260.0 + 4.0 * s.theme.control
+    resize(mut s, 560.0, height)
     refresh(mut s, c, ctx)
     Fixture { s, c, ctx }
 }
@@ -56,7 +58,7 @@ priv fn event(mut scene: ui.Scene<Msg>, mut f: Fixture, input: ui.Input) {
 
 test "map captions paint a dark backing under each pin and token label" {
     let f = fixture()?
-    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     let figures = ui.key("panel").child("canvas").child("figures")
@@ -80,20 +82,21 @@ test "map captions paint a dark backing under each pin and token label" {
 
 test "native UI routes a captured token drag to one move on release and cancels on blur" {
     let f = fixture()?
-    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     let canvas = ui.key("panel").child("canvas")
-    assert scene.rect_of(canvas) == .Some(ui.Rect.new(0.0, 120.0, 560.0, 260.0))
-    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
-    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
+    let top = 4.0 * f.s.theme.control
+    assert scene.rect_of(canvas) == .Some(ui.Rect.new(0.0, top, 560.0, 260.0))
+    event(mut scene, mut f, .Down { x: 182.5, y: top + 32.5 })
+    event(mut scene, mut f, .Move { x: 247.5, y: top + 97.5 })
     assert f.s.gesture.active && f.s.gesture.drag.is_some() && f.calls.is_empty()
     event(mut scene, mut f, .Cancel)
-    event(mut scene, mut f, .Up { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Up { x: 247.5, y: top + 97.5 })
     assert !f.s.gesture.active && f.calls.is_empty()
-    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
-    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
-    event(mut scene, mut f, .Up { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Down { x: 182.5, y: top + 32.5 })
+    event(mut scene, mut f, .Move { x: 247.5, y: top + 97.5 })
+    event(mut scene, mut f, .Up { x: 247.5, y: top + 97.5 })
     assert f.errors.is_empty() && f.calls.len() == 1
     let .Call { method, params, key } = f.calls[0] else { fail invalid() }
     assert method == "token.move" && key == "edit1"
@@ -107,18 +110,19 @@ test "native UI routes a captured token drag to one move on release and cancels 
 
 test "Reveal button and canvas keep every sample private and send maximal changed spans" {
     let f = fixture()?
-    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     event(mut scene, mut f, .Activate(ui.key("panel").child("tools").child("Reveal")))
     assert f.s.tool == .Reveal
-    event(mut scene, mut f, .Down { x: 182.5, y: 217.5 })
-    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
-    event(mut scene, mut f, .Move { x: 312.5, y: 217.5 })
-    event(mut scene, mut f, .Move { x: 312.5, y: 282.5 })
+    let top = 4.0 * f.s.theme.control
+    event(mut scene, mut f, .Down { x: 182.5, y: top + 97.5 })
+    event(mut scene, mut f, .Move { x: 247.5, y: top + 97.5 })
+    event(mut scene, mut f, .Move { x: 312.5, y: top + 97.5 })
+    event(mut scene, mut f, .Move { x: 312.5, y: top + 162.5 })
     assert f.calls.is_empty() && f.s.gesture.preview == [[1, 1, 3], [2, 2, 3]]
     assert f.s.board.cells.cells == "0800" && f.c.drafts.is_empty()
-    event(mut scene, mut f, .Up { x: 312.5, y: 217.5 })
+    event(mut scene, mut f, .Up { x: 312.5, y: top + 97.5 })
     assert f.errors.is_empty() && f.calls.len() == 1 && !f.s.gesture.active
     let .Call { method, params, .. } = f.calls[0] else { fail invalid() }
     assert method == "fog.edit"
@@ -129,7 +133,7 @@ test "Reveal button and canvas keep every sample private and send maximal change
 
 test "keyboard arrows preview a pin until Enter and Escape cancels" {
     let f = fixture()?
-    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     event(mut scene, mut f, .Focus(ui.key("panel").child("canvas")))
@@ -208,7 +212,8 @@ test "return positions keep pan, zoom and marker but never restore obsolete rows
         assert restore(mut f.s, f.c, mark) && bookmark(f.s) == mark && !f.s.gesture.active
     }
     select(mut f.s, f.c, "map:b")?
-    resize(mut f.s, 760.0, 320.0)
+    let height = 200.0 + 4.0 * f.s.theme.control
+    resize(mut f.s, 760.0, height)
     let _ = f.c.cache.rows.remove("token:t")
     assert restore(mut f.s, f.c, mark)
     assert f.s.camera.w == 760.0 && f.s.camera.h == 200.0 && f.s.marker == "pin:p"

@@ -52,10 +52,9 @@ test "small GM windows retain privacy, a centered command area and the measured 
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let root = ui.key("root")
         let bar = root.child("toolbar")
-        let .Some(search) = scene.rect_of(bar.child("search")) else { fail mismatch() }
-        let .Some(cue) = scene.rect_of(bar.child("cue")) else { fail mismatch() }
-        assert search.right() <= cue.x && search.w >= 160.0
-        assert ((search.x + cue.right() - s.width) * 0.5).abs() < 32.0
+        let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
+        assert scene.control(query_id()).is_none() && cue.w >= 160.0
+        assert ((cue.x + cue.right() - s.width) * 0.5).abs() < 1.0
         assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("GM only")
         let access = bar.child("access")
         let .Some(lock) = scene.rect_of(access.child("lock")) else { fail mismatch() }
@@ -78,7 +77,7 @@ test "small GM windows retain privacy, a centered command area and the measured 
         assert actual.x == rail.right() && actual.right() == s.width && actual.y == strip.bottom()
         assert actual.x == body.x + bounds.x && actual.y == body.y + bounds.y
         assert actual.w == bounds.w && actual.h == bounds.h && actual.bottom() == body.bottom()
-        assert search.bottom() <= body.y && cue.bottom() <= body.y
+        assert cue.bottom() <= body.y
         let .Some(status) = scene.rect_of(root.child("status")) else { fail mismatch() }
         assert body.bottom() <= status.y && status.bottom() <= s.height
     }
@@ -146,11 +145,11 @@ test "the private header previews a saved row and restores focus without resizin
         let cue = scene.rect_of(cue_id())
         let .Some(rect) = scene.rect_of(trigger) else { fail mismatch() }
         assert scene.control(trigger).is_some() && scene.a11y.speak(trigger).contains("Preview")
-        assert rect.right() <= s.width && cue.is_some() && query.is_some() && area.is_some()
+        assert rect.right() <= s.width && cue.is_some() && query.is_none() && area.is_some()
         s.ctx.frame.quiet = true
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.rect_of(query_id()) == query && scene.rect_of(cue_id()) == cue
+        assert scene.rect_of(query_id()).is_none() && scene.rect_of(cue_id()) == cue
         assert scene.a11y.speak(cue_id()).contains("Recent changes")
         scene.input_with(mut s, .Activate(trigger), command_view, command_input)
         assert s.press is .Some(p) && p.action is .Inspect(source) && source.source == "session:s"
@@ -221,13 +220,15 @@ test "a quiet cue keeps the wide command input and its IME mark beside a retaine
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let .Some(query) = scene.rect_of(query_id()) else { fail mismatch() }
     let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
-    assert ((query.x + cue.right() - s.width) * 0.5).abs() < 32.0
+    assert query.x >= 0.0 && query.right() <= s.width && query.y >= 0.0 && query.bottom() <= s.height
+    assert cue.x >= 0.0 && cue.right() <= s.width && cue.y >= 0.0 && cue.bottom() <= s.height
     scene.input_with(mut s, .Preedit { text: "はる", cursor_start: 3, cursor_end: 6 }, command_view, command_input)
     s.ctx.frame.quiet = true
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.rect_of(query_id()) == .Some(query) && scene.rect_of(cue_id()) == .Some(cue)
-    assert scene.a11y.speak(cue_id()).contains("Changed") && scene.a11y.speak(cue_id()).contains("Agent Activity")
+    assert scene.a11y.speak(cue_id()).contains("Recent changes")
+    assert scene.a11y.speak(query_id()).contains("Agent Activity")
     assert s.query.value == "Ag" && scene.focused() == query_id()
     assert scene.eph.preedit is .Some(mark) && mark.field == query_id() && mark.cursor_start == 3 && mark.cursor_end == 6
     assert std.text.from_utf8_slice(scene.eph.preedit_text())? == "はる"
@@ -314,15 +315,18 @@ test "the campaign, history, search and saved preview keep a visible keyboard ro
     let brand = identity.child("campaign").child("action")
     scene.input_with(mut s, .Focus(brand), command_view, command_input)
     assert scene.focused() == brand
-    for id in [identity.child("undo").child("action"), identity.child("redo").child("action"), query_id(), cue_id(), preview] {
+    for id in [identity.child("undo").child("action"), identity.child("redo").child("action"), cue_id(), preview] {
         scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert scene.focused() == id && scene.focus_visible()
         let .Some(index) = scene.slab.shown.find(id) else { fail mismatch() }
         assert scene.slab.shown.focus_anchor.to_u64() == index && scene.slab.shown.style[index].focus_for == id
     }
-    assert scene.a11y.speak(cue_id()).contains("Review map proposals")
     assert s.query.value == "review" && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
+    scene.input_with(mut s, .Activate(cue_id()), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id() && scene.a11y.speak(query_id()).contains("Review map proposals")
+    assert palette_names(s, s.query.value, false) == ["Review map proposals"]
 }
 
 priv fn panned_notes() -> State fails { contract.Problem } {
@@ -824,6 +828,7 @@ test "UX-81 a short stacked inspector scrolls through its choices without coveri
         gmforms.select(mut s.forms,s.c,id)?
         bind_editor(mut s)
         s.table.current = frame_test()
+        s.ctrl.method = "presenter.show"
         let basis = s.table.current.clone()
         resize(mut s)
         let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)

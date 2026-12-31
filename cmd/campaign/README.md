@@ -55,6 +55,19 @@ owner restart or a policy change. Keep the binding private.
    the intended caller and confirm to disconnect it. **Restore shared access**
    ends all delegations and enables shared local access again.
 
+For workspace layout alone, choose **Review workspace summary access…**
+in restricted mode, then **Grant access**. Use the one-use pipe shown
+in Settings within two minutes.
+
+```sh
+campaign --package "$package" --capability workspace.inspect \
+  --proof-stdin workspace summary < "/path/shown/in/Settings"
+```
+
+The summary includes the workspace number, pane layout and destination
+kinds. It excludes names, drafts and campaign content. Shared access and
+ordinary data grants do not permit workspace inspection.
+
 Use `record list '{"kind":"map"}'`, `record version '{"id":"map:gate"}'`
 or `record inspect '{"id":"map:gate","fields":["name"]}'` for bounded
 reads. Full snapshots, feeds, search and broad activity require complete

@@ -45,6 +45,17 @@ pub fn open(launch: Launch) -> Game fails { contract.Problem } {
     create(move definition, launch.setting)
 }
 
+pub fn open_setup(launch: Launch, answer: str) -> Game fails { contract.Problem } {
+    let .Some(definition) = find(launch.digest) else { fail contract.Problem { kind: "puzzle.unavailable" } }
+    let configured = for_setup(definition, launch.setting, answer)?
+    create(move configured, launch.setting)
+}
+
+pub fn reset(mut game: Game) fails { contract.Problem } {
+    if !game.active || game.pending { fail contract.Problem { kind: "puzzle.state" } }
+    game.scene = Scene { turn: 0, lights: game.definition.settings[game.setting].initial }
+}
+
 pub fn config(game: Game) -> puzzlekit.Config {
     puzzlekit.Config { setting: game.setting, initial: game.definition.settings[game.setting].initial }
 }

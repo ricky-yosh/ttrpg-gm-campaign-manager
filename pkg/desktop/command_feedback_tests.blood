@@ -1,0 +1,46 @@
+namespace desktop;
+
+test "command feedback expires on the next action and campaign revision" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    command_feedback_set(mut s, "Opened Map.")
+    assert command_feedback(s) == "Opened Map."
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Page(true), mut cmds)?
+    assert command_feedback(s).is_empty()
+    command_feedback_set(mut s, "Opened Map.")
+    s.c.cache.cursor += 1
+    assert command_feedback(s).is_empty() && state_label(s).contains("Revision ${s.c.cache.cursor}")
+}
+
+test "command feedback yields to pending and uncertain campaign writes" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    command_feedback_set(mut s, "Opened Map.")
+    s.writing = true
+    s.notice = "The save may have completed. Check the current campaign before retrying."
+    assert command_feedback(s).is_empty()
+    assert notice_label(s).contains("Saving") && !notice_label(s).contains("Opened Map")
+    s.writing = false
+    assert command_feedback(s).is_empty() && notice_label(s).contains("save may have completed")
+}
+
+test "navigation feedback never replaces a persistent write result" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    s.notice = "The save may have completed. Check the current campaign before retrying."
+    let cmds = ui.Cmds.new<Msg>()
+    run_command(mut s, "Map", mut cmds)
+    assert s.tab == .Map && s.notice.contains("save may have completed")
+    assert s.commandFeedback == "Opened Map." && command_feedback(s).is_empty()
+}
+
+test "command feedback yields to unsaved drafts, reconnecting and lost ownership" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    command_feedback_set(mut s, "Opened Map.")
+    client.edit_for(mut s.c, s.active, "session:s", r#"{"name":"Unsent"}"#)?
+    assert command_feedback(s).is_empty() && state_label(s).contains("draft")
+    s.c.drafts.clear()
+    s.c.cache.stale = true
+    assert command_feedback(s).is_empty() && state_label(s).contains("Reconnecting")
+    s.c.cache.stale = false
+    s.ctrl.trusted = false
+    assert command_feedback(s).is_empty() && state_label(s).contains("GM control lost")
+}

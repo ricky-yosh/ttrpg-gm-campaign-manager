@@ -1,0 +1,24 @@
+namespace contract;
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct WorkspaceQuery {
+    pub ticket: str,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct WorkspaceReply {
+    pub ticket: str,
+    pub summary: Option<WorkspaceSummary> = .None,
+}
+
+pub fn valid_workspace_query(query: WorkspaceQuery) -> bool {
+    query.ticket.len() == 32 && std.enc.is_lower_hex(query.ticket)
+}
+
+pub fn valid_workspace_reply(reply: WorkspaceReply) -> bool {
+    if reply.ticket.len() != 32 || !std.enc.is_lower_hex(reply.ticket) { return false }
+    if reply.summary is .Some(summary) { return valid_workspace(summary) }
+    true
+}

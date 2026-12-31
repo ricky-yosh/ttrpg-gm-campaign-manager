@@ -110,6 +110,13 @@ priv fn valid_page(value: std.json.Cursor) -> bool fails { std.json.Bad } {
 
 pub fn valid_result(method: str, json: str) -> bool {
     if method == "history.query" && json.len() > 524288 { return false }
+    if method == "workspace.inspect" {
+        if json.len() > 16384 { return false }
+        let summary = std.json.decode<contract.WorkspaceSummary>(json) catch {
+            std.json.Bad { .. } => return false
+        }
+        if !contract.valid_workspace(summary) { return false }
+    }
     let spec = specification(method) catch { contract.Problem { .. } => return false }
     let value = std.json.Cursor.new(json)
     try {

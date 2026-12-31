@@ -145,12 +145,17 @@ priv fn proposal_panel(s: State, forms: gmforms.State, t: gmstyle.Theme, p: Prop
     }, .Proposal(.Decide(list.stamp, true)))
 }
 
+priv fn proposal_bar_height(t: gmstyle.Theme) -> f32 { t.control + gmstyle.space(.Tight) }
+
 priv fn proposal_bar(s: State, t: gmstyle.Theme, editor: u64, target: str, w: f32, mut v: ui.View<Msg>) -> bool {
     let list = s.proposals
     let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
     let active = proposal_host(s, owner) && list.connection == s.ctx.generation &&
         !list.scope.is_empty() && !list.storeBlocked
-    let bar = v.open_row("proposal-bar", ui.Box { h: .Fixed { pt: layout_header(t) }, gap: t.gap, align: .Center })
+    let empty = s.c.cache.rows.is_empty() && list.offers.is_empty() && list.panel.is_none() &&
+        list.pending.is_none() && !list.unavailable
+    if target.is_empty() && !list.storeBlocked && (!active || empty) { return false }
+    let bar = v.open_row("proposal-bar", ui.Box { h: .Fixed { pt: proposal_bar_height(t) }, gap: t.gap, align: .Center })
     let scope = v.scope_id()
     if active && list.panel is .Some(p) && p.ticket == owner {
         gmstyle.button(mut v, t, "close", "Close", .Proposal(.Dismiss(list.stamp)))

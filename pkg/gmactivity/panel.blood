@@ -88,5 +88,5 @@ priv fn activity_filters<M>(s: State, c: client.State, style: ui.StyleId, mut v:
         gmstyle.icon(mut v, t, "options", "ellipsis", "Activity options", s.options, t.control, send(.Options(!s.options)))
     }
     v.end(move filters)
-    if s.options { feedback(s, c, mut v, send) }
+    if s.options { feedback(t, s.width, c, mut v, send) }
 }

@@ -14,12 +14,14 @@ pub enum Msg {
     Filter(str)
     Options(bool)
     Inspect { pub revision: u64, pub id: str }
+    PopOutComparison { pub revision: u64, pub id: str }
     Replay { pub revision: u64, pub id: str }
     Dismiss
     DismissRecovery { pub generation: u64, pub key: client.RecoveryKey }
     Back
     Follow(bool)
     Reduced(bool)
+    AgentWork(AgentWorkMsg)
     Ask(Clear)
     Confirm(Clear)
     Cancel
@@ -52,6 +54,7 @@ pub struct State {
     priv options: bool = false,
     priv replay: Option<u64> = .None,
     priv reports: Reports = Reports {},
+    priv work: AgentWorkFeed = AgentWorkFeed {},
 }
 
 pub fn open() -> State { State {} }
@@ -117,6 +120,7 @@ pub fn detail(s: State, c: client.State, view: client.View) -> Option<client.Det
 }
 
 pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
+    refresh_work(mut s, c, ctx)
     if s.confirm is .Some(request) {
         if !available(s, c, ctx, request.which) || request != intent(request.which, c, ctx) {
             s.confirm = .None
@@ -165,6 +169,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.replay = .None
             let _ = client.inspect(mut c, revision, id, ctx.view)?
         },
+        .PopOutComparison { revision, id } => {
+            if !c.panel.open || waiting(s, c) || c.panel.selected != revision || c.panel.target != id ||
+                client.detail_for(c, revision, id, ctx.view).is_none() { fail stale() }
+        },
         .Replay { revision, id } => {
             if !c.panel.open || waiting(s, c) || c.panel.selected != revision || c.panel.target != id {
                 fail stale()
@@ -189,6 +197,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         },
         .Follow(value) => client.configure(mut c, client.Feedback { follow: value, reduced: c.reduced }),
         .Reduced(value) => client.configure(mut c, client.Feedback { follow: c.follow, reduced: value }),
+        .AgentWork(action) => update_work(mut s, c, ctx, move action),
         .Ask(which) => {
             if s.reports.open || !available(s, c, ctx, which) { fail stale() }
             s.notice = ""

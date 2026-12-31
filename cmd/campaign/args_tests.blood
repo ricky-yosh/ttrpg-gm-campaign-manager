@@ -74,6 +74,18 @@ test "media verbs map to ordinary parts without exposing collection" {
     assert (try request(["media", "collect", "{}"])).is_err()
 }
 
+test "workspace summary maps to the private inspection operation without accepting arguments" {
+    let opts = options(["--package", "test.campaign", "--capability", "workspace.inspect",
+        "--proof-stdin", "workspace", "summary"])?
+    assert opts.proofStdin && opts.capabilities == ["workspace.inspect"]
+    let call = request(opts.words)?
+    assert call.method == "workspace.inspect" && call.params == "{}"
+    assert (try request(["workspace", "summary", "other"])).is_err()
+    let summary = help(Options { path: "test.campaign" }, ["workspace.inspect"])
+    assert summary.contains("workspace summary")
+    assert !help(Options { path: "test.campaign" }, ["state.read"]).contains("workspace summary")
+}
+
 test "offer commands expose ordinary operations and keep decisions on GM control" {
     for word in ["submit", "replace", "withdraw"] {
         let call = request(["proposal", word.clone(), "{}"])?

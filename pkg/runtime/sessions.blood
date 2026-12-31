@@ -19,6 +19,12 @@ priv struct Sessions {
     priv connections: Map<u64, wire.Session> = Map.new(),
     priv pending: Map<u64, u64> = Map.new(),
     priv watchers: Set<u64> = Set.new(),
+    priv inspection: Option<Inspection> = .None,
+    priv agentIds: Map<str, str> = Map.new(),
+    priv connectionAgents: Map<u64, str> = Map.new(),
+    priv pendingWork: Map<u64, contract.AgentWork> = Map.new(),
+    priv work: Vec<contract.AgentWork> = [],
+    priv workSerial: u64 = 0,
     priv gm: u64 = 0,
     priv gmProof: str = "",
     priv player: u64 = 0,
@@ -79,6 +85,11 @@ priv fn login(mut clients: Sessions, event: ipc.Event, params: str) -> Login
             (requested.campaign.is_empty() || requested.epoch.is_empty()) { fail problem("access.denied") }
         if clients.restricted && requested.proof.is_empty() {
             owner.capabilities = ["catalog", "gm.launch"]
+        } else if clients.restricted && requested.proof != clients.gmProof &&
+            requested.capabilities.contains("workspace.inspect") {
+            let .Some(grant) = clients.scopes.get_view(requested.proof) else { fail problem("access.denied") }
+            if !grant.grants.contains("workspace.inspect") { fail problem("access.denied") }
+            owner.capabilities.push("workspace.inspect")
         }
         let reply = wire.hello(params, owner)?
         if !clients.gmProof.is_empty() && clients.gmProof == requested.proof {

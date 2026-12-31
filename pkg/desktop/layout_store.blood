@@ -57,55 +57,11 @@ priv fn map_display_file(scope: str) -> str fails { std.os.Errno } {
     "map-display-$scope.json"
 }
 
-priv fn layout_private(info: std.sys.CStat) -> bool {
-    std.sys.stat_meta(info).kind is .File && std.sys.stat_nlink(info) == 1 &&
-        std.os.current_euid() == .Some(std.sys.stat_uid(info)) && (std.sys.stat_mode(info) & 63) == 0
-}
-
-priv fn private_read(root: str, name: str, limit: u64) -> str
-    needs { std.os.Libc } fails { std.os.Errno } {
-    let dir = layout_dir(root, false)?
-    defer std.os.DirFd.close_quiet(move dir)
-    let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
-    defer std.os.close_quiet(move fd)
-    let bad = std.os.Errno { code: std.os.EINVAL }
-    let info = fd.fstat()?
-    let size = std.sys.stat_meta(info).len
-    if !layout_private(info) || size == 0 || size > limit { fail bad }
-    let bytes = Vec.filled<u8>(size + 1, 0)
-    let count = std.os.read(fd, mut bytes.items.slice_mut(0, size + 1))?
-    if count != size { fail bad }
-    std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
-}
-
-priv fn private_write(root: str, name: str, pendingPrefix: str, raw: str)
-    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
-    let bad = std.os.Errno { code: std.os.EINVAL }
-    let dir = layout_dir(root, true)?
-    defer std.os.DirFd.close_quiet(move dir)
-    let _ = try {
-        let prior = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !layout_private(prior) { fail bad }
-        true
-    } catch {
-        std.os.Errno { code } => if code == std.os.ENOENT { false } else { fail std.os.Errno { code } }
-    }
-    let pending = ".${pendingPrefix}-${vault.nonce()}"
-    let fd = dir.open_at_bytes(pending, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 384)?
-    errdefer { let _ = try dir.unlink_at(pending, 0) }
-    {
-        defer std.os.close(move fd)?
-        std.os.write_all(fd, raw)?
-        std.os.sync(fd)?
-    }
-    dir.rename_at_bytes(pending, dir, name)?
-}
-
 priv fn layout_read(root: str, scope: str) -> gmlayout.State
     needs { std.os.Libc } fails { std.os.Errno } {
     let name = layout_file(scope)?
     let bad = std.os.Errno { code: std.os.EINVAL }
-    let raw = private_read(root, name, LAYOUT_LIMIT)?
+    let raw = profile.read(root, name, LAYOUT_LIMIT)?
     let saved = std.json.decode<SavedLayout>(raw) catch { std.json.Bad { .. } => fail bad }
     let canonical = std.json.encode(saved)
     let legacyCanonical = canonical.replace(r#","sidebarWidth":208"#, "").replace(r#","directory":"""#, "")
@@ -123,14 +79,14 @@ priv fn layout_save(root: str, scope: str, tree: gmlayout.Tree)
     if !gmlayout.valid(tree) { fail bad }
     let raw = std.json.encode(SavedLayout { format: 1, scope: scope.clone(), tree: tree.clone() })
     if raw.len() > LAYOUT_LIMIT { fail bad }
-    private_write(root, name, "layout", raw)?
+    profile.write(root, name, raw)?
 }
 
 priv fn map_display_read(root: str, scope: str) -> SavedMapDisplay
     needs { std.os.Libc } fails { std.os.Errno } {
     let name = map_display_file(scope)?
     let bad = std.os.Errno { code: std.os.EINVAL }
-    let raw = private_read(root, name, MAP_DISPLAY_LIMIT)?
+    let raw = profile.read(root, name, MAP_DISPLAY_LIMIT)?
     let saved = std.json.decode<SavedMapDisplay>(raw) catch { std.json.Bad { .. } => fail bad }
     if std.json.encode(saved) != raw || saved.format != 1 || saved.scope != scope ||
         saved.gmOpacity > 100 || saved.playerOpacity > 100 || saved.fogColor > 0xffffff { fail bad }
@@ -146,7 +102,7 @@ priv fn map_display_save(root: str, scope: str, gmOpacity: u64, playerOpacity: u
         format: 1, scope: scope.clone(), gmOpacity, playerOpacity, fogColor,
     })
     if raw.len() > MAP_DISPLAY_LIMIT { fail bad }
-    private_write(root, name, "map-display", raw)?
+    profile.write(root, name, raw)?
 }
 
 priv fn map_display_selected(mut s: State) needs { std.sys.Env, vault.Native, std.os.Libc } {
@@ -203,10 +159,11 @@ priv fn layout_service(mut s: State) needs { std.sys.Env, vault.Native, std.os.L
     let root = diagnostics.state_root()
     if s.layoutScope.is_empty() {
         s.layoutScope = key.clone()
+        identify_demo(mut s, root)
         if s.layout.generation == 1 && !dirty(s) {
             let saved = layout_read(root, key) catch {
                 std.os.Errno { code } => {
-                    if code != std.os.ENOENT {
+                    if code == std.os.ENOENT { open_demo_session(mut s) } else {
                         s.notice = "Private layout unavailable. Opened one safe pane."
                         s.changed = true
                     }

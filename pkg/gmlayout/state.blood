@@ -91,7 +91,12 @@ pub struct Tree {
     pub edge: Edge = .Top,
     pub expanded: bool = true,
     pub sidebarWidth: u64 = 208,
+    @std.Json(omit_empty: true) pub activityWidth: Option<u64> = .None,
 }
+
+pub const DEFAULT_ACTIVITY_WIDTH: u64 = 352
+pub const MIN_ACTIVITY_WIDTH: u64 = 240
+pub const MAX_ACTIVITY_WIDTH: u64 = 480
 
 pub struct State {
     pub tree: Tree,
@@ -225,6 +230,13 @@ pub fn resize_sidebar(mut s: State, width: u64) {
     let next = std.num.max(160, std.num.min(320, width))
     if s.tree.sidebarWidth == next { return }
     s.tree.sidebarWidth = next
+    touch(mut s)
+}
+
+pub fn resize_activity(mut s: State, width: u64) {
+    let next = std.num.max(MIN_ACTIVITY_WIDTH, std.num.min(MAX_ACTIVITY_WIDTH, width))
+    if s.tree.activityWidth == .Some(next) { return }
+    s.tree.activityWidth = .Some(next)
     touch(mut s)
 }
 

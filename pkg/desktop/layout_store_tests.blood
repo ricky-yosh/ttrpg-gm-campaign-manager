@@ -9,7 +9,10 @@ test "private layouts restore only persisted bindings, split proportions and det
         let scope = layout_scope("private-machine", "fixture", "epoch-a")
         let file = layout_file(scope)?
         let layout = gmlayout.open()
+        layout_save(root, scope, layout.tree)?
+        assert !std.sys.Fs.read_text("$root/$file")?.contains("activityWidth")
         assert gmlayout.create(mut layout, "Session 12", .Book)
+        gmlayout.resize_activity(mut layout, 410)
         assert gmlayout.add(mut layout, 6, gmlayout.Binding { target: "npc:mara" })
         let id = gmlayout.active(layout)
         assert gmlayout.detach(mut layout, id, 2)
@@ -21,6 +24,7 @@ test "private layouts restore only persisted bindings, split proportions and det
         layout_save(root, scope, layout.tree)?
         let restored = layout_read(root, scope)?
         assert restored.tree == layout.tree && !restored.focus && restored.maximized == 0 && !restored.changed
+        assert restored.tree.activityWidth == .Some(410)
         assert gmlayout.placement(restored, 2).x == -490
         let bytes = std.sys.Fs.read_text("$root/$file")?
         assert bytes.contains("npc:mara") && !bytes.contains("private-machine") && !bytes.contains("epoch-a")
@@ -56,7 +60,7 @@ test "legacy private layouts keep sidebar visibility and normalize navigation ed
         std.sys.write_text("$root/$file", legacy)?
         let restored = layout_read(root, scope)?
         assert restored.tree.edge == .Top && !restored.tree.expanded
-        assert restored.tree.sidebarWidth == 208 && gmlayout.valid(restored.tree)
+        assert restored.tree.sidebarWidth == 208 && restored.tree.activityWidth.is_none() && gmlayout.valid(restored.tree)
     }
 }
 

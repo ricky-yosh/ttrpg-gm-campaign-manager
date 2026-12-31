@@ -1,0 +1,59 @@
+namespace runtime;
+
+priv fn inspection_grant() -> Delegate {
+    Delegate {
+        capabilities: ["catalog", "workspace.inspect"],
+        rules: [wire.Rule { operation: "workspace.inspect", target: "current" }],
+    }
+}
+
+test "workspace inspection requires the current delegated binding and ends on revocation" {
+    provide { vault.Native } {
+        let clients = bindings()
+        let peer = fresh(mut clients, 7, "data")
+        let ordinary = login(mut clients, peer, std.json.encode(clients.owner))?
+        assert !exposed(ordinary.session, "workspace.inspect")
+        assert (try issue(mut clients, inspection_grant())).is_err()
+        clients.restricted = true
+        clients.installation = "synthetic"
+        let grant = issue(mut clients, inspection_grant())?
+        let request = grant.binding.clone()
+        request.proof = ""
+        assert (try login(mut clients, peer, std.json.encode(request))).is_err()
+        request = grant.binding.clone()
+        request.epoch = "another"
+        assert (try login(mut clients, peer, std.json.encode(request))).is_err()
+        let auth = login(mut clients, peer, std.json.encode(grant.binding))?
+        let available = discovery(auth.session, wire.Request { id: "1", method: "catalog.methods", params: "{}" })?
+        assert available.contains("workspace.inspect") && !available.contains("state.head") && !auth.session.editor
+        register(mut clients, move auth)
+        assert inspection_allowed(clients, peer.id)
+        clients.policy = "2"
+        assert !inspection_allowed(clients, peer.id)
+        clients.policy = "1"
+        let _ = clients.scopes.remove(grant.binding.proof)
+        assert !inspection_allowed(clients, peer.id)
+        let next = fresh(mut clients, 8, "data")
+        assert (try login(mut clients, next, std.json.encode(grant.binding))).is_err()
+    }
+}
+
+test "record and wildcard access do not grant inspection and no target other than current is accepted" {
+    provide { vault.Native } {
+        let clients = bindings()
+        clients.restricted = true
+        let peer = fresh(mut clients, 7, "data")
+        let ordinary = issue(mut clients, one_grant())?
+        let session = login(mut clients, peer, std.json.encode(ordinary.binding))?.session
+        assert !exposed(session, "workspace.inspect")
+        for rule in [
+            wire.Rule { operation: "workspace.inspect", target: "*" },
+            wire.Rule { operation: "workspace.inspect", target: "current", field: "draft" },
+            wire.Rule { operation: "workspace.inspect", target: "current", version: "1" },
+        ] {
+            let request = inspection_grant()
+            request.rules = [rule.clone()]
+            assert (try issue(mut clients, request)).is_err()
+        }
+    }
+}

@@ -1,0 +1,133 @@
+namespace desktop;
+
+test "selecting another tab preserves explicit tab focus and the close target" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    let pane = gmlayout.current_pane(s.layout)
+    let original = gmlayout.active(s.layout)
+    layout_update(mut s, .Add { pane, kind: .Map }, mut cmds)
+    let tabs = s.layout.tree.panes[0].tabs.clone()
+    assert tabs.len() == 2 && s.active != original
+
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement").child("heading").index(pane).child("tabs")
+    let records = root.child("tab-${tabs[0].id}")
+    let recordsClose = root.child("close-${tabs[0].id}").child("action")
+    let map = root.child("tab-${tabs[1].id}")
+    let mapClose = root.child("close-${tabs[1].id}").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(mapBounds) = scene.rect_of(map) else { fail mismatch() }
+
+    scene.input_with(mut s, .Focus(records), command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.active == original && gmlayout.active(s.layout) == original
+    assert scene.focused() == records && scene.focus_visible()
+    assert scene.rect_of(recordsClose).is_some() && scene.rect_of(mapClose).is_none()
+    assert scene.a11y.speak(recordsClose).contains("Close tab")
+    let .Some(stripBounds) = scene.rect_of(root) else { fail mismatch() }
+    let .Some(focusedIndex) = scene.slab.shown.find(records) else { fail mismatch() }
+    let focusedBounds = scene.slab.shown.presented[focusedIndex]
+    assert focusedBounds.y - 3.5 >= stripBounds.y
+    assert focusedBounds.bottom() + 3.5 <= stripBounds.bottom()
+
+    let .Some(recordsBounds) = scene.rect_of(records) else { fail mismatch() }
+    let dragX = mapBounds.x + mapBounds.w * 0.5
+    let dragY = mapBounds.y + mapBounds.h * 0.5
+    let beforeDropX = recordsBounds.x + 2.0
+    scene.input_with(mut s, .Move { x: dragX, y: dragY }, command_view, command_input)
+    scene.input_with(mut s, .Down { x: dragX, y: dragY }, command_view, command_input)
+    scene.input_with(mut s, .Move { x: beforeDropX, y: dragY }, command_view, command_input)
+    scene.input_with(mut s, .Up { x: beforeDropX, y: dragY }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.layout.tree.panes[0].tabs[0].editor == tabs[1].editor
+    assert s.layout.tree.panes[0].tabs[1].editor == tabs[0].editor
+
+    let .Some(mapAfterDrag) = scene.rect_of(map) else { fail mismatch() }
+    let mapPointX = mapAfterDrag.x + mapAfterDrag.w * 0.5
+    let mapPointY = mapAfterDrag.y + mapAfterDrag.h * 0.5
+    scene.input_with(mut s, .Move { x: mapPointX, y: mapPointY }, command_view, command_input)
+    scene.input_with(mut s, .Down { x: mapPointX, y: mapPointY }, command_view, command_input)
+    scene.input_with(mut s, .Up { x: mapPointX, y: mapPointY }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+
+    assert s.active != original && gmlayout.active(s.layout) != original
+    assert scene.focused() == map && !scene.focus_visible()
+    assert scene.rect_of(recordsClose).is_none() && scene.rect_of(mapClose).is_some()
+    assert scene.control(records).is_some() && scene.control(map).is_some()
+}
+
+test "a fresh hover retargets after selecting a neighboring tab" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    let pane = gmlayout.current_pane(s.layout)
+    layout_update(mut s, .Add { pane, kind: .Map }, mut cmds)
+    let tabs = s.layout.tree.panes[0].tabs.clone()
+    let previouslyActive = gmlayout.active(s.layout)
+    let selectedEditor = tabs[0].editor
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let strip = ui.key("root").child("arrangement").child("heading").index(pane).child("tabs")
+    let tab = strip.child("tab-${tabs[0].id}")
+    let previouslyActiveTab = strip.child("tab-${tabs[1].id}")
+    let close = strip.child("close-${tabs[0].id}").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert selectedEditor != previouslyActive && s.active == previouslyActive
+    assert scene.rect_of(close).is_none()
+    scene.input_with(mut s, .Focus(previouslyActiveTab), command_view, command_input)
+    let .Some(before) = scene.rect_of(tab) else { fail mismatch() }
+    let x = before.right() - 2.0
+    let y = before.y + before.h * 0.5
+    scene.input_with(mut s, .Move { x, y }, command_view, command_input)
+    assert scene.hovered() == tab
+    scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.active == selectedEditor && s.active != previouslyActive
+    assert scene.focused() == tab && !scene.focus_visible()
+    let .Some(selected) = scene.rect_of(tab) else { fail mismatch() }
+    let .Some(button) = scene.rect_of(close) else { fail mismatch() }
+    assert button.x == selected.right() + gmstyle.space(.Tight)
+    assert button.x <= x && x < button.right()
+    scene.input_with(mut s, .Move { x, y }, command_view, command_input)
+    assert scene.hovered() == close
+}
+
+test "tab overflow keeps the active tab close target separate and named" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    let pane = gmlayout.current_pane(s.layout)
+    for _ in 0..8 {
+        layout_update(mut s, .Add { pane, kind: .Map }, mut cmds)
+    }
+    let p = s.layout.tree.panes[0].clone()
+    let theme = layout_theme(s)
+    let strip = layout_strip(p, theme, s.width)
+    assert strip.count < p.tabs.len()
+    let active = p.active
+    let selected = p.tabs[strip.first + strip.count - 1]
+    assert selected.editor == active
+
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let tabs = ui.key("root").child("arrangement").child("heading").index(pane).child("tabs")
+    let tab = tabs.child("tab-${selected.id}")
+    let close = tabs.child("close-${selected.id}").child("action")
+    let more = tabs.child("more").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(tabBounds) = scene.rect_of(tab) else { fail mismatch() }
+    let .Some(closeBounds) = scene.rect_of(close) else { fail mismatch() }
+    let .Some(stripBounds) = scene.rect_of(tabs) else { fail mismatch() }
+    assert closeBounds.x >= tabBounds.right() && closeBounds.right() <= stripBounds.right()
+    assert scene.control(close).is_some() && scene.a11y.speak(close).contains("Close tab")
+    assert scene.a11y.speak(more).contains("more") && scene.a11y.speak(more).contains("All")
+
+    scene.input_with(mut s, .Focus(tab), command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+    assert scene.focused() == close && scene.focus_visible()
+}

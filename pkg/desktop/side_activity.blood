@@ -56,8 +56,9 @@ priv fn has_panel(s: State, t: Ticket) -> bool {
 }
 
 priv fn activity_action(m: gmactivity.Msg) -> bool {
-    m is .Pin(_) || m is .Close || m is .Options(_) || m is .Filter(_) || m is .Inspect { .. } ||
-        m is .Replay { .. } || m is .Dismiss || m is .DismissRecovery { .. } || m is .Back ||
+    m is .AgentWork(_) || m is .Pin(_) || m is .Close || m is .Options(_) || m is .Filter(_) || m is .Inspect { .. } ||
+        m is .PopOutComparison { .. } || m is .Replay { .. } || m is .Dismiss ||
+        m is .DismissRecovery { .. } || m is .Back ||
         m is .Follow(_) || m is .Reduced(_)
 }
 
@@ -120,38 +121,15 @@ priv fn open_activity(mut s: State, mut cmds: ui.Cmds<Msg>) {
     cmds.focus(gmactivity.focus_id(activity_parent(s.space)))
 }
 
-priv fn side_command(query: ui.TextField) -> bool {
-    let q = std.text.lower(query.value.trim())
-    !q.is_empty() && "agent activity".contains(q)
-}
-
-priv fn run_side(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    let t = s.hosts.dispatch
-    if !side_commands(s, t) || layout_composing(s) { return }
-    let .Some(query) = s.hosts.queries.get_view(t.editor) else { return }
-    if !side_command(query) { s.notice = "No matching command"; return }
-    let _ = s.hosts.queries.remove(t.editor)
-    open_activity(mut s, mut cmds)
-}
-
 priv fn side_toolbar(s: State, t: Ticket, width: f32, mut v: ui.View<Msg>) {
     let theme = layout_theme(s)
-    let query = s.hosts.queries.lookup(t.editor) ?? ui.TextField {}
-    let matched = side_command(query)
     let quiet = s.active == t.editor && s.ctx.frame.quiet
     v.row("toolbar", ui.Box.row(theme.gap).with_h(.Fixed { pt:chrome_bar(theme) })) { mut row =>
-        row.key(.Char { ch:'k' }, ui.Mods { cmd:true }, .Find)
-        gmstyle.field(mut row, theme, "search", "Find command  ⌘K", query) { move change => .Query(move change) }
-        row.on_key(.Enter, ui.Mods {}, .Run)
-        let name = command_label(if matched { "Agent Activity" } else { "" }, quiet)
-        let wide = width >= 640.0 * theme.scale
-        let label = if !matched && !quiet { layout_title(s, t.editor) }
-            else if wide { name.clone() } else if matched { "Activity" } else { "Recent" }
-        let slot = if wide { 224.0 * theme.scale } else { 88.0 * theme.scale }
-        gmstyle.action(mut row, theme, "cue", label, gmstyle.Control {
-            role: if quiet { .Active } else { .Command }, w:.Fixed { pt:slot }, h:.Fixed { pt:theme.control }, name,
-        }, if matched { .Run } else if quiet { .Recent } else { .Find })
-        if !(s.arrange.panel is .Dock(editor) && editor == t.editor) { layout_dock_bar(s, t.editor, mut row) }
+        let dock = !(s.arrange.panel is .Dock(editor) && editor == t.editor)
+        let reserved = if dock { 96.0 * theme.scale + theme.gap } else { 0.0 }
+        let space = std.num.max(1.0, width - gmstyle.space(.Section) - reserved)
+        commands(theme, std.num.min(space, 256.0 * theme.scale), quiet, mut row)
+        if dock { layout_dock_bar(s, t.editor, mut row) }
     }
 }
 
@@ -166,9 +144,9 @@ priv fn side_area(s: State, h: Host) -> SideArea {
     let owner = ticket(s, h.id, h.editor)
     let theme = layout_theme(s)
     let w = std.num.max(1.0, h.info.w - 24.0)
-    let overhead: f32 = 156.0
+    let overhead: f32 = 148.0
     if side_commands(s, owner) {
-        overhead = 76.0 + chrome_bar(theme)
+        overhead = 2.0 * gmstyle.space(.Inset) + 36.0 + chrome_bar(theme)
         if map_return(s, h.id, h.editor) { overhead += theme.control + 8.0 }
         if s.arrange.panel is .Dock(editor) && editor == h.editor { overhead += 3.0 * (theme.control + 8.0) }
         if has_notice(s) { overhead += 34.0 }

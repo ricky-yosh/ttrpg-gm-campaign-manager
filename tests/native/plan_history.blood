@@ -29,64 +29,259 @@ priv fn plan_group(mut t: Trial, before: J, after: J, method: str, rev: str, sce
     key
 }
 
-priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
-    let t = prepare(root,if visible { .Lab } else { .Release },false)
-    t.window_probe = true
-    t.launch()
+priv fn reviewed_reversal(t: Trial, state: J, key: str, target: str) -> J {
+    reversal(t,key,target).s("reviewedHead",state.get("head").text("revision")).s("actor","human")
+}
+
+priv fn plan_apply(t: Trial, offer: J, key: str) -> J {
+    t.binding.only(["campaign","epoch"]).s("key",key).s("actor","human")
+        .merge(offer.only(["id","version"])).s("digest",offer.text("digest"))
+}
+
+priv fn apply_reviewed(mut t: Trial, before: J, offer: J, key: str) -> (J,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.ensure_editor()
+    assert t.state() == before
+    let review = t.control.call("map.review",offer.only(["id","version"]))
+    assert review.get("offer") == offer
+    let receipt = t.control.call("map.apply",plan_apply(t,offer,key))
+    let after = t.state()
+    let revision = "${decimal(before.get("head").text("revision"))+1}"
+    assert receipt.text("key") == key && receipt.yes("undoable") && receipt.text("revision") == revision
+    assert after.get("head").text("revision") == revision && receipt.get("versions").text("scene:m") == revision
+    for change in review.get("after").list() {
+        assert after.get("rows").get(change.text("id")) == change.s("version",revision)
+    }
+    (after,after.get("rows").get("scene:m").get("body"))
+}
+
+priv fn review_plan(mut t: Trial, before: J, request: J, key: str) -> (J,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let offer = t.cli("map.propose",request)
+    apply_reviewed(mut t,before,offer,key)
+}
+
+priv fn unattached_roads_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let board = gate_scene().get("map:gate").s("image","")
-    let records = obj().put("map:m",board).put("item:key",named("Iron key")).put("session:twelve",named("Night watch"))
+    let (seed,_,_) = t.seed(obj().put("map:m",board),[])
+    let ford = obj().s("map","map:m").s("version","1").s("sceneVersion","0")
+        .put("operations",array([json(r#"{"road":{"kind":"node","id":"ford","node":{"site":{"x":2,"y":3}}}}"#)]))
+    let (fordSaved,fordScene) = review_plan(mut t,seed,ford,"add-ford")
+    assert fordScene.get("roads").get("nodes").get("ford").get("site") == point(2,3)
+    let first = plan_group(mut t,seed,fordSaved,"map.apply","2",fordScene)
+    let undoneFord = t.control.call("history.undo",reviewed_reversal(t,fordSaved,"undo-ford","add-ford"))
+    assert undoneFord.text("revision") == "3"
+    let absent = t.state()
+    assert absent.get("rows").get("scene:m").get("body").value.is_null()
+    assert absent.get("rows").get("linksmap:m").get("body") == obj()
+    let second = plan_group(mut t,fordSaved,absent,"history.undo","3",J {})
+    let redoneFord = t.control.call("history.redo",reviewed_reversal(t,absent,"redo-ford","undo-ford"))
+    assert redoneFord.text("revision") == "4"
+    let rebuilt = t.state()
+    let third = plan_group(mut t,absent,rebuilt,"history.redo","4",fordScene)
+    let mill = ford.s("sceneVersion","4").put("operations",array([
+        json(r#"{"road":{"kind":"node","id":"mill","node":{"site":{"x":3,"y":1}}}}"#)]))
+    let (millSaved,millScene) = review_plan(mut t,rebuilt,mill,"add-mill")
+    let nodes = millScene.get("roads").get("nodes")
+    assert nodes.get("ford").get("site") == point(2,3) && nodes.get("mill").get("site") == point(3,1)
+    let fourth = plan_group(mut t,rebuilt,millSaved,"map.apply","5",millScene)
+    let undoneMill = t.control.call("history.undo",reviewed_reversal(t,millSaved,"undo-mill","add-mill"))
+    assert undoneMill.text("revision") == "6"
+    let fordRestored = t.state()
+    assert fordRestored.get("rows").get("scene:m").get("body").get("roads").get("nodes").keys() == ["ford"]
+    let fifth = plan_group(mut t,millSaved,fordRestored,"history.undo","6",fordScene)
+    t.control.deny("history.undo",reviewed_reversal(t,fordRestored,"overlap","redo-ford"),"conflict.version")
+    assert t.state() == fordRestored
+    event("unattached-plan-history",obj().put("keys",words([first,second,third,fourth,fifth]))
+        .put("roads",words(["ford","mill"])).s("sceneRestored","ford").s("overlap","conflict.version"))
+}
+
+priv fn prepare_site(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let board = gate_scene().get("map:gate").s("image","").n("width",64).n("height",32).n("fogWidth",64).n("fogHeight",32)
+    let asset = json(r#"{"id":"asset:stonehouse","name":"Stone house","version":"1","kind":"group","origin":"manual","width":8,"height":8,"parts":[{"id":"door","kind":"door","x":0,"y":3,"width":1,"height":2,"color":"776655"},{"id":"wall","kind":"wall","x":1,"y":0,"width":7,"height":1,"color":"887766"}]}"#)
+    let hiddenAsset = json(r#"{"id":"asset:hidden","name":"Hidden house","version":"1","kind":"group","origin":"manual","width":8,"height":8,"parts":[{"id":"door","kind":"door","x":0,"y":3,"width":1,"height":2,"color":"665544"}]}"#)
+    let records = obj().put("map:m",board).put("item:key",named("Iron key"))
+        .put("session:twelve",named("Night watch").s("text","private-context-sentinel /private/tmp/private-map.ppm"))
     let (seed,_,_) = t.seed(records,[])
-    let op = json(r#"{"road":{"kind":"node","id":"ford","node":{"site":{"x":2,"y":3}}}}"#)
-    let request = obj().s("map","map:m").s("version","1").s("sceneVersion","0").put("operations",array([op]))
+    let site = json(r#"{"site":{"id":"plot","x":20,"y":10,"width":12,"height":8,"need":["door"],"assets":["asset:stonehouse"]}}"#)
+    let existing = json(r#"{"place":{"id":"existing","asset":"asset:stonehouse","x":40,"y":10}}"#)
+    let setup = obj().s("map","map:m").s("version","1").s("sceneVersion","0")
+        .put("operations",array([obj().put("asset",asset),obj().put("asset",hiddenAsset),site,existing]))
+    let (ready,_) = review_plan(mut t,seed,setup,"prepare-site")
+    ready
+}
+
+priv fn offer_site_copy(mut t: Trial, seed: J) -> (J,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let brief = t.cli("map.site",obj().s("map","map:m").s("site","plot"))
+    assert brief.text("map") == "map:m" && brief.text("version") == "1" && brief.text("sceneVersion") == "2"
+    assert brief.get("site").text("id") == "plot" && brief.get("site").get("need") == words(["door"])
+    assert !brief.raw().contains("asset:hidden") && !brief.raw().contains("session:twelve")
+    assert !brief.raw().contains("private-context-sentinel") && !brief.raw().contains("/private/")
+    let found = t.cli("assets.find",obj().s("map","map:m").s("site","plot").s("need","door"))
+    assert found.get("candidates").len() == 1
+    let candidate = found.get("candidates").at(0)
+    assert candidate.text("id") == "asset:stonehouse" && candidate.yes("fits") && candidate.yes("entrance") && candidate.yes("match")
+    assert !found.raw().contains("asset:hidden") && !found.raw().contains("session:twelve")
+    assert !found.raw().contains("private-context-sentinel") && !found.raw().contains("/private/")
+    let op = obj().put("place",obj().s("id","agent-copy").s("asset",candidate.text("id")).n("x",20).n("y",10))
+    let fit = json(r#"{"move":{"group":"agent-copy","part":"door","x":0,"y":5}}"#)
+    let request = obj().s("map","map:m").s("version",brief.text("version"))
+        .s("sceneVersion",brief.text("sceneVersion")).put("operations",array([op,fit]))
     let offer = t.cli("map.propose",request)
     assert offer.get("affected") == words(["scene:m"]) && offer.text("version") == "1"
+    assert !offer.raw().contains("asset:hidden") && !offer.raw().contains("session:twelve")
+    assert !offer.raw().contains("private-context-sentinel") && !offer.raw().contains("/private/")
+    assert t.state() == seed
+    (request,offer)
+}
+
+priv fn verify_site_copy(seed: J, applied: J) -> J {
+    let scene = applied.get("rows").get("scene:m").get("body")
+    let groups = scene.get("groups")
+    assert scene.text("map") == "map:m" && groups.len() == 2 && groups.has("agent-copy") && groups.has("existing")
+    let copy = groups.get("agent-copy")
+    assert copy.text("asset") == "asset:stonehouse" && copy.num("x") == 20 && copy.num("y") == 10
+    assert copy.get("parts").column("kind") == words(["door","wall"]) && copy.get("parts").at(0).num("y") == 5
+    assert groups.get("existing") == seed.get("rows").get("scene:m").get("body").get("groups").get("existing")
+    assert applied.get("rows").get("asset:stonehouse") == seed.get("rows").get("asset:stonehouse")
+    scene
+}
+
+priv fn site_policy(mut t: Trial, request: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let offer = t.cli("map.propose",request)
+    let ref = offer.only(["id","version"])
+    assert t.control.call("map.review",ref).get("offer") == offer
+    t.disconnect()
+    t.ensure_editor()
+    let own = t.editor.call("map.propose",request)
+    let ownRef = own.only(["id","version"])
+    assert t.control.call("map.review",ownRef).get("offer") == own
+    let head = t.editor.get("state.head")
+    let history = t.editor.get("history.status")
+    let display = t.status()
+    for restricted in [true,false] {
+        let policy = t.control.call("access.restrict",obj().put("restricted",flag(restricted)))
+        assert policy.yes("restricted") == restricted
+        t.control.deny("map.review",ref,"access.denied")
+        t.control.deny("map.apply",plan_apply(t,offer,"revoked-plan"),"access.denied")
+        assert t.control.call("map.review",ownRef).get("offer") == own
+        assert t.editor.get("state.head") == head && t.editor.get("history.status") == history
+        assert t.status() == display
+    }
+    assert t.control.call("map.cancel",ownRef) == obj()
+    let fresh = t.cli("map.propose",request)
+    assert fresh.text("id") != offer.text("id")
+    assert t.control.call("map.cancel",fresh.only(["id","version"])) == obj()
+    event("site-revocation",obj().n("policies",2).n("refusals",4))
+}
+
+priv fn site_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let ready = prepare_site(mut t)
+    let (request,discarded) = offer_site_copy(mut t,ready)
+    let ref = discarded.only(["id","version"])
+    assert t.control.call("map.review",ref).get("offer") == discarded
+    assert t.control.call("map.cancel",ref) == obj()
+    t.control.deny("map.apply",plan_apply(t,discarded,"discarded"),"access.denied")
+    assert t.state() == ready
+    let pending = t.cli("map.propose",request)
+    assert t.control.call("map.review",pending.only(["id","version"])).get("offer") == pending
+    let chosen = t.cli("map.propose",request)
+    let (applied,scene) = apply_reviewed(mut t,ready,chosen,"adapt-site")
+    assert verify_site_copy(ready,applied) == scene
+    assert plan_group(mut t,ready,applied,"map.apply","3",scene) == "adapt-site"
+    t.control.deny("map.apply",plan_apply(t,pending,"stale"),"conflict.version")
+    assert t.state() == applied
+    let undone = t.control.call("history.undo",reviewed_reversal(t,applied,"undo-site","adapt-site"))
+    let restored = t.state()
+    assert undone.text("revision") == "4"
+    assert restored.get("rows").get("scene:m").get("body") == ready.get("rows").get("scene:m").get("body")
+    event("site-review",obj().s("offer",chosen.text("id")).s("revision","3").s("undo","4"))
+    site_policy(mut t,request.s("sceneVersion",restored.get("rows").get("scene:m").text("version")))
+}
+
+priv fn map_control_loss_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    prepare_reattach(mut t)
+    t.launch()
+    t.ensure_editor()
+    let readyState = prepare_site(mut t)
+    let (request,offer) = offer_site_copy(mut t,readyState)
+    let ref = offer.only(["id","version"])
+    let oldBinding = t.binding.clone()
+    let reviewed = t.control.call("map.review",ref)
+    assert reviewed.get("offer") == offer && t.state() == readyState
+    let apply = plan_apply(t,offer,"after-control-loss")
+    assert OS.shutdown(t.control.fd(),1) == 0
+    assert ready(t.control.fd(),30000)
+    t.editor.close()
+    reattach(mut t)
+    for current in t.control.get("map.offers").get("offers").list() {
+        assert current.text("id") != offer.text("id")
+    }
+    t.control.deny("map.review",ref,"access.denied")
+    t.control.deny("map.apply",apply,"access.denied")
+    assert t.binding.text("proof") != oldBinding.text("proof") && t.state() == readyState
+    let fresh = t.cli("map.propose",request)
+    assert fresh.text("id") != offer.text("id")
+    assert t.control.call("map.review",fresh.only(["id","version"])).get("offer") == fresh
+    assert t.state() == readyState
+    event("map-control-loss",obj().s("offer",offer.text("id")).s("review","replied")
+        .s("reattach","fresh").s("replay","denied").s("revision",readyState.get("head").text("revision")))
+    assert t.stop().is_empty()
+}
+
+priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,.Lab,false)
+    let ready = prepare_site(mut t)
+    t.mode = if visible || mac() { .Lab } else { .Release }
+    t.window_probe = true
+    let seed = t.reopen(ready,false)
+    let board = seed.get("rows").get("map:m").get("body")
+    let (request,offer) = offer_site_copy(mut t,seed)
     visible_steps(mut t,"plan-open",["plan-draft","plan-offers","plan-list","plan-comparison"])
     assert t.state() == seed
     visible_steps(mut t,"plan-save",["plan-saved","plan-undo-cancel","plan-cancelled"])
     let applied = t.state()
-    let scene = applied.get("rows").get("scene:m").get("body")
-    let nodes = scene.get("roads").get("nodes")
-    assert scene.text("map") == "map:m" && nodes.keys() == ["ford"]
-    assert nodes.get("ford").get("site") == point(2,3) && !nodes.get("ford").yes("visible")
-    let first = plan_group(mut t,seed,applied,"map.apply","2",scene)
-    assert applied.get("stacks") == stacks(["seed",first.clone()],[])
-    visible_steps(mut t,"plan-review",["plan-undo-2"])
+    let scene = verify_site_copy(seed,applied)
+    let groups = scene.get("groups")
+    let first = plan_group(mut t,seed,applied,"map.apply","3",scene)
+    assert applied.get("stacks") == stacks([first.clone()],[])
+    visible_steps(mut t,"plan-review",["plan-undo-3"])
     let brass = turn_record(mut t,applied,"item:key","brass","Brass key")
-    visible_steps(mut t,"plan-stale",["plan-conflict-3","plan-undo-3"])
+    visible_steps(mut t,"plan-stale",["plan-conflict-4","plan-undo-4"])
     assert t.state() == brass
     visible_steps(mut t,"plan-invert",["plan-inverted","plan-redo-cancel","plan-redo-off"])
     let undone = t.state()
-    let second = plan_group(mut t,brass,undone,"history.undo","4",J {})
-    assert undone.get("stacks") == stacks(["seed","brass"],[second.clone()])
-    visible_steps(mut t,"plan-redo",["plan-redo-4"])
+    let second = plan_group(mut t,brass,undone,"history.undo","5",seed.get("rows").get("scene:m").get("body"))
+    assert undone.get("stacks") == stacks(["brass"],[second.clone()])
+    visible_steps(mut t,"plan-redo",["plan-redo-5"])
     let iron = turn_record(mut t,undone,"item:key","iron","Iron key")
-    visible_steps(mut t,"plan-redo-stale",["plan-conflict-5","plan-redo-5"])
+    visible_steps(mut t,"plan-redo-stale",["plan-conflict-6","plan-redo-6"])
     assert t.state() == iron
-    visible_steps(mut t,"plan-reapply",["plan-restored","plan-undo-6"])
+    visible_steps(mut t,"plan-reapply",["plan-restored","plan-undo-7"])
     let restored = t.state()
-    let third = plan_group(mut t,iron,restored,"history.redo","6",scene)
-    assert restored.get("stacks") == stacks(["seed","brass","iron",third.clone()],[])
+    let third = plan_group(mut t,iron,restored,"history.redo","7",scene)
+    assert restored.get("stacks") == stacks(["brass","iron",third.clone()],[])
     let change = obj().put("map:m",board.s("name","Ford"))
     let (rename,_) = t.commit(restored,"campaign.edit",edit(t.binding,"rename",guards(["map:m"],"1"),change),change)
-    visible_steps(mut t,"plan-dependency",["plan-conflict-7","plan-expired"])
+    visible_steps(mut t,"plan-dependency",["plan-conflict-8","plan-expired"])
     assert t.state() == rename
     let next = json(r#"{"road":{"kind":"node","id":"mill","node":{"site":{"x":3,"y":1}}}}"#)
-    let fresh = request.s("version","7").s("sceneVersion","6").put("operations",array([next]))
+    let fresh = request.s("version","8").s("sceneVersion","7").put("operations",array([next]))
     let other = t.cli("map.propose",fresh)
     assert other.text("id") != offer.text("id") && other.get("affected") == words(["scene:m"])
-    visible_steps(mut t,"plan-fresh",["plan-fresh-list","plan-fresh-comparison","plan-fresh-saved","plan-undo-8"])
+    visible_steps(mut t,"plan-fresh",["plan-fresh-list","plan-fresh-comparison","plan-fresh-saved","plan-undo-9"])
     let added = t.state()
     let nextScene = added.get("rows").get("scene:m").get("body")
-    let places = nextScene.get("roads").get("nodes")
-    assert places.len() == 2 && places.get("ford") == nodes.get("ford")
-    assert places.get("mill").get("site") == point(3,1) && !places.get("mill").yes("visible")
-    let fourth = plan_group(mut t,rename,added,"map.apply","8",nextScene)
-    assert added.get("stacks") == stacks(["seed","brass","iron",third.clone(),"rename",fourth.clone()],[])
-    visible_steps(mut t,"plan-both",["plan-both-stacks","plan-redo-9","plan-both-ready"])
+    let roadNodes = nextScene.get("roads").get("nodes")
+    let nextGroups = nextScene.get("groups")
+    assert roadNodes.len() == 1 && roadNodes.get("mill").get("site") == point(3,1) && !roadNodes.get("mill").yes("visible")
+    assert nextGroups.len() == 2 && nextGroups.get("agent-copy") == groups.get("agent-copy") && nextGroups.get("existing") == groups.get("existing")
+    let fourth = plan_group(mut t,rename,added,"map.apply","9",nextScene)
+    assert added.get("stacks") == stacks(["brass","iron",third.clone(),"rename",fourth.clone()],[])
+    visible_steps(mut t,"plan-both",["plan-both-stacks","plan-redo-10","plan-both-ready"])
     let both = t.state()
-    let fifth = plan_group(mut t,added,both,"history.undo","9",scene)
-    assert both.get("stacks") == stacks(["seed","brass","iron",third.clone(),"rename"],[fifth.clone()])
-    visible_steps(mut t,"plan-clear",["plan-clear-prompt","plan-cleared","plan-return","plan-draft-return"])
+    let fifth = plan_group(mut t,added,both,"history.undo","10",scene)
+    assert both.get("stacks") == stacks(["brass","iron",third.clone(),"rename"],[fifth.clone()])
+    visible_steps(mut t,"plan-clear",["plan-clear-prompt","plan-cleared","plan-settings-closed","plan-return","plan-draft-return"])
     let cleared = both.put("stacks",empty_history())
     assert t.state() == cleared && t.stop().is_empty()
     t.mode = .Release
@@ -94,6 +289,6 @@ priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env
     t.launch()
     assert t.state() == cleared
     event("plan-window",obj().put("visible",flag(visible)).put("keys",words([first,second,third,fourth,fifth]))
-        .put("conflicts",words(["3","5","7"])).put("beforeClear",both.get("stacks")).s("reopened","9"))
+        .put("conflicts",words(["4","6","8"])).put("beforeClear",both.get("stacks")).s("reopened","10"))
     assert t.stop().is_empty()
 }

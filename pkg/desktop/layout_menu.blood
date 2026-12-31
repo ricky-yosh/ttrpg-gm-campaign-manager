@@ -40,7 +40,7 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 v.describe_heading()
                 let rows = t.clone()
                 if card.h < menu_height(s, t) {
-                    rows.control = std.f32.min(t.control, 28.0 * t.scale)
+                    rows.control = std.f32.min(t.control, gmstyle.space(.Section) * t.scale)
                 }
                 if card.h < tools_height(s, t, editor, rows.control) {
                     gmstyle.text(mut v, t, "more", "Scroll for more actions", .Caption)
@@ -90,7 +90,7 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
             .NewTab(id) => {
                 gmstyle.text(mut v, t, "title", "New tab", .Brand)
                 v.describe_heading()
-                for kind in [gmlayout.Kind.Records, .Map, .Puzzle, .Table, .Settings] {
+                for kind in [gmlayout.Kind.Records, .Map, .Puzzle, .Table] {
                     let name = layout_kind_name(kind)
                     layout_action(mut v, t, name, name, .Add { pane: id, kind })
                 }

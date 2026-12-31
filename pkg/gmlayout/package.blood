@@ -1,4 +1,5 @@
 Package {
     name: "gmlayout",
     caps: [],
+    deps: [Dep { name: "contract" }],
 }

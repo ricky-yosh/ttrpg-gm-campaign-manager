@@ -1,5 +1,14 @@
 namespace desktop;
 
+priv const PLAN_NOTE_SEED: str = "private-context-sentinel /private/tmp/private-map.ppm"
+priv const PLAN_NOTE_APPEND: str = "Keep this draft."
+
+priv fn plan_note_expected() -> str {
+    let expected = PLAN_NOTE_SEED.clone()
+    expected.push(PLAN_NOTE_APPEND)
+    expected
+}
+
 priv fn plan_button(scene: ui.Scene<Msg>, label: str) -> ui.Id fails { contract.Problem } {
     let result = ui.Id.none()
     for id in scene.slab.v.decl.id {
@@ -22,8 +31,8 @@ priv fn plan_walk() -> Vec<WalkPhase> {
     let cancel = status.child("cancel")
     [
         WalkPhase { name:"plan-open", actions:[
-            .Until(1), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
-            .Click(note), .Type("Keep this draft."), .Capture("plan-draft"),
+            .Until(2), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
+            .Click(note), .Key(63275,0), .Type(PLAN_NOTE_APPEND), .Capture("plan-draft"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(plans), .Capture("plan-offers"),
             .PlanButton("Plans 1"), .Capture("plan-list"),
             .PlanButton("Review "), .Capture("plan-comparison"),
@@ -34,47 +43,48 @@ priv fn plan_walk() -> Vec<WalkPhase> {
             .Click(cancel), .Capture("plan-cancelled"),
         ] },
         WalkPhase { name:"plan-review", actions:[
-            .PlanButton("Undo map change"), .Capture("plan-undo-2"),
-        ] },
-        WalkPhase { name:"plan-stale", actions:[
-            .Reverse(confirm,.Undo,3), .Capture("plan-conflict-3"),
             .PlanButton("Undo map change"), .Capture("plan-undo-3"),
         ] },
+        WalkPhase { name:"plan-stale", actions:[
+            .Reverse(confirm,.Undo,4), .Capture("plan-conflict-4"),
+            .PlanButton("Undo map change"), .Capture("plan-undo-4"),
+        ] },
         WalkPhase { name:"plan-invert", actions:[
-            .Reverse(confirm,.Undo,4), .Capture("plan-inverted"),
+            .Reverse(confirm,.Undo,5), .Capture("plan-inverted"),
             .PlanButton("Redo map change"), .Capture("plan-redo-cancel"),
             .Click(cancel), .Capture("plan-redo-off"),
         ] },
         WalkPhase { name:"plan-redo", actions:[
-            .PlanButton("Redo map change"), .Capture("plan-redo-4"),
-        ] },
-        WalkPhase { name:"plan-redo-stale", actions:[
-            .Reverse(confirm,.Redo,5), .Capture("plan-conflict-5"),
             .PlanButton("Redo map change"), .Capture("plan-redo-5"),
         ] },
+        WalkPhase { name:"plan-redo-stale", actions:[
+            .Reverse(confirm,.Redo,6), .Capture("plan-conflict-6"),
+            .PlanButton("Redo map change"), .Capture("plan-redo-6"),
+        ] },
         WalkPhase { name:"plan-reapply", actions:[
-            .Reverse(confirm,.Redo,6), .Capture("plan-restored"),
-            .PlanButton("Undo map change"), .Capture("plan-undo-6"),
+            .Reverse(confirm,.Redo,7), .Capture("plan-restored"),
+            .PlanButton("Undo map change"), .Capture("plan-undo-7"),
         ] },
         WalkPhase { name:"plan-dependency", actions:[
-            .Reverse(confirm,.Undo,7), .Capture("plan-conflict-7"),
+            .Reverse(confirm,.Undo,8), .Capture("plan-conflict-8"),
             .PlanButton("Undo map change"), .Capture("plan-expired"),
         ] },
         WalkPhase { name:"plan-fresh", actions:[
             .PlanButton("Refresh proposals"), .Capture("plan-fresh-list"),
             .PlanButton("Review "), .Capture("plan-fresh-comparison"),
             .PlanButton("Apply to campaign"), .Capture("plan-fresh-saved"),
-            .PlanButton("Undo map change"), .Capture("plan-undo-8"),
+            .PlanButton("Undo map change"), .Capture("plan-undo-9"),
         ] },
         WalkPhase { name:"plan-both", actions:[
-            .Reverse(confirm,.Undo,9), .Capture("plan-both-stacks"),
-            .PlanButton("Redo map change"), .Capture("plan-redo-9"),
+            .Reverse(confirm,.Undo,10), .Capture("plan-both-stacks"),
+            .PlanButton("Redo map change"), .Capture("plan-redo-10"),
             .Click(cancel), .Capture("plan-both-ready"),
         ] },
         WalkPhase { name:"plan-clear", actions:[
             .Click(plans), .Key('k',1), .Type("Settings"), .Key(13,0),
-            .PlanButton("Clear Undo/Redo"), .Capture("plan-clear-prompt"),
-            .PlanButton("Confirm Clear Undo/Redo"), .Capture("plan-cleared"),
+            .AuxiliaryPlanButton("Clear Undo/Redo"), .AuxiliaryCapture("plan-clear-prompt"),
+            .AuxiliaryPlanButton("Confirm Clear Undo/Redo"), .AuxiliaryCapture("plan-cleared"),
+            .AuxiliaryKey(27,0), .Capture("plan-settings-closed"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(plans), .Capture("plan-return"),
             .Key('k',1), .Type("Records"), .Key(13,0), .Capture("plan-draft-return"),
         ] },
@@ -85,7 +95,7 @@ priv fn plan_route(name: str) -> str {
     match name {
         "plan-draft" => ""
         "plan-draft-return" => "Records"
-        "plan-clear-prompt" | "plan-cleared" => "Settings"
+        "plan-clear-prompt" | "plan-cleared" => "Map"
         _ => "Map"
     }
 }
@@ -104,6 +114,30 @@ priv fn plan_ready(s: State, name: str) -> bool {
 priv fn plan_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let status = ui.key("root").child("status")
     let confirm = status.child("confirm")
+    if name == "plan-clear-prompt" {
+        if plan_button(scene,"Confirm Clear Undo/Redo")?.is_none() { fail issue("probe.plan-clear-prompt") }
+        return
+    }
+    if name == "plan-cleared" {
+        if plan_button(scene,"Clear Undo/Redo")?.is_none() ||
+            !plan_button(scene,"Confirm Clear Undo/Redo")?.is_none() { fail issue("probe.plan-cleared") }
+        return
+    }
+    if name == "plan-comparison" {
+        let placement = false
+        let entrance = false
+        let apply = false
+        let reject = false
+        for id in scene.slab.v.decl.id {
+            if id.is_none() { continue }
+            let label = accessible(scene,id)
+            if label == "Place agent-copy at 20,10" { placement = true }
+            if label == "door door · private" { entrance = true }
+            if label == "Apply to campaign" { apply = true }
+            if label == "Reject proposal" { reject = true }
+        }
+        if !placement || !entrance || !apply || !reject { fail issue("probe.plan-copy-review") }
+    }
     if plan_prompt(name) {
         let verb = if name.starts_with("plan-undo-") { "Undo" } else { "Redo" }
         if accessible(scene,confirm) != verb || accessible(scene,status.child("cancel")) != "Cancel" ||
@@ -123,20 +157,27 @@ priv fn plan_frame(s: State, sample: WalkObservation) -> bool {
     let name = sample.frame
     if name == "plan-draft" || name == "plan-draft-return" {
         let .Some(draft) = client.draft(s.c,s.active,"session:twelve") else { return false }
+        let note = std.json.decode<model.Prep>(draft.local) catch { std.json.Bad { .. } => return false }
+        let expected = plan_note_expected()
         return s.tab == .Records && gmforms.selected(s.forms) == "session:twelve" &&
-            draft.local.contains("Keep this draft.") && sample.caret == 16 && sample.anchor == 16
+            note.text == expected && sample.caret == expected.len && sample.anchor == expected.len
     }
-    if name == "plan-cleared" || name == "plan-clear-prompt" { return s.tab == .Settings && s.reverse.is_none() }
+    if name == "plan-cleared" || name == "plan-clear-prompt" {
+        return s.auxiliary.settings.open && s.tab == .Map && s.reverse.is_none()
+    }
+    if name == "plan-settings-closed" {
+        return !s.auxiliary.settings.open && s.tab == .Map && s.reverse.is_none() && sample.windowFocused
+    }
     if s.tab != .Map || !plans(s) || gmmap.selected(s.board) != "map:m" { return false }
     if !plan_prompt(name) { return s.reverse.is_none() }
     let .Some(action) = s.reverse else { return false }
     let .Some(entry) = client.operation(s.c,action.target) else { return false }
     let redo = name.starts_with("plan-redo-")
     let expected = match name {
-        "plan-undo-8" => 8u64
-        "plan-redo-9" => 9u64
-        "plan-undo-6" => 6u64
-        _ => if redo { 4u64 } else { 2u64 }
+        "plan-undo-9" => 9u64
+        "plan-redo-10" => 10u64
+        "plan-undo-7" => 7u64
+        _ => if redo { 5u64 } else { 3u64 }
     }
     valid(s,action) && action.revision == sample.revision && !action.target.is_empty() &&
         action.target == action.plan && action.submitted.is_empty() && !action.cancelled &&

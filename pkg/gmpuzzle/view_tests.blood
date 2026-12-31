@@ -98,6 +98,142 @@ test "Rune library and glyphs route saved version and tile clicks without leakin
     assert action == std.json.encode(puzzle.Move { session: "pairs", turn: 1, cell: 0 })
 }
 
+test "Bellwater dials are tactile keyboard buttons with compact layout and private setup feedback" {
+    let f = Fixture { c: connected()?, s: playing(), prefs: gmstyle.Preferences { reduced: true } }
+    f.s.pages[0].definition = puzzle.definitions()[2].clone()
+    f.s.pages[0].game = puzzle.Status { session: "private-lock", lights: 0 }
+    f.s.pages[0].setup.clue.value = "The Bell calls the river."
+    f.s.pages[0].setup.answer.value = "3214"
+    let scene = ui.Scene.open<Msg>(256, 340.0, 720.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let board = ui.key("puzzle").child("play").child("board")
+    let first = board.index(0).child("cell-0").child("turn")
+    for cell in 0..4 {
+        let row = cell / 2
+        let id = board.index(row).child("cell-$cell").child("turn")
+        let .Some(rect) = scene.rect_of(id) else { assert false; return }
+        let .Some(node) = scene.a11y.node(id) else { assert false; return }
+        assert rect.w >= 90.0 && rect.h >= 88.0 && rect.x >= 0.0 && rect.x + rect.w <= 340.0
+        assert node.role is .Button && scene.a11y.speak(id).contains("Dial ${cell + 1}, Closed")
+    }
+    let opening = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert opening.contains("1 · Closed") && opening.contains("4 · Closed")
+    assert scene.slab.v.decl.paints.len() >= 4 * (5 + 8)
+    let .Some(anchor) = scene.slab.shown.find(first) else { assert false; return }
+    assert scene.slab.shown.style[anchor].transition is .Snap
+    let .Some(dialIndex) = scene.slab.shown.find(first) else { assert false; return }
+    assert scene.slab.shown.style[dialIndex].focus_for == first
+    scene.input_with(mut f, .Focus(first), render, dispatch)
+    scene.input_with(mut f, .Activate(first), render, dispatch)
+    assert f.calls.len() == 1 && selected(f.s).is_empty() && f.c.drafts.is_empty()
+    let .Call { method, params, .. } = f.calls[0] else { assert false; return }
+    assert method == "puzzle.press" && std.json.decode<puzzle.Move>(params)?.cell == 0
+    reply(mut f.s, response("puzzle.press", puzzle.Status { session: "private-lock", turn: 1, lights: 1 }))?
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(first).contains("Dial 1, Moon")
+    assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains("1 · Moon")
+    assert selected(f.s) == "puzzle:private-lock_1" && !selected(f.s).contains("3214")
+    assert scene.a11y.speak(ui.key("puzzle").child("play").child("inspector").child("answer")).contains("3214")
+    assert !selected(f.s).contains("3214")
+    let reset = ui.key("puzzle").child("play").child("inspector").child("reset")
+    assert scene.a11y.speak(reset).contains("Start a fresh Bellwater Lock attempt")
+    scene.input_with(mut f, .Focus(reset), render, dispatch)
+    scene.input_with(mut f, .Activate(reset), render, dispatch)
+    assert f.calls.len() == 2 && selected(f.s).is_empty()
+    let .Call { method, params, .. } = f.calls[1] else { assert false; return }
+    assert method == "puzzle.reset"
+    let resetRequest = std.json.decode<puzzle.Reset>(params)?
+    assert resetRequest.session == "private-lock" && resetRequest.turn == 1
+    reply(mut f.s, response("puzzle.reset", puzzle.Status { session: "private-lock-new", starting: true }))?
+    assert selected(f.s).is_empty() && f.s.pages[0].game.session == "private-lock-new"
+    f.s.pages[0].pending = ""
+    f.s.pages[0].game = puzzle.Status { session: "private-lock", turn: 4, lights: 538, solved: true }
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(ui.key("puzzle").child("play").child("inspector").child("solved")).contains("opens")
+    assert scene.a11y.speak(board.child("unlocked")).contains("Unlocked in 4 moves")
+    assert scene.a11y.node(board.child("dial-hint")).is_none()
+    let .Some(plate) = scene.slab.shown.find(board.index(0).child("cell-0")) else { assert false; return }
+    assert scene.slab.shown.style[plate].bg is .Some(background) && background.a == 1.0
+    let .Some(solved) = scene.a11y.node(first) else { assert false; return }
+    assert (solved.flags & ui.DISABLED) != 0
+    assert f.calls.len() == 2
+}
+
+test "private combination editor accepts Space Enter and pointer choices at compact and wide widths" {
+    for width in [340.0f32, 900.0f32] {
+        let f = Fixture { c: connected()? }
+        let lock = puzzle.definitions()[2].clone()
+        let _ = update(mut f.s, mut f.c, context(), .NewSetup(puzzle.Launch { digest: lock.digest, setting: 0 }))?
+        f.s.pages[0].setup.answer.value = "12x4"
+        let scene = ui.Scene.open<Msg>(256, width, 900.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let setup = ui.key("setup")
+        let invalid = setup.child("invalid")
+        assert scene.a11y.speak(invalid).contains("Choose Moon, Wave, Bell, or Star")
+        let save = setup.child("actions").child("save")
+        let .Some(disabled) = scene.a11y.node(save) else { assert false; return }
+        assert (disabled.flags & ui.DISABLED) != 0
+        for position in 0..4 {
+            for symbol in 0..4 {
+                let id = setup.child("combination").index(position).child("symbols").child("symbol-$symbol")
+                let .Some(rect) = scene.rect_of(id) else { assert false; return }
+                let .Some(node) = scene.a11y.node(id) else { assert false; return }
+                assert node.role is .Button && rect.w > 28.0 && rect.x >= 0.0 && rect.x + rect.w <= width
+                assert scene.a11y.speak(id).contains("Set dial ${position + 1} to ${lock_symbol(symbol)}")
+            }
+        }
+        let starOne = setup.child("combination").index(0).child("symbols").child("symbol-3")
+        scene.input_with(mut f, .Focus(starOne), render, dispatch)
+        scene.input_with(mut f, .Key { key: .Space }, render, dispatch)
+        assert f.s.pages[0].setup.answer.value == "4204"
+        let starTwo = setup.child("combination").index(1).child("symbols").child("symbol-3")
+        scene.input_with(mut f, .Focus(starTwo), render, dispatch)
+        scene.input_with(mut f, .Key { key: .Enter }, render, dispatch)
+        assert f.s.pages[0].setup.answer.value == "4404"
+        let bellThree = setup.child("combination").index(2).child("symbols").child("symbol-2")
+        click(mut scene, mut f, bellThree)
+        assert f.s.pages[0].setup.answer.value == "4434"
+        assert f.s.pages[0].definition.settings[0].goal == 599
+        assert f.c.drafts.is_empty() && selected(f.s).is_empty()
+        scene.invalidate()
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let .Some(enabled) = scene.a11y.node(save) else { assert false; return }
+        assert (enabled.flags & ui.DISABLED) == 0
+        let .Save(edit) = update(mut f.s, mut f.c, context(), .SaveSetup(draft_choice(f.c, 0)))? else {
+            assert false
+            return
+        }
+        assert std.json.decode<model.PuzzleSetup>(edit.rows[0].body)?.answer == "4434"
+        assert !std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains("4434")
+    }
+}
+
+test "loaded private answer configures the owner solved goal without appearing in the player still" {
+    let f = Fixture { c: connected()? }
+    let lock = puzzle.definitions()[2].clone()
+    install(mut f.c, model.PuzzleSetup {
+        name: "Bellwater Lock", packageId: lock.id.clone(), packageVersion: lock.version,
+        digest: lock.digest.clone(), setting: 0, clue: "Verse", answer: "1234",
+    }, "1")
+    let _ = update(mut f.s, mut f.c, context(), .Play(saved()))?
+    reply(mut f.s, response("puzzle.start", puzzle.Status { session: "custom-lock" }))?
+    assert f.s.pages[0].definition.settings[0].goal == 586
+    let request = puzzle.Move { session: "custom-lock", turn: 0, cell: 0 }
+    assert update(mut f.s, mut f.c, context(), .Press(request))? is .Call { method: "puzzle.press", .. }
+    reply(mut f.s, response("puzzle.press", puzzle.Status {
+        session: "custom-lock", turn: 1, lights: 586, solved: true,
+    }))?
+    assert f.s.pages[0].game.solved
+    assert selected(f.s) == "puzzle:custom-lock_1"
+    assert !selected(f.s).contains("1234") && f.c.drafts.is_empty()
+}
+
 test "private play centers a large board beside the inspector and stacks the same controls in a split" {
     let f = Fixture { c: connected()?, s: playing() }
     let play = ui.key("puzzle").child("play")
@@ -563,6 +699,9 @@ test "library keeps actions beside their preset on a wide page and stacks them i
         let .Some(start) = scene.rect_of(row.child("start")) else { assert false; return }
         let .Some(setup) = scene.rect_of(row.child("new")) else { assert false; return }
         assert scene.a11y.speak(row.child("start")).contains("Classic")
+        assert scene.a11y.speak(row.child("start")).contains("Start private game")
+        assert start.h == setup.h && start.h == gmstyle.sea_glass(f.prefs).control
+        assert scene.rect_of(ui.key("library").child("installed")).is_none()
         if width > 1000.0 {
             assert name.x > 200.0 && setup.right() < width - 200.0
             assert name.right() < start.x && start.right() < setup.x

@@ -1,5 +1,27 @@
 namespace gmactivity;
 
+test "workspace access is a separate read-only grant requiring review and current GM confirmation" {
+    let state = open()
+    let c = fixture()?
+    let ctx = context()
+    let _ = update(mut state, mut c, ctx, .Access(.Open))?
+    reply(mut state, gmview.Reply { method: "access.status", value: r#"{"policy":"1","restricted":false,"callers":[]}"# })?
+    assert (try update(mut state, mut c, ctx, .Access(.ReviewWorkspace))).is_err()
+    state.access.status = .Some(AccessStatus { policy: "2", restricted: true, callers: [] })
+    let review = update(mut state, mut c, ctx, .Access(.ReviewWorkspace))?
+    assert review is .None && state.access.review.is_some()
+    let _ = update(mut state, mut c, ctx, .Access(.Cancel))?
+    assert state.access.review.is_none() && state.access.active.is_none()
+    let _ = update(mut state, mut c, ctx, .Access(.ReviewWorkspace))?
+    ctx.generation += 1
+    assert (try update(mut state, mut c, ctx, .Access(.Confirm))).is_err()
+    let _ = update(mut state, mut c, ctx, .Access(.ReviewWorkspace))?
+    let .Call { method, params, .. } = update(mut state, mut c, ctx, .Access(.Confirm))? else { assert false; return }
+    let grant = parse_grant(params)?
+    assert method == "access.grant" && grant.handoff && grant.capabilities == ["workspace.inspect"]
+    assert grant.rules == [wire.Rule { operation: "workspace.inspect", target: "current" }]
+}
+
 test "CLI access in private Settings binds the exact request and drops it on departure" {
     let state = open()
     let c = fixture()?

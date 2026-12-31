@@ -1,0 +1,12 @@
+namespace lifecycle
+
+test "Bellwater map art is an opaque 768 by 512 RGBA raster" {
+    let image = bellwater_map_art()
+    let source = artwork.inspect(image)?
+    assert source.width == BELLWATER_WIDTH && source.height == BELLWATER_HEIGHT
+    assert source.channels == 4
+    assert image.len() == 16 + 4 * BELLWATER_WIDTH * BELLWATER_HEIGHT
+    for pixel in 0..BELLWATER_WIDTH * BELLWATER_HEIGHT {
+        assert image[16 + pixel * 4 + 3] == 255
+    }
+}

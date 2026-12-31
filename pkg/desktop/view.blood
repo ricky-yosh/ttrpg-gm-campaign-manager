@@ -1,10 +1,5 @@
 namespace desktop;
 
-priv fn command_label(command: str, quiet: bool) -> str {
-    if command.is_empty() { return if quiet { "Recent changes" } else { "Commands  ⌘K" } }
-    if quiet { "Changed · $command" } else { command.clone() }
-}
-
 priv fn state_label(s: State) -> str {
     if !s.ctrl.trusted {
         if !client.can_close(s.c) { return "GM control lost · Drafts retained · Reopen to edit" }
@@ -31,8 +26,8 @@ priv fn dismissible(s: State) -> bool {
 }
 
 priv fn notice_label(s: State) -> str {
-    if dismissible(s) && s.notice != EDIT_SAVED { return s.notice.clone() }
     if !s.ctrl.trusted || s.c.isolated || s.c.cache.stale || s.writing { return state_label(s) }
+    if dismissible(s) && s.notice != EDIT_SAVED { return s.notice.clone() }
     let dirty = !client.can_close(s.c)
     if s.release.blocked {
         if dirty { return "Unsaved changes · Save, then Reopen to check Live" }
@@ -84,12 +79,39 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
     }
+    let offer = !s.tour.active && tour_available(s)
+    if offer {
+        draw_tour(s.tour, s.ctx.campaign, s.ctx.epoch, false, false, ui.Size { w: s.width, h: s.height }, t, mut v,
+            { move action => .Tour(move action) })
+    }
+    let commandMessage = command_feedback(s)
     if has_notice(s) {
         gmstyle.text(mut v, t, "message", notice_label(s), .Status)
         if dismissible(s) { gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss) }
+    } else if !commandMessage.is_empty() {
+        gmstyle.text(mut v, t, "command-feedback", commandMessage, .Status)
+        v.describe_live_polite()
     } else {
         gmstyle.text(mut v, t, "status", state_label(s), if s.writing { .Pending } else { .Status })
     }
+    if !s.safe || !s.ctrl.trusted || layout_pending(s) { return }
+    let work = gmactivity.work_summary(s.activity, s.c, s.ctx)
+    if work.is_empty() { return }
+    let line = if has_notice(s) { notice_label(s) }
+        else if !commandMessage.is_empty() { commandMessage }
+        else { state_label(s) }
+    let occupied = v.measure_text(line, gmstyle.appearance(t, .Status).font) +
+        (if s.tab == .Map { 144.0 * t.scale } else { 0.0 }) +
+        (if offer { 112.0 * t.scale } else { 0.0 }) +
+        (if dismissible(s) { 96.0 * t.scale } else { 0.0 }) + gmstyle.space(.Spread)
+    let available = s.width - occupied
+    if available < 96.0 * t.scale { return }
+    let text = gmstyle.fit_caption(mut v, work, gmstyle.appearance(t, .Link).font, available - gmstyle.space(.Section))
+    gmstyle.action(mut v, t, "agent-work", text, gmstyle.Control {
+        role: .Link,
+    }, .Layout(.Destination("Activity")))
+    v.describe_label("$work · Open Agent Activity")
+    v.describe_live_polite()
 }
 
 priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
@@ -102,6 +124,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     let root = if quiet { v.open_stack("root", frame) } else { v.open_col("root", frame) }
     defer v.end(move root)
     let escape: Msg = if s.closeAsked { .KeepEditing(s.closeSerial) }
+        else if s.palette.open { .PaletteClose }
         else if layout_pending(s) { .Cancel } else { .Escape(layout_visit(s)) }
     v.key(.Escape, ui.Mods {}, move escape)
     if s.c.shielded || s.c.isolated {
@@ -248,20 +271,28 @@ priv fn show(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
     let theme = layout_theme(s)
+    let feedback = player_display_feedback(s)
     if stopping(s) {
         gmstyle.text(mut v, theme, "stopping", "Ending presentation…", .Pending)
         return
     }
     if x.mode == "stopped" {
+        gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .Title)
+        gmstyle.text(mut v, theme, "display-explanation", feedback.explanation, .Status)
         if s.ctrl.method == "presenter.start" {
-            gmstyle.text(mut v, theme, "starting", "Starting presentation…", .Pending)
             return
         }
-        gmstyle.text(mut v, theme, "title", "Presenter", .Title)
-        gmstyle.text(mut v, theme, "private", "Players see a waiting screen until you choose what to show.", .Text)
-        gmstyle.action(mut v, theme, "start", "▶ Present",
-            gmstyle.Control { role: .Confirm, w: .Fill }, press(t, .Start))
+        let label = "Open player window"
+        let cramped = v.measure_text(label, gmstyle.appearance(theme, .Confirm).font) + 2.0 * theme.gap > width
+        let button = if cramped { gmstyle.Control { role: .Confirm, w: .Fill } }
+            else { gmstyle.Control { role: .Confirm, h: .Fixed { pt: theme.control } } }
+        gmstyle.action(mut v, theme, "start", label, button, press(t, .Start))
         return
+    }
+    gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .PanelTitle)
+    gmstyle.text(mut v, theme, "display-explanation", feedback.explanation, .Status)
+    if feedback.locateEnabled {
+        gmstyle.button(mut v, theme, "display-show-window", feedback.locateLabel, press(t, .ShowView))
     }
     if settled(x) && x.frame > 0 { gmstyle.button(mut v, theme, "clear-display", "Clear Display", press(t, .Blank)) }
     let wide = width >= 530.0 * theme.scale
@@ -397,7 +428,7 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
         emergency(s, theme, s.width < 760.0, mut v)
         return
     }
-    if x.mode != "stopped" && t.motion.tool.is_empty() && !fence_waiting(s) {
+    if player_window_ready(x) && s.ctrl.method != "presenter.show" && t.motion.tool.is_empty() && !fence_waiting(s) {
         if s.width < 760.0 {
             gmstyle.icon(mut v, theme, "show-window", "rectangle.on.rectangle", "Show Window", false, 34.0, press(t, .ShowView))
         } else {

@@ -187,6 +187,7 @@ priv fn malformed(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 priv fn anchor(t: Trial, rev: u64) -> J { t.binding.only(["epoch"]).s("after","$rev") }
 priv fn service_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     if name == "raster-cut" { raster_trial(root); return }
+    if name == "map-control-loss" { map_control_loss_trial(root); return }
     let t = start_trial(root,.Lab,true)
     match name {
         "contract" => check_contract(mut t),
@@ -201,6 +202,12 @@ priv fn service_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env 
         "fog-pages" => fog_pages(mut t),
         "access" => access_trial(mut t),
         "access-cut" => pin_cuts(mut t),
+        "agent-work" => agent_work_trial(mut t),
+        "workspace-summary" => workspace_summary_trial(mut t),
+        "inn-review" => inn_review_trial(mut t),
+        "road-review" => road_review_trial(mut t),
+        "road-history" => unattached_roads_trial(mut t),
+        "site-review" => site_review_trial(mut t),
         "read-cut" => read_cuts(mut t),
         "placement-cut" => placement_cuts(mut t),
         "source-cut" => source_cuts(mut t),

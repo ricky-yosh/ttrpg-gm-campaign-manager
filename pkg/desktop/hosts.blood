@@ -43,6 +43,8 @@ priv struct Hosts {
     mounts: Map<u64, u64> = Map.new(),
     focus: Map<u64, Input> = Map.new(),
     queries: Map<u64, ui.TextField> = Map.new(),
+    palettes: Map<u64, ui.kit.MenuState> = Map.new(),
+    paletteReturns: Map<u64, ui.Id> = Map.new(),
     activityFocus: Option<PanelFocus> = .None,
     quit: bool = false,
 }
@@ -71,6 +73,8 @@ priv fn remount(mut h: Hosts, editor: u64) {
     h.serial += 1
     h.mounts.insert(editor, h.serial)
     let _ = h.queries.remove(editor)
+    let _ = h.palettes.remove(editor)
+    let _ = h.paletteReturns.remove(editor)
     if h.activityFocus is .Some(p) && (p.origin.editor == editor || p.target.editor == editor) {
         h.activityFocus = .None
     }
@@ -237,11 +241,15 @@ priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
                 if target != 0 && gmlayout.dock(mut s.layout, h.editor, target) {
                     h.phase = .Retired
                     let _ = s.hosts.queries.remove(h.editor)
+                    let _ = s.hosts.palettes.remove(h.editor)
+                    let _ = s.hosts.paletteReturns.remove(h.editor)
                     s.hosts.serial += 1
                     s.hosts.mounts.insert(h.editor, s.hosts.serial)
                     cmds.send(.Host(.Reconcile))
                 } else if target == 0 {
                     let _ = s.hosts.queries.remove(h.editor)
+                    let _ = s.hosts.palettes.remove(h.editor)
+                    let _ = s.hosts.paletteReturns.remove(h.editor)
                     s.hosts.serial += 1
                     h.generation = s.hosts.serial
                     h.phase = .Restoring
@@ -304,11 +312,13 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 (action is .Show(intent) && (intent.action is .Pause || intent.action is .Blank)))
             if t.host > 1 && (s.c.shielded || s.c.isolated) && !safety { return }
             if action is .Panel(space, m) && (space != s.space || !has_panel(s, t) || !activity_action(m)) { return }
-            if action is .Activity(m) && activity_action(m) && !(m is .Follow(_) || m is .Reduced(_)) { return }
-            if action is .Activity(_) && t.host > 1 && (s.active != t.editor || s.tab != .Settings) { return }
-            if t.host != 1 && (action is .Find || action is .Recent || action is .Query(_) || action is .Run) &&
+            if action is .Activity(m) && !(m is .Follow(_) || m is .Reduced(_)) { return }
+            if t.host != 1 && (action is .Find || action is .PaletteClose ||
+                action is .PaletteMove(_) || action is .PalettePick(_) || action is .PaletteClear ||
+                action is .Query(_) || action is .Run) &&
                 !side_commands(s, t) { return }
-            if t.host > 1 && (action is .Find || action is .Recent || action is .Run) &&
+            if t.host > 1 && (action is .Find || action is .PaletteMove(_) ||
+                action is .PalettePick(_) || action is .PaletteClear || action is .Run) &&
                 (!layout_access(s, t.editor) || layout_composing(s)) { return }
             if action is .Panel(_, .Replay { revision, id }) &&
                 (!replay_ready(s) || s.c.panel.selected != revision || s.c.panel.target != id) { return }
@@ -356,6 +366,13 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
         sh.on_close(.Host(.Close(t)))
         sh.on_change { info => .Host(.Changed(t, info)) }
     }
+    for kind in [AuxiliaryKind.Settings, .Comparison] {
+        let slot = auxiliary_window(s.auxiliary.settings, s.auxiliary.comparison, kind)
+        if !slot.open { continue }
+        let title = if kind == .Settings { "Campaign GM · Settings" } else { "Campaign GM · Activity comparison" }
+        sh.window_with(auxiliary_id(kind), title, auxiliary_spec(s, slot.bound && slot.visible && auxiliary_allowed(s)))
+        sh.on_close(.Auxiliary(.Close(kind, slot.generation)))
+    }
     sh.on_quit(.Close)
 }
 
@@ -377,6 +394,17 @@ priv fn compact_view(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
 }
 
 priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
+    for kind in [AuxiliaryKind.Settings, .Comparison] {
+        if auxiliary_id(kind) != id { continue }
+        let slot = auxiliary_window(s.auxiliary.settings, s.auxiliary.comparison, kind)
+        if !slot.open { return }
+        let t = layout_theme(s)
+        let root = v.open_col("auxiliary", ui.Box.fill().with_gap(t.gap).with_pad_all(gmstyle.space(.Inset))
+            .with_style(gmstyle.style(mut v, t, .Chrome)))
+        defer v.end(move root)
+        let _ = auxiliary_view(kind, slot.generation, s, mut v)
+        return
+    }
     let .Some(h) = host_at(s.hosts, id) else { return }
     if !s.safe || (h.phase != .Mounted && h.phase != .Returning) { return }
     if id != 1 && gmlayout.host(s.layout, h.editor) != id { return }
@@ -394,7 +422,9 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     }
     let editor = h.editor
     let t = layout_theme(s)
-    let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: gmstyle.style(mut v, t, .Chrome) }
+    let root = ui.Box { h: .Fill, gap: gmstyle.space(.Related),
+        pad: ui.Insets { left:gmstyle.space(.Group), right:gmstyle.space(.Group),
+            top:gmstyle.space(.Related), bottom:gmstyle.space(.Related) }, style: gmstyle.style(mut v, t, .Chrome) }
     if s.c.shielded || s.c.isolated {
         v.col("root", root) { mut body =>
             gmstyle.text(mut body, layout_theme(s), "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
@@ -403,7 +433,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
         stamp(s, id, editor, first, mut v)
         return
     }
-    v.key(.Escape, ui.Mods {}, .Cancel)
+    v.key(.Escape, ui.Mods {}, if (s.hosts.palettes.lookup(editor) ?? ui.kit.MenuState {}).open { .PaletteClose } else { .Cancel })
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
     v.col("root", root) { mut body =>
@@ -429,6 +459,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
             }
             side_panel(s, side, mut layer)
             host_link_card(s, id, mut layer)
+            if commands { palette_draw(s, id, editor, side.editor.w + side.gap + side.history, side.editor.h, mut layer) }
         }
         if has_notice(s) { body.text_box("message", notice_label(s), .Fill, .Fixed { pt: 26.0 }, gmstyle.style(mut body, t, .Status)) }
         safety_bar(s, mut body)

@@ -1,0 +1,50 @@
+namespace structure;
+
+test "a scoped asset search can become a private copy offer with source and existing copy preserved" {
+    let cache = town()
+    let plans = Plans {}
+    let seed = changes(request("0", catalog_steps())?, cache)?
+    install(mut cache, seed, "3")?
+    cache.insert("asset:hidden", contract.Row {
+        id: "asset:hidden", version: "1",
+        body: r#"{"id":"asset:hidden","name":"Hidden house","version":"1","kind":"group","origin":"manual","width":8,"height":8,"parts":[{"id":"door","kind":"door","x":0,"y":0,"width":1,"height":1,"color":"665544"}]}"#,
+    })
+    cache.insert("session:twelve", contract.Row {
+        id: "session:twelve", version: "1", body: r#"{"name":"Night watch","text":"private-context-sentinel /private/tmp/private-map.ppm"}"#,
+    })
+    let originalAsset = cache.get("asset:inn")?
+    let originalScene = decode<Scene>(cache.get("scene:m")?.body)?
+    let brief = dispatch(mut plans, author(), "map.site", r#"{"map":"map:m","site":"plot"}"#, cache, 4)?
+    assert !brief.contains("asset:hidden") && !brief.contains("session:twelve")
+    assert !brief.contains("private-context-sentinel") && !brief.contains("/private/")
+    let selected = decode<Brief>(brief)?
+    assert selected.site.id == "plot" && selected.version == "1" && selected.sceneVersion == "3"
+    let search = dispatch(mut plans, author(), "assets.find", r#"{"map":"map:m","site":"plot","need":"door"}"#, cache, 5)?
+    assert !search.contains("asset:hidden") && !search.contains("session:twelve")
+    assert !search.contains("private-context-sentinel") && !search.contains("/private/")
+    let candidates = decode<Candidates>(search)?
+    assert candidates.candidates.len() == 2
+    let hit = candidates.candidates[0]
+    assert hit.id == "asset:inn" && hit.fits && hit.entrance && hit.r#match
+    let proposal = decode<Proposal>(r#"{"map":"map:m","version":"1","sceneVersion":"3","operations":[{"place":{"id":"adapted","asset":"asset:inn","x":18,"y":3}}]}"#)?
+    let before = cache.clone()
+    let offered = dispatch(mut plans, author(), "map.propose", std.json.encode(proposal), cache, 6)?
+    assert !offered.contains("asset:hidden") && !offered.contains("session:twelve")
+    assert !offered.contains("private-context-sentinel") && !offered.contains("/private/")
+    let offer = decode<Offer>(offered)?
+    assert offer.affected == ["scene:m"] && cache == before
+    let comparison = decode<Comparison>(dispatch(mut plans, gm(), "map.review",
+        std.json.encode(Ref { id: offer.id.clone(), version: offer.version.clone() }), cache, 7)?)?
+    assert comparison.before[0].body == before.get("scene:m")?.body
+    let command = Apply {
+        campaign: "c", epoch: "e", key: "apply-copy", id: offer.id, version: offer.version,
+        digest: offer.digest,
+    }
+    let edit = apply(plans, gm(), std.json.encode(command), cache, 8)?
+    install(mut cache, edit.rows, "4")?
+    let updated = decode<Scene>(cache.get("scene:m")?.body)?
+    assert updated.groups.get("adapted")?.x == selected.site.x && updated.groups.get("adapted")?.y == selected.site.y
+    assert updated.groups.get("adapted")?.parts.contains(originalScene.groups.get("first")?.parts[1])
+    assert std.json.encode<Group>(updated.groups.get("first")?) == std.json.encode<Group>(originalScene.groups.get("first")?)
+    assert cache.get("asset:inn")? == originalAsset
+}

@@ -214,7 +214,7 @@ test "J2-U.8 a private host explicitly invokes its home Activity and returns to 
         replay_view(mut s, mut root, mut host, mut runner)
         side_view(mut s, mut side, mut host, mut runner)
         assert root.control(pin).is_some() && side.control(pin).is_none()
-        assert side.control(query_id()).is_some()
+        assert side.control(query_id()).is_none() && side.control(cue_id()).is_some()
         side.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } }, replay_side, command_input)
         side_view(mut s, mut side, mut host, mut runner)
         assert side.focused() == query_id() && s.active == copy && s.query.value == "Primary query"
@@ -332,8 +332,8 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             scene.prefer(.Instant)
             let host = ui.FakeShell {}
             side_view(mut s, mut scene, mut host, mut runner)
-            let .Some(query) = scene.rect_of(query_id()) else { fail mismatch() }
-            assert query.w > 0.0 && query.h > 0.0 && query.x >= 0.0 && query.right() <= w
+            let .Some(trigger) = scene.rect_of(cue_id()) else { fail mismatch() }
+            assert trigger.w > 0.0 && trigger.h > 0.0 && trigger.x >= 0.0 && trigger.right() <= w
             scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } }, replay_side, command_input)
             side_view(mut s, mut scene, mut host, mut runner)
             assert scene.focused() == query_id()
@@ -348,7 +348,7 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             let .Some(list) = scene.rect_of(activity_parent(s.space).child("activity")) else { fail mismatch() }
             let .Some(bar) = scene.rect_of(ui.key("root").child("player")) else { fail mismatch() }
             assert scene.focused() == pin && scene.control(pin).is_some() && scene.a11y.speak(pin).contains("Pin Activity")
-            assert toggle.x >= body.right() && toggle.right() <= w && toggle.y >= query.bottom()
+            assert toggle.x >= body.right() && toggle.right() <= w && toggle.y >= trigger.bottom()
             assert toggle.w > 0.0 && toggle.h > 0.0 && toggle.bottom() <= list.y
             let .Some(background) = scene.slab.shown.find(ui.key("root")) else { fail mismatch() }
             let chrome = gmstyle.appearance(layout_theme(s), .Chrome).bg
@@ -372,28 +372,29 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             scene.input_with(mut s, .Key { key:.Space }, replay_side, command_input)
             side_view(mut s, mut scene, mut host, mut runner)
             assert s.c.panel.pinned && scene.focused() == pin && scene.rect_of(pin) == .Some(toggle)
-            let .Some(trigger) = scene.rect_of(cue_id()) else { fail mismatch() }
-            assert query.right() <= trigger.x && trigger.right() <= w && trigger.w > 0.0
+            assert scene.rect_of(query_id()).is_none()
+            assert scene.rect_of(cue_id()) == .Some(trigger) && trigger.right() <= w
             s.query.set("Keep this query")
             let root = ui.Scene.open<Msg>(2048, s.width, s.height)
             defer root.close()
             root.prefer(.Instant)
             let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
             let primaryCue = root.a11y.speak(cue_id())
-            let primaryBox = root.rect_of(query_id())
+            let primaryBox = root.rect_of(cue_id())
             assert !primaryCue.is_empty() && !primaryCue.contains("Recent changes") && primaryBox.is_some()
             client.configure(mut s.c, client.Feedback { follow:true, reduced:small })
             activity_move(mut s, "agent", 6, 6)?
             side_view(mut s, mut scene, mut host, mut runner)
             assert scene.focused() == pin && scene.rect_of(pin) == .Some(toggle)
             assert scene.rect_of(mara_body(copy)) == .Some(body) && scene.a11y.speak(cue_id()).contains("Recent changes")
-            assert scene.rect_of(cue_id()) == .Some(trigger) && scene.rect_of(query_id()) == .Some(query)
+            assert scene.rect_of(cue_id()) == .Some(trigger) && scene.rect_of(query_id()).is_none()
             root.invalidate()
             let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
-            assert root.a11y.speak(cue_id()) == primaryCue && root.rect_of(query_id()) == primaryBox
+            assert root.a11y.speak(cue_id()) == primaryCue && root.rect_of(cue_id()) == primaryBox
             scene.input_with(mut s, .Activate(cue_id()), replay_side, command_input)
             side_view(mut s, mut scene, mut host, mut runner)
-            assert scene.focused() == query_id() && scene.a11y.speak(cue_id()).contains("Agent Activity")
+            assert scene.focused() == query_id() && scene.a11y.speak(query_id()).contains("Find a command")
+            scene.input_with(mut s, .Commit { text:"Agent Activity", composed:false }, replay_side, command_input)
             scene.input_with(mut s, .Key { key:.Enter }, replay_side, command_input)
             side_view(mut s, mut scene, mut host, mut runner)
             assert scene.focused() == pin && s.c.panel.pinned && s.query.value == "Keep this query"
@@ -401,7 +402,7 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             let serial = s.serial
             s.c.shielded = true
             side_view(mut s, mut scene, mut host, mut runner)
-            assert scene.control(pin).is_none() && scene.control(query_id()).is_none()
+            assert scene.control(pin).is_none() && scene.control(query_id()).is_none() && scene.control(cue_id()).is_none()
             on(mut s, .Native(t, .Panel(s.space, .Close)), mut cmds)
             on(mut s, .Native(t, .Find), mut cmds)
             assert s.c.panel.pinned && s.serial == serial

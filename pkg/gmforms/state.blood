@@ -14,6 +14,7 @@ pub enum Target {
 
 pub enum Msg {
     ViewActivity
+    ViewMaps
     Open(str)
     Follow(Link)
     ReturnLink
@@ -25,6 +26,7 @@ pub enum Msg {
     New(str)
     Browse
     Filter(ui.FieldChange)
+    ClearFilter
     Pick(Target)
     Choose(str)
     ShowMap(str)

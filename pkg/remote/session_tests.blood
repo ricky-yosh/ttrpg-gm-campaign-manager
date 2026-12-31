@@ -1,5 +1,16 @@
 namespace remote;
 
+test "state hints coalesce without losing ordered work or growing an unbounded queue" {
+    let events: Vec<Event> = []
+    for i in 0..100 {
+        queue_hint(mut events, Event { method: "state.changed", value: "$i" })?
+        if i == 40 { queue_hint(mut events, Event { method: "agent.work", value: "first" })? }
+    }
+    assert events.len() == 2 && events[0].value == "first" && events[1].value == "99"
+    for _ in 2..64 { queue_hint(mut events, Event { method: "agent.work", value: "later" })? }
+    assert (try queue_hint(mut events, Event { method: "agent.work", value: "excess" })).is_err()
+}
+
 priv fn binding() -> wire.Hello {
     wire.Hello { packageId: "p", nonce: "n", campaign: "c", epoch: "e", capabilities: [] }
 }
@@ -15,11 +26,75 @@ test "unanswered writes require reconciliation while unavailable reads stay unav
 test "a bound wakeup has no request ID and comes from the negotiated campaign" {
     let status = r#"{"campaign":"c","epoch":"e","revision":"7","cutoff":"3"}"#
     let event = wire.request("", "state.changed", status)?
-    assert hint(event, binding())? == wire.canonical(status)?
+    assert hint(event, binding())?.value == wire.canonical(status)?
     assert (try hint(wire.request("id", "state.changed", status)?, binding())).is_err()
     assert (try hint(wire.request("", "other", status)?, binding())).is_err()
     assert (try hint(event.replace(r#""e""#, r#""x""#), binding())).is_err()
     assert !correlated("state.head", "{}", status.replace(r#""c""#, r#""x""#), binding())
+}
+
+test "private agent work notices are typed, opaque and reject unbound or malformed events" {
+    let work = contract.AgentWork {
+        id: "work-a", agent: "agent-a", state: .Saved, startedAt: 10, updatedAt: 12, revision: "9",
+    }
+    let frame = wire.request("", "agent.work", std.json.encode(work))?
+    let parsed = hint(frame, binding())?
+    assert parsed.method == "agent.work"
+    let decoded = std.json.decode<contract.AgentWork>(parsed.value)?
+    assert decoded.id == "work-a" && decoded.agent == "agent-a" && decoded.state == .Saved
+    assert decoded.revision == "9" && decoded.startedAt == 10 && decoded.updatedAt == 12
+    let cleared = contract.AgentWork { agent: "agent-a", state: .Cleared }
+    let clearFrame = wire.request("", "agent.work", std.json.encode(cleared))?
+    assert std.json.decode<contract.AgentWork>(hint(clearFrame, binding())?.value)?.state == .Cleared
+    let allCleared = contract.AgentWork { agent: "", state: .Cleared }
+    let allClearFrame = wire.request("", "agent.work", std.json.encode(allCleared))?
+    assert std.json.decode<contract.AgentWork>(hint(allClearFrame, binding())?.value)?.agent.is_empty()
+    assert (try hint(wire.request("q", "agent.work", std.json.encode(work))?, binding())).is_err()
+    let malformed = wire.request("", "agent.work", r#"{"agent":"agent-a","state":"Saved"}"#)?
+    assert (try hint(malformed, binding())).is_err()
+    assert (try hint(wire.request("", "agent.work", std.json.encode(contract.AgentWork {
+        id: "work-a", agent: "agent-a", state: .Saved, startedAt: 12, updatedAt: 10, revision: "9",
+    }))?, binding())).is_err()
+    assert (try hint(wire.request("", "agent.work", std.json.encode(contract.AgentWork {
+        id: "work-a", agent: "agent-a", state: .Saved, startedAt: 10, updatedAt: 12, revision: "raw",
+    }))?, binding())).is_err()
+    let changed = wire.request("", "state.changed", r#"{"campaign":"c","epoch":"e","revision":"7","cutoff":"3"}"#)?
+    let _ = hint(changed, binding())?
+}
+
+test "workspace queries stay correlated beside coalesced state and agent hints" {
+    let a = contract.WorkspaceQuery { ticket: "0123456789abcdef0123456789abcdef" }
+    let b = contract.WorkspaceQuery { ticket: "fedcba9876543210fedcba9876543210" }
+    let first = hint(wire.request("", "workspace.query", std.json.encode(a))?, binding())?
+    let second = hint(wire.request("", "workspace.query", std.json.encode(b))?, binding())?
+    assert first.method == "workspace.query" && first.value == std.json.encode(a)
+    assert second.method == "workspace.query" && second.value == std.json.encode(b)
+    assert (try hint(wire.request("id", "workspace.query", std.json.encode(a))?, binding())).is_err()
+    assert (try hint(wire.request("", "workspace.query", r#"{"ticket":"0123456789ABCDEF0123456789ABCDEF"}"#)?, binding())).is_err()
+    assert (try hint(wire.request("", "workspace.query", r#"{"ticket":"0123456789abcdef0123456789abcdef","extra":1}"#)?, binding())).is_err()
+
+    let pending: Vec<Event> = []
+    queue_hint(mut pending, Event { method: "state.changed", value: "old" })?
+    queue_hint(mut pending, Event { method: "workspace.query", value: std.json.encode(a) })?
+    queue_hint(mut pending, Event { method: "agent.work", value: "work" })?
+    queue_hint(mut pending, Event { method: "state.changed", value: "new" })?
+    queue_hint(mut pending, Event { method: "workspace.query", value: std.json.encode(b) })?
+    assert pending.len() == 4
+    assert pending[0].method == "workspace.query" && pending[0].value == std.json.encode(a)
+    assert pending[1].method == "agent.work"
+    assert pending[2].method == "state.changed" && pending[2].value == "new"
+    assert pending[3].method == "workspace.query" && pending[3].value == std.json.encode(b)
+}
+
+test "workspace replies are idless private transport frames" {
+    let ticket = "0123456789abcdef0123456789abcdef"
+    let reply = contract.WorkspaceReply { ticket, summary: .None }
+    let frame = workspace_frame(reply)?
+    let request = wire.parse_request(frame)?
+    assert request.id.is_empty() && request.method == "workspace.reply"
+    assert std.json.decode<contract.WorkspaceReply>(request.params)? == reply
+    assert !catalog.has(request.method)
+    assert (try workspace_frame(contract.WorkspaceReply { ticket: "bad" })).is_err()
 }
 
 test "a result must belong to the requested record or operation" {

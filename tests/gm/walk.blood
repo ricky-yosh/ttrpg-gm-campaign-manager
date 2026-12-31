@@ -2,6 +2,10 @@ namespace desktop;
 
 priv enum Interaction {
     Click(ui.Id)
+    AuxiliaryClick(ui.Id)
+    AuxiliaryKey(i32,u32)
+    AuxiliaryCapture(str)
+    AuxiliaryPlanButton(str)
     Save(ui.Id,u64)
     Reverse(ui.Id,Direction,u64)
     PlanButton(str)
@@ -41,7 +45,8 @@ priv fn private_walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name: "seed-activity", actions: [
             .Until(1), .Resize(1180,760), .Key('k',1), .Type("Settings"), .Key(13,0),
-            .PlanButton("Clear Activity"), .PlanButton("Confirm Clear Activity"), .Capture("seed-cleared"),
+            .AuxiliaryPlanButton("Clear Activity"), .AuxiliaryPlanButton("Confirm Clear Activity"),
+            .AuxiliaryCapture("seed-cleared"), .AuxiliaryKey(27,0),
             .Key('k',1), .Type("Records"), .Key(13,0),
         ] },
         WalkPhase { name: "draft", actions: [
@@ -54,7 +59,7 @@ priv fn private_walk() -> Vec<WalkPhase> {
             .Capture("map"),
             .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
             .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve").child("action")),
-            .Click(query_id()), .Type("Agent Activity"), .Capture("search"), .Click(cue_id()), .Capture("activity"),
+            .Click(cue_id()), .Type("Agent Activity"), .Capture("search"), .Key(13,0), .Capture("activity"),
             .Key('k',1), .Type("Agent Activity"), .Key(13,0), .Capture("again"),
             .Click(activity_parent(1).child("actors").child("options").child("action")),
             .Click(activity_parent(1).child("feedback").child("follow")), .Click(gmactivity.focus_id(activity_parent(1))),
@@ -143,12 +148,26 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
 
 priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interaction) -> str
     needs { ui.WindowHost } fails { contract.Problem } {
-    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let host = if action is .AuxiliaryClick(_) || action is .AuxiliaryKey(_, _) ||
+        action is .AuxiliaryCapture(_) || action is .AuxiliaryPlanButton(_) { auxiliary_id(.Settings) } else { 1u64 }
+    let .Some(index) = r.find_slot(host) else { fail issue("probe.host-$host") }
     let slot = r.take_slot(index)
     let .Some(w) = move slot else { fail issue("probe.slot") }
     defer r.restore_slot(index, move w)
+    if host != 1 && w.sh.mode is .Headless { post(w.sh,ui.engine.EV_FOCUS,0,0,0)? }
     match action {
         .Click(id) => pointer(w, id, true)?
+        .AuxiliaryClick(id) => pointer(w, id, true)?
+        .AuxiliaryKey(key,mods) => {
+            post(w.sh, ui.engine.EV_KEY, mods, key, 0)?
+            "Auxiliary key $key"
+        }
+        .AuxiliaryCapture(name) => "Capture $name"
+        .AuxiliaryPlanButton(label) => {
+            let button = plan_button(w.session.scene,label)?
+            if button.is_none() { fail issue("probe.aux-plan-missing-$label") }
+            pointer(w,button,true)?
+        }
         .DragTab(release) => drag_workspace_tab(w,release,false)?
         .DockTab(release) => drag_workspace_tab(w,release,true)?
         .PlanButton(label) => {
@@ -349,8 +368,11 @@ priv fn replay_ink(w: ui.Window, scene: ui.Scene<Msg>, board: ui.Id)
 
 priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str, directory: str) -> WalkObservation
     needs { ui.WindowHost, ipc.Native, routing.Native } fails { contract.Problem } {
-    let .Some(info) = r.window(1) else { fail issue("probe.info") }
-    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let host = if name.starts_with("art-") || name == "plan-clear-prompt" || name == "plan-cleared" || name == "seed-cleared" {
+        auxiliary_id(.Settings)
+    } else { 1u64 }
+    let .Some(info) = r.window(host) else { fail issue("probe.info-$host") }
+    let .Some(index) = r.find_slot(host) else { fail issue("probe.host-$host") }
     let slot = r.take_slot(index)
     let .Some(w) = move slot else { fail issue("probe.slot") }
     defer r.restore_slot(index, move w)
@@ -534,14 +556,14 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     if name.starts_with("space-") { return workspace_frame(s,observation) }
     if name.starts_with("restore-") { return restart_frame(s,observation) }
     if name.starts_with("art-") {
-        return s.tab == .Settings && s.active == 4 && observation.windowFocused &&
+        return s.auxiliary.settings.open && s.active == 4 && observation.windowFocused &&
             observation.draftCount == 0 && observation.player == "stopped"
     }
     if name.starts_with("history-") { return history_frame(s,observation) }
     if name.starts_with("plan-") { return plan_frame(s,observation) }
     if name.starts_with("record-") { return check_record(s, observation) }
     if name == "seed-cleared" {
-        return s.tab == .Settings && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && client.entries(s.c).is_empty()
+        return s.auxiliary.settings.open && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && client.entries(s.c).is_empty()
     }
     if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
     if name == "map" || name == "map-tools" || name == "map-narrow" {
@@ -692,6 +714,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             if action is .PlanButton("Apply to campaign") { revision += 1 }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
             let name = if action is .Capture(shot) { shot.clone() }
+                else if action is .AuxiliaryCapture(auxiliaryShot) { auxiliaryShot.clone() }
                 else if action is .ReconnectCard(_) { "record-rejoined" } else { "" }
             advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
             let sample = observe(mut r, s, input, name, directory)?

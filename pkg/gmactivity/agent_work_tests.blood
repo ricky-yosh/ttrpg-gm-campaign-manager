@@ -1,0 +1,272 @@
+namespace gmactivity;
+
+priv fn work_event(id: str, agent: str, state: contract.AgentWorkState, updated: u64, revision: str) -> contract.AgentWork {
+    contract.AgentWork { id: id.clone(), agent: agent.clone(), state, startedAt: 1, updatedAt: updated, revision: revision.clone() }
+}
+
+priv fn changed_pin(mut c: client.State, actor: str, now: u64) fails { contract.Problem } {
+    let .Some(before) = c.cache.rows.get_view("pin:a") else { fail stale() }
+    let revision = c.cache.cursor + 1
+    let after = contract.Row { id: "pin:a", version: "${revision}",
+        body: std.json.encode(maps.Pin { map: "map:m", label: "Mill", x: revision + 3, y: 5 }) }
+    let access = audit.classify(after, maps.links(after)?, c.cache.rows)?
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "${revision}", key: "work-$revision",
+        actor: actor.clone(), origin: "cli", method: "pin.move", changes: [contract.Change {
+            before: before.to_owned(), after, oldAccess: access.clone(), newAccess: access, geometry: "1",
+        }] }
+    let stream = sync.stream()
+    let request = sync.Request { binding: binding(), allowed: true, nowMs: now }
+    let part = sync.start(mut stream, request, false, sync.cursor(c.cache), revision, c.cache.cutoff,
+        Map.new(), [group], sync.Limits {})?
+    let _ = client.accept(mut c, binding(), part, now, sync.Limits {})?
+}
+
+priv fn hide_pin_movement(mut c: client.State) fails { contract.Problem } {
+    let .Some(after) = c.cache.rows.get_view("pin:a") else { fail stale() }
+    let before = contract.Row { id: "pin:a", version: "1",
+        body: std.json.encode(maps.Pin { map: "map:m", label: "Mill", x: 2, y: 3 }) }
+    let oldAccess = audit.classify(before, maps.links(before)?, c.cache.rows)?
+    let newAccess = audit.classify(after.to_owned(), maps.links(after.to_owned())?, c.cache.rows)?
+    for name in ["map", "x", "y", "label"] {
+        let _ = oldAccess.fields.remove(name)
+        let _ = newAccess.fields.remove(name)
+    }
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "2", key: "hidden-move",
+        actor: "agent", origin: "cli", method: "pin.move", changes: [contract.Change {
+            before, after: after.to_owned(), oldAccess, newAccess, geometry: "1",
+        }] }
+    client.refresh(mut c, binding(), [group], "0")?
+}
+
+test "private Follow separates agents, orders committed revisions, and pause resume stop do not navigate" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    let original = c.editor.clone()
+    c.panel.selected = 0
+    c.panel.scroll = 38
+    observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Saved, 1, "2"))
+    observe_work(mut s, ctx, work_event("op-b-1", "owner-token-b", .Receiving, 2, ""))
+    observe_work(mut s, ctx, work_event("op-b-1", "owner-token-b", .Offered, 3, ""))
+    let agents = work_agents(s)
+    assert agents.len() == 2 && agents[0].label == "Agent 1" && agents[1].label == "Agent 2"
+    assert !agents[0].label.contains("owner-token-a") && !agents[1].label.contains("owner-token-b")
+    update_work(mut s, c, ctx, .Start(1))
+    let .Some(first) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert first.revision == 2 && first.detail.movement.is_some() && first.agent == "Agent 1"
+    assert c.editor == original && c.panel.selected == 0 && c.panel.scroll == 38 && !c.mapOpen
+    update_work(mut s, c, ctx, .Pause)
+    changed_pin(mut c, "agent", 4)?
+    observe_work(mut s, ctx, work_event("op-a-2", "owner-token-a", .Saved, 5, "3"))
+    refresh_work(mut s, c, ctx)
+    let .Some(paused) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert paused.revision == 2 && s.work.paused
+    update_work(mut s, c, ctx, .Resume)
+    let .Some(resumed) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert resumed.revision == 3 && !s.work.paused
+    changed_pin(mut c, "agent", 6)?
+    observe_work(mut s, ctx, work_event("op-b-1", "owner-token-b", .Saved, 7, "4"))
+    refresh_work(mut s, c, ctx)
+    let .Some(agentA) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert agentA.agent == "Agent 1" && agentA.revision == 3
+    changed_pin(mut c, "agent", 8)?
+    observe_work(mut s, ctx, work_event("op-a-3", "owner-token-a", .Saved, 9, "5"))
+    refresh_work(mut s, c, ctx)
+    let .Some(latest) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert latest.revision == 5
+    update_work(mut s, c, ctx, .Earlier)
+    let .Some(earlier) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert earlier.revision == 3
+    update_work(mut s, c, ctx, .Later)
+    let .Some(later) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert later.revision == 5
+    update_work(mut s, c, ctx, .Select(2))
+    assert !s.work.following && work_preview(s, c, ctx.view).is_none()
+    update_work(mut s, c, ctx, .Start(2))
+    let .Some(agentB) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert agentB.agent == "Agent 2" && agentB.revision == 4 && agentB.status == "Saved to Activity"
+    update_work(mut s, c, ctx, .Stop)
+    assert !s.work.following && work_preview(s, c, ctx.view).is_none()
+    assert c.editor == original && c.panel.selected == 0 && c.panel.scroll == 38 && !c.mapOpen
+}
+
+test "Follow clears on owner revoke, stale cache, and generation replacement" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Saved, 1, "2"))
+    update_work(mut s, c, ctx, .Start(1))
+    observe_work(mut s, ctx, work_event("", "owner-token-a", .Cleared, 2, ""))
+    assert work_agents(s).is_empty() && !s.work.following && work_preview(s, c, ctx.view).is_none()
+    observe_work(mut s, ctx, work_event("op-a-2", "owner-token-a", .Saved, 3, "2"))
+    update_work(mut s, c, ctx, .Start(2))
+    c.cache.stale = true
+    refresh_work(mut s, c, ctx)
+    assert work_agents(s).is_empty() && !s.work.following
+    c.cache.stale = false
+    observe_work(mut s, ctx, work_event("op-a-3", "owner-token-a", .Saved, 4, "2"))
+    ctx.generation = 2
+    refresh_work(mut s, c, ctx)
+    assert work_agents(s).is_empty() && !s.work.following
+}
+
+test "Completed retains its saved revision while rejected and unknown statuses stay separate" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Receiving, 1, ""))
+    observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Saved, 2, "2"))
+    observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Completed, 3, ""))
+    update_work(mut s, c, ctx, .Start(1))
+    let .Some(completed) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert completed.revision == 2 && completed.status == "Completed"
+    observe_work(mut s, ctx, work_event("op-a-2", "owner-token-a", .Rejected, 4, ""))
+    assert work_agents(s)[0].status == "Rejected"
+    observe_work(mut s, ctx, work_event("op-a-3", "owner-token-a", .Unknown, 5, ""))
+    assert work_agents(s)[0].status == "Status unknown"
+    client.disconnect(mut c, binding(), false)?
+    refresh_work(mut s, c, ctx)
+    assert work_agents(s).is_empty() && !s.work.following
+}
+
+test "private operation status retention is bounded" {
+    let s = open()
+    let ctx = context()
+    for index in 0..MAX_WORK_ITEMS + 5 {
+        let id = "op-${index}"
+        observe_work(mut s, ctx, work_event(id, "owner-token-a", .Receiving, index + 1, ""))
+    }
+    assert s.work.items.len() == MAX_WORK_ITEMS
+    assert work_agents(s).len() == 1 && work_agents(s)[0].label == "Agent 1"
+}
+
+test "temporary in-binding sync hides detail without losing Follow or operation status" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Saved, 1, "2"))
+    update_work(mut s, c, ctx, .Start(1))
+    let request = sync.Request { binding: binding(), allowed: true, nowMs: 2 }
+    client.observe(mut c, binding(), sync.head(request, 3, 0)?)?
+    assert !client.ready(c) && !c.cache.stale
+    refresh_work(mut s, c, ctx)
+    assert s.work.following && work_agents(s).len() == 1
+    assert work_preview(s, c, ctx.view).is_none()
+    changed_pin(mut c, "agent", 3)?
+    observe_work(mut s, ctx, work_event("op-a-2", "owner-token-a", .Saved, 4, "3"))
+    refresh_work(mut s, c, ctx)
+    let .Some(preview) = work_preview(s, c, ctx.view) else { assert false; return }
+    assert preview.revision == 3 && s.work.following
+}
+
+test "the private session list is bounded when many opaque agents appear" {
+    let s = open()
+    let ctx = context()
+    for index in 0..MAX_AGENTS + 4 {
+        let agent = "owner-token-${index}"
+        let operation = "op-${index}"
+        observe_work(mut s, ctx, work_event(operation, agent, .Receiving, index + 1, ""))
+    }
+    let agents = work_agents(s)
+    assert agents.len() == MAX_AGENTS && agents[0].label == "Agent 5" && agents[15].label == "Agent 20"
+    for agent in agents { assert !agent.label.contains("owner-token") }
+}
+
+test "the private movement sketch uses only the matching authorized map revision and leaves the camera alone" {
+    let c = fixture()?
+    let editor = c.editor.clone()
+    let .Some(map) = client.follow_map(c, 2, "pin:a") else { assert false; return }
+    assert map.width == 64 && map.height == 64 && map.path.map == "map:m"
+    assert map.path.before.x == 2 && map.path.after.x == 5 && c.editor == editor
+    let theme = gmstyle.sea_glass(gmstyle.Preferences {})
+    let canvas = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 240.0, 96.0), 0u64)
+    paint_movement(map, theme, 240.0, 96.0, mut canvas)
+    assert ui.canvas.Ctx.len(canvas) > 0
+    let .Some(current) = c.cache.rows.get_view("map:m") else { fail stale() }
+    let changed = contract.Row { id: "map:m", version: "3", body: current.body.clone() }
+    c.cache.rows.insert("map:m", changed)
+    assert client.follow_map(c, 2, "pin:a").is_none() && c.editor == editor
+}
+
+test "withdrawn movement fields clear Follow even while paused" {
+    for paused in [false, true] {
+        let s = open()
+        let c = fixture()?
+        let ctx = context()
+        observe_work(mut s, ctx, work_event("op-a-1", "owner-token-a", .Saved, 1, "2"))
+        update_work(mut s, c, ctx, .Start(1))
+        if paused { update_work(mut s, c, ctx, .Pause) }
+        assert s.work.paused == paused && work_preview(s, c, ctx.view).is_some()
+        hide_pin_movement(mut c)?
+        assert client.follow_map(c, 2, "pin:a").is_none() && work_preview(s, c, ctx.view).is_none()
+        refresh_work(mut s, c, ctx)
+        assert !s.work.following && s.work.selected.is_empty() && s.work.revision == 0
+        assert !s.work.paused && s.work.target.is_empty()
+    }
+}
+
+priv struct WorkWindow {
+    state: State,
+    c: client.State,
+    ctx: gmview.Context,
+}
+
+priv fn work_view(w: WorkWindow, mut v: ui.View<AgentWorkMsg>) {
+    v.col("root", ui.Box.fill()) { mut body =>
+        draw_agent_work(w.state, w.c, w.ctx, mut body) { move action => move action }
+    }
+}
+
+priv fn work_input(mut w: WorkWindow, move action: AgentWorkMsg, move cmds: ui.Cmds<AgentWorkMsg>) -> ui.Cmds<AgentWorkMsg> {
+    update_work(mut w.state, w.c, w.ctx, move action)
+    cmds
+}
+
+test "private Follow controls stay native and keyboard accessible at narrow width" {
+    let state = open()
+    let c = fixture()?
+    let ctx = context()
+    observe_work(mut state, ctx, work_event("op-a-1", "owner-token-a", .Receiving, 1, ""))
+    let scene = ui.Scene.open<AgentWorkMsg>(128, 240.0, 520.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let w = WorkWindow { state, c, ctx }
+    let agent = ui.key("root").child("agent-1")
+    let start = ui.key("root").child("start-1")
+    assert client.ready(w.c) && work_agents(w.state).len() == 1
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
+    assert scene.a11y.speak(agent).contains("Agent 1")
+    assert scene.a11y.speak(agent).contains("Receiving changes")
+    assert !scene.a11y.speak(agent).contains("owner-token-a")
+    scene.input_with(mut w, .Focus(agent), work_view, work_input)
+    scene.input_with(mut w, .Key { key: .Space }, work_view, work_input)
+    assert scene.focused() == agent && w.state.work.selected == "owner-token-a"
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
+    assert scene.a11y.speak(start).contains("Follow Agent 1")
+}
+
+test "an unavailable Follow target renders no withdrawn field values or movement canvas" {
+    let state = open()
+    let c = fixture()?
+    let ctx = context()
+    observe_work(mut state, ctx, work_event("op-a-1", "owner-token-a", .Saved, 1, "2"))
+    update_work(mut state, c, ctx, .Start(1))
+    ctx.view = client.View {}
+    let scene = ui.Scene.open<AgentWorkMsg>(256, 240.0, 520.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let w = WorkWindow { state, c, ctx }
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
+    let root = ui.key("root")
+    assert scene.a11y.speak(root.child("movement-heading")).contains("pin:a")
+    assert scene.rect_of(root.child("movement-preview")).is_some()
+    assert scene.a11y.speak(root.child("map")).contains("After (5, 5)")
+    hide_pin_movement(mut w.c)?
+    refresh_work(mut w.state, w.c, w.ctx)
+    scene.invalidate()
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
+    for key in ["movement-heading", "map", "movement-key", "movement-preview", "field/x", "field/y", "commit", "following"] {
+        assert scene.rect_of(root.child(key)).is_none() && scene.a11y.node(root.child(key)).is_none()
+    }
+    assert scene.a11y.speak(root.child("agent-1")).contains("Agent 1")
+}

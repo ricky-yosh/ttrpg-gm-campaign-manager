@@ -44,7 +44,7 @@ test "changing fog color invalidates cached tile ink and rebuilds RGB pixels" {
 test "fog sliders and presets stay visible and accessible in regular and compact inspectors" {
     let f = fixture()?
     f.s.tool = .Reveal
-    let scene = ui.Scene.open<Msg>(512,560.0,380.0)
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}

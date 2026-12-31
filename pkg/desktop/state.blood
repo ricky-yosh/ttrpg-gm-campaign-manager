@@ -20,6 +20,7 @@ priv struct ReturnTo {
 priv enum Msg {
     Native(Ticket, Msg)
     Host(HostMsg)
+    Auxiliary(AuxiliaryMessage)
     Open(Pane)
     Page(bool)
     CancelClose(u64)
@@ -30,7 +31,11 @@ priv enum Msg {
     Escape(LayoutVisit)
     Changed(ui.WindowInfo)
     Find
-    Recent
+    Tour(TourAction)
+    PaletteClose
+    PaletteMove(bool)
+    PalettePick(str)
+    PaletteClear
     Review(Direction)
     Reverse(Reversal)
     Query(ui.FieldChange)
@@ -91,9 +96,11 @@ priv struct State {
     c: client.State = client.open(),
     layout: gmlayout.State = gmlayout.open(),
     arrange: Arrangement = Arrangement {},
+    sidebarNarrowExpanded: bool = false,
     layoutVisit: u64 = 0,
     layoutIdentity: str = "",
     layoutScope: str = "",
+    tour: DemoTour = DemoTour {},
     mapDisplayMap: str = "",
     mapDisplayIdentity: str = "",
     mapDisplayCampaign: str = "",
@@ -111,8 +118,12 @@ priv struct State {
     files: launchpad.Browser,
     importPort: Option<Port> = .None,
     reverse: Option<Reversal> = .None,
+    commandFeedback: str = "",
+    commandFeedbackRevision: u64 = 0,
     query: ui.TextField = ui.TextField {},
-    focusSearch: bool = false,
+    palette: ui.kit.MenuState = ui.kit.MenuState {},
+    paletteReturn: ui.Id = ui.Id.none(),
+    revealCommand: bool = false,
     tab: Pane = .Records,
     authoring: bool = false,
     notes: bool = false,
@@ -144,6 +155,9 @@ priv struct State {
     destinationSpace: u64 = 0,
     writing: bool = false,
     ready: bool = false,
+    auxiliary: AuxiliaryWindows = AuxiliaryWindows {},
+    auxiliaryBringToFront: Option<AuxiliaryKind> = .None,
+    auxiliaryFocusReturn: Option<AuxiliaryOrigin> = .None,
 }
 
 priv fn initial(home: str, session: str) -> State {
@@ -189,13 +203,6 @@ priv fn route_input(mut c: client.State, editor: u64, pane: Pane) {
 
 priv fn navigate(mut s: State, pane: Pane) {
     if s.tab != pane { let _ = cancel_reversal(mut s) }
-    if s.tab == .Settings && pane != .Settings {
-        if s.privateCall is .Some(queued) && queued.port == .Activity {
-            if s.privateCall.take() is .Some(req) { refused(mut s, req.port, req.method, "settings.cancelled") }
-        }
-        s.copy = ""
-        gmactivity.leave_settings(mut s.activity)
-    }
     if s.tab == .Map && pane != .Map { gmmap.cancel(mut s.board) }
     if s.tab == .Import && pane != .Import {
         if s.importPort.take() is .Some(port) { refused(mut s, port, "image.import", "cancelled") }
@@ -239,9 +246,13 @@ priv fn allowed_source(s: State, source: str) -> bool {
     false
 }
 
-priv fn query_id() -> ui.Id { ui.key("root").child("toolbar").child("search") }
+priv fn palette_id() -> ui.Id {
+    ui.key("root").child("arrangement").child("overlay").child("command-palette").child("frame").child("middle").child("panel")
+}
 
-priv fn cue_id() -> ui.Id { ui.key("root").child("toolbar").child("cue") }
+priv fn query_id() -> ui.Id { palette_id().child("heading").child("search") }
+
+priv fn cue_id() -> ui.Id { ui.key("root").child("toolbar").child("command").child("cue") }
 
 priv fn explain(kind: str) -> str {
     match kind {
@@ -343,12 +354,12 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
         .Call { method, params, key } => {
             if method == "record.eligibility" || (method == "art.eligibility" && port != .Map) { fail issue("access.denied") }
             if method == "history.undo" || method == "history.redo" { fail issue("access.denied") }
-            if method.starts_with("access.") && (port != .Activity || !key.is_empty() || s.tab != .Settings ||
+            if method.starts_with("access.") && (port != .Activity || !key.is_empty() || !settings_active(s) ||
                 !s.safe || !s.ctrl.trusted || !gmactivity.access_ready(s.activity, s.c, s.ctx, method, params)) {
                 fail issue("access.denied")
             }
             if (method == "media.collect" || method.starts_with("history.clear")) &&
-                (port != .Activity || params != "{}" || !key.is_empty() || s.tab != .Settings || !s.safe ||
+                (port != .Activity || params != "{}" || !key.is_empty() || !settings_active(s) || !s.safe ||
                     !gmactivity.settings_ready(s.activity, s.c, s.ctx, method)) {
                 fail issue("access.denied")
             }
@@ -371,7 +382,7 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
         .ShowMap(id) => show_map(mut s, port, id)?
         .Back => back(mut s, mut cmds)
         .Copy(text) => {
-            if port != .Activity || s.tab != .Settings { fail issue("access.denied") }
+            if port != .Activity || !settings_active(s) { fail issue("access.denied") }
             s.copy = text
         }
         .PickImage => {

@@ -80,7 +80,7 @@ test "J2-U.5 restart revalidates two detached editors and recovers an unavailabl
                 if livePeer {
                     s.hosts.entries[2].handle = runner.window_handle(3)
                     assert s.hosts.entries[2].handle != 0 && accepts(s,peer)
-                    input = write_sibling(mut s,mut runner,peer,"Peer draft","Ag")?
+                    input = edit_and_search(mut s, mut runner, peer, "Peer draft", "Ag", true)?
                 }
                 let drafts = s.c.drafts.clone()
                 assert s.hosts.entries[1].id == 2 && s.hosts.entries[1].handle == 0

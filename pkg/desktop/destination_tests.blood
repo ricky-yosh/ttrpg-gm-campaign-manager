@@ -39,9 +39,31 @@ test "destination commands create one tab per kind and preserve parallel editor 
     assert gmlayout.binding(s.layout, puzzle).kind == .Puzzle
     open_destination(mut s, "Presenter", mut cmds)
     assert gmlayout.binding(s.layout, gmlayout.active(s.layout)).kind == .Table
+    let beforeSettings = gmlayout.editors(s.layout).len()
+    s.ctrl.trusted = true
+    s.hosts.entries[0].phase = .Mounted
     open_destination(mut s, "Settings", mut cmds)
-    assert gmlayout.binding(s.layout, gmlayout.active(s.layout)).kind == .Settings
+    assert s.auxiliary.settings.open && gmlayout.editors(s.layout).len() == beforeSettings
     assert directory_caption(s, map) == "Map" && directory_caption(s, puzzle) == "Puzzles"
+}
+
+test "Settings opens in a dedicated window and repeat activation preserves its focus return" {
+    let s = destination_fixture()?
+    s.ctrl.trusted = true
+    s.hosts.entries[0].phase = .Mounted
+    let cmds = ui.Cmds.new<Msg>()
+    let focus = ui.key("settings-test").child("origin")
+    s.focus = focus
+    let active = s.active
+    let editors = gmlayout.editors(s.layout).len()
+    open_destination(mut s, "Settings", mut cmds)
+    assert s.auxiliary.settings.open && current_destination(s) == "Records"
+    assert s.tab != .Settings && s.active == active && gmlayout.editors(s.layout).len() == editors
+    let origin = s.auxiliary.settings.origin
+    s.focus = ui.key("settings-test").child("later")
+    open_destination(mut s, "Settings", mut cmds)
+    assert s.auxiliary.settings.origin == origin && s.auxiliaryBringToFront == .Some(.Settings)
+    assert origin.focus == focus && auxiliary_spec(s, true).screen_share_private == false
 }
 
 test "private layout reload restores directory scopes and sidebar width without creating duplicate editors" {
@@ -128,4 +150,61 @@ test "sidebar resizing previews without saving, cancels and preserves its width 
     s.width = 1180.0
     resize(mut s)
     assert layout_area(s).x == 224.0
+}
+
+test "pinned Activity resizing previews, cancels, commits and restores its preferred width" {
+    let s = activity_desk(1180.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    open_activity(mut s, mut cmds)
+    resize(mut s)
+    assert s.c.panel.open
+    client.edit_for(mut s.c, s.active, "session:s", "Unsaved session draft")?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let handle = ui.key("root").child("arrangement").child("activity-resize").index(s.space).child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    assert scene.a11y.speak(handle).contains("Resize Activity")
+    let .Some(rect) = scene.rect_of(handle) else { fail mismatch() }
+    let x = rect.x + 4.0
+    let y = rect.y + 16.0
+    let saved = s.layout.tree.clone()
+    let drafts = s.c.drafts.clone()
+    assert !drafts.is_empty()
+    let current = s.table.current.clone()
+    scene.input_with(mut s, .Down { x, y }, layout_pass, layout_input)
+    scene.input_with(mut s, .Move { x: x - 16.0, y }, layout_pass, layout_input)
+    scene.input_with(mut s, .Move { x: x - 32.0, y }, layout_pass, layout_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    assert scene.is_dragging() && activity_width(s) == 384.0
+    assert s.layout.tree == saved && s.c.drafts == drafts && s.table.current == current
+    scene.input_with(mut s, .Cancel, layout_pass, layout_input)
+    assert s.layout.tree == saved && s.arrange.activity == 0 && activity_width(s) == 352.0
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    let .Some(restored) = scene.rect_of(handle) else { fail mismatch() }
+    let x = restored.x + 4.0
+    let y = restored.y + 16.0
+    scene.input_with(mut s, .Down { x, y }, layout_pass, layout_input)
+    scene.input_with(mut s, .Move { x: x - 32.0, y }, layout_pass, layout_input)
+    scene.input_with(mut s, .Up { x: x - 32.0, y }, layout_pass, layout_input)
+    assert s.layout.tree.activityWidth == .Some(384) && activity_width(s) == 384.0
+    scene.input_with(mut s, .Focus(handle), layout_pass, layout_input)
+    scene.input_with(mut s, .Key { key: .Left }, layout_pass, layout_input)
+    assert s.layout.tree.activityWidth == .Some(400) && scene.focused() == handle
+    s.width = 600.0
+    resize(mut s)
+    assert activity_width(s) < 400.0 && s.layout.tree.activityWidth == .Some(400)
+    s.width = 320.0
+    resize(mut s)
+    let compact = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer compact.close()
+    compact.prefer(.Instant)
+    let _ = compact.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    assert compact.control(handle).is_none() && activity_width(s) <= layout_frame(s).w
+    layout_update(mut s, .ActivityStep(-16.0), mut cmds)
+    assert s.layout.tree.activityWidth == .Some(400) && !layout_pending(s)
+    s.width = 1180.0
+    resize(mut s)
+    assert activity_width(s) == 400.0 && s.c.drafts == drafts && s.table.current == current
 }

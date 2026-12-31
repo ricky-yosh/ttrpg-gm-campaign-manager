@@ -34,6 +34,21 @@ priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Chan
         if input.try_recv() is .Ok(work) {
             if work.generation != generation { continue }
             if work.method == "close" { return }
+            if work.method == "workspace.reply" {
+                let reply = std.json.decode<contract.WorkspaceReply>(work.params) catch {
+                    std.json.Bad { .. } => {
+                        let _ = output.send(Event { generation, method: "state.changed", error: "invalid.response" })
+                        return
+                    }
+                }
+                remote.workspace_reply(mut session, reply) catch {
+                    e => {
+                        let _ = output.send(Event { generation, method: "state.changed", error: e.kind })
+                        return
+                    }
+                }
+                continue
+            }
             event.method = work.method.clone()
             event.value = try {
                 if work.method == "image.import" {
@@ -52,15 +67,21 @@ priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Chan
                         return
                     }
                 }
-                if !hint.is_empty() && output.send(Event { generation, method: "state.changed", value: hint }).is_err() {
-                    return
+                if hint is .Some(update) {
+                    if output.send(Event { generation, method: update.method, value: update.value }).is_err() { return }
                 }
             }
         } else {
-            event.value = remote.poll(mut session, 16) catch {
-                e => { event.error = e.kind; "" }
+            let update = remote.poll(mut session, 16) catch {
+                e => { event.error = e.kind; .None }
             }
-            if event.value.is_empty() && event.error.is_empty() { continue }
+            let .Some(update) = update else {
+                if event.error.is_empty() { continue }
+                let _ = output.send(move event)
+                return
+            }
+            event.method = update.method
+            event.value = update.value
         }
         let failed = transport(event.error) || (event.method == "state.changed" && !event.error.is_empty())
         if output.send(move event).is_err() || failed { return }

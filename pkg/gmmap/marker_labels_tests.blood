@@ -52,7 +52,7 @@ test "Crowded private captions yield to selection and retain omitted names" {
             name:"Secret $i", hidden:true })
     }
     f.s.marker = "pin:p19"
-    let scene = ui.Scene.open<Msg>(4096,560.0,380.0)
+    let scene = ui.Scene.open<Msg>(4096, f.s.width, f.s.height)
     defer scene.close()
     let host = ui.FakeShell {}
     let _ = scene.step_with(f,mut host,ui.OutlineText {},render)

@@ -55,7 +55,7 @@ priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
     gmmap.accessible(mut board, mount.access)
     let fw = if body.notes && !body.below { body.side } else { body.w }
     let side = if body.below { body.side } else { body.h }
-    let fh = if !body.notes { std.num.max(1.0, body.h - t.control - 4.0) }
+    let fh = if !body.notes { std.num.max(1.0, body.h - proposal_bar_height(t)) }
         else if body.plans { std.num.max(1.0, (side - body.gap) * 0.5) }
         else { side }
     gmforms.configure(mut forms, t, fw, fh)
@@ -93,11 +93,28 @@ priv fn resize(mut s: State) {
     if s.panelOwner.host > 1 && host_at(s.hosts, s.panelOwner.host) is .Some(h) && has_panel(s, s.panelOwner) {
         let side = side_area(s, h)
         gmactivity.configure(mut s.activity, t, side.history, side.editor.h)
-    } else { gmactivity.configure(mut s.activity, t, activity_width(s), layout_frame(s).h) }
+    } else { gmactivity.configure(mut s.activity, t, activity_width(s) - activity_handle(s), layout_frame(s).h) }
+}
+
+priv fn activity_limit(s: State) -> f32 { layout_frame(s).w * 0.44 }
+
+priv fn activity_handle(s: State) -> f32 {
+    if activity_limit(s) <= gmlayout.MIN_ACTIVITY_WIDTH.to_f32() * layout_theme(s).scale { return 0.0 }
+    gmstyle.space(.Related)
 }
 
 priv fn activity_width(s: State) -> f32 {
-    std.num.min(346.0 * layout_theme(s).scale, s.width * 0.36)
+    let t = layout_theme(s)
+    let preferred = s.layout.tree.activityWidth ?? gmlayout.DEFAULT_ACTIVITY_WIDTH
+    let chosen = if s.arrange.activity == 0 { preferred } else { s.arrange.activity }
+    std.num.min(chosen.to_f32() * t.scale, activity_limit(s))
+}
+
+priv fn activity_adjust(s: State, delta: f32) -> u64 {
+    let scale = layout_theme(s).scale
+    let limit = std.num.min(gmlayout.MAX_ACTIVITY_WIDTH.to_f32(), activity_limit(s) / scale)
+    let current = std.num.min((s.layout.tree.activityWidth ?? gmlayout.DEFAULT_ACTIVITY_WIDTH).to_f32(), limit)
+    std.f32.clamp(current + delta / scale, gmlayout.MIN_ACTIVITY_WIDTH.to_f32(), limit).to_u64()
 }
 
 priv fn panel(s: State) -> bool {
@@ -135,10 +152,34 @@ priv fn activity_content(s: State, mut v: ui.View<Msg>) {
 priv fn draw_activity(s: State, mut v: ui.View<Msg>) {
     if !panel(s) { return }
     let width = activity_width(s)
-    let x = std.num.max(0.0, layout_frame(s).w - width)
-    v.col_at("history", s.space, ui.Box.fill().with_pad(ui.Insets { left: x })) { mut body =>
-        activity_content(s, mut body)
-    }
+    let frame = layout_frame(s)
+    let x = frame.w - width
+    let grip = activity_handle(s)
+    if grip > 0.0 { activity_splitter(s, x, grip, frame.h, mut v) }
+    let body = v.open_col_at("history", s.space,
+        layout_place(gmlayout.Rect { x: x + grip, w: width - grip, h: frame.h }))
+    activity_content(s, mut v)
+    v.end(move body)
+}
+
+priv fn activity_splitter(s: State, x: f32, width: f32, height: f32, mut v: ui.View<Msg>) {
+    let resize = v.open_col_at("activity-resize", s.space,
+        layout_place(gmlayout.Rect { x, w: width, h: height }))
+    let handle = gmstyle.appearance(layout_theme(s), .Splitter)
+    handle.bg = .Some(ui.Color.clear())
+    handle.hover_bg = gmstyle.appearance(layout_theme(s), .Inset).bg
+    handle.focus_for = v.scope_id().child("action")
+    let rule = gmstyle.appearance(layout_theme(s), .Rule)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new((width - 1.0) * 0.5, 0.0, 1.0, height), fill: rule.bg ?? ui.Color.clear(),
+    })
+    let step = gmstyle.space(.Inset)
+    v.button_box("action", "", .Fill, .Fill, v.style(handle), .Layout(.ActivityStep(step)))
+    v.describe_label("Resize Activity with Left and Right, or activate to widen")
+    v.on_drag { event => .Some(.Layout(.ActivityDrag(event))) }
+    v.on_key(.Left, ui.Mods {}, .Layout(.ActivityStep(step)))
+    v.on_key(.Right, ui.Mods {}, .Layout(.ActivityStep(-step)))
+    v.end(move resize)
 }
 
 priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Context,
@@ -171,18 +212,22 @@ priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Con
             gmpuzzle.draw_for(s.puzzle, id, s.c, ctx, t, bounds.w, shortcuts, mut view) { move m => .Puzzle(move m) }
         }
         .Settings => v.col("settings", ui.Box.fill()) { mut view =>
-            if id == s.active {
-                gmactivity.settings(s.activity, s.c, ctx, mut view) { move m => .Activity(move m) }
-            } else { gmstyle.button(mut view, t, "activate", "Open settings", .Open(.Settings)) }
+            gmstyle.text(mut view, t, "private-settings", "Settings open in a separate GM window.", .Status)
+            gmstyle.button(mut view, t, "activate", "Open settings", .Layout(.Destination("Settings")))
         }
         .Import => v.col("browser", ui.Box.fill()) { mut view =>
             launchpad.draw_themed(files, t, mut view) { move m => .File(move m) }
         }
-        .Table => v.col("display", ui.Box.fill().with_gap(t.gap)) { mut view =>
-            if !s.ctrl.trusted { gmstyle.text(mut view, t, "offline", "GM control disconnected. Reopen the campaign.", .Error) }
+        .Table => {
+            let pad = gmstyle.space(.Group)
+            let box = ui.Box.fill().with_gap(t.gap).with_pad_all(pad)
+            let display = if s.table.current.mode == "stopped" { v.open_scroll("display", box) }
+                else { v.open_col("display", box) }
+            defer v.end(move display)
+            if !s.ctrl.trusted { gmstyle.text(mut v, t, "offline", "GM control disconnected. Reopen the campaign.", .Error) }
             else if gmlayout.host(s.layout, id) != 1 || gmlayout.active(s.layout) != id {
-                gmstyle.text(mut view, t, "private", "Use the active Presenter tab in the main GM window.", .Status)
-            } else { show(s, bounds.w, bounds.h, mut view) }
+                gmstyle.text(mut v, t, "private", "Use the active Presenter tab in the main GM window.", .Status)
+            } else { show(s, std.num.max(1.0, bounds.w - 2.0 * pad), std.num.max(1.0, bounds.h - 2.0 * pad), mut v) }
         }
     }
 }

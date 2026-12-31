@@ -162,7 +162,8 @@ test "separate Live counterexamples require replayable actions, draws and domain
             assert end.text("expected") == bridge(BRIDGE,1,true).pixels
         } else {
             assert end.text("expected")[0..90] == end.text("actual")[0..90]
-            assert end.text("actual").ends_with("ff2c2d")
+            assert end.text("expected").ends_with("24282c")
+            assert end.text("actual").ends_with("ff282c")
         }
     }
 }

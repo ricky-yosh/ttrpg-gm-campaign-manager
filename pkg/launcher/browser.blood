@@ -1,6 +1,7 @@
 namespace launchpad;
 
 priv const PAGE: u64 = 24
+pub const RECENT_LIMIT: u64 = 8
 
 priv struct Entry {
     name: str,
@@ -25,6 +26,52 @@ pub enum Msg {
     Previous,
     Next,
     Choose { folder: str, name: str },
+}
+
+priv fn recent_path_valid(path: str) -> bool {
+    path.len() <= 4096 && path.starts_with("/") && path == std.path.normalize(path) &&
+        path == ui.field_single_line(path) && !inside_package(std.path.parent(path) ?? "")
+}
+
+pub fn recent_paths(data: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for line in data.split("\n") {
+        if line.is_empty() || !recent_path_valid(line) || paths.contains(line) { continue }
+        paths.push(line.clone())
+        if paths.len() == RECENT_LIMIT { break }
+    }
+    paths
+}
+
+pub fn remember(move paths: Vec<str>, path: str) -> Vec<str> {
+    if !recent_path_valid(path) { return paths }
+    let next: Vec<str> = [path.clone()]
+    for saved in move paths {
+        if saved != path && next.len() < RECENT_LIMIT { next.push(move saved) }
+    }
+    next
+}
+
+pub fn recent_data(paths: Vec<str>) -> str {
+    let data = ""
+    let saved: Vec<str> = []
+    for path in paths {
+        if recent_path_valid(path) && !saved.contains(path) {
+            data = if data.is_empty() { path.clone() } else { "$data\n$path" }
+            saved.push(path.clone())
+        }
+        if saved.len() == RECENT_LIMIT { break }
+    }
+    data
+}
+
+pub fn campaign_available(path: str) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/") || !path.ends_with(".campaign") || path.ends_with("/.campaign") ||
+        path != std.path.normalize(path) || path != ui.field_single_line(path) { return false }
+    let parent = std.path.parent(path) ?? return false
+    let _ = check_folder(parent) catch { std.sys.IoError { .. } => return false }
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) { return info.kind == .Dir }
+    false
 }
 
 pub fn open(home: str, images: bool) -> Browser {
@@ -182,6 +229,16 @@ priv fn item<M>(entry: Entry, images: bool, key: str, t: gmstyle.Theme, mut v: u
     v.describe(0, "$action  ${entry.name}")
 }
 
+priv fn navigation_tool<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, symbol: str, name: str,
+    disabled: bool, move msg: M) {
+    let id = v.scope_id().child(key).child("action")
+    let visible = v.is_hovered(id)
+    gmstyle.tool(mut v, t, key, symbol, name,
+        gmstyle.Instrument { disabled }, gmstyle.space(.Spread), move msg)
+    ui.kit.tooltip_with(mut v, "$key-tooltip", visible, name, gmstyle.window_theme(),
+        ui.kit.TooltipConfig { side: .Bottom })
+}
+
 pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View<M>, send: |move Msg| -> M) {
     let panel = gmstyle.style(mut v, t, .Panel)
     let page = "files-${s.folder}-${s.offset}"
@@ -195,17 +252,9 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
     }
     v.row("folders", ui.Box.row(t.gap)) { mut v =>
         let root = s.folder == "/" || s.pending
-        if s.images {
-            let nav = gmstyle.Instrument { disabled: s.pending }
-            gmstyle.tool(mut v, t, "home", "house", "Home", nav, t.control, send(.Home))
-            gmstyle.tool(mut v, t, "up", "chevron.up", "Up one folder", gmstyle.Instrument { disabled: root }, t.control, send(.Up))
-            gmstyle.tool(mut v, t, "refresh", "arrow.clockwise", "Refresh", nav, t.control, send(.Refresh))
-        } else {
-            let nav = gmstyle.Control { disabled: s.pending }
-            gmstyle.action(mut v, t, "home", "Home", nav, send(.Home))
-            gmstyle.action(mut v, t, "up", "Up one folder", gmstyle.Control { disabled: root }, send(.Up))
-            gmstyle.action(mut v, t, "refresh", "Refresh", nav, send(.Refresh))
-        }
+        navigation_tool(mut v, t, "home", "house", "Home", s.pending, send(.Home))
+        navigation_tool(mut v, t, "up", "chevron.up", "Up one folder", root, send(.Up))
+        navigation_tool(mut v, t, "refresh", "arrow.clockwise", "Refresh", s.pending, send(.Refresh))
     }
     if !status.error.is_empty() { gmstyle.text(mut v, t, "status", status.error, .Error) }
     let path = if s.images { s.folder.clone() } else { "Folder · ${s.folder}" }

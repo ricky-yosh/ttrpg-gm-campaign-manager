@@ -138,6 +138,20 @@ priv fn entry_label(s: State, c: client.State, id: str, search: str) -> str {
     if name.is_empty() { id.clone() } else { name }
 }
 
+priv fn directory_has_entries(s: State, c: client.State, recordKind: str) -> bool {
+    for id in directory_ids(s, c) {
+        if (recordKind.is_empty() || kind(id) == recordKind) && !entry_label(s, c, id, "").is_empty() { return true }
+    }
+    false
+}
+
+priv fn fresh_home(s: State, c: client.State) -> bool {
+    if !s.directoryKind.is_empty() || s.picker.is_some() || !s.search.value.trim().is_empty() ||
+        s.access != .Ready || !client.ready(c) || c.cache.blocked || s.saved.is_some() ||
+        !s.group.is_empty() || !s.saveIssue.is_empty() { return false }
+    !directory_has_entries(s, c, "")
+}
+
 priv fn entry_mark(s: State, c: client.State, id: str) -> str {
     let .Some(draft) = client.draft(c, s.editor, id) else { return "" }
     let info = if client.submitted(c, s.editor, id) { "Saving…" }
@@ -162,21 +176,31 @@ pub fn record_type(id: str) -> str {
     capitalized(k)
 }
 
-priv fn directory_heading<M>(s: State, width: f32, table: bool, disabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn directory_heading<M>(s: State, c: client.State, width: f32, table: bool, disabled: bool,
+    freshHome: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let role = if table { gmstyle.Role.Confirm } else { gmstyle.Role.Command }
     let command = gmstyle.appearance(t, role)
-    let create = if s.directoryKind == "npc" { "New NPC" } else if s.directoryKind == "note" { "New note" } else { "New record" }
-    let title = if s.directoryKind == "npc" { "NPCs" } else if s.directoryKind == "note" { "Notes" } else { "Records" }
-    let button = v.measure_text(create, command.font) + command.pad.left + command.pad.right + t.gap
+    let create = if freshHome { "Other record types" }
+        else if s.directoryKind == "npc" { "New NPC" }
+        else if s.directoryKind == "note" { "New note" }
+        else { "New record" }
+    let title = if freshHome { "Get started" }
+        else if s.directoryKind == "npc" { "NPCs" } else if s.directoryKind == "note" { "Notes" } else { "Records" }
+    let showCreate = s.directoryKind.is_empty() || directory_has_entries(s, c, s.directoryKind)
+    let button = if showCreate { v.measure_text(create, command.font) + command.pad.left + command.pad.right + t.gap } else { 0.0 }
     let heading = if table { gmstyle.Role.Title } else { gmstyle.Role.PanelTitle }
     let stack = width < v.measure_text(title, gmstyle.appearance(t, heading).font) + button
     let box = ui.Box { gap: t.gap, align: if stack { .Start } else { .Center } }
     let header = if stack { v.open_col("heading", box) } else { v.open_row("heading", box) }
     defer v.end(move header)
     gmstyle.text(mut v, t, "title", title, heading)
-    let msg = if s.directoryKind == "npc" { Msg.New("npc") } else if s.directoryKind == "note" { Msg.New("note") } else { Msg.Menu }
-    gmstyle.action(mut v, t, "new", create, gmstyle.Control { role, disabled }, send(move msg))
+    if showCreate {
+        let msg = if s.directoryKind == "npc" { Msg.New("npc") } else if s.directoryKind == "note" { Msg.New("note") } else { Msg.Menu }
+        gmstyle.action(mut v, t, "new", create, gmstyle.Control {
+            role: if freshHome { gmstyle.Role.Link } else { role }, disabled,
+        }, send(move msg))
+    }
 }
 
 priv struct DirectoryRow {
@@ -254,7 +278,7 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
     let one = compact(s) || table
     let width: ui.Sizing = if one { .Fill } else { .Fixed { pt: directory_width(s) } }
     let pad = if one { record_padding(s) } else { gmstyle.space(.Group) }
-    let inner = (if one { s.width } else { directory_width(s) }) - pad * 2.0
+    let inner = std.f32.min(v.vp().w, if one { s.width } else { directory_width(s) }) - pad * 2.0
     let root = v.open_col("browser", ui.Box {
         w: width, h: .Fill, gap: gmstyle.space(.Group), pad: ui.Insets.all(pad), style: gmstyle.style(mut v, t, .Panel),
     })
@@ -270,13 +294,15 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
         }
         return
     }
+    let freshHome = fresh_home(s, c)
     let saved = if s.picker.is_none() { saved_record(s, c) } else { "" }
     if s.picker is .Some(target) {
         row_button(s, mut v, "cancel", "Cancel", send(.Browse))
         gmstyle.text(mut v, t, "choose", picker_label(target), .Section)
         if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(s, mut v, "clear", "Clear selection", send(.Choose(""))) }
     } else {
-        directory_heading(s, inner, table, c.isolated, mut v, send)
+        let disabled = c.isolated || s.access != .Ready || !client.ready(c) || client.composing(c, s.editor)
+        directory_heading(s, c, inner, table, disabled, freshHome, mut v, send)
         if one && !selected(s).is_empty() && saved != selected(s) {
             gmstyle.action(mut v, t, "return", "‹ Return to record", gmstyle.Control { role: .Link }, send(.Directory))
         }
@@ -287,9 +313,12 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
             }, send(.SaveGroup))
         }
     }
-    gmstyle.field(mut v, t, "filter", "Find by name or ID", s.search) { move change => send(.Filter(move change)) }
+    if !freshHome {
+        gmstyle.field(mut v, t, "filter", "Find by name or ID", s.search) { move change => send(.Filter(move change)) }
+    }
     if !saved.is_empty() { saved_result(s, c, saved, inner, mut v, send) }
-    let scroll = v.open_scroll(if s.picker.is_some() { "picker" } else { "index" }, ui.Box { h: .Fill, gap: if table { gmstyle.space(.Tight) } else { 0.0 } })
+    let rowGap = if freshHome { gmstyle.space(.Group) } else if table { gmstyle.space(.Tight) } else { 0.0 }
+    let scroll = v.open_scroll(if s.picker.is_some() { "picker" } else { "index" }, ui.Box { h: .Fill, gap: rowGap })
     if (one || selected(s).is_empty()) && !s.saveIssue.is_empty() { gmstyle.text(mut v, t, "issue", s.saveIssue, .Error) }
     let ids = directory_ids(s, c)
     let search = std.text.lower(s.search.value.trim())
@@ -321,13 +350,45 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
         directory_row(s, c, item, page, table, identify, mut v, send(action))
     }
     if found == 0 {
-        let empty = if !search.is_empty() { "No matches. Try a different name or ID." }
-            else if s.picker.is_none() && s.directoryKind == "npc" { "No NPCs yet." }
-            else if s.picker.is_none() && s.directoryKind == "note" { "No notes yet." }
-            else { "No records here yet." }
-        gmstyle.text(mut v, t, "empty", empty, .Status)
+        if s.access == .Unavailable {
+            gmstyle.text(mut v, t, "empty", "GM access unavailable. Reopen the campaign to continue.", .Error)
+        } else if c.cache.blocked {
+            gmstyle.text(mut v, t, "empty", "Campaign sync is blocked. Reopen the campaign to load current records.", .Error)
+        } else if !client.ready(c) {
+            gmstyle.text(mut v, t, "empty", if c.cache.stale { "Waiting for current campaign records…" } else { "Loading campaign records…" }, .Pending)
+        } else if !search.is_empty() {
+            gmstyle.text(mut v, t, "empty", "No matches. Try a different name or ID.", .Status)
+            gmstyle.action(mut v, t, "clear-filter", "Clear filter", gmstyle.Control { role: .Link, w: .Fill }, send(.ClearFilter))
+        } else if s.picker.is_some() {
+            gmstyle.text(mut v, t, "empty", "No matching records are available yet.", .Status)
+        } else if s.directoryKind == "npc" {
+            gmstyle.text(mut v, t, "empty", "NPCs keep track of the people in your campaign.", .Status)
+            gmstyle.action(mut v, t, "empty-new", "New NPC", gmstyle.Control { role: .Confirm, w: .Fill }, send(.New("npc")))
+        } else if s.directoryKind == "note" {
+            gmstyle.text(mut v, t, "empty", "Private notes keep campaign details together for the GM.", .Status)
+            gmstyle.action(mut v, t, "empty-new", "New note", gmstyle.Control { role: .Confirm, w: .Fill }, send(.New("note")))
+        } else {
+            gmstyle.text(mut v, t, "empty", "Start with a session or NPC. Open Maps to import an image.", .Status)
+            let button = 128.0 * t.scale
+            let gap = gmstyle.space(.Related)
+            let horizontal = freshHome && inner >= 3.0 * button + 2.0 * gap
+            let actionWidth: ui.Sizing = if horizontal { .Fixed(button) } else { .Fill }
+            let actions = if horizontal { v.open_row("empty-actions", ui.Box.row(gap)) }
+                else { v.open_col("empty-actions", ui.Box.col(gap)) }
+            defer v.end(move actions)
+            gmstyle.action(mut v, t, "empty-session", "New session", gmstyle.Control {
+                role: .Confirm, w: actionWidth, h: .Fixed(t.control),
+            }, send(.New("session")))
+            gmstyle.action(mut v, t, "empty-npc", "New NPC", gmstyle.Control {
+                role: .Command, w: actionWidth, h: .Fixed(t.control),
+            }, send(.New("npc")))
+            gmstyle.action(mut v, t, "empty-maps", "Open Maps", gmstyle.Control {
+                role: .Command, w: actionWidth, h: .Fixed(t.control),
+            }, send(.ViewMaps))
+        }
     }
     v.end(move scroll)
+    if freshHome { return }
     let footer = v.open_row("footer", ui.Box { align: .Center, gap: t.gap })
     defer v.end(move footer)
     if found > 0 {

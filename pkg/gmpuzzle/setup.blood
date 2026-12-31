@@ -3,6 +3,18 @@ namespace gmpuzzle
 @derive(Copy)
 pub enum Field { Name, Clue, Answer }
 
+pub const LOCK_SYMBOL_COUNT: u64 = 4
+
+pub fn lock_symbol(index: u64) -> str {
+    match index {
+        0 => "Moon"
+        1 => "Wave"
+        2 => "Bell"
+        3 => "Star"
+        _ => ""
+    }
+}
+
 priv struct Setup {
     editing: bool = false,
     base: contract.Row = contract.Row { id: "" },
@@ -41,12 +53,18 @@ priv fn inspecting(s: Page, saved: puzzle.Saved) -> bool {
     s.inspecting is .Some(ref) && ref.setup == saved.setup && ref.version == saved.version
 }
 
-priv fn load(mut s: Page, c: client.State, ref: puzzle.Saved) fails { contract.Problem } {
+priv fn load(mut s: Page, c: client.State, ref: puzzle.Saved, playable: bool) fails { contract.Problem } {
     let setup = saved_setup(c, s.editor, ref)?
     let .Some(row) = c.cache.rows.get_view(ref.setup) else { fail conflict() }
     let .Some(d) = puzzle.find(setup.digest) else { fail unavailable() }
     if !matches(d, setup) { fail unavailable() }
-    s.definition = d
+    s.definition = if playable {
+        puzzle.for_setup(d, setup.setting, setup.answer)?
+    } else {
+        puzzle.for_setup(d, setup.setting, setup.answer) catch {
+            contract.Problem { .. } => d
+        }
+    }
     s.setting = setup.setting
     s.setup = Setup {
         base: row.to_owned(), name: field(setup.name), clue: field(setup.clue), answer: field(setup.answer),
@@ -79,6 +97,71 @@ priv fn change(mut setup: Setup, key: Field, input: ui.FieldChange) {
         .Answer => setup.answer.apply_change(input)
     }
 }
+
+priv fn symbol_digit(answer: str, position: u64) -> u64 {
+    if position >= answer.len() { return 0 }
+    let value = answer.byte(position)
+    if value < '1' || value > '4' { return 0 }
+    value.to_u64() - 48
+}
+
+priv fn digit_text(digit: u64) -> str {
+    match digit {
+        1 => "1"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        _ => "0"
+    }
+}
+
+pub fn chosen_symbol(answer: str, position: u64) -> Option<u64> {
+    let digit = symbol_digit(answer, position)
+    if digit == 0 { return .None }
+    .Some(digit - 1)
+}
+
+priv fn select_symbol(mut setup: Setup, position: u64, symbol: u64) {
+    if position >= 4 || symbol >= LOCK_SYMBOL_COUNT { return }
+    let answer = ""
+    for index in 0..4 {
+        let digit = if index == position { symbol + 1 } else { symbol_digit(setup.answer.value, index) }
+        answer.push(digit_text(digit))
+    }
+    let caret = answer.len()
+    setup.answer.value = answer
+    setup.answer.selection = ui.doc.Selection { anchor: caret, caret }
+}
+
+priv fn setup_issue(d: puzzle.Definition, setting: u64, setup: Setup) -> str {
+    let name = setup.name.value.trim()
+    if name.is_empty() { return "Enter a setup name." }
+    if name.len() > 128 { return "Shorten the setup name to 128 bytes." }
+    if setup.clue.value.len() > 2048 { return "Shorten the clue to 2,048 bytes." }
+    if setup.answer.value.len() > 2048 { return "Shorten the answer to 2,048 bytes." }
+    if d.id == "toll-lock" && setup.answer.value.len() != 4 {
+        return "Choose one symbol for each of the four dials."
+    }
+    if d.id == "toll-lock" {
+        for position in 0..4 {
+            if symbol_digit(setup.answer.value, position) == 0 {
+                return "Choose Moon, Wave, Bell, or Star on every dial."
+            }
+        }
+    }
+    let .Ok(_) = try puzzle.for_setup(d, setting, setup.answer.value) else {
+        return "Choose Moon, Wave, Bell, or Star on every dial."
+    }
+    ""
+}
+
+priv fn configure(mut s: Page) {
+    s.definition = puzzle.for_setup(s.definition, s.setting, s.setup.answer.value) catch {
+        contract.Problem { .. } => s.definition
+    }
+}
+
+priv fn valid_setup(s: Page) -> bool { setup_issue(s.definition, s.setting, s.setup).is_empty() }
 
 priv fn read_only(mut s: Page, flag: bool) {
     s.text.read_only = flag
@@ -117,13 +200,8 @@ priv fn write(mut s: Page, mut c: client.State, ctx: gmview.Context, move id: st
     })
 }
 
-priv fn valid_setup(setup: Setup) -> bool {
-    let name = setup.name.value.trim()
-    !name.is_empty() && name.len() <= 128 && setup.clue.value.len() <= 2048 && setup.answer.value.len() <= 2048
-}
-
 priv fn save_setup(mut s: Page, mut c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
-    if composing(s.setup) || !valid_setup(s.setup) { fail contract.Problem { kind: "invalid.params" } }
+    if composing(s.setup) || !valid_setup(s) { fail contract.Problem { kind: "invalid.params" } }
     if stale(s, c) { fail conflict() }
     let body = setup_body(s)
     if body == s.setup.base.body { fail contract.Problem { kind: "invalid.params" } }

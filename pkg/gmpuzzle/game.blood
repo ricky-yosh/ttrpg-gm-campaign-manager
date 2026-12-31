@@ -44,10 +44,12 @@ pub enum Msg {
     Inspect(puzzle.Saved)
     Choose(puzzle.Launch)
     Change { pub field: Field, pub change: ui.FieldChange }
+    SetSymbol { pub position: u64, pub symbol: u64 }
     SaveSetup(DraftChoice)
     CopySetup(DraftChoice)
     DiscardSetup(DraftChoice)
     Press(puzzle.Move)
+    Reset(puzzle.Reset)
     Finish { pub session: str, pub turn: u64 }
     Edit(ui.FieldChange)
     Destination { pub session: str, pub version: str }
@@ -149,9 +151,18 @@ priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move 
         let launch: Option<str> = match msg {
             .Start => .Some("{}")
             .Launch(choice) => { choose(mut next, choice)?; .Some(std.json.encode(choice)) }
-            .Play(saved) => { load(mut next, c, saved)?; .Some(std.json.encode(saved)) }
-            .NewSetup(choice) => { choose(mut next, choice)?; .None }
-            .OpenSetup(saved) => { load(mut next, c, saved)?; .None }
+            .Play(saved) => { load(mut next, c, saved, true)?; .Some(std.json.encode(saved)) }
+            .NewSetup(choice) => {
+                choose(mut next, choice)?
+                if next.definition.id == "toll-lock" {
+                    next.setup.name.value = "Bellwater Lock"
+                    next.setup.clue.value = "At the ruined tollhouse, a verse reads: Bell calls, Wave follows, Moon watches, Star closes."
+                    next.setup.answer.value = "3214"
+                    configure(mut next)
+                }
+                .None
+            }
+            .OpenSetup(saved) => { load(mut next, c, saved, false)?; .None }
             _ => fail contract.Problem { kind: "puzzle.state" }
         }
         s = next
@@ -159,8 +170,13 @@ priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move 
         return call(mut s, "puzzle.start", params, ctx.nowMs)
     }
     match msg {
-        .Choose(launch) if s.setup.editing => { choose(mut s, launch)?; .None }
+        .Choose(launch) if s.setup.editing => { choose(mut s, launch)?; configure(mut s); .None }
         .Change { field, change: input } if s.setup.editing => { change(mut s.setup, field, input); .None }
+        .SetSymbol { position, symbol } if s.setup.editing && s.definition.id == "toll-lock" => {
+            select_symbol(mut s.setup, position, symbol)
+            configure(mut s)
+            .None
+        }
         .SaveSetup(_) if s.setup.editing => save_setup(mut s, mut c, ctx)?
         .CopySetup(_) if s.setup.editing && stale(s, c) && client.ready(c) &&
             !composing(s.setup) && !client.composing(c, s.editor) => {
@@ -176,6 +192,9 @@ priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move 
             action.turn == s.game.turn && action.cell < s.definition.columns * s.definition.rows &&
             s.game.turn < puzzle.TURNS && !s.game.solved =>
             call(mut s, "puzzle.press", std.json.encode(action), ctx.nowMs)
+        .Reset(action) if !s.game.starting && !s.game.session.is_empty() && action.session == s.game.session &&
+            action.turn == s.game.turn =>
+            call(mut s, "puzzle.reset", std.json.encode(action), ctx.nowMs)
         .Finish { session, turn } if !session.is_empty() && session == s.game.session && turn == s.game.turn =>
             call(mut s, "puzzle.finish", std.json.encode(puzzle.Finish { session }), ctx.nowMs)
         .Edit(change) if s.result => {
@@ -265,6 +284,8 @@ priv fn receive(mut s: Page, result: gmview.Reply) fails { contract.Problem } {
     let valid = match result.method {
         "puzzle.start" => next.turn == 0 && next.lights == s.definition.settings[s.setting].initial
         "puzzle.press" => !next.starting && next.session == s.game.session && next.turn == s.game.turn + 1
+        "puzzle.reset" => next.starting && next.session != s.game.session && next.turn == 0 &&
+            next.lights == s.definition.settings[s.setting].initial
         "puzzle.status" => (!next.starting || s.game.starting) && next.session == s.game.session &&
             next.turn == s.game.turn && next.lights == s.game.lights
         _ => false

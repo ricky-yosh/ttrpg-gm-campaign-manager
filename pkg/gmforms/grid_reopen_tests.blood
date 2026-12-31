@@ -91,7 +91,9 @@ test "J1-G.3 imported image keeps its offset grid and linked markers across a fr
         method, value: "{\"digest\":\"$digest\",\"offset\":0,\"size\":${bytes.len()},\"hex\":\"$hex\"}",
     })?
 
-    let scene = ui.Scene.open<SurfaceMsg>(1024, 560.0, 380.0)
+    let height = 260.0 + 4.0 * gmstyle.sea_glass(gmstyle.Preferences {}).control
+    gmmap.resize(mut fresh.board, 560.0, height)
+    let scene = ui.Scene.open<SurfaceMsg>(1024, 560.0, height)
     defer scene.close()
     let host = ui.FakeShell {}
     let _ = scene.step_with(fresh, mut host, ui.OutlineText {}, grid_scene)

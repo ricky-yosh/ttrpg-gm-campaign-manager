@@ -2,6 +2,11 @@ namespace desktop;
 
 priv fn write_sibling(mut s: State, mut runner: ui.app.Runner<u64, Msg>, origin: Ticket,
                       text: str, query: str) -> client.Editor fails { contract.Problem } {
+    edit_and_search(mut s, mut runner, origin, text, query, false)?
+}
+
+priv fn edit_and_search(mut s: State, mut runner: ui.app.Runner<u64, Msg>, origin: Ticket,
+                        text: str, query: str, leaveOpen: bool) -> client.Editor fails { contract.Problem } {
     let id = origin.host
     let .Some(index) = runner.find_slot(id) else { fail mismatch() }
     let slot = runner.take_slot(index)
@@ -10,22 +15,41 @@ priv fn write_sibling(mut s: State, mut runner: ui.app.Runner<u64, Msg>, origin:
     let field = mara_body(origin.editor).child("text").child("line/0")
     let host = ui.FakeShell {}
     assert w.session.scene.control(field).is_some()
-    w.session.scene.input_with(mut s, .Focus(field), { state, mut v => draw(id, state, mut v) }, command_input)
+    w.session.scene.input_with(mut s, .Focus(field), { state, mut v => draw(id, state, mut v) },
+        command_input)
     w.session.scene.input_with(mut s, .Commit { text:text.clone(), composed:false },
-        { state, mut v => draw(id, state, mut v) }, command_input)
+        { state, mut v => draw(id, state, mut v) },
+        command_input)
     w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } },
-        { state, mut v => draw(id, state, mut v) }, command_input)
+        { state, mut v => draw(id, state, mut v) },
+        command_input)
     let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, { state, mut v => draw(id, state, mut v) })
     assert s.active == origin.editor && !gmforms.capture_input(mut s.forms, mut s.c, w.session.scene)
     let input = client.input(s.c, origin.editor)
     assert input.anchor == input.caret + 1 && input.anchor > 1
     assert client.draft(s.c, origin.editor, "npc:mara") is .Some(d) && d.local.contains(text)
-    w.session.scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },
-        { state, mut v => draw(id, state, mut v) }, command_input)
+    assert w.session.scene.control(cue_id()).is_some()
+    w.session.scene.input_with(mut s, .Activate(cue_id()),
+        { state, mut v => draw(id, state, mut v) },
+        command_input)
     let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, { state, mut v => draw(id, state, mut v) })
+    assert w.session.scene.control(query_id()).is_some()
     assert w.session.scene.focused() == query_id()
     w.session.scene.input_with(mut s, .Commit { text:query.clone(), composed:false },
-        { state, mut v => draw(id, state, mut v) }, command_input)
+        { state, mut v => draw(id, state, mut v) },
+        command_input)
+    let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, { state, mut v => draw(id, state, mut v) })
+    if leaveOpen {
+        assert w.session.scene.focused() == query_id()
+        return input
+    }
+    w.session.scene.input_with(mut s, .Key { key:.Escape },
+        { state, mut v => draw(id, state, mut v) },
+        command_input)
+    let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, { state, mut v => draw(id, state, mut v) })
+    if id == 1 { assert s.query.value == query }
+    else { assert s.hosts.queries.get_view(origin.editor) is .Some(q) && q.value == query }
+    assert w.session.scene.control(query_id()).is_none() && w.session.scene.control(cue_id()).is_some()
     input
 }
 

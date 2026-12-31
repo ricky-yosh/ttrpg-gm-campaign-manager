@@ -121,7 +121,7 @@ test "search toggles independent Focus and Maximize with unchanged saved layout 
     assert before.is_some() && layout_bounds(s, 4).is_some()
     for name in ["Maximize", "Focus mode", "Restore Layout", "Focus mode"] {
         s.query.set(name)
-        assert search(s) == name
+        assert palette_select_name(s) == name
         update(mut s, .Run, mut cmds)?
         assert s.layout.tree == old && s.table.current == held && s.query.value.is_empty()
         assert s.press.is_none() && !s.table.stop && s.ordinary.is_none() && s.privateCall.is_none()
@@ -181,7 +181,7 @@ test "Rune layout uses the measured hit bounds, accessible rail, stable fields a
     let .Some(workspace) = scene.rect_of(root) else { fail mismatch() }
     assert frame.x == bounds.x + workspace.x && frame.y == bounds.y + workspace.y
     assert frame.w == bounds.w && frame.h == bounds.h
-    scene.input_with(mut s, .Activate(rail.child("rail").child("action")), layout_pass, layout_input)
+    ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
     assert !s.layout.tree.expanded
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
     assert scene.a11y.speak(rail.child("NPCs").child("action")).contains("NPCs")

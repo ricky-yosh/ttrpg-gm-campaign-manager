@@ -2,29 +2,30 @@ namespace gmmap;
 
 test "Move identifies the private drag target without selecting it and explains misses" {
     let f = fixture()?
-    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(768, f.s.width, f.s.height)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     let canvas = ui.key("panel").child("canvas")
+    let top = 4.0 * f.s.theme.control
     let before = bookmark(f.s)
     assert scene.a11y.speak(canvas).contains("Drag a marker")
-    event(mut scene, mut f, .Move { x: 182.5, y: 152.5 })
+    event(mut scene, mut f, .Move { x: 182.5, y: top + 32.5 })
     assert f.s.hoveredMarker == "token:t" && bookmark(f.s) == before
     assert hint(f.s, f.c).contains("Drag Hero") && live_token(f.s).is_empty()
-    event(mut scene, mut f, .Move { x: 182.5, y: 119.0 })
+    event(mut scene, mut f, .Move { x: 182.5, y: top - 1.0 })
     assert f.s.hoveredMarker.is_empty()
-    event(mut scene, mut f, .Down { x: 247.5, y: 217.5 })
-    event(mut scene, mut f, .Up { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Down { x: 247.5, y: top + 97.5 })
+    event(mut scene, mut f, .Up { x: 247.5, y: top + 97.5 })
     assert !f.s.gesture.active && scene.a11y.speak(canvas).contains("No marker here")
     assert bookmark(f.s) == before
-    event(mut scene, mut f, .Move { x: 182.5, y: 152.5 })
+    event(mut scene, mut f, .Move { x: 182.5, y: top + 32.5 })
     assert !f.s.missedMarker && f.s.hoveredMarker == "token:t"
-    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
+    event(mut scene, mut f, .Down { x: 182.5, y: top + 32.5 })
     assert f.s.hoveredMarker.is_empty() && f.s.gesture.active
     assert hint(f.s, f.c).contains("Private preview")
-    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Move { x: 247.5, y: top + 97.5 })
     event(mut scene, mut f, .Up { x: 247.5, y: 400.0 })
     assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
     assert f.c.cache.cursor == 1 && f.c.drafts.is_empty()
@@ -101,7 +102,7 @@ test "A reviewed Live conceal stroke identifies concealment and never displays a
     authorize(mut f.s, "conceal")
     let down = live_event(.Down { button: .Left, clicks: 1 }, 377.5, 162.5)
     assert contact(mut f.s, f.c, f.ctx, "", [[2, 3, 4]], down)? is .Begin { .. }
-    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(768, f.s.width, f.s.height)
     defer scene.close()
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)

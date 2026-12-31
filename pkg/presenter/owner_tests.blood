@@ -273,6 +273,48 @@ test "J3.5 and J3.7 paused control loss and lease expiry revoke even without use
     }
 }
 
+test "Show Window cannot reach a receiver before the ready fence is acknowledged" {
+    let h = fixture()
+    attach(mut h.owner, 7)?
+    let start = std.json.encode(Start { deadline: 5100 })
+    let _ = handle(mut h.owner, 7, 100, "presenter.start", start, G1, Candidate {}, h.rows, sha)?
+    let show = std.json.encode(Control { generation: G1 })
+    assert rejection(mut h, "show", show) == "presenter.pending"
+    let opening = take_output(mut h.owner)
+    assert opening.len() == 1
+
+    let ready = receive(mut h.receiver, opening[0], 100, sha)?
+    applied(mut h.receiver, ready.ack, 100)?
+    ack(mut h.owner, ready.ack, 100)?
+    assert status(h.owner, h.rows).mode == "blank"
+    let _ = call(mut h, "show", show)?
+    let output = take_output(mut h.owner)
+    assert output.len() == 1
+    let located = receive(mut h.receiver, output[0], 110, sha)?
+    assert located.effect == "show" && image(h.receiver).pixels.is_empty()
+}
+
+test "Show Window stays available while a confirmed frame is waiting for Pause" {
+    let h = published()?
+    let held = image(h.receiver).pixels
+    let _ = call(mut h, "pause", std.json.encode(Control { generation: G1 }))?
+    assert status(h.owner, h.rows).pending
+    let pauseFrames = take_output(mut h.owner)
+    assert pauseFrames.len() == 1
+
+    let _ = call(mut h, "show", std.json.encode(Control { generation: G1 }))?
+    let showFrames = take_output(mut h.owner)
+    assert showFrames.len() == 1
+
+    let pauseDisplay = receive(mut h.receiver, pauseFrames[0], 110, sha)?
+    assert pauseDisplay.effect == "pause" && image(h.receiver).pixels == held
+    applied(mut h.receiver, pauseDisplay.ack, 111)?
+    ack(mut h.owner, pauseDisplay.ack, 112)?
+    let located = receive(mut h.receiver, showFrames[0], 113, sha)?
+    assert located.effect == "show" && image(h.receiver).pixels == held
+    assert status(h.owner, h.rows).mode == "paused"
+}
+
 test "J3.6 player reconnect and owner restart never restore a scene or accept an old packet" {
     for restart in [false, true] {
         let h = running()?

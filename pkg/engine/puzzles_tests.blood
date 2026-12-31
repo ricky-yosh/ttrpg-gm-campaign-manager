@@ -56,7 +56,7 @@ test "only the exact private setup becomes a public preset and stale versions ca
         let put = contract.Put { id: id.clone(), body: std.json.encode(setup) }
         let _ = submit(mut owner, client, test_edit(client, "create", [put.clone()]))?
         let saved = puzzle.Saved { setup: id.clone(), version: "1" }
-        let launch = resolve_setup(owner, saved)?
+        let (launch, _) = resolve_setup(owner, saved)?
         assert std.json.encode(launch) == "{\"digest\":\"${d.digest}\",\"setting\":1}"
         assert !puzzlerun.active(owner.game)
         for bad in [

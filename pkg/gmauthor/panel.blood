@@ -65,8 +65,8 @@ priv fn hint(tool: str) -> str {
         "Set plot" => "Use commas to separate items."
         "Patch scan" => "Stays on the original scan."
         "New junction" => "Entrance uses group/door."
-        "Draw road" | "Reroute" => "Use Author or comma-separated nodes."
-        "Sample road" => "Choose two adjacent junctions."
+        "Draw road" | "Reroute" => "Draw on the map with Author, or list junction IDs separated by commas."
+        "Sample road" => "Copy the style between two adjacent junctions."
         "New brush" => "Use six-digit RGB colors."
         "Passage" => "Unknown access blocks travel."
         "Disconnect" => "Keep a blocked end."
@@ -117,14 +117,24 @@ priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui
     let id = names[at]
     let group = v.scope_id()
     let choices = options(id)
+    let label = match id {
+        "Run" => if d.tool == "Draw road" { "New road ID" } else { "Road ID" }
+        "Brush" => if d.tool == "Sample road" || d.tool == "New brush" { "New brush ID" } else { "Brush ID" }
+        "Node" => "Junction ID"
+        "Nodes" => "Junction IDs"
+        "Start node" => "From junction"
+        "End node" => "To junction"
+        _ => id.clone()
+    }
     v.row("input-$id", ui.Box { w: .Fill, h: .Hug, gap: t.gap, align: .Center }) { mut v =>
-        v.text_box("name", id, .Fixed(108.0 * t.scale), .Hug, gmstyle.style(mut v, t, .Text))
+        v.text_box("name", label, .Fixed(108.0 * t.scale), .Hug, gmstyle.style(mut v, t, .Text))
         if choices.is_empty() {
             let f = field(d, id)
             let spec = gmstyle.field_spec(mut v, t, "value")
-            v.text_field("value", id, f, spec) { move change =>
+            v.text_field("value", "", f, spec) { move change =>
                 send(.Edit { id: id.clone(), change: move change })
             }
+            v.describe_label(label)
         } else {
             let value = text(d, id)
             let next: u64 = 0
@@ -191,8 +201,10 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
                 let roof = false
                 for p in g.parts {
                     if p.kind == "roof" { roof = true }
-                    button(mut v, t, "part-${g.id}/${p.id}", cut("${p.kind} · ${p.id}"), send(.Pick { group: g.id.clone(), part: p.id.clone() }))
+                    let title = if p.kind == p.id { "Edit ${p.kind}" } else { "Edit ${p.kind} · ${p.id}" }
+                    button(mut v, t, "part-${g.id}/${p.id}", cut(title), send(.Pick { group: g.id.clone(), part: p.id.clone() }))
                 }
+                if s.lifted is .Some(view) && view.group == g.id { continue }
                 if roof { button(mut v, t, "lift-${g.id}", cut("Lift roof · ${g.id}"), send(.Lift(g.id.clone()))) }
             }
         }
@@ -218,7 +230,7 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
     if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
     for at in 0..names.len() {
         let id = names[at]
-        if id == "Public" { caption(mut v, t, "Eligibility only. Stage separately.") }
+        if id == "Public" { caption(mut v, t, "Players see changes only after you publish.") }
         if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
         input(d, names, at, t, mut v, send)
     }
@@ -347,6 +359,6 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     }
     if !s.draft.steps.is_empty() && s.review.is_none() {
         if behind(s) { primary(mut v, t, "replan", "Replan on updated map", ready, send(.Replan)) }
-        else { primary(mut v, t, "propose", "Propose ${s.draft.steps.len()} steps", ready, send(.Propose)) }
+        else { primary(mut v, t, "propose", "Propose draft", ready, send(.Propose)) }
     }
 }

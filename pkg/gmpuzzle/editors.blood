@@ -150,7 +150,8 @@ priv fn close_fields(s: State, editor: u64) -> str {
     }
     if !p.setup.editing { return "Finish the game first." }
     if p.setup.name.value.trim().is_empty() { return "Enter a setup name." }
-    if !valid_setup(p.setup) { return "Shorten the setup fields." }
+    let issue = setup_issue(p.definition, p.setting, p.setup)
+    if !issue.is_empty() { return issue }
     if setup_body(p) == p.setup.base.body { return "No setup changes to save." }
     ""
 }
@@ -207,7 +208,7 @@ pub fn save_close(mut s: State, mut c: client.State, ctx: gmview.Context)
 }
 
 priv fn queued_action(s: State, editor: u64, method: str) -> Option<u64> {
-    if method != "puzzle.start" && method != "puzzle.press" && method != "puzzle.finish" { return .None }
+    if method != "puzzle.start" && method != "puzzle.press" && method != "puzzle.reset" && method != "puzzle.finish" { return .None }
     let .Some(i) = index_of(s, editor) else { return .None }
     if s.pages[i].revoked || s.pages[i].pending != method { return .None }
     .Some(i)

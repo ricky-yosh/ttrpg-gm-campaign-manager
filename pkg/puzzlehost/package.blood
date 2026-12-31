@@ -6,5 +6,6 @@ Package {
         Dep { name: "puzzlekit" },
         Dep { name: "gamelanterns" },
         Dep { name: "gamepairs" },
+        Dep { name: "gametoll" },
     ],
 }

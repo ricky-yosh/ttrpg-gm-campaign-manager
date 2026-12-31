@@ -1,0 +1,134 @@
+namespace runtime;
+
+test "only authenticated data edits and proposals qualify for work observation" {
+    let delegate = wire.Session {
+        id: 7, role: "data", caller: "delegate-caller", generation: "g", editor: true,
+        capabilities: [], campaign: "c", epoch: "e", packageId: "p", nonce: "n",
+    }
+    assert work_eligible(delegate, "campaign.edit")
+    assert work_eligible(delegate, "proposal.submit")
+    assert work_eligible(delegate, "proposal.replace")
+    assert work_eligible(delegate, "proposal.withdraw")
+    assert work_eligible(delegate, "map.propose")
+    assert work_eligible(delegate, "map.replaceImage")
+    assert !work_eligible(delegate, "record.get")
+    assert !work_eligible(delegate, "state.watch")
+    delegate.role = "gm-data"
+    assert !work_eligible(delegate, "campaign.edit")
+    delegate.role = "data"
+    delegate.caller = "launch"
+    assert !work_eligible(delegate, "campaign.edit")
+}
+
+test "work states never need a raw operation key or a user-supplied label" {
+    let work = contract.AgentWork {
+        id: "work-nonce", agent: "agent-nonce", state: .Receiving, startedAt: 100, updatedAt: 100,
+    }
+    let encoded = std.json.encode(work)
+    assert encoded.contains("work-nonce") && encoded.contains("agent-nonce")
+    assert !encoded.contains("campaign.edit") && !encoded.contains("key") && !encoded.contains("prompt")
+    let saved = contract.AgentWork {
+        id: work.id.clone(), agent: work.agent.clone(), state: .Saved,
+        startedAt: work.startedAt, updatedAt: 120, revision: "22",
+    }
+    assert std.json.decode<contract.AgentWork>(std.json.encode(saved))?.revision == "22"
+    let clear = contract.AgentWork { agent: "agent-nonce", state: .Cleared }
+    assert std.json.decode<contract.AgentWork>(std.json.encode(clear))?.state == .Cleared
+}
+
+test "shared local callers are connection-scoped while delegates keep their owner-session identity" {
+    provide { vault.Native } {
+        let clients = bindings()
+        let shared = wire.Session {
+            id: 9, role: "data", caller: "local", generation: "g", editor: true,
+            capabilities: [], campaign: "c", epoch: "e", packageId: "p", nonce: "n",
+        }
+        let first = agent(mut clients, shared)
+        assert agent(mut clients, shared) == first
+        shared.id = 10
+        let second = agent(mut clients, shared)
+        assert second != first
+        shared.caller = "delegate-synthetic"
+        let delegate = agent(mut clients, shared)
+        shared.id = 11
+        assert agent(mut clients, shared) == delegate
+    }
+}
+
+test "agent work delivery selects only the active GM data watcher" {
+    let clients = bindings()
+    clients.gm = 1
+    clients.watchers.insert(2)
+    clients.watchers.insert(3)
+    clients.watchers.insert(4)
+    clients.connections.insert(2, wire.Session {
+        id: 2, role: "gm-data", caller: "gm-1", generation: "g", editor: true,
+        capabilities: [], campaign: "c", epoch: "e", packageId: "p", nonce: "n",
+    })
+    clients.connections.insert(3, wire.Session {
+        id: 3, role: "data", caller: "scope-3", generation: "g", editor: true,
+        capabilities: [], campaign: "c", epoch: "e", packageId: "p", nonce: "n",
+    })
+    clients.connections.insert(4, wire.Session {
+        id: 4, role: "gm-data", caller: "gm-9", generation: "g", editor: true,
+        capabilities: [], campaign: "c", epoch: "e", packageId: "p", nonce: "n",
+    })
+    assert gm_watcher(clients, 2)
+    assert !gm_watcher(clients, 3) && !gm_watcher(clients, 4)
+}
+
+test "agent work reports uncertain outcomes without inventing saves or changing another caller" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-agent-work-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("synthetic.campaign")?, "synthetic")?
+        let server = ipc.acquire(path)?
+        defer ipc.release(move server)
+
+        let clients = bindings()
+        let uncertain = wire.Session {
+            id: 21, role: "data", caller: "delegate-uncertain", generation: "g", editor: true,
+            capabilities: [], campaign: "synthetic", epoch: "e", packageId: "p", nonce: "n",
+        }
+        let rejected = uncertain.clone()
+        rejected.id = 22
+        rejected.caller = "delegate-rejected"
+        work_start(mut clients, mut server, uncertain, "campaign.edit", 100)
+        work_start(mut clients, mut server, rejected, "campaign.edit", 101)
+        let uncertainAgent = clients.pendingWork.get(21)?.agent.clone()
+        let rejectedAgent = clients.pendingWork.get(22)?.agent.clone()
+        assert uncertainAgent != rejectedAgent
+
+        work_rejected(mut clients, mut server, 21, "storage.unknown", 102)
+        assert clients.work[0].agent == uncertainAgent
+        assert clients.work[0].state == .Unknown && clients.work[0].revision.is_empty()
+        assert clients.work[1].agent == rejectedAgent && clients.work[1].state == .Receiving
+        assert clients.pendingWork.contains(22)
+
+        work_rejected(mut clients, mut server, 22, "invalid.params", 103)
+        assert clients.work[1].state == .Rejected && clients.work[1].revision.is_empty()
+        assert !clients.pendingWork.contains(21) && !clients.pendingWork.contains(22)
+
+        let uncertaintyKinds: Vec<(u64, str)> = [(24, "write.uncertain"), (25, "ipc.closed")]
+        for (id, kind) in uncertaintyKinds {
+            let caller = uncertain.clone()
+            caller.id = id
+            caller.caller = "delegate-${id}"
+            work_start(mut clients, mut server, caller, "campaign.edit", 104)
+            work_rejected(mut clients, mut server, id, kind, 105)
+            assert clients.work[clients.work.len() - 1].state == .Unknown
+            assert clients.work[clients.work.len() - 1].revision.is_empty()
+        }
+
+        let lost = uncertain.clone()
+        lost.id = 23
+        lost.caller = "delegate-lost"
+        work_start(mut clients, mut server, lost, "campaign.edit", 106)
+        let lostAgent = clients.pendingWork.get(23)?.agent.clone()
+        work_disconnected(mut clients, mut server, 23, 107)
+        assert clients.work[4].agent == lostAgent
+        assert clients.work[4].state == .Unknown && clients.work[4].revision.is_empty()
+        assert !clients.pendingWork.contains(23)
+        assert clients.work[0].state == .Unknown && clients.work[1].state == .Rejected
+    }
+}

@@ -1,0 +1,35 @@
+namespace gmlayout;
+
+priv fn summary_area() -> Rect { Rect { w: 1200.0, h: 900.0 } }
+
+test "workspace summary reports fixed destination kinds and split paths without user strings" {
+    let state = open()
+    assert split(mut state, 2, .Right, Binding { kind: .Map, target: "map:secret" }, summary_area())
+    bind(mut state, 4, .Records, "npc:secret")
+    let summary = summary(state)
+    assert contract.valid_workspace(summary)
+    assert summary.current == 1 && summary.workspaces == 1 && summary.panes.len() == 2
+    assert summary.panes[0].destination == .Records && !summary.panes[0].active
+    assert summary.panes[0].path == [contract.WorkspaceSplitStep { across: true, second: false }]
+    assert summary.panes[1].destination == .Map && summary.panes[1].active
+    assert summary.panes[1].path == [contract.WorkspaceSplitStep { across: true, second: true }]
+    let text = contract.workspace_text(summary)
+    assert !text.contains("secret") && !text.contains("npc:") && !text.contains("map:")
+    assert text == "Workspace 1/1\nPane 1: records path=L\nPane 2: map active path=R\n"
+}
+
+test "workspace summary omits extra descriptors while retaining the active pane" {
+    let state = open()
+    for i in 0..64 {
+        let editor = i + 100
+        state.tree.detached.push(Detached {
+            host: i + 2, tab: Tab { id: editor + 1, editor, binding: Binding { kind: .Map, target: "map:private" } },
+            space: 1, origin: 2, index: 0, before: 0, after: 0, selected: editor,
+        })
+    }
+    let summary = summary(state)
+    assert contract.valid_workspace(summary)
+    assert summary.panes.len() == 64 && summary.omitted == 1
+    assert summary.panes[0].active && summary.panes[0].destination == .Records
+    assert contract.workspace_text(summary).contains("Omitted panes: 1")
+}

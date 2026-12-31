@@ -5,6 +5,7 @@ priv fn lose(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client) needs
     ipc.abort(mut channel)
     gmdata.lost_control(mut link)
     s.ctrl.trusted = false
+    gmactivity.clear_all_agent_work(mut s.activity, s.ctx)
     proposal_data(mut s, false)
     if s.release.awaiting { s.notice = "Live edit unconfirmed. Reopen to check the saved result." }
     s.reverse = .None
@@ -250,9 +251,7 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
     if s.press.take() is .Some(intent) {
         let origin = std.mem.replace(mut s.hosts.intent, Ticket {})
         if origin.host != 0 && !origin_available(s, origin) { return }
-        if intent.action is .Pause | .Blank && intent.seen.generation == s.table.current.generation {
-            intent.seen = s.table.current.clone()
-        }
+        refresh_safety(mut intent, s.table.current)
         if !current_press(s, intent) {
             s.table.content = .None
             if intent.action is .Inspect(_) { dismiss(mut s.table) }
@@ -297,7 +296,7 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
             let ready = if req.method.starts_with("access.") {
                 gmactivity.access_ready(s.activity, s.c, s.ctx, req.method, req.params)
             } else { gmactivity.settings_ready(s.activity, s.c, s.ctx, req.method) }
-            if s.tab != .Settings || !ready {
+            if !settings_active(s) || !ready {
                 reject_request(mut s, req, "conflict.version")
                 return
             }
@@ -350,6 +349,14 @@ priv fn submit(mut s: State, mut link: gmdata.Link, move outgoing: Outgoing) {
     s.changed = true
 }
 
+priv fn observe_operations(mut s: State, move items: Vec<contract.AgentWork>) {
+    if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated || s.c.cache.stale || s.c.cache.blocked {
+        gmactivity.clear_all_agent_work(mut s.activity, s.ctx)
+        return
+    }
+    for item in move items { gmactivity.observe_work(mut s.activity, s.ctx, move item) }
+}
+
 priv fn data(mut s: State, mut link: gmdata.Link, now: u64)
     needs { std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } {
     let incoming = gmdata.pump(mut link, mut s.c, now, s.checking)
@@ -361,6 +368,10 @@ priv fn data(mut s: State, mut link: gmdata.Link, now: u64)
     s.ctx.campaign = binding.campaign.clone()
     s.ctx.epoch = binding.epoch.clone()
     s.ctx.generation = if s.ctrl.trusted { binding.connection } else { 0 }
+    if !incoming.work.is_empty() { observe_operations(mut s, incoming.work) }
+    if incoming.workspace is .Some(query) {
+        let _ = gmdata.answer_workspace(mut link, workspace_answer(s, query))
+    }
     proposal_data(mut s, incoming.proposals)
     if incoming.changed {
         if s.c.cache.stale { cancel_hosts(mut s); pause_reader(mut s) }

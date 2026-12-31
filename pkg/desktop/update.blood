@@ -18,22 +18,23 @@ priv fn cancel(mut s: State) {
     client.dismiss(mut s.c)
 }
 
-priv fn search(s: State) -> str {
-    let q = std.text.lower(s.query.value.trim())
-    if q.is_empty() { return "" }
-    for name in ["Agent Activity", "Records", "Map", "Review map proposals", "Puzzles", "Presenter", "Settings"] {
-        if std.text.lower(name).contains(q) { return name.clone() }
+priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
+    if name.is_empty() { return }
+    if s.hosts.dispatch.host > 1 {
+        let _ = s.hosts.queries.remove(s.hosts.dispatch.editor)
+    } else { s.query.set("") }
+    palette_dismiss(mut s)
+    if s.hosts.dispatch.host <= 1 && name == "Settings" {
+        open_destination(mut s, "Settings", mut cmds)
+        command_feedback_set(mut s, if auxiliary_settings_open(s) { "Opened Settings." } else { "Settings is unavailable." })
+        return
     }
-    layout_command(s, q)
-}
-
-priv fn run_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    let name = search(s)
-    if name.is_empty() { s.notice = "No matching command"; return }
+    if s.hosts.dispatch.host <= 1 && layout_run(mut s, name, mut cmds) { return }
     if name == "Agent Activity" {
         open_activity(mut s, mut cmds)
     } else if name == "Review map proposals" {
         open_map_plans(mut s, mut cmds)
+        command_feedback_set(mut s, if plans(s) { "Opened map proposals." } else { "Map proposals are unavailable." })
     } else {
         let page: Pane = match name {
             "Records" => .Records
@@ -42,9 +43,10 @@ priv fn run_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
             "Settings" => .Settings
             _ => .Table
         }
+        let current = s.tab == page
         navigate(mut s, page)
+        command_feedback_set(mut s, if current { "Already in $name." } else { "Opened $name." })
     }
-    s.query.set("")
 }
 
 priv fn dirty(s: State) -> bool {
@@ -70,12 +72,14 @@ priv fn cancel_close_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    command_feedback_clear(mut s)
     s.serial += 1
     s.ctx.key = "${s.session}-${s.serial}"
     defer { s.ctx.key = "" }
     match move msg {
         .Native(_, _) | .Placement(_, _) | .Escape(_) => fail issue("access.denied")
         .Host(event) => host_event(mut s, move event, mut cmds)
+        .Auxiliary(message) => auxiliary_event(mut s, move message, mut cmds)
         .Page(down) => {
             s.pageOrigin = s.hosts.dispatch
             s.page = .Some(down)
@@ -91,17 +95,19 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             navigate(mut s, pane)
         }
         .Layout(m) => layout_update(mut s, move m, mut cmds)
+        .Tour(action) => advance_tour(mut s, action, mut cmds)
         .Find => {
-            if s.hosts.dispatch.host == 1 && canvas_focus(s) { s.focusSearch = true }
-            cmds.focus(query_id())
+            if layout_pending(s) || s.closeAsked || s.askEditor != 0 || s.c.shielded || s.c.isolated { return }
+            palette_open(mut s, mut cmds)
         }
-        .Recent => {
-            let t = s.hosts.dispatch
-            if t.host > 1 {
-                let field = s.hosts.queries.remove(t.editor) ?? ui.TextField {}
-                if field.value.is_empty() { field.set("Agent Activity") }
-                s.hosts.queries.insert(t.editor, move field)
-            } else if s.query.value.is_empty() { s.query.set("Agent Activity") }
+        .PaletteClose => palette_close(mut s, mut cmds)
+        .PaletteMove(forward) => palette_move(mut s, forward)
+        .PalettePick(name) => {
+            let names = palette_names(s, palette_query(s), s.hosts.dispatch.host > 1)
+            if palette_state(s).open && names.contains(name) { run_command(mut s, name, mut cmds) }
+        }
+        .PaletteClear => {
+            palette_clear(mut s)
             cmds.focus(query_id())
         }
         .Review(direction) => review(mut s, direction)?
@@ -112,14 +118,20 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 let field = s.hosts.queries.remove(t.editor) ?? ui.TextField {}
                 let _ = field.apply_change(change)
                 s.hosts.queries.insert(t.editor, move field)
-            } else { let _ = s.query.apply_change(change) }
+                let entries = palette_entries(s, palette_query(s), true)
+                let menu = s.hosts.palettes.remove(t.editor) ?? ui.kit.MenuState {}
+                menu = palette_select_first(mut menu, entries.view_of(), palette_query(s))
+                s.hosts.palettes.insert(t.editor, move menu)
+            } else {
+                let _ = s.query.apply_change(change)
+                s.palette = palette_select_first(mut s.palette, palette_entries(s, s.query.value, false).view_of(), s.query.value)
+                s.revealCommand = true
+            }
         }
         .Run => {
-            if s.hosts.dispatch.host > 1 { run_side(mut s, mut cmds); return }
-            s.focusSearch = false
-            let command = search(s)
-            if layout_run(mut s, command, mut cmds) { s.query.set("") }
-            else { run_search(mut s, mut cmds) }
+            let command = palette_select_name(s)
+            if command.is_empty() { return }
+            run_command(mut s, command, mut cmds)
         }
         .Notes => {
             gmmap.cancel(mut s.board)
@@ -146,6 +158,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .VisitLink => route_link(mut s, mut cmds)?
         .Form(m) => {
             if m is .ViewActivity { open_activity(mut s, mut cmds); resize(mut s); return }
+            if m is .ViewMaps {
+                if s.hosts.dispatch.host > 1 { navigate(mut s, .Map) }
+                else { layout_update(mut s, .Destination("Maps"), mut cmds) }
+                return
+            }
             if m is .PickPortrait && s.tab != .Records { fail issue("access.denied") }
             if m is .Portrait { id, focus } {
                 if gmlayout.host(s.layout, s.active) != 1 || s.tab != .Records || id != gmforms.selected(s.forms) { fail issue("access.denied") }
@@ -207,10 +224,21 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         }
         .Panel(_, m) | .Activity(m) => {
             if m is .Back { replay_back(mut s, mut cmds); return }
+            if m is .PopOutComparison { .. } {
+                let .PopOutComparison { revision, id } = m else { return }
+                let owner = if s.hosts.dispatch.host != 0 { s.hosts.dispatch } else { ticket(s, 1, s.active) }
+                if !auxiliary_allowed(s) || !accepts(s, owner) || !client.ready(s.c) { return }
+                let _ = gmactivity.update(mut s.activity, mut s.c, s.ctx, m.clone())?
+                let result = auxiliary_open_comparison(mut s.auxiliary,
+                    AuxiliaryOrigin { owner, focus: s.focus }, revision, id, true)
+                if result == .AlreadyOpen { s.auxiliaryBringToFront = .Some(.Comparison) }
+                if result != .Rejected { s.changed = true }
+                return
+            }
             if m is .Replay { .. } && !replay_ready(s) { return }
-            if m is .Access(_) && (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
+            if m is .Access(_) && (!settings_active(s) || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if (m is .Ask(_) || m is .Confirm(_)) &&
-                (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
+                (!settings_active(s) || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if m is .CancelPreview || m is .CloseReports { s.copy = "" }
             let effect = gmactivity.update(mut s.activity, mut s.c, s.ctx, move m)?
             act(mut s, .Activity, move effect, mut cmds)?
@@ -246,14 +274,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             if layout_cancel(mut s, mut cmds) || cancel_presenter(mut s, mut cmds) ||
                 proposal_cancel(mut s, mut cmds) { return }
             if s.hosts.dispatch.host == 1 && canvas_focus(s) && !layout_composing(s) && gmmap.focus_idle(s.board) {
-                if s.focusSearch || !s.query.value.is_empty() {
-                    s.focusSearch = false
-                    s.query.set("")
-                    cmds.focus(focus_canvas_id(s))
-                } else { layout_update(mut s, .Focus, mut cmds) }
+                layout_update(mut s, .Focus, mut cmds)
                 return
             }
-            if s.hosts.dispatch.host == 1 && !layout_composing(s) { s.focusSearch = false }
             cancel(mut s)
         }
         .Back => back(mut s, mut cmds)

@@ -1,0 +1,97 @@
+namespace desktop;
+
+test "campaign title uses the full row for navigation and keeps history buttons independent" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let title = ui.key("root").child("toolbar").child("identity").child("campaign").child("action")
+    let undo = ui.key("root").child("toolbar").child("identity").child("undo").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(title).contains("Workspace navigation")
+    assert scene.rect_of(undo).is_some()
+    scene.input_with(mut s, .Activate(undo), command_view, command_input)
+    assert !(s.arrange.panel is .Navigation)
+    let .Some(bounds) = scene.rect_of(title) else { fail mismatch() }
+    let x = bounds.right() - 1.0
+    let y = bounds.y + bounds.h * 0.5
+    scene.input_with(mut s, .Move { x, y }, command_view, command_input)
+    assert scene.hovered() == title
+    scene.input_with(mut s, .Activate(title), command_view, command_input)
+    assert s.arrange.panel is .Navigation
+}
+
+test "workspace overflow is the sole title navigation trigger" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    for i in 1..12 { assert gmlayout.create(mut s.layout, "Session $i", .Book) }
+    materialize(mut s)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("toolbar").child("identity").child("campaign")
+    let tabs = ui.key("root").child("arrangement").child("workspaces").child("navigation")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.rect_of(root.child("title")).is_some()
+    assert scene.control(root.child("action")).is_none()
+    assert scene.rect_of(root.child("arrow").child("mark")).is_none()
+    assert scene.control(tabs.child("options").child("action")).is_some()
+}
+
+test "top navigation toggle stays reachable by pointer, keyboard and Command B without losing drafts" {
+    for width in [1180.0f32, 420.0] {
+        let s = chrome_fixture(width, 760.0, 1.0)?
+        client.edit_for(mut s.c, s.active, "session:s", "An unsaved navigation draft")?
+        let drafts = s.c.drafts.clone()
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let toggle = ui.key("root").child("toolbar").child("sidebar-toggle").child("action")
+        let narrow = width < 700.0
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let initialLabel = if narrow { "Expand navigation" } else { "Collapse navigation" }
+        assert scene.control(toggle).is_some() && scene.a11y.speak(toggle).contains(initialLabel)
+        let .Some(bounds) = scene.rect_of(toggle) else { fail mismatch() }
+        for x in [bounds.x + 1.0, bounds.right() - 1.0] {
+            scene.input_with(mut s, .Move { x, y: bounds.y + bounds.h * 0.5 }, command_view, command_input)
+            assert scene.hovered() == toggle
+        }
+        scene.input_with(mut s, .Activate(toggle), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let pointerLabel = if narrow { "Collapse navigation" } else { "Expand navigation" }
+        assert scene.a11y.speak(toggle).contains(pointerLabel)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+        let nav = ui.key("root").child("arrangement").child("nav-frame")
+        let editor = ui.key("root").child("arrangement").child("place").index(s.active).child("editor")
+        let .Some(collapsedNav) = scene.rect_of(nav) else { fail mismatch() }
+        let .Some(collapsedEditor) = scene.rect_of(editor) else { fail mismatch() }
+        let pointerWidth = if narrow { sidebar_width(s, layout_theme(s), layout_frame(s).w) } else { 40.0 }
+        assert (collapsedNav.w - pointerWidth).abs() < 0.1
+        assert (collapsedNav.right() - collapsedEditor.x).abs() < 0.1
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Focus(toggle), command_view, command_input)
+        scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let keyboardLabel = if narrow { "Expand navigation" } else { "Collapse navigation" }
+        assert scene.focused() == toggle && scene.a11y.speak(toggle).contains(keyboardLabel)
+        assert s.c.drafts == drafts
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+        let .Some(keyboardNav) = scene.rect_of(nav) else { fail mismatch() }
+        let .Some(keyboardEditor) = scene.rect_of(editor) else { fail mismatch() }
+        let keyboardWidth = if narrow { 40.0 } else { sidebar_width(s, layout_theme(s), layout_frame(s).w) }
+        assert (keyboardNav.w - keyboardWidth).abs() < 0.1
+        assert (keyboardNav.right() - keyboardEditor.x).abs() < 0.1
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Key { key: .Char { ch: 'b' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let shortcutLabel = if narrow { "Collapse navigation" } else { "Expand navigation" }
+        assert scene.a11y.speak(toggle).contains(shortcutLabel)
+        assert s.c.drafts == drafts && s.layout.tree.sidebarWidth == 208
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+        let .Some(shortcutNav) = scene.rect_of(nav) else { fail mismatch() }
+        let shortcutWidth = if narrow { sidebar_width(s, layout_theme(s), layout_frame(s).w) } else { 40.0 }
+        assert (shortcutNav.w - shortcutWidth).abs() < 0.1
+    }
+}

@@ -1,0 +1,108 @@
+namespace gmactivity;
+
+@derive(std.Eq)
+pub struct ComparisonSelection {
+    pub revision: u64,
+    pub target: str,
+}
+
+pub fn open_comparison(revision: u64, target: str) -> ComparisonSelection {
+    ComparisonSelection { revision, target: target.clone() }
+}
+
+pub fn close_comparison(mut selection: ComparisonSelection) {
+    selection.revision = 0
+    selection.target = ""
+}
+
+pub fn resolve_comparison(mut selection: ComparisonSelection, c: client.State, view: client.View,
+    authorized: bool) -> Option<client.Detail>
+{
+    if !authorized || selection.revision == 0 || selection.target.is_empty() {
+        close_comparison(mut selection)
+        return .None
+    }
+    let .Some(detail) = client.follow_detail(c, selection.revision, selection.target, view) else {
+        close_comparison(mut selection)
+        return .None
+    }
+    .Some(detail)
+}
+
+priv fn side_heading<M>(before: bool, theme: gmstyle.Theme, mut v: ui.View<M>) {
+    gmstyle.text(mut v, theme, if before { "before-title" } else { "after-title" },
+        if before { "Before" } else { "After" }, .PanelTitle)
+}
+
+priv fn comparison_card<M>(key: str, name: str, value: Option<std.json.Value>, theme: gmstyle.Theme,
+    mut v: ui.View<M>) {
+    let card = v.open_col(key, ui.Box {
+        w: .Fill, gap: gmstyle.space(.Related), pad: ui.Insets.all(gmstyle.space(.Related)),
+        style: v.style(gmstyle.appearance(theme, .Inset)),
+    })
+    defer v.end(move card)
+    gmstyle.text(mut v, theme, "name", name, .RowTitle)
+    gmstyle.text(mut v, theme, "value", field_value(value), .Text)
+}
+
+priv fn side<M>(detail: client.Detail, before: bool, theme: gmstyle.Theme,
+    mut v: ui.View<M>)
+{
+    side_heading(before, theme, mut v)
+    if detail.fields.is_empty() {
+        gmstyle.text(mut v, theme, if before { "before-empty" } else { "after-empty" }, "No readable field changes.", .Status)
+        return
+    }
+    for field in detail.fields {
+        let value = if before { field.before } else { field.after }
+        comparison_card("field-${field.name}", field.name, value, theme, mut v)
+    }
+}
+
+priv fn draw_detail<M>(detail: client.Detail, theme: gmstyle.Theme, mut v: ui.View<M>)
+{
+    gmstyle.text(mut v, theme, "heading", "Revision ${detail.revision} · ${detail.id}", .Title)
+    let wide = v.vw >= 640.0 * theme.scale
+    v.scroll("sides", ui.Box { w: .Fill, h: .Fill, gap: gmstyle.space(.Group) }) { mut sides =>
+        sides.describe_label("Comparison details · scroll to review all fields")
+        if wide {
+            sides.row("columns", ui.Box.row(gmstyle.space(.Section))) { mut row =>
+                row.col("before", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                    side_heading(true, theme, mut column)
+                }
+                row.col("after", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                    side_heading(false, theme, mut column)
+                }
+            }
+            if detail.fields.is_empty() {
+                gmstyle.text(mut sides, theme, "empty", "No readable field changes.", .Status)
+            } else {
+                for field in detail.fields {
+                    sides.row("field-${field.name}", ui.Box { w: .Fill, gap: gmstyle.space(.Section), align: .Start }) { mut pair =>
+                        comparison_card("before", field.name, field.before, theme, mut pair)
+                        comparison_card("after", field.name, field.after, theme, mut pair)
+                    }
+                }
+            }
+        } else {
+            sides.col("before", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                side(detail, true, theme, mut column)
+            }
+            gmstyle.divider(mut sides, theme, "comparison-divider")
+            sides.col("after", ui.Box.col(gmstyle.space(.Group))) { mut column =>
+                side(detail, false, theme, mut column)
+            }
+        }
+    }
+}
+
+pub fn draw_comparison<M>(selection: ComparisonSelection, c: client.State, view: client.View,
+    authorized: bool, theme: gmstyle.Theme, mut v: ui.View<M>)
+{
+    let selected = selection.clone()
+    let .Some(detail) = resolve_comparison(mut selected, c, view, authorized) else {
+        gmstyle.text(mut v, theme, "unavailable", "This comparison is no longer available.", .Status)
+        return
+    }
+    draw_detail(detail, theme, mut v)
+}

@@ -1,0 +1,33 @@
+namespace profile;
+
+test "demo markers bind only an exact valid campaign and epoch without recording either ID" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "profile-demo")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let campaign = "campaign-alpha-0123456789abcdef"
+        let epoch = "epoch-beta-0123456789abcdef"
+        assert !is_demo(root, campaign, epoch)?
+        assert !std.sys.Fs.exists(root)?
+        remember_demo(root, campaign, epoch)?
+        assert is_demo(root, campaign, epoch)?
+        assert !is_demo(root, "campaign-other-0123456789abcdef", epoch)?
+        assert !is_demo(root, campaign, "epoch-other-0123456789abcdef")?
+        assert !is_demo(root, "campaign/alpha", epoch)?
+        assert (try remember_demo(root, "campaign/alpha", epoch)).is_err()
+        let files = std.sys.Fs.list(root)?
+        assert files.len() == 1 && files[0].name.starts_with("demo-")
+        assert !files[0].name.contains(campaign) && !files[0].name.contains(epoch)
+        assert read(root, files[0].name, 1)? == "1"
+        write(root, files[0].name, "0")?
+        assert !is_demo(root, campaign, epoch)?
+        remember_demo(root, campaign, epoch)?
+        assert is_demo(root, campaign, epoch)? && std.sys.Fs.list(root)?.len() == 1
+
+        let blockedRoot = temp.join("blocked")?
+        std.sys.write_text(blockedRoot, "unchanged")?
+        assert (try remember_demo(blockedRoot, campaign, epoch)).is_err()
+        assert std.sys.Fs.read_text(blockedRoot)? == "unchanged"
+    }
+}

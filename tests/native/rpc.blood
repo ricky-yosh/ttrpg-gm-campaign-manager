@@ -76,7 +76,7 @@ pub fn Peer.read(mut p: Peer) -> J needs { OS } {
     if reply.has("id") {
         assert reply.has("result") != reply.has("error")
     } else {
-        assert reply.text("method") == "state.changed" && reply.has("params")
+        assert (reply.text("method") == "state.changed" || reply.text("method") == "agent.work") && reply.has("params")
     }
     reply
 }

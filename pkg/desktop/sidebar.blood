@@ -1,16 +1,55 @@
 namespace desktop;
 
-priv fn sidebar_width(s: State, t: gmstyle.Theme, available: f32) -> f32 {
-    let compact = std.num.max(32.0, t.control) + 8.0
+priv fn sidebar_compact_width(t: gmstyle.Theme) -> f32 {
+    std.num.max(32.0, t.control) + gmstyle.space(.Related)
+}
+
+priv fn sidebar_reserve(s: State, t: gmstyle.Theme) -> f32 {
     let reserve = 560.0 * t.scale
     for space in s.layout.tree.spaces {
         if space.id == s.layout.tree.current && space.root != space.active && s.layout.maximized == 0 {
             reserve = 848.0 * t.scale
         }
     }
-    if !s.layout.tree.expanded || available < reserve + 160.0 * t.scale { return compact }
-    let width = if s.arrange.sidebar == 0 { s.layout.tree.sidebarWidth } else { s.arrange.sidebar }
-    std.num.min(available - reserve, width.to_f32() * t.scale)
+    reserve
+}
+
+priv fn sidebar_available(s: State, t: gmstyle.Theme) -> f32 {
+    let frame = layout_frame(s)
+    if panel(s) { frame.w -= activity_width(s) + t.gap }
+    frame.w
+}
+
+priv fn sidebar_width(s: State, t: gmstyle.Theme, available: f32) -> f32 {
+    let compact = sidebar_compact_width(t)
+    let reserve = sidebar_reserve(s, t)
+    let minimumWorkspace = 160.0 * t.scale
+    let chosen = if s.arrange.sidebar == 0 { s.layout.tree.sidebarWidth } else { s.arrange.sidebar }
+    let preferred = chosen.to_f32() * t.scale
+    let expanded = s.layout.tree.expanded || s.sidebarNarrowExpanded
+    let narrowEnd = reserve + minimumWorkspace
+    if available < narrowEnd {
+        if !s.sidebarNarrowExpanded { return compact }
+        return std.num.max(compact, std.num.min(preferred, available - minimumWorkspace))
+    }
+    if !expanded { return compact }
+    if s.sidebarNarrowExpanded { return std.num.min(available - minimumWorkspace, preferred) }
+    let rampEnd = narrowEnd + minimumWorkspace - compact
+    if available < rampEnd {
+        let distance = std.num.max(1.0, minimumWorkspace - compact)
+        let progress = std.f32.clamp((available - narrowEnd) / distance, 0.0, 1.0)
+        let to = std.num.min(preferred, rampEnd - reserve)
+        return compact + (to - compact) * progress
+    }
+    std.num.min(available - reserve, preferred)
+}
+
+priv fn sidebar_narrow(s: State, t: gmstyle.Theme) -> bool {
+    sidebar_available(s, t) < sidebar_reserve(s, t) + 160.0 * t.scale
+}
+
+priv fn sidebar_visually_expanded(s: State, t: gmstyle.Theme) -> bool {
+    sidebar_width(s, t, sidebar_available(s, t)) > sidebar_compact_width(t) + 1.0
 }
 
 priv fn sidebar_adjust(s: State, delta: f32) -> u64 {
@@ -40,7 +79,7 @@ priv fn sidebar_handle(mut v: ui.View<Msg>, t: gmstyle.Theme) {
     st.bg = .Some(ui.Color.clear())
     st.hover_bg = gmstyle.appearance(t, .Inset).bg
     st.focus_for = v.scope_id().child("resize")
-    v.button_box("resize", "", .Fixed { pt: 8.0 }, .Fill, v.style(st), .Layout(.Retract))
+    v.button_box("resize", "", .Fixed { pt: 2.0 * gmstyle.space(.Tight) }, .Fill, v.style(st), .Layout(.Retract))
     v.describe_label("Resize sidebar with Left and Right, or activate to collapse")
     v.on_drag { event => .Some(.Layout(.SidebarDrag(event))) }
     v.on_key(.Left, ui.Mods {}, .Layout(.SidebarStep(-16.0)))
@@ -50,14 +89,13 @@ priv fn sidebar_handle(mut v: ui.View<Msg>, t: gmstyle.Theme) {
 priv fn campaign_sidebar(s: State, theme: gmstyle.Theme, area: gmlayout.Rect, mut v: ui.View<Msg>) {
     let t = theme.clone()
     t.control = std.num.max(32.0, t.control)
-    let wide = area.x > t.control + 8.0
-    let width = area.x - (if wide { 16.0 } else { 8.0 })
+    let wide = area.x > t.control + gmstyle.space(.Related)
+    let inset = if wide { 2.0 * gmstyle.space(.Related) } else { gmstyle.space(.Related) }
+    let itemWidth = area.x - inset
     let frame = v.open_col("nav-frame", layout_place(gmlayout.Rect { y: area.y, w: area.x, h: area.h }))
-    defer v.end(move frame)
     let bg = layout_surface(mut v, t, .Chrome)
     let nav = v.open_row("navigation", ui.Box { h: .Fill, style: bg })
-    defer v.end(move nav)
-    let list = v.open_scroll("destinations", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets.all(4.0) })
+    let list = v.open_scroll("destinations", ui.Box { w: .Fill, h: .Fill, gap: gmstyle.space(.Tight), pad: ui.Insets.all(gmstyle.space(.Tight)) })
     let current = current_destination(s)
     for name in sidebar_names() {
         if name == "Presenter" || name == "Settings" {
@@ -67,19 +105,17 @@ priv fn campaign_sidebar(s: State, theme: gmstyle.Theme, area: gmlayout.Rect, mu
         let chosen = if name == "Activity" { panel(s) } else { name == current }
         let mark = sidebar_symbol(name)
         if wide {
-            let line = v.open_stack(name, ui.Box.fixed(width, t.control))
+            let line = v.open_stack(name, ui.Box.fixed(itemWidth, t.control))
             named_item(mut v, t, LayoutItem {
-                name: name.clone(), meaning: name.clone(), symbol: mark, width, selected: chosen, marker: chosen,
+                name: name.clone(), meaning: name.clone(), symbol: mark, width: itemWidth, selected: chosen, marker: chosen,
             }, .Layout(.Destination(name.clone())))
             v.end(move line)
         } else {
             gmstyle.icon(mut v, t, name, mark, name, chosen, t.control, .Layout(.Destination(name.clone())))
         }
     }
-    let expanded = s.layout.tree.expanded
-    let label = if expanded { "Collapse sidebar" } else { "Expand sidebar" }
-    let symbol = if expanded { "chevron.left" } else { "chevron.right" }
-    gmstyle.icon(mut v, t, "rail", symbol, label, false, t.control, .Layout(.Retract))
     v.end(move list)
     if wide { sidebar_handle(mut v, t) }
+    v.end(move nav)
+    v.end(move frame)
 }

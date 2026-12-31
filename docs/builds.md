@@ -90,11 +90,11 @@ actions and observed differences. Decode `bt1_` walk tokens with the
 applies to runner-generated properties. Bounded walks and paired schedules
 give evidence only for the exercised states and orders.
 
-On Linux use `--trial gm-offscreen`. On macOS use `--trial puzzle` and
-`--trial gate-h` for puzzle qualification. Run `--trial incident` unprivileged.
-Hidden GUI trials need Metal. Run [visible editing and accessibility
-checks](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/63)
-separately. Automated pixels and acknowledgements cannot establish physical
+For hidden GM workflows use `--trial gm-offscreen` on Linux or `--trial gm`
+on macOS with Metal. On macOS use `--trial puzzle` and `--trial gate-h`
+for puzzle qualification. Run `--trial incident` unprivileged. Keep
+[visible editing and accessibility checks](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/63)
+separate. Automated pixels and acknowledgements cannot establish physical
 routing, hardware input, display latency or power use.
 
 ### Separate qualification
@@ -107,9 +107,10 @@ GitHub issue. Keep raw traces private. Use matching synthetic fixtures.
   Check keyboard focus, selection, drafts and pointer targets after each cycle.
   Verify hidden actions stay inactive and Live or paused output stays unchanged.
 - On an awake Mac, check both CLI and GUI launch orders, private control loss,
-  reconnect, stale callbacks, editor teardown and draft recovery. The hidden GM
-  Continue timeout remains open in [Mac comparisons](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/62).
-  The retired reference drivers are available in Git at `cc248596`.
+  reconnect, stale callbacks, editor teardown and draft recovery. For the
+  [Mac comparisons](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/62),
+  compare the same builds and fixtures with the reference drivers from `cc248596`
+  in an isolated copy. Keep timeouts and skips in the results.
 - For [physical display checks](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/61),
   use a synthetic campaign and an independent observer. Rehearse side by side on
   one Mac, move Player View to an external display, enter and exit native fullscreen,

@@ -6,6 +6,7 @@ test "GM view ports never grant presentation or puzzle actions to other panels" 
         assert !privileged(port, "presenter.publish")
         assert !privileged(port, "debug.call")
         assert privileged(port, "puzzle.start") == (port == .Puzzle)
+        assert privileged(port, "puzzle.reset") == (port == .Puzzle)
         assert privileged(port, "map.apply") == (port == .Author)
         assert privileged(port, "history.clearActivity") == (port == .Activity)
     }
@@ -114,6 +115,8 @@ test "unused artwork requires a confirmed private Settings action" {
     s.ctrl.trusted = false
     assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
     s.ctrl.trusted = true
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    mount_test_settings(mut s)
     assert settings_text(s).contains("Remove unused artwork")
     assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
     update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
@@ -190,15 +193,19 @@ test "a filtered Undo confirmation sends the independent key and cannot follow a
 }
 
 test "a quiet Follow cue leaves a matched search command usable" {
-    let s = initial("/", "test")
+    let s = chrome_fixture(940.0,600.0,1.0)?
     s.query.set("Agent Act")
     s.query.select(1, 4)
-    let command = search(s)
-    assert command_label(command, false) == "Agent Activity"
-    assert command_label(command, true) == "Changed · Agent Activity"
+    let scene = ui.Scene.open<Msg>(2048,s.width,s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    s.ctx.frame.quiet = true
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert scene.a11y.speak(cue_id()).contains("Recent changes")
+    assert palette_select_name(s) == "Agent Activity"
     assert s.query.value == "Agent Act" && s.query.selection.anchor == 1 && s.query.selection.caret == 4
     let cmds = ui.Cmds.new<Msg>()
-    run_search(mut s, mut cmds)
+    update(mut s, .Run, mut cmds)?
     assert s.c.panel.open && s.press.is_none()
 }
 
@@ -313,7 +320,7 @@ test "keyboard search focuses Activity on first mount and reuses the pinned filt
         for ch in "  agENT activity ".chars() {
             scene.input_with(mut s, .Key { key: .Char { ch } }, command_view, command_input)
         }
-        assert search(s) == "Agent Activity"
+        assert palette_select_name(s) == "Agent Activity"
         scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let pin = gmactivity.focus_id(activity_parent(s.space))
@@ -333,7 +340,7 @@ test "keyboard search focuses Activity on first mount and reuses the pinned filt
     s.query.set("unmatched")
     s.query.select(2, 5)
     let cmds = ui.Cmds.new<Msg>()
-    update(mut s, .Recent, mut cmds)?
+    update(mut s, .Find, mut cmds)?
     assert s.query.value == "unmatched" && s.query.selection.anchor == 2 && s.query.selection.caret == 5
 }
 

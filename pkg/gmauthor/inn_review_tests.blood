@@ -1,0 +1,115 @@
+namespace gmauthor;
+
+priv fn inn_set(mut s: State, _c: client.State, id: str, value: str) {
+    fill(mut s.draft, id, value)
+}
+
+priv fn inn_role(trusted: bool) -> structure.Context {
+    structure.Context {
+        campaign: "town", epoch: "e", caller: "local", generation: "owner", nonce: "owner",
+        trusted, editor: !trusted, window: 9,
+    }
+}
+
+priv fn inn_effect(mut s: State, mut c: client.State, move action: Msg, method: str) -> str fails { contract.Problem } {
+    let .Call { method: actual, params, .. } = update(mut s, mut c, context(), move action)? else { fail invalid() }
+    assert actual == method
+    params
+}
+
+test "native author draft reviews and applies a reusable inn with linked entrance and fixed flat patch" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let map = c.cache.rows.get("map:m")?
+    map.body = map.body.replace(r#""height":90"#,
+        r#""height":90,"image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publicImage":false,"gridSize":8,"originX":2,"originY":1,"snap":true,"fogWidth":2,"fogHeight":1"#)
+    c.cache.rows.insert("map:m", map)
+    c.cache.rows.insert("location:hall", contract.Row { id:"location:hall", version:"2", body:r#"{"name":"Hall"}"# })
+    c.cache.rows.insert("fog:f", contract.Row { id:"fog:f", version:"3", body:r#"{"map":"map:m","cells":"c"}"# })
+    c.cache.rows.insert("pin:p", contract.Row { id:"pin:p", version:"4", body:r#"{"map":"map:m","x":12,"y":3}"# })
+    let mapBefore = c.cache.rows.get("map:m")?
+    let fogBefore = c.cache.rows.get("fog:f")?
+    let pinBefore = c.cache.rows.get("pin:p")?
+    building(mut s, mut c)?
+
+    let _ = update(mut s, mut c, ctx, .Tool("Add part"))?
+    for (id, value) in [("Group","inn"),("Part","entry"),("Parent",""),("Offset X","2"),
+        ("Offset Y","7"),("Width","2"),("Height","1"),("Color","443311")] {
+        inn_set(mut s, c, id, value)
+    }
+    let _ = update(mut s, mut c, ctx, .Choose { id:"Part kind", value:"door" })?
+    let _ = update(mut s, mut c, ctx, .Queue)?
+
+    let _ = update(mut s, mut c, ctx, .Tool("Add part"))?
+    for (id, value) in [("Group","inn"),("Part","step"),("Parent","entry"),("Offset X","0"),
+        ("Offset Y","1"),("Width","2"),("Height","1"),("Color","445544")] {
+        inn_set(mut s, c, id, value)
+    }
+    let _ = update(mut s, mut c, ctx, .Choose { id:"Part kind", value:"steps" })?
+    let _ = update(mut s, mut c, ctx, .Queue)?
+
+    let _ = update(mut s, mut c, ctx, .Tool("Link hall"))?
+    for (id, value) in [("Group","inn"),("Part","entry"),("Hall","location:hall")] {
+        inn_set(mut s, c, id, value)
+    }
+    let _ = update(mut s, mut c, ctx, .Queue)?
+
+    let _ = update(mut s, mut c, ctx, .Tool("Place"))?
+    for (id, value) in [("Group","second"),("Asset","asset:stone"),("X","60"),("Y","48")] {
+        inn_set(mut s, c, id, value)
+    }
+    let _ = update(mut s, mut c, ctx, .Queue)?
+
+    let _ = update(mut s, mut c, ctx, .Tool("Flat stamp"))?
+    stroke(mut s, c, ctx, [maps.Point { x:20, y:8 }, maps.Point { x:27, y:15 }])?
+    for (id, value) in [("Group","flat"),("Asset","flat-ink"),("Name","Inn trace"),
+        ("Part","ink"),("Color","556655")] { inn_set(mut s, c, id, value) }
+    let _ = update(mut s, mut c, ctx, .Queue)?
+
+    let _ = update(mut s, mut c, ctx, .Tool("Patch scan"))?
+    for (id, value) in [("Patch","lot"),("X","20"),("Y","8"),("Width","8"),
+        ("Height","8"),("Color","c4cc99")] { inn_set(mut s, c, id, value) }
+    let _ = update(mut s, mut c, ctx, .Queue)?
+    assert s.draft.steps.len() == 7 && dirty(s)
+    let proposalBody = inn_effect(mut s, mut c, .Propose, "map.propose")?
+    let proposal = decode<structure.Proposal>(proposalBody)?
+    assert proposal.operations.len() == 9 && proposal.sceneVersion == "0"
+    assert proposal.operations[0].keys_view()[0] == "asset" && proposal.operations[1].keys_view()[0] == "place"
+    assert proposal.operations[2].keys_view()[0] == "add" && proposal.operations[3].keys_view()[0] == "add"
+    assert proposal.operations[4].keys_view()[0] == "link" && proposal.operations[5].keys_view()[0] == "place"
+    assert proposal.operations[6].keys_view()[0] == "asset" && proposal.operations[7].keys_view()[0] == "place"
+    assert proposal.operations[8].keys_view()[0] == "patch"
+    let addition = decode<structure.Add>(std.json.encode(proposal.operations[2].values_view()[0]))?
+    assert addition.group == "inn" && addition.piece.id == "entry" && addition.piece.kind == "door"
+    assert addition.piece.x == 2 && addition.piece.y == 7 && addition.piece.width == 2 && addition.piece.height == 1
+    let plans = structure.Plans {}
+    let offerBody = structure.handle(mut plans, inn_role(false), "map.propose", std.json.encode(proposal),
+        c.cache.rows, 100, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") { _ =>
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }?
+    reply(mut s, gmview.Reply { method:"map.propose", value:offerBody.clone() })?
+    let offer = decode<structure.Offer>(offerBody)?
+    assert offer.map == "map:m" && offer.affected.len() == 3
+    let _ = update(mut s, mut c, ctx, .Page("Review"))?
+    let reviewBody = inn_effect(mut s, mut c, .Review { id:offer.id.clone(), version:offer.version.clone() }, "map.review")?
+    let comparison = structure.handle(mut plans, inn_role(true), "map.review", reviewBody, c.cache.rows, 101, "") { _ => "" }?
+    reply(mut s, gmview.Reply { method:"map.review", value:comparison })?
+    let applyBody = inn_effect(mut s, mut c, .Apply {
+        id:offer.id.clone(), version:offer.version.clone(), digest:offer.digest.clone(),
+    }, "map.apply")?
+    let edit = structure.apply(plans, inn_role(true), applyBody, c.cache.rows, 102)?
+    assert edit.rows.len() == 3 && edit.rows[0].id == "asset:stone" &&
+        edit.rows[1].id == "asset:flat-ink" && edit.rows[2].id == "scene:m"
+    for row in edit.rows { assert row.id == "asset:stone" || row.id == "asset:flat-ink" || row.id == "scene:m" }
+    let receipt = contract.Receipt { key:"admit", revision:"2", versions:Map.new(), undoable:true }
+    reply(mut s, gmview.Reply { method:"map.apply", value:std.json.encode(receipt) })?
+    assert !dirty(s) && can_reverse(s, ctx, "admit", false)
+    let scene = decode<structure.Scene>(edit.rows[2].body)?
+    assert scene.groups.len() == 3 && scene.patches.get("lot")?.image == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert scene.groups.get("inn")?.halls.get("entry")? == "location:hall"
+    assert scene.groups.get("second")?.halls.is_empty()
+    assert scene.groups.get("inn")?.parts[2].parent == "entry"
+    assert scene.groups.get("flat")?.parts[0].kind == "stamp" && scene.groups.get("flat")?.halls.is_empty()
+    assert c.cache.rows.get("map:m")? == mapBefore && c.cache.rows.get("fog:f")? == fogBefore && c.cache.rows.get("pin:p")? == pinBefore
+}

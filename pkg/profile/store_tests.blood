@@ -1,0 +1,26 @@
+namespace profile;
+
+test "private settings stay inside the profile and never replace a campaign package" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "profile")?
+        defer std.r#test.TempDir.close(move temp)?
+        let dir = temp.join("state")?
+        assert (try read(dir, "recent.json", 128)).is_err()
+        assert !std.sys.Fs.exists(dir)?
+        for name in ["", ".", "..", "../escape", "/tmp/escape", "child/file", "a\0b"] {
+            assert (try write(dir, name, "secret")).is_err()
+            assert (try read(dir, name, 128)).is_err()
+        }
+        assert !std.sys.Fs.exists(dir)?
+        let packageDir = temp.join("Keep.campaign")?
+        assert (try write(packageDir, "recent.json", "secret")).is_err()
+        assert !std.sys.Fs.exists(packageDir)?
+        write(dir, "recent.json", "first")?
+        assert read(dir, "recent.json", 5)? == "first"
+        assert (try read(dir, "recent.json", 4)).is_err()
+        write(dir, "recent.json", "second")?
+        assert read(dir, "recent.json", 6)? == "second"
+        assert std.sys.Fs.list(dir)?.len() == 1
+    }
+}

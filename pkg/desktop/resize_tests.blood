@@ -54,7 +54,7 @@ test "live and paused output survive repeated editing and tiny resizes in both p
             assert status.mode == if live { "running" } else { "paused" }
             assert !playerPixels.is_empty()
             for owner in [main, side] {
-                let input = write_sibling(mut s, mut runner, owner, "Mara", "Ag")?
+                let input = edit_and_search(mut s, mut runner, owner, "Mara", "Ag", true)?
                 sibling_frame(mut s, mut runner)
                 feedback(mut s, mut runner, 100)
                 let drafts = s.c.drafts.clone()
@@ -93,10 +93,9 @@ test "narrow GM windows keep command search and player safety actions in bounds"
         defer scene.close()
         let host = ui.FakeShell {}
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        for id in [query_id(), cue_id()] {
-            let .Some(box) = scene.rect_of(id) else { fail mismatch() }
-            assert box.x >= 0.0 && box.right() <= s.width && box.w > 0.0
-        }
+        assert scene.rect_of(query_id()).is_none()
+        let .Some(search) = scene.rect_of(cue_id()) else { fail mismatch() }
+        assert search.x >= 0.0 && search.right() <= s.width && search.w > 0.0
         for key in ["pause", "blank", "stop"] {
             let parent = ui.key("root").child("player").child(key)
             let id = if key == "stop" { ui.key("root").child("toolbar").child("end-show") } else { parent.child("action") }

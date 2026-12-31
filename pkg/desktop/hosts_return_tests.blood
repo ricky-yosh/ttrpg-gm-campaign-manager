@@ -135,7 +135,8 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
                 assert runner.next(mut s, shell, draw, on)
                 let again = runner.take_slot(index)
                 let .Some(side) = move again else { fail mismatch() }
-                assert side.session.scene.focused() == query_id() && side.session.scene.control(pin).is_some()
+                assert side.session.scene.focused() == query_id() && side.session.scene.control(query_id()).is_some()
+                assert side.session.scene.control(pin).is_none()
                 assert side.session.scene.a11y.speak(ui.key("root").child("message")).contains(s.notice)
                 assert side.session.scene.eph.preedit is .Some(mark) && mark.field == query_id() &&
                     mark.cursor_start == 0 && mark.cursor_end == 6
@@ -188,7 +189,11 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
                 let .Some(at) = runner.find_slot(1) else { fail mismatch() }
                 let visible = runner.take_slot(at)
                 let .Some(root) = move visible else { fail mismatch() }
-                root.session.scene.input_with(mut s, .Focus(query_id()), command_view, command_input)
+                root.session.scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },
+                    command_view, command_input)
+                let paletteHost = ui.FakeShell {}
+                let _ = root.session.scene.step_with(s, mut paletteHost, ui.OutlineText {}, command_view)
+                assert root.session.scene.focused() == query_id()
                 root.session.scene.input_with(mut s, .Preedit { text:"みず", cursor_start:3, cursor_end:6 },
                     command_view, command_input)
                 assert root.session.scene.eph.preedit is .Some(mark) && mark.field == query_id()
@@ -204,6 +209,8 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
                     mark.cursor_start == 3 && mark.cursor_end == 6
                 assert std.text.from_utf8_slice(activeMain.session.scene.eph.preedit_text())? == "みず"
                 activeMain.session.scene.input_with(mut s, .Commit { text:"水", composed:true }, command_view, command_input)
+                activeMain.session.scene.input_with(mut s, .Key { key:.Escape }, command_view, command_input)
+                let _ = activeMain.session.scene.step_with(s, mut paletteHost, ui.OutlineText {}, command_view)
                 assert s.query.value == "水" && activeMain.session.scene.eph.preedit.is_none()
                 runner.restore_slot(at, move activeMain)
             }
