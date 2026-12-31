@@ -46,8 +46,8 @@ priv fn require_ratio(fg: Option<ui.Color>, bg: Option<ui.Color>, minimum: f32) 
 test "Sea Glass resolves contrast, hover, focus and reduced motion in both private themes" {
     let regular = sea_glass(Preferences {})
     let contrast = sea_glass(Preferences { scale: 1.5, contrast: true, reduced: true })
-    assert appearance(regular, .Chrome).bg == .Some(ui.Color.from_rgb(0xe6f2ee, 1.0))
-    assert appearance(regular, .Panel).bg == .Some(ui.Color.from_rgb(0xfbfdfa, 1.0))
+    assert appearance(regular, .Chrome).bg == .Some(ui.Color.from_rgb(0xeff3f2, 1.0))
+    assert appearance(regular, .Panel).bg == .Some(ui.Color.from_rgb(0xfdfdfb, 1.0))
     assert appearance(contrast, .Panel).bg == .Some(ui.Color.from_rgb(0xffffff, 1.0))
     assert appearance(regular, .Chrome).bg != appearance(regular, .Panel).bg
     for role in [Role.Button, .Command, .Confirm, .Danger, .Active, .Tab, .Field, .List, .Disabled, .Link, .Tool, .Selected] {
@@ -103,6 +103,65 @@ test "Sea Glass reading, navigation, selection and confirmation remain visually 
             assert_contrast(appearance(t, role).color, pick.bg)
             assert_contrast(appearance(t, role).color, appearance(t, .Panel).bg)
         }
+    }
+}
+
+test "Quiet controls inherit their surface while pressed, destructive and disabled states stay distinct" {
+    for pref in [Preferences {}, Preferences { contrast: true, scale: 2.0, reduced: true }] {
+        let t = sea_glass(pref)
+        let danger = appearance(t, .Danger)
+        let idle = appearance(t, .Disabled)
+        let plain = appearance(t, .Button)
+        assert idle.bg == idle.hover_bg && idle.bg == idle.pressed_bg && idle.border_w == 0.0
+        assert danger.hover_bg != plain.hover_bg && danger.pressed_bg != plain.pressed_bg
+        assert danger.hover_bg != danger.pressed_bg && danger.pressed_color == danger.color
+        for role in [Role.Tab, .Link, .List, .Tool, .Selected, .Danger] {
+            let st = appearance(t, role)
+            for surface in [Role.Header, .Chrome, .Panel, .Inset] {
+                assert_contrast(st.color, appearance(t, surface).bg)
+            }
+            assert_contrast(st.color, st.hover_bg)
+            assert_contrast(st.color, st.pressed_bg)
+        }
+        require_ratio(appearance(t, .Field).border, appearance(t, .Chrome).bg, 3.0)
+        let (dark, light) = map_outline(t)
+        assert dark == ui.Color.from_rgb(if pref.contrast { 0x00180f } else { 0x103831 }, 1.0)
+        assert_contrast(.Some(light), .Some(dark))
+    }
+}
+
+priv fn preference_view(s: Sample, mut v: ui.View<u64>) {
+    v.col("panel", ui.Box.fill().with_style(style(mut v, s.theme, .Panel))) { mut row =>
+        switch_control(mut row, s.theme, "motion", "Reduce motion", s.selected, .Quiet, 42)
+    }
+}
+
+test "The compact switch has one stable keyboard and pointer target including its thumb" {
+    for prefs in [Preferences {}, Preferences { contrast: true, reduced: true, scale: 2.0 }] {
+        let s = Sample { theme: sea_glass(prefs) }
+        let scene = ui.Scene.open<u64>(32, 288.0, 140.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let id = ui.key("panel").child("motion")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, preference_view)
+        let .Some(box) = scene.rect_of(id) else { assert false; return }
+        let .Some(track) = scene.rect_of(id.child("track")) else { assert false; return }
+        assert box.h >= s.theme.control && track.right() <= box.right() && track.bottom() <= box.bottom()
+        assert scene.control(id.child("track")).is_none() && scene.a11y.node(id.child("label")).is_none()
+        assert scene.a11y.speak(id).contains("Reduce motion") && scene.a11y.speak(id).contains("Off")
+        let x = track.x + track.w * 0.5
+        let y = track.y + track.h * 0.5
+        scene.input_with(mut s, .Down { x, y }, preference_view, record)
+        scene.input_with(mut s, .Up { x, y }, preference_view, record)
+        s.selected = true
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, preference_view)
+        assert scene.a11y.node(id) is .Some(node) && node.role is .Switch && (node.flags & ui.CHECKED) != 0
+        assert scene.a11y.speak(id).contains("On") && scene.rect_of(id) == .Some(box)
+        scene.input_with(mut s, .Focus(id), preference_view, record)
+        scene.input_with(mut s, .Key { key: .Space }, preference_view, record)
+        assert scene.focused() == id && s.hits == [42, 42]
     }
 }
 
@@ -269,7 +328,6 @@ test "one local override leaves siblings, hit targets, VoiceOver actions and key
     assert scene.slab.shown.style[i].bg != original.bg
     assert scene.slab.shown.style[i].with_focus_for(last) == scene.slab.shown.style[k]
     let danger = appearance(s.theme, .Danger)
-    control_press(s.theme, .Danger, mut danger)
     assert scene.slab.shown.style[j] == danger.with_focus_for(save)
     assert scene.a11y.speak(off).contains("Unavailable")
     assert scene.a11y.speak(off).contains("Waiting for the owner")

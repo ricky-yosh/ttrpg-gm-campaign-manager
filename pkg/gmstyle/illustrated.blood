@@ -9,7 +9,6 @@ pub fn illustrated_choice<M>(mut v: ui.View<M>, t: Theme, name: str, selected: b
     style.text_trim = .Cap
     style.text_align = .Some(.Center)
     style.focus_for = v.scope_id().child("action")
-    control_press(t, if selected { .Selected } else { .Button }, mut style)
     v.button_box("action", name, .Fill, .Fill, v.style(style), move choice)
     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }

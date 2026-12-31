@@ -62,3 +62,22 @@ test "Chrome, reading text and symbols keep a common rhythm at enlarged sizes" {
         }
     }
 }
+
+test "Document sizes stay on named steps while a pane is resized" {
+    let t = sea_glass(Preferences {})
+    for width in [680.0f32, 896.0, 900.0, 1080.0, 1256.0, 1260.0, 1440.0] {
+        let page = page_theme(t, width, 860.0)
+        let doc = typeface(page, .Document)
+        let chapter = typeface(page, .Section)
+        let copy = typeface(page, .Reading)
+        let link = typeface(page, .Link)
+        assert doc.size_pt == (if width < 900.0 { 28.0 } else if width < 1260.0 { 36.0 } else { 44.0 })
+        assert doc.size_pt > chapter.size_pt && chapter.size_pt > copy.size_pt && copy.size_pt > link.size_pt
+        for role in [Role.Document, .Section, .Reading, .Entry, .Link, .Caption, .Button, .Field] {
+            let font = typeface(page, role)
+            assert font.line_height.to_u64() % 4 == 0 && font.line_height >= font.size_pt
+        }
+        assert typeface(page, .Button) == typeface(t, .Button)
+        assert typeface(page, .Field) == typeface(t, .Field)
+    }
+}
