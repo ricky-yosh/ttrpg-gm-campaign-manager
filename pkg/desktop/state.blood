@@ -242,7 +242,7 @@ priv fn explain(kind: str) -> str {
         "binding.mismatch" => "The campaign has changed. Reopen it to start a new session."
         "ipc.closed" | "ipc.timeout" | "ipc.unavailable" => "Connection interrupted. Unsaved work stays here."
         "invalid.response" => "Unexpected response. Reopen the campaign before trying again."
-        "presenter.delivery" => "Player View disconnected. Reopen it and review before publishing again."
+        "presenter.delivery" => "The player window disconnected. Choose Present to reopen it."
         "cancelled" => "Import cancelled."
         "settings.cancelled" => "Settings action cancelled."
         "owner.busy" => "Another request is finishing. Try again."

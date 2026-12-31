@@ -4,6 +4,7 @@ priv enum Action {
     Start
     ShowView
     Stage(str)
+    ShowContent
     Inspect(presenter.Stage)
     Check
     Dismiss
@@ -11,6 +12,7 @@ priv enum Action {
     Return
     Pause
     Blank
+    Blackout
     Continue
     Review
     Detail(u64)
@@ -43,6 +45,15 @@ priv struct Inspection {
     loading: bool = true,
 }
 
+priv struct ContentIntent {
+    connection: u64,
+    editor: u64,
+    choice: presenter.Stage,
+    digest: str,
+    width: u64,
+    height: u64,
+}
+
 priv struct Table {
     current: presenter.Status,
     startedAt: u64 = 0,
@@ -60,6 +71,7 @@ priv struct Table {
     caption: str = "",
     stagedSource: str = "",
     inspect: Option<Inspection> = .None,
+    content: Option<ContentIntent> = .None,
     check: bool = false,
     returnFocus: ui.Id = ui.Id.none(),
     dismiss: bool = false,
@@ -101,12 +113,17 @@ priv fn blank(mut t: Table) {
 priv fn blocked() -> contract.Problem { issue("presenter.state") }
 
 priv fn pausable(x: presenter.Status) -> bool {
+    if x.blackout { return false }
     (x.mode == "running" && x.frame > 0) || x.action == "publish" || x.action == "resume" ||
         x.action == "sample" || x.action == "release" || (x.action == "cancel" && x.frame > 0)
 }
 
 priv fn settled(x: presenter.Status) -> bool {
-    !x.pending && x.gesture == 0 && (x.mode == "blank" || x.mode == "running" || x.mode == "paused")
+    !x.blackout && stable_output(x)
+}
+
+priv fn stable_output(x: presenter.Status) -> bool {
+    !x.pending && x.gesture == 0 && (x.mode == "blank" || x.mode == "running" || x.mode == "paused" || x.mode == "blackout")
 }
 
 priv fn player_off(x: presenter.Status) -> bool {
@@ -136,6 +153,9 @@ priv fn command(t: Table, press: Press, now: u64) -> Request fails { contract.Pr
     if s.generation.is_empty() { fail blocked() }
     let sequence = s.sequence + 1
     let control = std.json.encode(presenter.Control { generation: s.generation.clone(), sequence })
+    if press.action is .Blackout && stable_output(s) {
+        return Request { method: "presenter.blackout", params: control }
+    }
     if press.action is .Blank && s.mode != "starting" && s.action != "blank" {
         return Request { method: "presenter.blank", params: control }
     }
@@ -290,9 +310,10 @@ priv fn apply_status(mut t: Table, reply: gmview.Reply, now: u64) fails { contra
     if reply.method == "presenter.dismiss" { t.dismiss = false }
     if s.mode == "stopped" {
         blank(mut t)
+        if reply.method != "presenter.stop" { t.current.endReason = s.endReason.clone() }
         return
     }
-    if s.generation.is_empty() || (!settled(s) && s.mode != "running" && s.mode != "starting" && s.mode != "pending") ||
+    if s.generation.is_empty() || (!stable_output(s) && s.mode != "running" && s.mode != "starting" && s.mode != "pending") ||
         s.pending != (s.mode == "starting" || s.mode == "pending") || (s.frame == 0) != s.live.is_empty() ||
         (s.frame != 0 && s.live.len() != 64) ||
         (reply.method != "presenter.start" && (s.generation != t.current.generation || s.sequence < t.current.sequence)) ||

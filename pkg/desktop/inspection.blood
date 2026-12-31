@@ -63,6 +63,13 @@ priv fn awaiting_pixels(i: Inspection) -> bool {
     i.loading || (!i.status.stage.is_empty() && i.picture.id.is_none())
 }
 
+priv fn content_action_label(source: presenter.Stage) -> str {
+    if source.source.starts_with("map:") { return if source.scope.is_empty() { "Present Map" } else { "Prepare map for review" } }
+    if !source.portrait.is_empty() { return "Present Portrait" }
+    if source.source.starts_with("puzzle:") { return "Present Puzzle" }
+    "Show to Players"
+}
+
 priv fn portrait_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, waiting: bool, mut v: ui.View<Msg>) {
     for option in ["image", "name", "alias"] {
         let change = choice.clone()
@@ -138,7 +145,7 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     let room = width - 2.0 * inset
     if t.check {
         gmstyle.text(mut v, theme, "title", "Last publication · Frame ${t.current.frame}", .Pending)
-        if t.live.id.is_none() { gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status) }
+        if t.live.id.is_none() { gmstyle.text(mut v, theme, "loading", "Preparing preview…", .Status) }
         else { image(t.live, room, height - 78.0 * theme.scale, mut v) }
         return
     }
@@ -148,7 +155,7 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     let portraitChoice = !i.source.portrait.is_empty()
     let plane = if editor != 0 { std.f32.max(height*0.40,height-275.0*theme.scale) } else { height*0.40 }
     if waiting && (!portraitChoice || !valid_selection(s, i.source) || private_portrait(s, i.source)) {
-        gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status)
+        gmstyle.text(mut v, theme, "loading", "Preparing preview…", .Status)
         return
     }
     if !valid_selection(s, i.source) { gmstyle.text(mut v, theme, "stale", "Selection changed.", .Conflict); return }
@@ -156,7 +163,7 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
         let loading = v.open_col("checking", ui.Box {
             h: .Fixed { pt: std.num.min(room * 0.625, plane) }, justify: .Center,
         })
-        gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status)
+        gmstyle.text(mut v, theme, "loading", "Preparing preview…", .Status)
         v.end(move loading)
     } else if i.picture.id.is_none() {
         gmstyle.text(mut v, theme, "error", "Preview unavailable. Check the selection and its permissions.", .Error)
@@ -174,14 +181,22 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     v.end(move options)
     if waiting { return }
     if !t.current.stage.is_empty() {
-        gmstyle.button(mut v, theme, "discard", "Discard existing Next", press(t, .Discard))
+        gmstyle.button(mut v, theme, "discard", "Discard Up Next", press(t, .Discard))
+        return
     } else if t.current.mode == "stopped" {
-        gmstyle.text(mut v, theme, "off", "Output off · Start blank in Presenter.", .Status)
-    } else if settled(t.current) && !i.picture.id.is_none() {
-        gmstyle.action(mut v, theme, "stage", "Stage for review", gmstyle.Control { role: .Confirm, w: .Fill },
-            .Show(Press {
-                action: .Stage(i.source.source.clone()), seen: t.current.clone(), inspected: i.status.stage.clone(),
-            }))
+        gmstyle.text(mut v, theme, "off", "Showing this starts Player View.", .Status)
+    }
+    if (settled(t.current) || player_off(t.current)) && !i.picture.id.is_none() {
+        if t.current.mode != "paused" {
+            gmstyle.action(mut v, theme, "present-content", content_action_label(i.source), gmstyle.Control { role: .Confirm, w: .Fill },
+                .Show(Press { action: .ShowContent, seen: t.current.clone(), inspected: i.status.stage.clone() }))
+        }
+        if settled(t.current) {
+            gmstyle.action(mut v, theme, "stage", "Prepare to Show", gmstyle.Control { w: .Fill },
+                .Show(Press {
+                    action: .Stage(i.source.source.clone()), seen: t.current.clone(), inspected: i.status.stage.clone(),
+                }))
+        }
     }
 }
 
