@@ -75,7 +75,10 @@ test "media verbs map to ordinary parts without exposing collection" {
 }
 
 test "workspace summary maps to the private inspection operation without accepting arguments" {
-    let call = request(["workspace", "summary"])?
+    let opts = options(["--package", "test.campaign", "--capability", "workspace.inspect",
+        "--proof-stdin", "workspace", "summary"])?
+    assert opts.proofStdin && opts.capabilities == ["workspace.inspect"]
+    let call = request(opts.words)?
     assert call.method == "workspace.inspect" && call.params == "{}"
     assert (try request(["workspace", "summary", "other"])).is_err()
     let summary = help(Options { path: "test.campaign" }, ["workspace.inspect"])

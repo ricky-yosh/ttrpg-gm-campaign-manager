@@ -1,24 +1,22 @@
 namespace trial;
 
-priv fn workspace_grants() -> Vec<str> { ["catalog", "workspace.inspect"] }
-
 priv fn workspace_rules(target: str) -> J {
     array([access_rule("workspace.inspect", target)])
 }
 
-priv fn workspace_offer(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
-    let request = obj().put("capabilities", words(workspace_grants()))
+priv fn workspace_offer(mut t: Trial, capabilities: Vec<str>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = obj().put("capabilities", words(capabilities))
         .put("rules", workspace_rules("current")).put("handoff", flag(true))
     let issue = t.control.call("access.grant", request)
     let binding = json(read(issue.text("pipe")))
     assert !exists(issue.text("pipe"))
-    assert strings(binding.get("capabilities")) == workspace_grants()
+    assert strings(binding.get("capabilities")) == capabilities
     binding
 }
 
 priv fn workspace_start(t: Trial, binding: J, machine: bool) -> Job needs { OS, std.sys.Env } {
     let argv: Vec<str> = [binary(), "--package", t.path.clone()]
-    for grant in workspace_grants() { argv.append_cloned(["--capability", grant.clone()]) }
+    for grant in strings(binding.get("capabilities")) { argv.append_cloned(["--capability", grant.clone()]) }
     argv.push("--proof-stdin")
     argv.append_cloned(["workspace", "summary"])
     if machine { argv.push("--json") }
@@ -83,7 +81,7 @@ priv fn workspace_revoked(mut t: Trial, binding: J, caller: str, before: J) need
     let result = child.finish()
     assert result.err.is_empty() && result.code != 0
     workspace_reply(t.editor, ticket, workspace_summary())
-    let _ = audit_cli(t, ["workspace", "summary"], binding.raw(), workspace_grants(), "access.denied")
+    let _ = audit_cli(t, ["workspace", "summary"], binding.raw(), strings(binding.get("capabilities")), "access.denied")
     assert t.editor.get("state.head") == before
 }
 
@@ -104,14 +102,14 @@ pub fn workspace_summary_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env
     let invalid = obj().put("capabilities", words(["workspace.inspect"]))
         .put("rules", workspace_rules("all")).put("handoff", flag(true))
     t.control.deny("access.grant", invalid, "invalid.params")
-    let first = workspace_offer(mut t)
+    let first = workspace_offer(mut t, ["workspace.inspect"])
     workspace_absent(mut t, first)
     let before = t.editor.get("state.head")
     workspace_live(mut t, first, before)
     let status = t.control.get("access.status")
     let caller = strings(status.get("callers"))[0]
     workspace_revoked(mut t, first, caller, before)
-    let second = workspace_offer(mut t)
+    let second = workspace_offer(mut t, ["catalog", "workspace.inspect"])
     workspace_disconnected(mut t, second)
     event("workspace-summary", obj().put("bounded", flag(true)).put("readOnly", flag(true)))
 }
