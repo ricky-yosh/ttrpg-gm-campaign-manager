@@ -96,6 +96,7 @@ priv struct State {
     c: client.State = client.open(),
     layout: gmlayout.State = gmlayout.open(),
     arrange: Arrangement = Arrangement {},
+    sidebarNarrowExpanded: bool = false,
     layoutVisit: u64 = 0,
     layoutIdentity: str = "",
     layoutScope: str = "",

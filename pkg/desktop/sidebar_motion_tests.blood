@@ -1,0 +1,211 @@
+namespace desktop;
+
+priv const SIDEBAR_MOTION_FRAME_NS: u64 = 16_666_667
+
+priv fn sidebar_motion_fixture(width: f32, reduced: bool) -> State fails { contract.Problem } {
+    let s = arranged()?
+    s.width = width
+    s.hosts.preferences = routing.Preferences { scale: 1.0, reduced }
+    resize(mut s)
+    s
+}
+
+priv fn sidebar_motion_tick(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, now: u64) {
+    scene.input_with(mut s, .Tick { now_ns: now }, layout_pass, layout_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+}
+
+test "sidebar collapse reflows keyed editor frames with native spring motion and reversible focus" {
+    let s = sidebar_motion_fixture(1180.0, false)?
+    client.edit_for(mut s.c, s.active, "session:s", "Unrelated unsaved draft")?
+    let drafts = s.c.drafts.clone()
+    let tree = s.layout.tree.clone()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Full)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let nav = root.child("nav-frame")
+    let place = root.child("place").index(s.active)
+    let editor = place.child("editor")
+    let records = nav.child("navigation").child("destinations").child("Records").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    let .Some(initialNav) = scene.rect_of(nav) else { fail mismatch() }
+    let initialWidth = initialNav.w
+    scene.input_with(mut s, .Focus(records), layout_pass, layout_input)
+    assert scene.rect_of(nav).is_some() && scene.rect_of(editor).is_some()
+    assert scene.focused() == records
+    ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
+    resize(mut s)
+    sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS)
+    assert !s.layout.tree.expanded && s.layout.tree.sidebarWidth == tree.sidebarWidth
+    assert scene.focused() == records && s.c.drafts == drafts
+    sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS * 4)
+    let .Some(midNav) = scene.rect_of(nav) else { fail mismatch() }
+    let .Some(midPlace) = scene.rect_of(editor) else { fail mismatch() }
+    assert midNav.w > 40.0 && midNav.w < initialWidth
+    assert (midNav.right() - midPlace.x).abs() < 1.0
+    let midWidth = midNav.w
+    ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
+    resize(mut s)
+    sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS * 5)
+    assert s.layout.tree.expanded && scene.focused() == records && s.c.drafts == drafts
+    let .Some(reversedNav) = scene.rect_of(nav) else { fail mismatch() }
+    assert std.f32.abs(reversedNav.w - midWidth) < 24.0
+    sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS * 180)
+    let .Some(doneNav) = scene.rect_of(nav) else { fail mismatch() }
+    let .Some(donePlace) = scene.rect_of(editor) else { fail mismatch() }
+    assert (doneNav.w - initialWidth).abs() < 0.1 && (doneNav.right() - donePlace.x).abs() < 0.1
+    assert !scene.wants_frame() && s.layout.tree.sidebarWidth == tree.sidebarWidth && s.c.drafts == drafts
+}
+
+test "reduced motion and narrow sidebar bounds snap without changing the saved width" {
+    for (width, reduced) in [(1180.0f32, true), (600.0f32, false)] {
+        let s = sidebar_motion_fixture(width, reduced)?
+        if width < 700.0 { s.layout.tree.expanded = false }
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(if reduced { .Reduced } else { .Instant })
+        let host = ui.FakeShell {}
+        let root = ui.key("root").child("arrangement")
+        let nav = root.child("nav-frame")
+        let place = root.child("place").index(s.active)
+        let editor = place.child("editor")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+        ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
+        resize(mut s)
+        sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS)
+        assert s.layout.tree.sidebarWidth == 208
+        let expected = if reduced { 40.0 } else { sidebar_width(s, layout_theme(s), layout_frame(s).w) }
+        let .Some(navRect) = scene.rect_of(nav) else { fail mismatch() }
+        let .Some(editorRect) = scene.rect_of(editor) else { fail mismatch() }
+        assert (navRect.w - expected).abs() < 0.1 && (navRect.right() - editorRect.x).abs() < 0.1
+    }
+}
+
+test "manual sidebar resize stays direct and cancellation restores the saved width" {
+    let s = sidebar_motion_fixture(1180.0, false)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Full)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let nav = root.child("nav-frame")
+    let place = root.child("place").index(s.active)
+    let editor = place.child("editor")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    let start = ui.DragEvent {
+        kind: .Start, x: 0.0, y: 20.0, start_x: 0.0, start_y: 20.0, dx: 0.0, dy: 0.0,
+        rect: ui.Rect.new(0.0, 0.0, 8.0, 100.0),
+    }
+    ui.dispatch_with(mut scene, mut s, .Layout(.SidebarDrag(start)), layout_pass, layout_input)
+    ui.dispatch_with(mut scene, mut s, .Layout(.SidebarDrag(ui.DragEvent { kind: .Move, dx: -32.0, ..start })), layout_pass, layout_input)
+    sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS)
+    assert s.arrange.sidebar == 176 && s.layout.tree.sidebarWidth == 208
+    let .Some(dragNav) = scene.rect_of(nav) else { fail mismatch() }
+    let .Some(dragEditor) = scene.rect_of(editor) else { fail mismatch() }
+    let .Some(dragBounds) = layout_bounds(s, s.active) else { fail mismatch() }
+    let .Some(workspace) = scene.rect_of(root) else { fail mismatch() }
+    assert (dragNav.w - 176.0).abs() < 0.1 && (dragEditor.x - dragBounds.x - workspace.x).abs() < 0.1
+    ui.dispatch_with(mut scene, mut s, .Layout(.SidebarDrag(ui.DragEvent { kind: .Cancel, ..start })), layout_pass, layout_input)
+    sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS * 2)
+    assert s.layout.tree.sidebarWidth == 208 && s.arrange.sidebar == 0
+    let .Some(cancelNav) = scene.rect_of(nav) else { fail mismatch() }
+    let .Some(cancelEditor) = scene.rect_of(editor) else { fail mismatch() }
+    let .Some(cancelBounds) = layout_bounds(s, s.active) else { fail mismatch() }
+    let .Some(workspace) = scene.rect_of(root) else { fail mismatch() }
+    assert (cancelNav.w - 208.0).abs() < 0.1 && (cancelEditor.x - cancelBounds.x - workspace.x).abs() < 0.1
+}
+
+test "sidebar motion opts out during Activity, pane resize, and preview interactions" {
+    let s = sidebar_motion_fixture(1180.0, false)?
+    s.arrange.activity = 346
+    assert !sidebar_motion_enabled(s, layout_theme(s))
+    s.arrange = Arrangement {}
+    s.arrange.resize.id = s.active
+    assert !sidebar_motion_enabled(s, layout_theme(s))
+    s.arrange = Arrangement {}
+    s.arrange.preview = .Some(Preview {
+        request: gmlayout.Move { editor: s.active, target: s.active, generation: s.layout.generation, whole: false },
+        area: layout_frame(s),
+    })
+    assert !sidebar_motion_enabled(s, layout_theme(s))
+}
+
+test "narrow navigation toggle changes visible rows and restores the saved width when widened" {
+    for width in [420.0f32, 320.0, 280.0] {
+        let s = sidebar_motion_fixture(width, false)?
+        client.edit_for(mut s.c, s.active, "session:s", "Keep this draft while changing navigation width")?
+        let drafts = s.c.drafts.clone()
+        let saved = s.layout.tree.sidebarWidth
+        let expectedExpanded = std.num.min(saved.to_f32(), layout_frame(s).w - 160.0)
+        assert expectedExpanded > 40.0 && s.layout.tree.expanded
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("root").child("arrangement")
+        let nav = root.child("nav-frame")
+        let editor = root.child("place").index(s.active).child("editor")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+        let .Some(openNav) = scene.rect_of(nav) else { fail mismatch() }
+        assert (openNav.w - 40.0).abs() < 0.1
+        ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
+        resize(mut s)
+        sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS)
+        let .Some(expandedNav) = scene.rect_of(nav) else { fail mismatch() }
+        let .Some(expandedEditor) = scene.rect_of(editor) else { fail mismatch() }
+        assert s.layout.tree.expanded && s.sidebarNarrowExpanded
+        assert (expandedNav.w - expectedExpanded).abs() < 0.1
+        assert (expandedNav.right() - expandedEditor.x).abs() < 0.1
+        ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
+        resize(mut s)
+        sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS * 2)
+        let .Some(collapsedNav) = scene.rect_of(nav) else { fail mismatch() }
+        let .Some(collapsedEditor) = scene.rect_of(editor) else { fail mismatch() }
+        assert !s.layout.tree.expanded && !s.sidebarNarrowExpanded
+        assert (collapsedNav.w - 40.0).abs() < 0.1
+        assert (collapsedNav.right() - collapsedEditor.x).abs() < 0.1
+        ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
+        resize(mut s)
+        sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS * 3)
+        assert s.layout.tree.sidebarWidth == saved && s.c.drafts == drafts
+        assert s.sidebarNarrowExpanded
+        scene.close()
+        s.width = 1180.0
+        resize(mut s)
+        let wide = ui.Scene.open<Msg>(4096, s.width, s.height)
+        wide.prefer(.Instant)
+        let _ = wide.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+        let .Some(wideNav) = wide.rect_of(nav) else { fail mismatch() }
+        assert (wideNav.w - saved.to_f32()).abs() < 0.1 && s.c.drafts == drafts
+        wide.close()
+    }
+}
+
+test "saved collapsed navigation starts compact at 600pt and expands when toggled" {
+    let s = sidebar_motion_fixture(600.0, false)?
+    s.layout.tree.expanded = false
+    resize(mut s)
+    client.edit_for(mut s.c, s.active, "session:s", "Keep this draft while navigation expands")?
+    let drafts = s.c.drafts.clone()
+    let saved = s.layout.tree.sidebarWidth
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let nav = root.child("nav-frame")
+    let editor = root.child("place").index(s.active).child("editor")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    let .Some(compact) = scene.rect_of(nav) else { fail mismatch() }
+    assert (compact.w - 40.0).abs() < 0.1
+    ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
+    resize(mut s)
+    sidebar_motion_tick(mut s, mut scene, mut host, SIDEBAR_MOTION_FRAME_NS)
+    let .Some(expanded) = scene.rect_of(nav) else { fail mismatch() }
+    let .Some(content) = scene.rect_of(editor) else { fail mismatch() }
+    let expected = std.num.min(saved.to_f32(), layout_frame(s).w - 160.0)
+    assert !s.layout.tree.expanded && s.sidebarNarrowExpanded && (expanded.w - expected).abs() < 0.1
+    assert (expanded.right() - content.x).abs() < 0.1
+    assert s.layout.tree.sidebarWidth == saved && s.c.drafts == drafts
+}

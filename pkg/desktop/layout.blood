@@ -350,7 +350,6 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
     let active = gmlayout.active(s.layout)
     let generation = s.layout.generation
     let divider: u64 = 0
-    let expanded = s.layout.tree.expanded
     let focus = s.layout.focus
     match move m {
         .Dismiss => { let _ = layout_cancel(mut s, mut cmds); return }
@@ -401,8 +400,19 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
             return
         }
         .Retract => {
-            if !s.arrange.focus.is_none() { cmds.focus(s.arrange.focus) }
-            gmlayout.navigation(mut s.layout, .Top, !expanded)
+            let t = layout_theme(s)
+            let open = sidebar_visually_expanded(s, t)
+            let narrow = sidebar_narrow(s, t)
+            let _ = layout_cancel(mut s, mut cmds)
+            if open {
+                s.sidebarNarrowExpanded = false
+                gmlayout.navigation(mut s.layout, .Top, false)
+            } else if s.layout.tree.expanded || narrow {
+                s.sidebarNarrowExpanded = true
+            } else {
+                gmlayout.navigation(mut s.layout, .Top, true)
+                s.sidebarNarrowExpanded = false
+            }
         }
         .SidebarStep(delta) => {
             let width = sidebar_adjust(s, delta)

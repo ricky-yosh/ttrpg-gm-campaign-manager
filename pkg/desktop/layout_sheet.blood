@@ -65,8 +65,7 @@ priv fn open_sheet(s: State, mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, ca
 priv fn menu_gap(s: State, t: gmstyle.Theme) -> f32 {
     match s.arrange.panel {
         .Navigation | .Create => t.gap
-        .Tools(_) => t.gap * 0.25
-        _ => t.gap * 0.5
+        _ => gmstyle.space(.Tight)
     }
 }
 
@@ -133,7 +132,7 @@ priv fn layout_switcher(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<M
         }, .Layout(.Switch(ws.id)))
         v.end(move box)
     }
-    layout_action(mut v, t, "sidebar", if s.layout.tree.expanded { "Collapse campaign sidebar" } else { "Expand campaign sidebar" }, .Retract)
+    layout_action(mut v, t, "sidebar", if sidebar_visually_expanded(s, t) { "Collapse campaign sidebar" } else { "Expand campaign sidebar" }, .Retract)
     layout_action(mut v, t, "create", "New workspace", .Menu(.Create))
 }
 

@@ -110,6 +110,13 @@ priv fn workspace_height(s: State, t: gmstyle.Theme) -> f32 {
     if s.layout.tree.spaces.len() > 1 { t.control + 8.0 } else { 0.0 }
 }
 
+priv fn workspace_overflow_visible(s: State, t: gmstyle.Theme) -> bool {
+    if s.layout.focus || s.layout.tree.spaces.len() < 2 { return false }
+    let (_, bar) = layout_regions(s, t)
+    let room = std.num.max(0.0, bar.w - 2.0 * gmstyle.space(.Tight) - t.control)
+    room < s.layout.tree.spaces.len().to_f32() * (128.0 * t.scale + gmstyle.space(.Tight))
+}
+
 priv fn overflow_button(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, width: f32, label: str, name: str, menu: LayoutPanel) {
     if width <= t.control {
         gmstyle.icon(mut v, t, key, "chevron.down", name, false, t.control, .Layout(.Menu(menu)))
@@ -426,7 +433,8 @@ priv fn draw_picker(s: State, t: gmstyle.Theme, menu: Option<LayoutPicker>, mut 
 priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
     let surface = layout_surface(mut v, t, .Panel)
-    let root = v.open_stack("arrangement", ui.Box.fill().with_style(surface))
+    let motionSurface = sidebar_motion_surface(mut v)
+    let root = v.open_stack("arrangement", ui.Box.fill().with_style(motionSurface))
     defer v.end(move root)
     let menu = layout_picker(s)
     let covered = menu.is_some()
@@ -438,16 +446,18 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     }
     if !covered && s.tab != .Import { layout_keys(s, mut v) }
     let (area, bar) = layout_regions(s, t)
+    let sidebarOffset = sidebar_motion_offset(mut v, s, t, area.x)
+    let motionArea = gmlayout.Rect { x: sidebarOffset, w: area.x + area.w - sidebarOffset, ..area }
     if !s.layout.focus {
         if bar.h > 0.0 {
             workspace_tabs(s, t, bar, mut v)
             if covered { cover_menu_background(mut v) }
         }
-        campaign_sidebar(s, t, area, mut v)
+        campaign_sidebar(s, t, motionArea, mut v)
         if covered { cover_menu_background(mut v) }
     }
     let readout: Option<gmlayout.Rect> = .None
-    for tile in gmlayout.visible(s.layout, area, s.arrange.resize) {
+    for tile in gmlayout.visible(s.layout, motionArea, s.arrange.resize) {
         if tile.divider is .Some(b) {
             layout_splitter(t, tile, b, s.arrange.resize, mut v)
             if covered { cover_menu_background(mut v) }

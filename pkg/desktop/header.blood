@@ -64,7 +64,7 @@ priv fn workspace_insets(s: State) -> ui.Insets {
     ui.Insets { top: header_height(t) + 1.0 + session, bottom: status_height(s, t) + 1.0 }
 }
 
-priv fn brand(s: State, t: gmstyle.Theme, side: f32, mut v: ui.View<Msg>) {
+priv fn brand(s: State, t: gmstyle.Theme, side: f32, navigation: bool, mut v: ui.View<Msg>) {
     let gap = gmstyle.space(.Tight)
     let tools = v.open_row("identity", ui.Box { w: .Fixed { pt: side }, h: .Fill, align: .Center, gap })
     defer v.end(move tools)
@@ -74,18 +74,23 @@ priv fn brand(s: State, t: gmstyle.Theme, side: f32, mut v: ui.View<Msg>) {
     let st = gmstyle.appearance(t, .Tool)
     st.font = gmstyle.appearance(t, .Brand).font
     st.text_align = .Some(.Left)
+    st.text_trim = .Cap
     let icon = gmstyle.icon_size(t.control)
-    let space = icon + gmstyle.space(.Group)
+    let space = if navigation { icon + gmstyle.space(.Group) } else { 0.0 }
     let width = std.num.min(budget, v.measure_text(caption, st.font) + space + 3.0)
     let title = gmstyle.fit_caption(mut v, caption, st.font, width - space)
     v.stack("campaign", ui.Box.fixed(width, t.control)) { mut layer =>
         st.pad = ui.Insets { right: space }
         st.focus_for = layer.scope_id().child("action")
-        layer.button_box("action", title, .Fill, .Fill, layer.style(st), .Layout(.Menu(.Navigation)))
-        layer.describe(0, "$caption · Workspace navigation")
+        if navigation {
+            layer.button_box("action", title, .Fill, .Fill, layer.style(st), .Layout(.Menu(.Navigation)))
+            layer.describe(0, "$caption · Workspace navigation")
+        } else {
+            layer.text_box("title", title, .Fill, .Fill, layer.style(st))
+        }
         layer.row("arrow", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { right: gap } }) { mut row =>
             row.decorative()
-            gmstyle.symbol(mut row, "mark", "chevron.down", icon, st.color ?? ui.Color.clear())
+            if navigation { gmstyle.symbol(mut row, "mark", "chevron.down", icon, st.color ?? ui.Color.clear()) }
         }
     }
     if history {
@@ -95,6 +100,12 @@ priv fn brand(s: State, t: gmstyle.Theme, side: f32, mut v: ui.View<Msg>) {
         gmstyle.icon(mut v, t, "undo", "arrow.uturn.backward", "Undo", false, t.control, .Review(.Undo))
         gmstyle.icon(mut v, t, "redo", "arrow.uturn.forward", "Redo", false, t.control, .Review(.Redo))
     }
+}
+
+priv fn sidebar_toggle(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
+    let expanded = sidebar_visually_expanded(s, t)
+    gmstyle.icon(mut v, t, "sidebar-toggle", if expanded { "sidebar.left" } else { "sidebar.right" },
+        if expanded { "Collapse navigation" } else { "Expand navigation" }, false, t.control, .Layout(.Retract))
 }
 
 priv fn commands(t: gmstyle.Theme, width: f32, quiet: bool, mut v: ui.View<Msg>) {
@@ -109,6 +120,7 @@ priv fn commands(t: gmstyle.Theme, width: f32, quiet: bool, mut v: ui.View<Msg>)
     ink.pressed_bg = gmstyle.appearance(t, .Inset).bg
     if quiet { ink.bg = gmstyle.appearance(t, .Selected).bg }
     ink.focus_for = cue_id()
+    ink.text_trim = .Cap
     ink.pad = ui.Insets { left: side + 2.0 * gap, right: hint }
     let caption = gmstyle.fit_caption(mut v, label, ink.font, std.num.max(0.0, width - side - 2.0 * gap - hint))
     v.stack("command", ui.Box.fixed(std.num.max(1.0, width), t.control)) { mut layer =>
@@ -185,19 +197,23 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         h: .Fixed { pt: header_height(t) }, pad, gap: gmstyle.space(.Tight), align: .Center,
     })
     defer v.end(move bar)
+    if !s.layout.focus { v.key(.Char { ch: 'b' }, ui.Mods { cmd: true }, .Layout(.Retract)) }
     if s.tab == .Import && gmlayout.host(s.layout, s.active) == 1 {
         gmstyle.text(mut v, t, "importing", if s.importPort is .Some(.Records) { "Choose a portrait" } else { "Import map artwork" }, .Title)
         gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
         return
     }
     let narrow = s.width < 760.0
+    let toggle = !s.layout.focus
+    let toggleWidth = if toggle { t.control + gmstyle.space(.Tight) } else { 0.0 }
     let preview = narrow && !session_bar(s) && preview_ready(s, selected(s))
     let presentWidth = if narrow { t.control + 16.0 + (if preview { t.control + gmstyle.space(.Tight) } else { 0.0 }) } else { 0.0 }
-    let center = if narrow { s.width - pad.left - pad.right - presentWidth - gmstyle.space(.Tight) } else {
+    let center = if narrow { s.width - pad.left - pad.right - presentWidth - gmstyle.space(.Tight) - toggleWidth } else {
         std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
     }
     let side = (s.width - center - pad.left - pad.right - 2.0 * gmstyle.space(.Tight)) * 0.5
-    if !narrow { brand(s, t, side, mut v) }
+    if toggle { sidebar_toggle(s, t, mut v) }
+    if !narrow { brand(s, t, side - toggleWidth, !workspace_overflow_visible(s, t), mut v) }
     commands(t, center, s.ctx.frame.quiet && command_host(s) == 1, mut v)
     if narrow {
         if preview {

@@ -40,7 +40,7 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 v.describe_heading()
                 let rows = t.clone()
                 if card.h < menu_height(s, t) {
-                    rows.control = std.f32.min(t.control, 28.0 * t.scale)
+                    rows.control = std.f32.min(t.control, gmstyle.space(.Section) * t.scale)
                 }
                 if card.h < tools_height(s, t, editor, rows.control) {
                     gmstyle.text(mut v, t, "more", "Scroll for more actions", .Caption)

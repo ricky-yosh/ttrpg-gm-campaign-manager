@@ -54,7 +54,7 @@ test "small GM windows retain privacy, a centered command area and the measured 
         let bar = root.child("toolbar")
         let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
         assert scene.control(query_id()).is_none() && cue.w >= 160.0
-        assert ((cue.x + cue.right() - s.width) * 0.5).abs() < 32.0
+        assert ((cue.x + cue.right() - s.width) * 0.5).abs() < 1.0
         assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("GM only")
         let access = bar.child("access")
         let .Some(lock) = scene.rect_of(access.child("lock")) else { fail mismatch() }

@@ -5,8 +5,9 @@ priv fn hint_target(s: State, id: ui.Id) -> bool {
         layout_pending(s) || canvas_focus(s) || s.closeAsked || s.askEditor != 0 ||
         s.table.check || s.table.inspect.is_some() || !s.links.node.is_none() || recovery_host(s).is_some() { return false }
     let root = ui.key("root")
+    let sidebarToggle = root.child("toolbar").child("sidebar-toggle").child("action")
+    if id == sidebarToggle { return true }
     let side = root.child("arrangement").child("nav-frame").child("navigation").child("destinations")
-    if id == side.child("rail").child("action") { return true }
     for name in sidebar_names() {
         if id == side.child(name).child("action") { return true }
     }

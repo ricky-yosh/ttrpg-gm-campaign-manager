@@ -181,7 +181,7 @@ test "Rune layout uses the measured hit bounds, accessible rail, stable fields a
     let .Some(workspace) = scene.rect_of(root) else { fail mismatch() }
     assert frame.x == bounds.x + workspace.x && frame.y == bounds.y + workspace.y
     assert frame.w == bounds.w && frame.h == bounds.h
-    scene.input_with(mut s, .Activate(rail.child("rail").child("action")), layout_pass, layout_input)
+    ui.dispatch_with(mut scene, mut s, .Layout(.Retract), layout_pass, layout_input)
     assert !s.layout.tree.expanded
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
     assert scene.a11y.speak(rail.child("NPCs").child("action")).contains("NPCs")
