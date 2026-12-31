@@ -1,0 +1,66 @@
+namespace structure;
+
+priv fn place_twins_with_patch() -> str {
+    inn().replace(
+        r#"},{"patch":{"id":"lot""#,
+        r#"},{"place":{"id":"second","asset":"asset:inn","x":60,"y":48}},{"patch":{"id":"lot""#,
+    )
+}
+
+priv fn twins_with_street() -> str {
+    street().replace(
+        r#"},{"patch":{"id":"lot""#,
+        r#"},{"place":{"id":"second","asset":"asset:inn","x":60,"y":48}},{"patch":{"id":"lot""#,
+    )
+}
+
+test "a reviewed building accepts a linked door added to one placed copy" {
+    let cache = town()
+    let first = changes(request("0", r#"{"asset":{"id":"asset:stone","name":"Stone inn","version":"1","kind":"group","origin":"manual","width":8,"height":8,"parts":[{"id":"wall","kind":"wall","x":0,"y":0,"width":8,"height":8,"color":"c5c1cc"}]}},{"place":{"id":"inn","asset":"asset:stone","x":7,"y":5}}"#)?, cache)?
+    install(mut cache, first, "2")?
+    let next = changes(request("2", r#"{"add":{"group":"inn","piece":{"id":"entry","kind":"door","x":2,"y":7,"width":2,"height":1,"color":"443311"}}},{"link":{"group":"inn","door":"entry","hall":"location:hall"}}"#)?, cache)?
+    install(mut cache, next, "3")?
+    let scene = scene_for(cache, "map:m")?
+    assert scene.groups.get("inn")?.parts[1].kind == "door"
+    assert scene.groups.get("inn")?.halls.get("entry")? == "location:hall"
+}
+
+test "review applies two reusable inn copies and a fixed scan patch as one scene change" {
+    let cache = town()
+    let plans = Plans {}
+    let raw = place_twins_with_patch()
+    let offer = propose(mut plans, cache, request("0", raw)?)?
+    let comparison = decode<Comparison>(dispatch(mut plans, gm(), "map.review", reference(offer), cache, 12)?)?
+    assert comparison.after.len() == 2
+    let edit = apply(plans, gm(), command(offer), cache, 13)?
+    assert edit.rows.len() == 2 && edit.rows[0].id == "asset:inn" && edit.rows[1].id == "scene:m"
+    install(mut cache, edit.rows, "2")?
+    let scene = scene_for(cache, "map:m")?
+    assert scene.groups.len() == 2 && scene.patches.len() == 1
+    assert scene.groups.get("first")?.halls.get("entry")? == "location:hall"
+    assert scene.groups.get("second")?.halls.is_empty()
+    assert scene.patches.get("lot")?.x == 20 && scene.patches.get("lot")?.y == 8
+    assert gm_parts(cache, "map:m")?[0].kind == "patch"
+    assert load<Asset>(cache, "asset:inn")?.parts[2].parent == "entry"
+}
+
+test "moving a linked entrance and its copy twice preserves steps, road fork, other copy and patch" {
+    let cache = town()
+    let initial = changes(request("0", twins_with_street())?, cache)?
+    install(mut cache, initial, "2")?
+    let first = changes(request("2", r#"{"move":{"group":"first","part":"entry","x":5,"y":7}},{"move":{"group":"first","x":34,"y":20}}"#)?, cache)?
+    install(mut cache, first, "3")?
+    let second = changes(request("3", r#"{"move":{"group":"first","x":41,"y":30}}"#)?, cache)?
+    install(mut cache, second, "4")?
+    let moved = scene_for(cache, "map:m")?
+    let art = layout(moved, dimensions(cache, "map:m")?, false)?
+    assert art.doors.get("first/entry")? == (roads.Point { x: 46, y: 38 })
+    assert art.doors.get("second/entry")? == (roads.Point { x: 62, y: 56 })
+    assert moved.groups.get("first")?.halls.get("entry")? == "location:hall"
+    assert moved.groups.get("first")?.parts[2].parent == "entry"
+    assert moved.groups.get("second")?.x == 60 && moved.groups.get("second")?.y == 48
+    assert moved.patches.get("lot")?.x == 20 && moved.patches.get("lot")?.y == 8
+    assert moved.roads.nodes.get("fork")?.site == (roads.Point { x: 22, y: 26 })
+    assert moved.roads.nodes.get("inn")?.door == "first/entry"
+    assert roads.passage(moved.roads, "inn", "fork", "foot")
+}
