@@ -21,12 +21,12 @@ priv struct Visit {
 }
 
 @derive(Copy, std.Eq)
-priv enum Page { New, Change, Open }
+priv enum Page { Welcome, New, Change, Open }
 
 priv struct State {
     home: str,
     saveFolder: str,
-    screen: Page = .New,
+    screen: Page = .Welcome,
     browser: launchpad.Browser,
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     visit: Option<Visit> = .None,
@@ -38,6 +38,10 @@ priv struct State {
     focus: Option<ui.Id> = .None,
     tiny: bool = false,
     visible: bool = false,
+    profileRoot: str = "",
+    recent: Vec<str> = [],
+    recentAvailable: Vec<bool> = [],
+    recentDirty: bool = false,
 }
 
 priv enum Msg {
@@ -46,6 +50,8 @@ priv enum Msg {
     UseFolder(str),
     Name(ui.FieldChange),
     Create,
+    OpenRecent(str),
+    ForgetRecent(str),
     Page(bool),
     Tab(bool),
     Quit,
@@ -56,6 +62,28 @@ priv fn start(home: str) -> State {
     browser.pending = false
     let folder = if browser.folder == "/" { "" } else { std.path.join(browser.folder, "Campaigns") }
     State { home: browser.folder.clone(), saveFolder: folder, browser }
+}
+
+priv fn availability(path: str) -> bool needs { std.sys.Fs } {
+    launchpad.campaign_available(path)
+}
+
+priv fn refresh_recent(mut s: State) needs { std.sys.Fs } {
+    s.recentAvailable = []
+    for path in s.recent { s.recentAvailable.push(availability(path)) }
+}
+
+priv fn load_recent(root: str) -> Vec<str> needs { std.os.Libc } {
+    let raw = profile.read(root, "recent.txt", 32775) catch { std.os.Errno { .. } => return [] }
+    launchpad.recent_paths(raw)
+}
+
+priv fn save_recent(s: State) -> bool needs { std.os.Libc, vault.Native } {
+    let data = launchpad.recent_data(s.recent)
+    profile.write(s.profileRoot, "recent.txt", if data.is_empty() { "\n" } else { data }) catch {
+        std.os.Errno { .. } => return false
+    }
+    true
 }
 
 priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
@@ -211,6 +239,7 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     let chrome = gmstyle.style(mut v, t, .Chrome)
     let root = v.open_col("launcher", ui.Box { h: .Fill, style: panel })
     defer v.end(move root)
+    v.key(.Escape, ui.Mods {}, .Show(.Welcome))
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
     if !s.browser.pending && s.pending.is_none() {
@@ -221,22 +250,24 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     let block = ui.Box {
         gap: t.gap, pad: ui.Insets.xy(margin, t.gap), style: chrome, align: .Center,
     }
-    v.row("header", block) { mut v =>
-        if v.width() >= 288.0 * t.scale { gmstyle.text(mut v, t, "brand", "Campaign GM", .Brand) }
-        let quiet = gmstyle.appearance(t, .Status)
-        gmstyle.symbol(mut v, "lock", "lock", 16.0 * t.scale, quiet.color ?? ui.Color.clear())
-        v.text("privacy", "GM only", v.style(quiet))
+    if s.screen != .Welcome {
+        v.row("header", block) { mut v =>
+            if v.width() >= 288.0 * t.scale { gmstyle.text(mut v, t, "brand", "Campaign GM", .Brand) }
+        }
     }
     let box = ui.Box { h: .Fill, pad: ui.Insets.all(margin), gap: gmstyle.space(.Group) }
+    if s.screen == .Welcome {
+        v.scroll("content", box) { mut v => welcome(s, mut v) }
+        return
+    }
     if s.screen == .New {
         v.scroll("content", box) { mut v => new_campaign(s, mut v) }
         return
     }
-    v.key(.Escape, ui.Mods {}, .Show(.New))
     v.col("content", box) { mut v =>
         let changing = s.screen == .Change
         v.row("picker", ui.Box { gap: t.gap, align: .Center }) { mut v =>
-            gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { role: .Link }, .Show(.New))
+            gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { role: .Link }, .Show(if changing { .New } else { .Welcome }))
             if changing {
                 let disabled = s.browser.pending || s.browser.failed || s.pending.is_some()
                 gmstyle.action(mut v, t, "use", "Use folder", gmstyle.Control { role: .Confirm, disabled, w: .Fill },
@@ -247,6 +278,41 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
         }
         let status = launchpad.Status { error: s.message.clone(), opening: s.pending.is_some() }
         launchpad.directory(s.browser, t, status, mut v) { move msg => .Browse(move msg) }
+    }
+}
+
+priv fn welcome(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme
+    gmstyle.text(mut v, t, "title", "Campaign GM", .Title)
+    gmstyle.text(mut v, t, "intro", "Create a campaign or open one from your private workspace.", .Text)
+    let actions = if v.width() < 420.0 * t.scale {
+        v.open_col("actions", ui.Box { w: .Fill, gap: gmstyle.space(.Group) })
+    } else {
+        v.open_row("actions", ui.Box { w: .Fill, gap: gmstyle.space(.Group) })
+    }
+    gmstyle.action(mut v, t, "new", "New campaign", gmstyle.Control { role: .Confirm, w: .Fill, name: "Start a new campaign" }, .Show(.New))
+    gmstyle.action(mut v, t, "open", "Open campaign", gmstyle.Control { role: .Link, w: .Fill, name: "Browse for an existing campaign" }, .Show(.Open))
+    v.end(move actions)
+    if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
+    gmstyle.section(mut v, t, "recent", "Recent campaigns")
+    if s.recent.is_empty() {
+        gmstyle.text(mut v, t, "empty", "Campaigns you open will appear here.", .Status)
+        return
+    }
+    for i in 0..s.recent.len() {
+        let path = s.recent[i]
+        let leaf = std.path.file_name(path) ?? path
+        let title = if leaf.ends_with(".campaign") { leaf[0..leaf.len() - ".campaign".len()].clone() } else { leaf }
+        let row = v.open_col("recent-$i", ui.Box { gap: gmstyle.space(.Tight) })
+        defer v.end(move row)
+        if s.recentAvailable[i] {
+            gmstyle.action(mut v, t, "open", title, gmstyle.Control { role: .List, w: .Fill, name: path.clone() }, .OpenRecent(path.clone()))
+        } else {
+            gmstyle.text(mut v, t, "missing", "$title · Unavailable", .Status)
+            gmstyle.text(mut v, t, "path", path, .Caption)
+            gmstyle.action(mut v, t, "forget", "Remove from recents",
+                gmstyle.Control { role: .Link, name: "Remove this unavailable campaign from recents" }, .ForgetRecent(path.clone()))
+        }
     }
 }
 
@@ -323,7 +389,37 @@ priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
         .Quit => cmd.quit()
         .Page(down) => if s.visible { s.page = .Some(down) }
         .Show(screen) => {
-            if s.visible && !s.composing && s.pending.is_none() { show(mut s, screen) }
+            if s.visible && !s.composing && s.pending.is_none() {
+                if screen == .Welcome { s.screen = .Welcome; s.message = "" }
+                else { show(mut s, screen) }
+                if screen == .Welcome { s.browser.pending = false }
+            }
+        }
+        .OpenRecent(path) => {
+            if !s.visible || s.screen != .Welcome || s.pending.is_some() || !s.recent.contains(path) { return }
+            let found = for i in 0..s.recent.len() {
+                if s.recent[i] == path && s.recentAvailable[i] { break true }
+            } else { false }
+            if !found { s.message = "This recent campaign is unavailable. Choose Open campaign to locate it."; return }
+            s.pending = .Some(existing(path) catch { contract.Problem { .. } => {
+                s.message = "This recent campaign path is invalid. Choose Open campaign to locate it."
+                return
+            } })
+        }
+        .ForgetRecent(path) => {
+            if !s.visible || s.screen != .Welcome { return }
+            let next: Vec<str> = []
+            let available: Vec<bool> = []
+            for i in 0..s.recent.len() {
+                if s.recent[i] != path {
+                    next.push(s.recent[i].clone())
+                    available.push(s.recentAvailable[i])
+                }
+            }
+            s.recent = next
+            s.recentAvailable = available
+            s.recentDirty = true
+            s.message = ""
         }
         .UseFolder(folder) => {
             if !s.visible || s.screen != .Change || s.pending.is_some() || s.browser.pending ||
@@ -425,13 +521,16 @@ priv fn submit(mut s: State, request: Request) -> bool
 }
 
 priv fn run(args: Vec<str>, home: str) -> u8
-    needs { ui.WindowHost, routing.Native, Finder, std.sys.Fs, std.sys.Random, ipc.Native, vault.Native } {
+    needs { ui.WindowHost, routing.Native, Finder, std.sys.Fs, std.sys.Random, std.sys.Env, std.os.Libc, ipc.Native, vault.Native } {
     let s = start(home)
     if args.len() > 1 { return 2 }
     if args.len() == 1 {
         s.pending = .Some(existing(args[0]) catch { contract.Problem { .. } => return 2 })
     }
     Finder.start()
+    s.profileRoot = profile.root()
+    s.recent = load_recent(s.profileRoot)
+    refresh_recent(mut s)
     let runner = ui.app.Runner.open<u64, Msg>()
     runner.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer runner.close()
@@ -462,8 +561,18 @@ priv fn run(args: Vec<str>, home: str) -> u8
         }
         if s.pending.is_none() { s.pending = event }
         if std.mem.take(mut s.pending) is .Some(request) {
-            if submit(mut s, request) { return 0 }
+            let opened_path = request.path.clone()
+            if submit(mut s, request) {
+                s.recent = launchpad.remember(move s.recent, opened_path)
+                refresh_recent(mut s)
+                let _ = save_recent(s)
+                return 0
+            }
             runner.invalidate(1)
+        }
+        if s.recentDirty {
+            let _ = save_recent(s)
+            s.recentDirty = false
         }
         if s.browser.pending {
             load_browser(mut s)
@@ -478,7 +587,7 @@ priv fn run(args: Vec<str>, home: str) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ipc.Native, vault.Native, ui.WindowHost, routing.Native, Finder } {
+    provide { std.sys.Host, std.os.Libc, ipc.Native, vault.Native, ui.WindowHost, routing.Native, Finder } {
         run(std.os.args(), std.sys.Env.var("HOME") ?? "/")
     }
 }

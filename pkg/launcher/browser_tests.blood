@@ -1,5 +1,30 @@
 namespace launchpad;
 
+test "recent campaign paths are bounded normalized deduplicated and stay outside package interiors" {
+    let input = "/GM/One.campaign\n/GM/Two.campaign\n/GM/One.campaign\n/GM/../Secret.campaign\n/GM/Table.campaign/nested/Inside.campaign\nrelative.campaign\n"
+    let paths = recent_paths(input)
+    assert paths == ["/GM/One.campaign", "/GM/Two.campaign"]
+    let repeated = remember(move paths, "/GM/Two.campaign")
+    assert repeated == ["/GM/Two.campaign", "/GM/One.campaign"]
+    let limited: Vec<str> = []
+    for i in 0..RECENT_LIMIT + 2 { limited.push("/GM/Recent$i.campaign") }
+    let bounded = recent_paths(recent_data(limited))
+    assert bounded.len() == RECENT_LIMIT
+    assert bounded[0] == "/GM/Recent0.campaign" && bounded[RECENT_LIMIT - 1] == "/GM/Recent7.campaign"
+}
+
+test "recent availability validates only the selected path and refuses linked folders" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Present.campaign")?
+        std.sys.Fs.make_dir_all("/Elsewhere")?
+        std.sys.Fs.symlink("/Elsewhere", "/GM/Linked")?
+        assert campaign_available("/GM/Present.campaign")
+        assert !campaign_available("/GM/Missing.campaign")
+        assert !campaign_available("/GM/Linked/Present.campaign")
+        assert !campaign_available("/GM/Present.campaign/assets/Nested.campaign")
+    }
+}
+
 test "campaign browser never descends into packages and rejects stale or hidden selections" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/GM/Places/Game.campaign")?
@@ -74,6 +99,31 @@ test "the shared chooser refuses package interiors even from a supplied starting
 priv fn large_chooser(s: Browser, mut v: ui.View<Msg>) {
     let t = gmstyle.sea_glass(gmstyle.Preferences { contrast: true, scale: 2.0, reduced: true })
     draw_themed(s, t, mut v, { move m => move m })
+}
+
+priv fn input_browser(mut _browser: Browser, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    cmds
+}
+
+test "campaign browser icon tools keep accessible names and show a hover tooltip" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM")?
+        let browser = open("/GM", false)
+        load(mut browser)
+        let scene = ui.Scene.open<Msg>(256, 500.0, 720.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("files-/GM-0").child("folders")
+        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_chooser)
+        let home = root.child("home").child("action")
+        assert scene.a11y.speak(home).contains("Home")
+        let bounds = scene.rect_of(home) ?? fail std.sys.IoError { kind: .Invalid, path: "" }
+        scene.input_with(mut browser, .Move { x: bounds.x + bounds.w * 0.5, y: bounds.y + bounds.h * 0.5 },
+            large_chooser, input_browser)
+        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_chooser)
+        assert scene.a11y.speak(root.child("home-tooltip")).contains("Home")
+    }
 }
 
 test "Q09 a narrow image picker leaves room for filename, folder and paging actions at maximum text" {
