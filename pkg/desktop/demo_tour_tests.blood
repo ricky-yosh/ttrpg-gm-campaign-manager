@@ -17,7 +17,7 @@ priv fn tour_sample() -> TourSample {
 }
 
 priv fn draw_tour_sample(s: TourSample, mut v: ui.View<TourAction>) {
-    draw_tour(s.tour, s.campaign, s.epoch, s.hidden, s.anchorVisible, s.width, s.theme, mut v,
+    draw_tour(s.tour, s.campaign, s.epoch, s.hidden, s.anchorVisible, ui.Size { w: s.width, h: 192.0 }, s.theme, mut v,
         { move action => move action })
 }
 
@@ -185,6 +185,8 @@ test "the mounted walkthrough tracks usable controls and keyboard focus without 
         let .Some(card) = scene.rect_of(tour_card()) else { fail mismatch() }
         assert clipped(card, control).w == 0.0 && card.bottom() <= s.height
         let next = tour_step_id(s, "next")
+        let .Some(action) = scene.rect_of(next) else { fail mismatch() }
+        assert action.bottom() <= card.bottom() && card.bottom() - action.bottom() <= gmstyle.space(.Inset)
         assert scene.control(next).is_some() && scene.focused() == next
         scene.input_with(mut s, .Key { key:.Space }, command_view, command_input)
         assert s.c.drafts == drafts && s.c.cache.cursor == rev && s.press.is_none() && s.table.current == stopped()

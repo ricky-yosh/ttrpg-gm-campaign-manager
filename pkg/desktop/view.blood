@@ -81,7 +81,7 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     }
     let offer = !s.tour.active && tour_available(s)
     if offer {
-        draw_tour(s.tour, s.ctx.campaign, s.ctx.epoch, false, false, s.width, t, mut v,
+        draw_tour(s.tour, s.ctx.campaign, s.ctx.epoch, false, false, ui.Size { w: s.width, h: s.height }, t, mut v,
             { move action => .Tour(move action) })
     }
     let commandMessage = command_feedback(s)
