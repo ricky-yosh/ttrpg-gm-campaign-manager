@@ -312,8 +312,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 (action is .Show(intent) && (intent.action is .Pause || intent.action is .Blank)))
             if t.host > 1 && (s.c.shielded || s.c.isolated) && !safety { return }
             if action is .Panel(space, m) && (space != s.space || !has_panel(s, t) || !activity_action(m)) { return }
-            if action is .Activity(m) && activity_action(m) && !(m is .Follow(_) || m is .Reduced(_)) { return }
-            if action is .Activity(_) && t.host > 1 && (s.active != t.editor || s.tab != .Settings) { return }
+            if action is .Activity(m) && !(m is .Follow(_) || m is .Reduced(_)) { return }
             if t.host != 1 && (action is .Find || action is .PaletteClose ||
                 action is .PaletteMove(_) || action is .PalettePick(_) || action is .PaletteClear ||
                 action is .Query(_) || action is .Run) &&
@@ -367,6 +366,13 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
         sh.on_close(.Host(.Close(t)))
         sh.on_change { info => .Host(.Changed(t, info)) }
     }
+    for kind in [AuxiliaryKind.Settings, .Comparison] {
+        let slot = auxiliary_window(s.auxiliary.settings, s.auxiliary.comparison, kind)
+        if !slot.open { continue }
+        let title = if kind == .Settings { "Campaign GM · Settings" } else { "Campaign GM · Activity comparison" }
+        sh.window_with(auxiliary_id(kind), title, auxiliary_spec(s, slot.bound && slot.visible && auxiliary_allowed(s)))
+        sh.on_close(.Auxiliary(.Close(kind, slot.generation)))
+    }
     sh.on_quit(.Close)
 }
 
@@ -388,6 +394,17 @@ priv fn compact_view(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
 }
 
 priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
+    for kind in [AuxiliaryKind.Settings, .Comparison] {
+        if auxiliary_id(kind) != id { continue }
+        let slot = auxiliary_window(s.auxiliary.settings, s.auxiliary.comparison, kind)
+        if !slot.open { return }
+        let t = layout_theme(s)
+        let root = v.open_col("auxiliary", ui.Box.fill().with_gap(t.gap).with_pad_all(gmstyle.space(.Inset))
+            .with_style(gmstyle.style(mut v, t, .Chrome)))
+        defer v.end(move root)
+        let _ = auxiliary_view(kind, slot.generation, s, mut v)
+        return
+    }
     let .Some(h) = host_at(s.hosts, id) else { return }
     if !s.safe || (h.phase != .Mounted && h.phase != .Returning) { return }
     if id != 1 && gmlayout.host(s.layout, h.editor) != id { return }

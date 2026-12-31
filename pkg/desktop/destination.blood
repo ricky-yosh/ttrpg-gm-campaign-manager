@@ -21,7 +21,6 @@ priv fn destination_kind(name: str) -> gmlayout.Kind {
         "Maps" => .Map
         "Puzzles" => .Puzzle
         "Presenter" => .Table
-        "Settings" => .Settings
         _ => .Records
     }
 }
@@ -46,7 +45,16 @@ priv fn destination_select(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
 priv fn open_destination(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated || s.closeAsked || s.tab == .Import || layout_composing(s) { return }
     if name == "Activity" { open_activity(mut s, mut cmds); resize(mut s); s.changed = true; return }
-    if !(name is "Records" | "NPCs" | "Notes" | "Maps" | "Puzzles" | "Presenter" | "Settings") { return }
+    if name == "Settings" {
+        let owner = if s.hosts.dispatch.host != 0 { s.hosts.dispatch } else { ticket(s, 1, 0) }
+        if !accepts(s, owner) { return }
+        let result = auxiliary_open(mut s.auxiliary, .Settings,
+            AuxiliaryOrigin { owner, focus: s.focus }, auxiliary_allowed(s))
+        if result == .AlreadyOpen { s.auxiliaryBringToFront = .Some(.Settings) }
+        if result != .Rejected { s.changed = true }
+        return
+    }
+    if !(name is "Records" | "NPCs" | "Notes" | "Maps" | "Puzzles" | "Presenter") { return }
     let binding = gmlayout.Binding { kind: destination_kind(name), directory: destination_directory(name) }
     let pane = gmlayout.current_pane(s.layout)
     let editor: u64 = 0

@@ -115,6 +115,8 @@ test "unused artwork requires a confirmed private Settings action" {
     s.ctrl.trusted = false
     assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
     s.ctrl.trusted = true
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    mount_test_settings(mut s)
     assert settings_text(s).contains("Remove unused artwork")
     assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
     update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?

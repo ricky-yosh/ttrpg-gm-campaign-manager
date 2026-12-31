@@ -73,8 +73,9 @@ priv fn plan_walk() -> Vec<WalkPhase> {
         ] },
         WalkPhase { name:"plan-clear", actions:[
             .Click(plans), .Key('k',1), .Type("Settings"), .Key(13,0),
-            .PlanButton("Clear Undo/Redo"), .Capture("plan-clear-prompt"),
-            .PlanButton("Confirm Clear Undo/Redo"), .Capture("plan-cleared"),
+            .AuxiliaryPlanButton("Clear Undo/Redo"), .AuxiliaryCapture("plan-clear-prompt"),
+            .AuxiliaryPlanButton("Confirm Clear Undo/Redo"), .AuxiliaryCapture("plan-cleared"),
+            .AuxiliaryKey(27,0), .Capture("plan-settings-closed"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(plans), .Capture("plan-return"),
             .Key('k',1), .Type("Records"), .Key(13,0), .Capture("plan-draft-return"),
         ] },
@@ -85,7 +86,7 @@ priv fn plan_route(name: str) -> str {
     match name {
         "plan-draft" => ""
         "plan-draft-return" => "Records"
-        "plan-clear-prompt" | "plan-cleared" => "Settings"
+        "plan-clear-prompt" | "plan-cleared" => "Map"
         _ => "Map"
     }
 }
@@ -104,6 +105,15 @@ priv fn plan_ready(s: State, name: str) -> bool {
 priv fn plan_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let status = ui.key("root").child("status")
     let confirm = status.child("confirm")
+    if name == "plan-clear-prompt" {
+        if plan_button(scene,"Confirm Clear Undo/Redo")?.is_none() { fail issue("probe.plan-clear-prompt") }
+        return
+    }
+    if name == "plan-cleared" {
+        if plan_button(scene,"Clear Undo/Redo")?.is_none() ||
+            plan_button(scene,"Confirm Clear Undo/Redo")?.is_some() { fail issue("probe.plan-cleared") }
+        return
+    }
     if name == "plan-comparison" {
         let placement = false
         let entrance = false
@@ -139,7 +149,12 @@ priv fn plan_frame(s: State, sample: WalkObservation) -> bool {
         return s.tab == .Records && gmforms.selected(s.forms) == "session:twelve" &&
             draft.local.contains("Keep this draft.") && sample.caret == 16 && sample.anchor == 16
     }
-    if name == "plan-cleared" || name == "plan-clear-prompt" { return s.tab == .Settings && s.reverse.is_none() }
+    if name == "plan-cleared" || name == "plan-clear-prompt" {
+        return s.auxiliary.settings.open && s.tab == .Map && s.reverse.is_none()
+    }
+    if name == "plan-settings-closed" {
+        return !s.auxiliary.settings.open && s.tab == .Map && s.reverse.is_none() && sample.windowFocused
+    }
     if s.tab != .Map || !plans(s) || gmmap.selected(s.board) != "map:m" { return false }
     if !plan_prompt(name) { return s.reverse.is_none() }
     let .Some(action) = s.reverse else { return false }

@@ -42,13 +42,13 @@ test "palette cancellation preserves the query and Enter activates its selected 
         assert scene.focused() == query_id() && s.tab != .Settings
         scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert s.tab == .Settings && s.query.value.is_empty() && s.notice == "Opened Settings."
+        assert s.auxiliary.settings.open && s.tab != .Settings && s.query.value.is_empty() && s.notice == "Opened Settings."
         s.query.set("Map")
         scene.input_with(mut s, .Activate(cue_id()), command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert scene.focused() == query_id() && s.query.value == "Map"
         scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.focused() == cue_id() && s.query.value == "Map" && s.tab == .Settings
+        assert scene.focused() == cue_id() && s.query.value == "Map" && s.auxiliary.settings.open && s.tab != .Settings
     }
 }

@@ -298,7 +298,7 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
             let ready = if req.method.starts_with("access.") {
                 gmactivity.access_ready(s.activity, s.c, s.ctx, req.method, req.params)
             } else { gmactivity.settings_ready(s.activity, s.c, s.ctx, req.method) }
-            if s.tab != .Settings || !ready {
+            if !settings_active(s) || !ready {
                 reject_request(mut s, req, "conflict.version")
                 return
             }

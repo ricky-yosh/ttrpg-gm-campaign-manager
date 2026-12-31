@@ -1,7 +1,7 @@
 namespace desktop;
 
 priv fn artwork_root() -> ui.Id {
-    layout_parent(4).child("workspace").child("settings").child("settings")
+    ui.key("auxiliary").child("settings")
 }
 
 priv fn artwork_walk(fault: bool) -> Vec<WalkPhase> {
@@ -12,14 +12,14 @@ priv fn artwork_walk(fault: bool) -> Vec<WalkPhase> {
     [
         WalkPhase { name:"$key-open", actions:[
             .Until(1), .Key('k',1), .Type("Settings"), .Key(13,0),
-            .Click(start), .Capture("$key-ask"),
-            .Click(prompt.child("cancel")), .Capture("$key-cancel"),
+            .AuxiliaryClick(start), .AuxiliaryCapture("$key-ask"),
+            .AuxiliaryClick(prompt.child("cancel")), .AuxiliaryCapture("$key-cancel"),
         ] },
-        WalkPhase { name:"$key-review", actions:[.Click(start), .Capture("$key-review")] },
-        WalkPhase { name:"$key-changed", actions:[.Until(2), .Capture("$key-stale")] },
+        WalkPhase { name:"$key-review", actions:[.AuxiliaryClick(start), .AuxiliaryCapture("$key-review")] },
+        WalkPhase { name:"$key-changed", actions:[.Until(2), .AuxiliaryCapture("$key-stale")] },
         WalkPhase { name:"$key-remove", actions:[
-            .Click(start), .Capture("$key-ready"),
-            .Click(prompt.child("remove")), .Capture("$key-result"),
+            .AuxiliaryClick(start), .AuxiliaryCapture("$key-ready"),
+            .AuxiliaryClick(prompt.child("remove")), .AuxiliaryCapture("$key-result"),
         ] },
     ]
 }

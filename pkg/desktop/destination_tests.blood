@@ -39,9 +39,31 @@ test "destination commands create one tab per kind and preserve parallel editor 
     assert gmlayout.binding(s.layout, puzzle).kind == .Puzzle
     open_destination(mut s, "Presenter", mut cmds)
     assert gmlayout.binding(s.layout, gmlayout.active(s.layout)).kind == .Table
+    let beforeSettings = gmlayout.editors(s.layout).len()
+    s.ctrl.trusted = true
+    s.hosts.entries[0].phase = .Mounted
     open_destination(mut s, "Settings", mut cmds)
-    assert gmlayout.binding(s.layout, gmlayout.active(s.layout)).kind == .Settings
+    assert s.auxiliary.settings.open && gmlayout.editors(s.layout).len() == beforeSettings
     assert directory_caption(s, map) == "Map" && directory_caption(s, puzzle) == "Puzzles"
+}
+
+test "Settings opens in a dedicated window and repeat activation preserves its focus return" {
+    let s = destination_fixture()?
+    s.ctrl.trusted = true
+    s.hosts.entries[0].phase = .Mounted
+    let cmds = ui.Cmds.new<Msg>()
+    let focus = ui.key("settings-test").child("origin")
+    s.focus = focus
+    let active = s.active
+    let editors = gmlayout.editors(s.layout).len()
+    open_destination(mut s, "Settings", mut cmds)
+    assert s.auxiliary.settings.open && current_destination(s) == "Records"
+    assert s.tab != .Settings && s.active == active && gmlayout.editors(s.layout).len() == editors
+    let origin = s.auxiliary.settings.origin
+    s.focus = ui.key("settings-test").child("later")
+    open_destination(mut s, "Settings", mut cmds)
+    assert s.auxiliary.settings.origin == origin && s.auxiliaryBringToFront == .Some(.Settings)
+    assert origin.focus == focus && auxiliary_spec(s, true).screen_share_private == false
 }
 
 test "private layout reload restores directory scopes and sidebar width without creating duplicate editors" {

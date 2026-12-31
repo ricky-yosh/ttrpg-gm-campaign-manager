@@ -57,7 +57,8 @@ priv fn has_panel(s: State, t: Ticket) -> bool {
 
 priv fn activity_action(m: gmactivity.Msg) -> bool {
     m is .AgentWork(_) || m is .Pin(_) || m is .Close || m is .Options(_) || m is .Filter(_) || m is .Inspect { .. } ||
-        m is .Replay { .. } || m is .Dismiss || m is .DismissRecovery { .. } || m is .Back ||
+        m is .PopOutComparison { .. } || m is .Replay { .. } || m is .Dismiss ||
+        m is .DismissRecovery { .. } || m is .Back ||
         m is .Follow(_) || m is .Reduced(_)
 }
 

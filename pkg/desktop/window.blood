@@ -175,7 +175,7 @@ priv fn resources(mut s: State, mut r: ui.app.Runner<u64, Msg>)
     if !s.copy.is_empty() {
         let frozen = std.mem.replace(mut s.copy, "")
         let origin = std.mem.replace(mut s.hosts.copy, Ticket {})
-        if s.tab != .Settings || !accepts(s, origin) || !origin_available(s, origin) { fail issue("window.unavailable") }
+        if !settings_active(s) || !accepts(s, origin) || !origin_available(s, origin) { fail issue("window.unavailable") }
         let .Some(index) = r.find_slot(origin.host) else { fail issue("window.closed") }
         let slot = r.take_slot(index)
         if move slot is .Some(w) {
@@ -206,6 +206,10 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
     needs { ipc.Native, routing.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc, ui.WindowHost, vault.Native } {
     let now = ipc.now_ms()
     s.ctx.nowMs = now
+    if s.auxiliaryFocusReturn.take() is .Some(origin) && accepts(s, origin.owner) && origin_available(s, origin.owner) &&
+        !origin.focus.is_none() {
+        let _ = r.send(mut s, origin.owner.host, .Host(.Focus(origin.focus)), on)
+    }
     if s.safe { feedback(mut s, mut r, now) }
     controls(mut s, mut link, mut channel, now) catch {
         e => { s.notice = explain(e.kind); lose(mut s, mut link, mut channel) }
@@ -226,6 +230,12 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
                 if e.kind != "window.unavailable" { lose(mut s, mut link, mut channel) }
             }
         }
+    }
+    auxiliary_reconcile(mut s)
+    auxiliary_service(mut s, mut r)
+    if s.auxiliaryBringToFront.take() is .Some(kind) && auxiliary_allowed(s) {
+        let slot = auxiliary_window(s.auxiliary.settings, s.auxiliary.comparison, kind)
+        let _ = auxiliary_bring_to_front(mut r, slot)
     }
     redraw(mut s, mut r, now)
     r.set_idle_wait_ms(if !s.ctrl.method.is_empty() { 4 } else { 40 })

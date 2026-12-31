@@ -101,7 +101,7 @@ priv fn round_trip(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
             fail issue("probe.return")
         }
         let serial = s.serial
-        if !r.send(mut s, 1, .Native(old, .Open(.Settings)), on) ||
+        if !r.send(mut s, 1, .Native(old, .Layout(.Destination("Settings"))), on) ||
             !r.send(mut s, 1, .Native(side, .Close), on) || s.serial != serial || s.closeAsked {
             fail issue("probe.stale")
         }

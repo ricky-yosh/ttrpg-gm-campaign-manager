@@ -212,9 +212,8 @@ priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Con
             gmpuzzle.draw_for(s.puzzle, id, s.c, ctx, t, bounds.w, shortcuts, mut view) { move m => .Puzzle(move m) }
         }
         .Settings => v.col("settings", ui.Box.fill()) { mut view =>
-            if id == s.active {
-                gmactivity.settings(s.activity, s.c, ctx, mut view) { move m => .Activity(move m) }
-            } else { gmstyle.button(mut view, t, "activate", "Open settings", .Open(.Settings)) }
+            gmstyle.text(mut view, t, "private-settings", "Settings open in a separate GM window.", .Status)
+            gmstyle.button(mut view, t, "activate", "Open settings", .Layout(.Destination("Settings")))
         }
         .Import => v.col("browser", ui.Box.fill()) { mut view =>
             launchpad.draw_themed(files, t, mut view) { move m => .File(move m) }

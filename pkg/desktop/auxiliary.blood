@@ -1,0 +1,307 @@
+namespace desktop;
+
+priv const SETTINGS_WINDOW_ID: u64 = 0x7fff_ffff_ffff_ff01;
+priv const COMPARISON_WINDOW_ID: u64 = 0x7fff_ffff_ffff_ff02;
+
+@derive(Copy, std.Eq)
+priv enum AuxiliaryKind { Settings, Comparison }
+
+@derive(Copy, std.Eq)
+priv struct AuxiliaryOrigin {
+    owner: Ticket = Ticket {},
+    focus: ui.Id = ui.Id.none(),
+}
+
+@derive(Copy, std.Eq)
+priv struct AuxiliaryWindow {
+    kind: AuxiliaryKind,
+    generation: u64 = 0,
+    open: bool = false,
+    origin: AuxiliaryOrigin = AuxiliaryOrigin {},
+    expired: bool = false,
+    handle: u64 = 0,
+    bound: bool = false,
+    visible: bool = false,
+    reveal: bool = false,
+}
+
+@derive(Copy, std.Eq)
+priv struct AuxiliaryBinding { handle: u64, generation: u64 }
+
+priv struct AuxiliaryWindows {
+    serial: u64 = 0,
+    settings: AuxiliaryWindow = AuxiliaryWindow { kind: .Settings },
+    comparison: AuxiliaryWindow = AuxiliaryWindow { kind: .Comparison },
+    comparisonSelection: Option<gmactivity.ComparisonSelection> = .None,
+    retired: Vec<AuxiliaryBinding> = [],
+}
+
+@derive(Copy, std.Eq)
+priv enum AuxiliaryOpen { Opened, AlreadyOpen, Rejected }
+
+@derive(Copy, std.Eq)
+priv struct AuxiliaryReturn {
+    kind: AuxiliaryKind,
+    generation: u64,
+    origin: AuxiliaryOrigin,
+}
+
+priv enum AuxiliaryMessage {
+    Close(AuxiliaryKind, u64)
+    Settings(u64, gmactivity.Msg)
+}
+
+priv fn auxiliary_id(kind: AuxiliaryKind) -> u64 {
+    if kind == .Settings { SETTINGS_WINDOW_ID } else { COMPARISON_WINDOW_ID }
+}
+
+priv fn auxiliary_window(settings: AuxiliaryWindow, comparison: AuxiliaryWindow, kind: AuxiliaryKind) -> AuxiliaryWindow {
+    if kind == .Settings { settings } else { comparison }
+}
+
+priv fn auxiliary_set(mut windows: AuxiliaryWindows, kind: AuxiliaryKind, window: AuxiliaryWindow) {
+    if kind == .Settings { windows.settings = window } else { windows.comparison = window }
+}
+
+priv fn auxiliary_open(mut windows: AuxiliaryWindows, kind: AuxiliaryKind, origin: AuxiliaryOrigin,
+    permitted: bool) -> AuxiliaryOpen {
+    if !permitted || origin.owner.host == 0 || origin.owner.generation == 0 { return .Rejected }
+    let current = auxiliary_window(windows.settings, windows.comparison, kind)
+    if current.open { return .AlreadyOpen }
+    windows.serial += 1
+    let focus = if origin.focus.is_none() || origin.focus == query_id() { cue_id() } else { origin.focus }
+    auxiliary_set(mut windows, kind, AuxiliaryWindow {
+        kind, generation: windows.serial, open: true, origin: AuxiliaryOrigin { owner: origin.owner, focus }, reveal: true,
+    })
+    .Opened
+}
+
+priv fn auxiliary_close(mut windows: AuxiliaryWindows, kind: AuxiliaryKind, generation: u64)
+    -> Option<AuxiliaryReturn> {
+    let current = auxiliary_window(windows.settings, windows.comparison, kind)
+    if !current.open || current.generation != generation { return .None }
+    if current.bound { windows.retired.push(AuxiliaryBinding { handle: current.handle, generation: current.generation }) }
+    auxiliary_set(mut windows, kind, AuxiliaryWindow { kind, generation: current.generation })
+    if kind == .Comparison { windows.comparisonSelection = .None }
+    .Some(AuxiliaryReturn { kind, generation: current.generation, origin: current.origin })
+}
+
+priv fn auxiliary_clear(mut windows: AuxiliaryWindows, kind: AuxiliaryKind) -> Option<AuxiliaryReturn> {
+    let current = auxiliary_window(windows.settings, windows.comparison, kind)
+    if !current.open { return .None }
+    auxiliary_close(mut windows, kind, current.generation)
+}
+
+priv fn auxiliary_current(settings: AuxiliaryWindow, comparison: AuxiliaryWindow, kind: AuxiliaryKind, generation: u64) -> bool {
+    let current = auxiliary_window(settings, comparison, kind)
+    current.open && current.generation == generation
+}
+
+priv fn auxiliary_handle_matches(slot: AuxiliaryWindow, handle: u64) -> bool {
+    slot.bound && slot.handle == handle
+}
+
+priv fn auxiliary_bound_window(slot: AuxiliaryWindow, handle: u64, show: bool) -> AuxiliaryWindow {
+    AuxiliaryWindow { kind: slot.kind, generation: slot.generation, open: slot.open, origin: slot.origin,
+        expired: slot.expired, handle, bound: true, visible: show, reveal: false }
+}
+
+priv fn auxiliary_open_comparison(mut windows: AuxiliaryWindows, origin: AuxiliaryOrigin,
+    revision: u64, target: str, permitted: bool) -> AuxiliaryOpen {
+    let result = auxiliary_open(mut windows, .Comparison, origin, permitted)
+    if result != .Rejected {
+        windows.comparisonSelection = .Some(gmactivity.open_comparison(revision, target))
+        windows.comparison.expired = false
+    }
+    result
+}
+
+priv fn auxiliary_settings_open(s: State) -> bool {
+    auxiliary_allowed(s) && s.auxiliary.settings.open
+}
+
+priv fn settings_active(s: State) -> bool {
+    auxiliary_settings_open(s) && s.auxiliary.settings.bound && accepts(s, s.auxiliary.settings.origin.owner)
+}
+
+priv fn leave_private_settings(mut s: State) {
+    if s.privateCall is .Some(queued) && queued.port == .Activity {
+        if s.privateCall.take() is .Some(req) { refused(mut s, req.port, req.method, "settings.cancelled") }
+        s.hosts.control = Ticket {}
+    }
+    s.copy = ""
+    s.hosts.copy = Ticket {}
+    gmactivity.leave_settings(mut s.activity)
+}
+
+priv fn dismiss_auxiliary(mut s: State, kind: AuxiliaryKind) {
+    if auxiliary_clear(mut s.auxiliary, kind).is_none() { return }
+    if kind == .Settings { leave_private_settings(mut s) }
+    if s.auxiliaryBringToFront == .Some(kind) { s.auxiliaryBringToFront = .None }
+    s.changed = true
+}
+
+priv fn auxiliary_allowed(s: State) -> bool {
+    s.safe && s.ctrl.trusted && !s.c.isolated && !s.c.shielded && !s.closeAsked
+}
+
+priv fn auxiliary_reconcile(mut s: State) {
+    if !auxiliary_allowed(s) {
+        dismiss_auxiliary(mut s, .Settings)
+        dismiss_auxiliary(mut s, .Comparison)
+        s.auxiliaryBringToFront = .None
+        s.auxiliaryFocusReturn = .None
+        return
+    }
+    if s.auxiliary.settings.open && !accepts(s, s.auxiliary.settings.origin.owner) {
+        dismiss_auxiliary(mut s, .Settings)
+    }
+    if !s.auxiliary.comparison.open { return }
+    if s.c.cache.stale || s.c.cache.blocked {
+        dismiss_auxiliary(mut s, .Comparison)
+        return
+    }
+    if !client.ready(s.c) { return }
+    let .Some(selection) = s.auxiliary.comparisonSelection.clone() else {
+        dismiss_auxiliary(mut s, .Comparison)
+        return
+    }
+    let view = client.View { editor: s.active, ..s.ctx.view.clone() }
+    if gmactivity.resolve_comparison(mut selection, s.c, view, true).is_none() && !s.auxiliary.comparison.expired {
+        s.auxiliary.comparison.expired = true
+        s.changed = true
+    }
+}
+
+priv fn auxiliary_event(mut s: State, move message: AuxiliaryMessage, mut cmds: ui.Cmds<Msg>) {
+    match move message {
+        .Close(kind, generation) => {
+            let .Some(returned) = auxiliary_close(mut s.auxiliary, kind, generation) else { return }
+            if kind == .Settings { leave_private_settings(mut s) }
+            if s.auxiliaryBringToFront == .Some(kind) { s.auxiliaryBringToFront = .None }
+            s.changed = true
+            if accepts(s, returned.origin.owner) && !returned.origin.focus.is_none() {
+                s.auxiliaryFocusReturn = .Some(returned.origin)
+            }
+        }
+        .Settings(generation, child) => {
+            if !auxiliary_current(s.auxiliary.settings, s.auxiliary.comparison, .Settings, generation) || !auxiliary_allowed(s) { return }
+            let slot = s.auxiliary.settings
+            if !slot.bound || !client.ready(s.c) { return }
+            if !accepts(s, slot.origin.owner) {
+                dismiss_auxiliary(mut s, .Settings)
+                return
+            }
+            let old = std.mem.replace(mut s.hosts.dispatch, slot.origin.owner)
+            defer { s.hosts.dispatch = old }
+            dispatch(mut s, .Activity(move child), mut cmds)
+        }
+    }
+}
+
+priv fn auxiliary_spec(s: State, visible: bool) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size.new(680.0, 720.0), visible, close: .Ask },
+        capacity: 1024,
+        theme: gmstyle.window_theme(),
+        motion: if s.c.reduced || s.hosts.preferences.reduced { .Reduced } else { .Full },
+    }
+}
+
+priv fn draw_settings_auxiliary(s: State, mut v: ui.View<Msg>) {
+    if !auxiliary_allowed(s) { return }
+    v.describe_pane_title("Settings")
+    let generation = s.auxiliary.settings.generation
+    v.key(.Escape, ui.Mods {}, .Auxiliary(.Close(.Settings, generation)))
+    if !client.ready(s.c) {
+        gmstyle.text(mut v, layout_theme(s), "sync", "Reconnecting to the campaign…", .Status)
+        return
+    }
+    gmactivity.settings(s.activity, s.c, s.ctx, mut v) { move message => .Auxiliary(.Settings(generation, move message)) }
+}
+
+priv fn draw_comparison_auxiliary(s: State, mut v: ui.View<Msg>) {
+    if !auxiliary_allowed(s) { return }
+    v.describe_pane_title("Activity comparison")
+    let generation = s.auxiliary.comparison.generation
+    v.key(.Escape, ui.Mods {}, .Auxiliary(.Close(.Comparison, generation)))
+    let .Some(selection) = s.auxiliary.comparisonSelection.clone() else { return }
+    let view = client.View { editor: s.active, ..s.ctx.view.clone() }
+    gmactivity.draw_comparison(selection, s.c, view,
+        client.ready(s.c) && !s.auxiliary.comparison.expired, layout_theme(s), mut v)
+}
+
+priv fn auxiliary_view(kind: AuxiliaryKind, generation: u64, s: State, mut v: ui.View<Msg>) -> bool {
+    if !auxiliary_current(s.auxiliary.settings, s.auxiliary.comparison, kind, generation) || !auxiliary_allowed(s) { return false }
+    match kind {
+        .Settings => draw_settings_auxiliary(s, mut v)
+        .Comparison => draw_comparison_auxiliary(s, mut v)
+    }
+    true
+}
+
+priv fn auxiliary_bring_to_front(mut runner: ui.app.Runner<u64, Msg>, slot: AuxiliaryWindow) -> bool
+    needs { ui.WindowHost, routing.Native } {
+    if !slot.open || !slot.bound { return false }
+    let id = auxiliary_id(slot.kind)
+    if !runner.is_open(id) { return false }
+    runner.with_window(id) { mut window => window.set_visible(true) }
+}
+
+priv fn auxiliary_retire_all(mut windows: AuxiliaryWindows) needs { routing.Native } {
+    auxiliary_drain_retired(mut windows)
+    for kind in [AuxiliaryKind.Settings, .Comparison] {
+        let slot = auxiliary_window(windows.settings, windows.comparison, kind)
+        if slot.bound { routing.retire(slot.handle, slot.generation) }
+        auxiliary_set(mut windows, kind, AuxiliaryWindow { kind, generation: slot.generation })
+    }
+}
+
+priv fn auxiliary_drain_retired(mut windows: AuxiliaryWindows) needs { routing.Native } {
+    let retired = std.mem.replace(mut windows.retired, [])
+    for binding in move retired { routing.retire(binding.handle, binding.generation) }
+}
+
+priv fn auxiliary_service(mut s: State, mut runner: ui.app.Runner<u64, Msg>)
+    needs { routing.Native, ui.WindowHost } {
+    auxiliary_drain_retired(mut s.auxiliary)
+    for kind in [AuxiliaryKind.Settings, .Comparison] {
+        let slot = auxiliary_window(s.auxiliary.settings, s.auxiliary.comparison, kind)
+        if !slot.open { continue }
+        let id = auxiliary_id(kind)
+        if runner.has_open_error(id) {
+            dismiss_auxiliary(mut s, kind)
+            s.notice = "Couldn’t open that auxiliary window."
+            s.changed = true
+            continue
+        }
+        if !runner.is_open(id) { runner.wake_now(); continue }
+        let handle = runner.window_handle(id)
+        if auxiliary_handle_matches(slot, handle) {
+            if slot.reveal {
+                let _ = runner.with_window(id) { mut window => window.set_visible(true) }
+                let current = slot
+                current.reveal = false
+                current.visible = true
+                auxiliary_set(mut s.auxiliary, kind, current)
+                s.changed = true
+            }
+            continue
+        }
+        if slot.bound { routing.retire(slot.handle, slot.generation) }
+        if !routing.bind_private(handle, slot.generation) {
+            dismiss_auxiliary(mut s, kind)
+            s.notice = "Couldn’t secure that auxiliary window."
+            s.changed = true
+            continue
+        }
+        let current = auxiliary_window(s.auxiliary.settings, s.auxiliary.comparison, kind)
+        if !current.open || current.generation != slot.generation { routing.retire(handle, slot.generation); continue }
+        let show = current.reveal
+        if show { let _ = runner.with_window(id) { mut window => window.set_visible(true) } }
+        let bound = auxiliary_bound_window(current, handle, show)
+        auxiliary_set(mut s.auxiliary, kind, bound)
+        s.changed = true
+    }
+    auxiliary_drain_retired(mut s.auxiliary)
+}

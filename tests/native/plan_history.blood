@@ -221,7 +221,7 @@ priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env
     let both = t.state()
     let fifth = plan_group(mut t,added,both,"history.undo","10",scene)
     assert both.get("stacks") == stacks(["brass","iron",third.clone(),"rename"],[fifth.clone()])
-    visible_steps(mut t,"plan-clear",["plan-clear-prompt","plan-cleared","plan-return","plan-draft-return"])
+    visible_steps(mut t,"plan-clear",["plan-clear-prompt","plan-cleared","plan-settings-closed","plan-return","plan-draft-return"])
     let cleared = both.put("stacks",empty_history())
     assert t.state() == cleared && t.stop().is_empty()
     t.mode = .Release

@@ -24,6 +24,11 @@ priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
         let _ = s.hosts.queries.remove(s.hosts.dispatch.editor)
     } else { s.query.set("") }
     palette_dismiss(mut s)
+    if s.hosts.dispatch.host <= 1 && name == "Settings" {
+        open_destination(mut s, "Settings", mut cmds)
+        s.notice = if auxiliary_settings_open(s) { "Opened Settings." } else { "Settings is unavailable." }
+        return
+    }
     if s.hosts.dispatch.host <= 1 && layout_run(mut s, name, mut cmds) { return }
     if name == "Agent Activity" {
         open_activity(mut s, mut cmds)
@@ -73,6 +78,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
     match move msg {
         .Native(_, _) | .Placement(_, _) | .Escape(_) => fail issue("access.denied")
         .Host(event) => host_event(mut s, move event, mut cmds)
+        .Auxiliary(message) => auxiliary_event(mut s, move message, mut cmds)
         .Page(down) => {
             s.pageOrigin = s.hosts.dispatch
             s.page = .Some(down)
@@ -211,10 +217,21 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         }
         .Panel(_, m) | .Activity(m) => {
             if m is .Back { replay_back(mut s, mut cmds); return }
+            if m is .PopOutComparison { .. } {
+                let .PopOutComparison { revision, id } = m else { return }
+                let owner = if s.hosts.dispatch.host != 0 { s.hosts.dispatch } else { ticket(s, 1, s.active) }
+                if !auxiliary_allowed(s) || !accepts(s, owner) || !client.ready(s.c) { return }
+                let _ = gmactivity.update(mut s.activity, mut s.c, s.ctx, m.clone())?
+                let result = auxiliary_open_comparison(mut s.auxiliary,
+                    AuxiliaryOrigin { owner, focus: s.focus }, revision, id, true)
+                if result == .AlreadyOpen { s.auxiliaryBringToFront = .Some(.Comparison) }
+                if result != .Rejected { s.changed = true }
+                return
+            }
             if m is .Replay { .. } && !replay_ready(s) { return }
-            if m is .Access(_) && (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
+            if m is .Access(_) && (!settings_active(s) || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if (m is .Ask(_) || m is .Confirm(_)) &&
-                (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
+                (!settings_active(s) || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if m is .CancelPreview || m is .CloseReports { s.copy = "" }
             let effect = gmactivity.update(mut s.activity, mut s.c, s.ctx, move m)?
             act(mut s, .Activity, move effect, mut cmds)?

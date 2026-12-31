@@ -109,7 +109,6 @@ priv fn editor_activate(mut s: State, editor: u64) -> bool {
     dismiss(mut s.table)
     let _ = gmforms.dismiss_preview(mut s.forms)
     let _ = cancel_reversal(mut s)
-    if s.tab == .Settings { gmactivity.leave_settings(mut s.activity) }
     s.copy = ""
     let key = std.mem.replace(mut s.ctx.key, "")
     if !exchange(mut s, editor) { s.ctx.key = key; return false }
