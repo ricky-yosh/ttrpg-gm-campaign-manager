@@ -69,7 +69,6 @@ priv struct MetadataRequest { id: str, version: str }
 @derive(std.Json)
 priv struct Metadata { id: str, version: str, digest: str, size: u64, width: u64, height: u64 }
 
-/// Inspect only an authorized version. A hash is never its own read grant.
 priv fn metadata(owner: Owner, session: wire.Session, raw: str) -> str
     needs { vault.Native } fails { contract.Problem } {
     let request = decode<MetadataRequest>(raw)?

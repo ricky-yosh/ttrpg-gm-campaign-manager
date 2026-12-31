@@ -80,7 +80,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
             min: .Some(ui.Size.new(500.0, 360.0)),
             visible: s.visible, close: .Ask,
         },
-        screen_share_private: true, theme: gmstyle.window_theme(),
+        theme: gmstyle.window_theme(),
         motion: if s.theme.prefs.reduced { .Reduced } else { .Full },
     })
     sh.on_close(.Quit)
@@ -95,8 +95,6 @@ priv fn creation_block(s: State) -> str {
     ""
 }
 
-/// Rune keeps transient marked text in the scene, outside the committed
-/// field value. Sample it before accepting even a same-turn Create action.
 priv fn capture_name(mut s: State, scene: ui.Scene<Msg>) -> bool {
     let field = ui.key("launcher").child("content").child("new").child("name")
     let composing = scene.eph.preedit is .Some(mark) && mark.field == field
@@ -116,9 +114,6 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
     cmds
 }
 
-// Rune's Tab list clips offscreen rows. The chooser has one scroll pane,
-// one name field and primary actions. Disabled labels have no message.
-// Use declaration order only to reveal a candidate, never to activate it.
 priv fn traverse(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
     let .Some(step) = s.visit.take() else { return false }
     if !s.visible || s.pending.is_some() || s.browser.pending || s.composing || scene.eph.preedit.is_some() ||
@@ -207,7 +202,6 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
-    // A newer input supersedes any queued scroll or focus continuation.
     s.visit = .None
     s.page = .None
     match move msg {
@@ -234,8 +228,6 @@ priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
             if launchpad.update(mut s.browser, move event) is .Some(path) {
                 s.pending = .Some(Request { path })
             }
-            // A delayed row activation can refer to a page that was replaced
-            // after a refusal. Keep the guidance until the browser accepts it.
             if !choosing || s.browser.pending || s.pending.is_some() { s.message = "" }
         }
     }
@@ -254,7 +246,6 @@ priv fn launch(path: str) -> bool needs { ipc.Native } fails { contract.Problem 
     reply.launched
 }
 
-/// The owner returns a closed failure kind. Never render raw error data.
 priv fn open_failure(kind: str, created: bool) -> str {
     let reason = match kind {
         "storage.corrupt" => "Campaign quarantined. Keep it intact. Restore a verified backup to a new name with campaign restore."

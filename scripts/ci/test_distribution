@@ -1,0 +1,149 @@
+#!/bin/bash
+set -euo pipefail
+unset CDPATH
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+need() { command -v "$1" >/dev/null 2>&1 || { echo "test_distribution: missing $1" >&2; exit 1; }; }
+need jq
+need shasum
+refresh_package() {
+    local archive=$1 digest=$2 checksum=$3 manifest=$4
+    digest=$(shasum -a 256 "$archive" | awk '{print $1}')
+    printf '%s  %s\n' "$digest" "$(basename "$archive")" > "$checksum"
+    jq --arg digest "$digest" '.sha256=$digest' "$manifest" > "$work/refresh.json"
+    mv "$work/refresh.json" "$manifest"
+}
+work=$(mktemp -d "${TMPDIR:-/tmp}/cgm-distribution-test.XXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+commit=0123456789abcdef0123456789abcdef01234567
+version=$(cat VERSION)
+assets="$work/assets"
+mkdir "$assets"
+for target in macos-arm64 linux-x86_64; do
+    case "$target" in
+        macos-arm64) base="Campaign-GM-$version-$target-${commit:0:8}"; signing=ad-hoc; launcher=passed; appkit=passed ;;
+        linux-x86_64) base="Campaign-GM-Headless-$version-$target-${commit:0:8}"; signing=unsigned; launcher=not-applicable; appkit=not-applicable ;;
+    esac
+    folder="$assets/verified-$base"
+    mkdir "$folder"
+    archive="$base.zip"
+    [ "$target" != linux-x86_64 ] || archive="$base.tar.gz"
+    printf 'fixture %s\n' "$target" > "$folder/$archive"
+    digest=$(shasum -a 256 "$folder/$archive" | awk '{print $1}')
+    printf '%s  %s\n' "$digest" "$archive" > "$folder/$archive.sha256"
+    if [ "$target" = macos-arm64 ]; then names='campaign campaign-gm campaign-launcher campaign-player campaign-puzzle campaign-owner'
+    else names='campaign campaign-owner'; fi
+    binaries=$(for name in $names; do printf '%s\n' "$name"; done | jq -R . | jq -s 'map({key:.,value:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})|from_entries')
+    jq -n --arg archive "$archive" --arg digest "$digest" --arg version "$version" \
+        --arg commit "$commit" --arg target "$target" --arg signing "$signing" \
+        --arg launcher "$launcher" --arg appkit "$appkit" --argjson binaries "$binaries" \
+        '{archive:$archive,sha256:$digest,version:$version,commit:$commit,target:$target,signing:$signing,build:12301,compiler:"blood fixture",binaries:$binaries,verification:{status:"verified",run:"4242",suite:"full",ownerCli:"passed",launcherArguments:$launcher,appKitStartup:$appkit}}' \
+        > "$folder/$base.json"
+done
+
+GITHUB_REF_NAME="v$version" GITHUB_RUN_ID=4242 scripts/ci/distribution check-release "$assets" "$commit"
+if GITHUB_REF_NAME="v$version" GITHUB_RUN_ID=4242 scripts/ci/distribution check-release "$assets" "${commit%?}8" >/dev/null 2>&1; then
+    echo 'test_distribution: accepted a mismatched commit' >&2
+    exit 1
+fi
+
+mac_manifest="$assets/verified-Campaign-GM-$version-macos-arm64-${commit:0:8}/Campaign-GM-$version-macos-arm64-${commit:0:8}.json"
+jq '.verification.suite="focused"' "$mac_manifest" > "$work/manifest.json"
+mv "$work/manifest.json" "$mac_manifest"
+if GITHUB_REF_NAME="v$version" GITHUB_RUN_ID=4242 scripts/ci/distribution check-release "$assets" "$commit" >/dev/null 2>&1; then
+    echo 'test_distribution: accepted a focused suite as release qualification' >&2
+    exit 1
+fi
+
+jq '.verification.suite="full"' "$mac_manifest" > "$work/manifest.json"
+mv "$work/manifest.json" "$mac_manifest"
+archive="$assets/verified-Campaign-GM-$version-macos-arm64-${commit:0:8}/Campaign-GM-$version-macos-arm64-${commit:0:8}.zip"
+printf 'tampered\n' >> "$archive"
+if GITHUB_REF_NAME="v$version" GITHUB_RUN_ID=4242 scripts/ci/distribution check-release "$assets" "$commit" >/dev/null 2>&1; then
+    echo 'test_distribution: accepted an archive with a mismatched digest' >&2
+    exit 1
+fi
+
+unsafe="$work/unsafe"
+mkdir "$unsafe"
+case $(uname -sm) in
+    'Darwin arm64')
+        target=macos-arm64
+        signing=ad-hoc
+        base="Campaign-GM-$version-$target-${commit:0:8}"
+        root="$work/package/Campaign GM.app"
+        mkdir -p "$root/Contents/MacOS" "$root/Contents/Resources" "$root/Contents/_CodeSignature"
+        printf '<plist><dict/></plist>\n' > "$root/Contents/Info.plist"
+        printf 'fixture\n' > "$root/Contents/Resources/LICENSE"
+        jq -n --arg commit "$commit" '{revision:$commit,build:12301,compiler:"blood fixture"}' > "$root/Contents/Resources/manifest.json"
+        printf 'seal\n' > "$root/Contents/_CodeSignature/CodeResources"
+        for name in campaign campaign-launcher campaign-gm campaign-player campaign-puzzle; do printf 'fixture\n' > "$root/Contents/MacOS/$name"; chmod 755 "$root/Contents/MacOS/$name"; done
+        ln -s ../../../../outside "$root/Contents/MacOS/campaign-owner"
+        archive="$unsafe/$base.zip"
+        (cd "$work/package" && zip -y -qr "$archive" 'Campaign GM.app')
+        names='campaign campaign-gm campaign-launcher campaign-player campaign-puzzle campaign-owner'
+        ;;
+    'Linux x86_64')
+        target=linux-x86_64
+        signing=unsigned
+        base="Campaign-GM-Headless-$version-$target-${commit:0:8}"
+        root="$work/package/Campaign GM Headless"
+        mkdir -p "$root"
+        printf 'fixture\n' > "$root/campaign"
+        chmod 755 "$root/campaign"
+        ln -s ../outside "$root/campaign-owner"
+        jq -n --arg commit "$commit" '{revision:$commit,build:12301,compiler:"blood fixture",files:{campaign:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "campaign-owner":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' > "$root/manifest.json"
+        printf 'fixture\n' > "$root/LICENSE"
+        archive="$unsafe/$base.tar.gz"
+        tar -czf "$archive" -C "$work/package" 'Campaign GM Headless'
+        names='campaign campaign-owner'
+        ;;
+    *) echo 'test_distribution: unsupported host' >&2; exit 1 ;;
+esac
+digest=$(shasum -a 256 "$archive" | awk '{print $1}')
+printf '%s  %s\n' "$digest" "$(basename "$archive")" > "$archive.sha256"
+binaries=$(for name in $names; do printf '%s\n' "$name"; done | jq -R . | jq -s 'map({key:.,value:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})|from_entries')
+jq -n --arg archive "$(basename "$archive")" --arg digest "$digest" --arg version "$version" \
+    --arg commit "$commit" --arg target "$target" --arg signing "$signing" --argjson binaries "$binaries" \
+    '{archive:$archive,sha256:$digest,version:$version,commit:$commit,target:$target,signing:$signing,build:12301,compiler:"blood fixture",binaries:$binaries,verification:{status:"unverified"}}' \
+    > "$unsafe/$base.json"
+if scripts/ci/distribution verify "$unsafe" "$commit" >/dev/null 2>&1; then
+    echo 'test_distribution: extracted an archive containing a link' >&2
+    exit 1
+fi
+
+manifest="$unsafe/$base.json"
+checksum="$archive.sha256"
+if [ "$target" = macos-arm64 ]; then
+    printf 'unexpected\n' > "$root/Contents/unexpected"
+    rm -f "$archive"
+    (cd "$work/package" && zip -y -qr "$archive" 'Campaign GM.app')
+else
+    printf 'unexpected\n' > "$root/unexpected"
+    rm -f "$archive"
+    tar -czf "$archive" -C "$work/package" 'Campaign GM Headless'
+fi
+refresh_package "$archive" '' "$checksum" "$manifest"
+if scripts/ci/distribution verify "$unsafe" "$commit" >/dev/null 2>&1; then
+    echo 'test_distribution: accepted a package with an unexpected member' >&2
+    exit 1
+fi
+
+rm -f "$root/Contents/MacOS/campaign-owner" "$root/campaign-owner" "$root/Contents/unexpected" "$root/unexpected"
+if [ "$target" = macos-arm64 ]; then
+    printf 'fixture\n' > "$root/Contents/MacOS/campaign-owner"
+    chmod 777 "$root/Contents/MacOS/campaign-owner" "$root/Contents/MacOS/campaign"
+    rm -f "$archive"
+    (cd "$work/package" && zip -y -qr "$archive" 'Campaign GM.app')
+else
+    printf 'fixture\n' > "$root/campaign-owner"
+    chmod 777 "$root/campaign-owner" "$root/campaign"
+    rm -f "$archive"
+    tar -czf "$archive" -C "$work/package" 'Campaign GM Headless'
+fi
+refresh_package "$archive" '' "$checksum" "$manifest"
+if scripts/ci/distribution verify "$unsafe" "$commit" >/dev/null 2>&1; then
+    echo 'test_distribution: accepted an archive with unsafe permissions' >&2
+    exit 1
+fi
+printf 'Distribution checks rejected mismatched commit, focused suite, tampering, links, extra members and unsafe modes.\n'

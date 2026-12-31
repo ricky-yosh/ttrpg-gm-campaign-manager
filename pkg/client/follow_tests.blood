@@ -178,7 +178,6 @@ test "J2-L.8 a client behind a privacy or sync barrier cannot reproject its last
         let view = full_view()
         assert entries(state).len() == 1 && detail_for(state, 21, "pin:mill", view).is_some()
         assert frame(mut state, view, 201).highlights.len() == 1
-        // Keep the data present. A blocked transport enters stale through disconnect.
         state.isolated = reason == "isolated"
         state.shielded = reason == "shielded"
         if reason == "stale" { state.cache.stale = true }

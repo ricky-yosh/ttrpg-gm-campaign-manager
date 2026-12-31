@@ -1,6 +1,6 @@
 namespace desktop;
 
-test "a named workspace keeps one keyboard action on every navigation edge" {
+test "a named workspace keeps one keyboard action above both sidebar modes" {
     let s = chrome_fixture(940.0, 600.0, 1.5)?
     let cmds = ui.Cmds.new<Msg>()
     let name = "Session prep and notes for the last ferry"
@@ -15,12 +15,11 @@ test "a named workspace keeps one keyboard action on every navigation edge" {
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let root = ui.key("root").child("arrangement")
-    let rail = root.child("nav-frame").child("navigation")
+    let rail = root.child("workspaces").child("navigation")
     let item = rail.child("space-$current")
     let go = item.child("icon").child("action")
-    for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
-        layout_update(mut s, .Edge(edge), mut cmds)
-        if !s.layout.tree.expanded && edge == .Left { layout_update(mut s, .Retract, mut cmds) }
+    for expanded in [true, false] {
+        if s.layout.tree.expanded != expanded { layout_update(mut s, .Retract, mut cmds) }
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let .Some(rect) = scene.rect_of(go) else { fail mismatch() }
@@ -36,7 +35,7 @@ test "a named workspace keeps one keyboard action on every navigation edge" {
         assert chosen.bg == gmstyle.appearance(layout_theme(s), .Selected).bg && chosen.focus_for == go
         assert idle.bg == .Some(ui.Color.clear()) && idle.focus_for == other
         assert scene.a11y.node(other) is .Some(node) && (node.flags & ui.SELECTABLE) != 0 && (node.flags & ui.SELECTED) == 0
-        for key in ["create", "options"] {
+        for key in ["create"] {
             let id = rail.child(key).child("action")
             let .Some(tool) = scene.rect_of(id) else { fail mismatch() }
             assert scene.control(id).is_some() && tool.bottom() <= bar.bottom() && tool.right() <= bar.right()
@@ -527,8 +526,6 @@ test "UX-59 docked close centers one decision, shields pane tools and leaves Sto
         let stop = ui.key("root").child("player").child("stop")
         let .Some(r) = scene.rect_of(stop) else { fail mismatch() }
         assert r.bottom() <= area.y && scene.a11y.speak(stop).contains("Stop")
-        // hold_display has no native route. Check the exact primary Stop
-        // callback here and the actual stop with a route in gm-offscreen.
         let held: Option<Msg> = .None
         let hit = r.x + r.w * 0.5
         let middle = r.y + r.h * 0.5

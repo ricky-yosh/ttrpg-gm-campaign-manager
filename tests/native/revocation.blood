@@ -5,9 +5,6 @@ priv fn cut_pin(x: u64) -> J {
         .s("publicLabel","").s("publicDescription","").put("hidden",flag(true))
 }
 
-// Use a real ordinary socket and the GM control descriptor. Complete the
-// request on one side or the other of revocation, without a timing race or
-// granting the test access to the owner's in-memory transaction.
 priv fn pin_cut_state(mut t: Trial, rev: u64, x: u64, stack: J, effects: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
     let head = t.editor.get("state.head")
     assert head.text("revision") == "$rev"
@@ -49,7 +46,6 @@ priv fn revoke_frame(mut t: Trial, grant: J, method: str, params: J, lost: bool)
             OS.sleep(1)
         }
     } else {
-        // Deliberately leave a prepared frame short of its delimiter.
         let bytes = frame("partial",method,params).raw()
         assert !bytes.contains("\n")
         send(p.fd(),bytes)
@@ -68,8 +64,6 @@ priv fn cut_request(mut t: Trial, grant: J, params: J, lost: bool, held: J)
     let key = params.text("key")
     let head = revoke_frame(mut t,grant,method,params,lost)
     stale_pin_proof(t,binding,params)
-    // A full-scope GM sees an absent key as null, but may never read
-    // another principal's receipt. The original proof is no longer live.
     if lost { t.editor.deny("receipt.get",by_key(key),"access.denied") }
     else { assert t.editor.call("receipt.get",by_key(key)) == obj().put("receipt",J {}) }
     let revision = if lost { head+1 } else { head }
@@ -131,7 +125,6 @@ priv fn pin_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
             pin_cut_state(mut t,5,1,stacks(["landed","east"],["undo-west"]),keys)
         } else { pin_cut_state(mut t,3,1,stacks(["landed","east"],[]),keys) }
     }
-    // A new caller with the same rights cannot claim either landed key.
     let fresh = t.control.call("access.grant",pin_grant()).get("binding")
     for i in [1u64,3u64] { stale_pin_proof(t,fresh,retries[i].at(1)) }
     pin_cut_state(mut t,5,1,stacks(["landed","east"],["undo-west"]),keys)
@@ -144,15 +137,12 @@ priv fn pin_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     t.ensure_editor()
     assert t.control.get("access.status").yes("restricted") && t.status().text("mode") == "stopped"
     for retry in retries { stale_pin_proof(t,retry.at(0),retry.at(1)) }
-    // Owner shutdown also invalidates the still-active grant.
     let _ = audit_cli(t,["--help"],fresh.raw(),strings(fresh.get("capabilities")),"access.denied")
     pin_cut_state(mut t,5,1,empty_history(),keys)
     event("pin-cuts-reopened",obj().n("revision",5).n("effects",keys.len()))
     pin_epoch(mut t,retries,keys)
 }
 
-// A copy-only restore keeps the pin and its version, but starts a
-// different authority domain. Do not log a grant, proof or raw request.
 priv fn pin_epoch(mut t: Trial, retries: Vec<J>, keys: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
     let source = t.binding
     let old = t.control.call("access.grant",pin_grant()).get("binding")
@@ -178,8 +168,6 @@ priv fn pin_epoch(mut t: Trial, retries: Vec<J>, keys: Vec<str>) needs { OS, std
     let rights = strings(fresh.get("capabilities"))
     let peer = copy.ordinary()
     let _ = peer.call("hello",fresh)
-    // Reconnect through the ordinary CLI with the old revoked proofs,
-    // then repeat with a current proof and the prior epoch's requests.
     stale_pin_proof(copy,old,prior)
     for retry in retries {
         let request = retry.at(1)
@@ -189,7 +177,6 @@ priv fn pin_epoch(mut t: Trial, retries: Vec<J>, keys: Vec<str>) needs { OS, std
         let _ = audit_cli(copy,cut_args(request),fresh.raw(),rights,"access.denied")
         assert copy.editor.call("receipt.get",by_key(request.text("key"))) == obj().put("receipt",J {})
     }
-    // Isolate epoch rejection from version conflicts and owner identity.
     let stale = copy.ordinary()
     let _ = refused(mut stale,"hello",fresh.s("epoch",source.text("epoch")),"binding.mismatch")
     stale.close()

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -eu
+
+event=${GITHUB_EVENT_NAME:?}
+ref=${GITHUB_REF:?}
+product=$(cat VERSION)
+profile=${PROFILE:-focused}
+platform=${PLATFORM:-all}
+number='(0|[1-9][0-9]*)'
+identifier='(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)'
+if ! [[ "$product" =~ ^${number}\.${number}\.${number}(-${identifier}(\.${identifier})*)?$ ]]; then
+    echo 'Expected X.Y.Z or X.Y.Z-prerelease in VERSION' >&2
+    exit 1
+fi
+
+if [[ "$event" == push && "$ref" == refs/tags/* ]] && [ "${MACOS_SIGNING:-ad-hoc}" != ad-hoc ]; then
+    echo "Only ad-hoc macOS signing is supported" >&2
+    exit 1
+fi
+
+release=false
+prerelease=false
+if [ "$event" = push ] && [ "${ref#refs/tags/}" != "$ref" ]; then
+    tag=${ref#refs/tags/}
+    if [ "$tag" != "v$product" ]; then
+        echo "Release tag must match VERSION exactly" >&2
+        exit 1
+    fi
+    git merge-base --is-ancestor "${GITHUB_SHA:?}" origin/main
+    release=true
+    case $product in *-*) prerelease=true ;; esac
+fi
+
+if [ "$event" != workflow_dispatch ]; then
+    if [ "$event" = pull_request ]; then profile=focused; else profile=full; fi
+    platform=all
+fi
+case $profile in focused|full|package) ;; *) echo "Unknown verification profile" >&2; exit 1 ;; esac
+case $platform in
+    all) runners='["ubuntu-24.04","macos-26"]' ;;
+    macos) runners='["macos-26"]' ;;
+    linux) runners='["ubuntu-24.04"]' ;;
+    macos-15) runners='["macos-15"]' ;;
+    *) echo "Unknown platform" >&2; exit 1 ;;
+esac
+full=false
+package=true
+if [ "$profile" = full ]; then full=true; fi
+if [ "$profile" = focused ]; then package=false; fi
+{
+    printf 'runners=%s\n' "$runners"
+    printf 'full=%s\n' "$full"
+    printf 'package=%s\n' "$package"
+    printf 'release=%s\n' "$release"
+    printf 'prerelease=%s\n' "$prerelease"
+} >> "${GITHUB_OUTPUT:?}"

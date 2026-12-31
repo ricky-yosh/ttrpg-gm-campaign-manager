@@ -1,8 +1,5 @@
 namespace diagnostics;
 
-/// Private account state shares the same no-follow walk and bounded directory
-/// lock as consent. This identifier is never written to the incident log.
-/// Socket admission verifies the matching effective UID independently.
 priv fn installation_id(root: str, fresh: str) -> str
     needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
     let dir = state_directory(root, true)?

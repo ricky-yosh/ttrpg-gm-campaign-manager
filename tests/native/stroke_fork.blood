@@ -1,9 +1,6 @@
 namespace trial;
 
-// J1-M.13. Build guards from records in the current epoch only.
 priv fn brush_versions(mut t: Trial, expected: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
-    // Reversal receipts include generated link guards. Compare those
-    // versions too, even though they are absent from the visible art rows.
     let first = t.editor.get("state.changesSince")
     assert first.yes("resyncRequired")
     let versions = obj()
@@ -43,7 +40,6 @@ priv fn beyond_note(mut t: Trial, mut versions: J, fill: J, refs: Vec<str>)
     versions = versions.merge(receipt.get("versions"))
     strip_read(mut t,versions,"left",.Blue,"new-pool")
 
-    // The brush grant cannot read or reverse the GM's unrelated note.
     let previous = before.get("note:ford")
     assert previous.text("session") == "session:ford" && previous.text("text") == "At dusk"
     assert previous.text("visibility") == "private" && previous.get("shared") == array([]) && previous.get("links") == array([])
@@ -127,8 +123,6 @@ priv fn two_banks(mut t: Trial) -> (J,J,J) needs { OS, std.sys.Fs, std.sys.Env }
     (baseline,versions,head)
 }
 
-// Outstanding proof remains in this process only. Neither restoring a new
-// epoch nor retaining the original campaign authorizes another connection.
 priv fn active_brush(mut t: Trial, baseline: J, versions: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let original = seam_stroke("layer:left").s("source","source:strip")
     let request = art_request(t,versions,"dusk",original,["tile:left_0_0","tile:left_1_0"])
@@ -179,8 +173,6 @@ priv fn stroke_fork(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let prior = active_brush(mut t,baseline,versions)
     assert t.stop().is_empty()
     let source = snapshot_files(t.path)
-    // Restore preserves the campaign ID. Independently seed another
-    // campaign with identical record IDs, brush bytes and leaf geometry.
     let other = start_trial(nested(t.root,"second"),.Lab,true)
     let (twin,guards,twinHead) = two_banks(mut other)
     assert twinHead.text("campaign") != head.text("campaign") && twinHead.text("epoch") != head.text("epoch")
@@ -188,7 +180,6 @@ priv fn stroke_fork(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert other.stop().is_empty()
     let untouched = snapshot_files(other.path)
     let backup = "${t.root}/fork-backup.campaign"
-    // Each lab owner independently verifies its own fixed path and identity.
     let root = nested(t.root,"ford")
     dir("$root/state")
     let dest = "$root/fixture.campaign"

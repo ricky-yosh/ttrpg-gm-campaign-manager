@@ -1,7 +1,5 @@
 namespace trial
 
-// Independently construct the anonymous RGB plane, including every margin.
-// A one-colour 1x1 source must not gain even a single caption or metadata pixel.
 priv fn anonymous_portrait() -> str {
     let ground = "102823"
     let margin = repeat(ground,960*16)
@@ -125,8 +123,6 @@ priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert nameAgain == name
     s.promote("publish",fresh,nameAgain)
     s.pause()
-    // Removing a caption is a new pixel choice, not permission to reuse
-    // the old review. Hold the named frame until an explicit new decision.
     let (captioned,approved) = portrait_review(mut s,"alias")
     assert approved == alias
     let off = s.trial.control.call("presenter.inspect",hidden)

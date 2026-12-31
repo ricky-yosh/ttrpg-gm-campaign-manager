@@ -1,7 +1,5 @@
 namespace maps;
 
-/// Every live layer and placement must occur exactly once below a root.
-/// Walk immutable provenance chains once, rejecting dangling and cyclic links.
 priv fn validate_art(rows: Map<str, contract.Row>) fails { contract.Problem } {
     let members: Set<str> = Set.new()
     let verified: Set<str> = Set.new()
@@ -33,7 +31,6 @@ priv fn validate_art(rows: Map<str, contract.Row>) fails { contract.Problem } {
     if members.len() != total { fail invalid() }
 }
 
-/// Recheck on reversal too. A flat-map edit can predate the first layer.
 pub fn guard_art_geometry(rows: Map<str, contract.Row>, edit: contract.Edit) fails { contract.Problem } {
     for put in edit.rows {
         if !put.id.starts_with("map:") { continue }

@@ -49,7 +49,6 @@ test "J2-M.8 keyboard Meadow controls narrow the private footprint and send only
     reveal(mut scene, mut f, options, add)?
     event(mut scene, mut f, .Activate(add))
     assert f.s.gesture.active && f.calls.is_empty()
-    // At 48 map pixels from the center, coverage is (72.5 - 48) / 44.2.
     assert preview_sample(f.s.sheet, 173, 64, 3)? == 36326
     let canvas = root.child("canvas")
     event(mut scene, mut f, .Focus(canvas))
@@ -60,7 +59,6 @@ test "J2-M.8 keyboard Meadow controls narrow the private footprint and send only
     reveal(mut scene, mut f, options, add)?
     event(mut scene, mut f, .Activate(add))
     assert f.s.gesture.active && f.s.gesture.keyboard
-    // The narrow core crosses the seam. At distance 24 coverage is 12.5 / 22.6.
     assert preview_sample(f.s.sheet, 128, 64, 0)? == 65535
     assert preview_sample(f.s.sheet, 149, 64, 3)? == 36247
     assert preview_sample(f.s.sheet, 173, 64, 3)? == 0

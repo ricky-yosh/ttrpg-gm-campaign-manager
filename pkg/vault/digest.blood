@@ -1,6 +1,5 @@
 namespace vault;
 
-/// Lowercase SHA-256 in the same representation used by asset filenames.
 pub fn digest(bytes: [u8]) -> str needs { Native } {
     provide { std.mem.Arena } {
         let out = std.slice.new<u8>(32, 0)
@@ -9,7 +8,6 @@ pub fn digest(bytes: [u8]) -> str needs { Native } {
     }
 }
 
-/// 128 random bits. The OS provider fails closed if entropy is unavailable.
 pub fn nonce() -> str needs { Native } {
     provide { std.mem.Arena } {
         let out = std.slice.new<u8>(16, 0)

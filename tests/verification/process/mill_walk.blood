@@ -9,8 +9,6 @@ priv enum MillStep {
     Renew, Reveal,
 }
 
-// Paint is independent of the private artwork leaf. Its version does not
-// rescue a stale move even when the leaf is visible and unlocked again.
 priv fn enabled_mill(steps: Vec<MillStep>) -> Vec<MillStep> {
     if steps.is_empty() { return [.Run,.Pause] }
     if steps.len() == 1 { return [.Opaque,.Alpha,.OpenAlpha] }

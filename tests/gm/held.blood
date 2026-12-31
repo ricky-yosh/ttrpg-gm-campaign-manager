@@ -10,8 +10,6 @@ priv fn held_map(mut r: ui.app.Runner<u64, Msg>, mut s: State, id: str)
     fail issue("held.selection")
 }
 
-// Successful upload has already validated and consumed the encoded image.
-// Compare the approved digest to this fixture independently of the uploader.
 priv fn held_pixels(image: Picture, digest: str, rgb: str) -> bool {
     !image.id.is_none() && image.width == 2 && image.height == 2 && image.pixels.is_empty() &&
         std.enc.hex_32(std.crypto.sha256("RGB8/2/2/$rgb")) == digest
@@ -19,8 +17,6 @@ priv fn held_pixels(image: Picture, digest: str, rgb: str) -> bool {
 
 priv fn held_lease(s: State) -> u64 { s.table.renewAt - presenter.RENEW_MS + presenter.LEASE_MS }
 
-// Exercise Stage saved and the actual mounted review control. A review is
-// specific to a fresh stage even when the pixels are identical after Blank.
 priv fn held_stage(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, revision: u64, source: str, pixels: str, previous: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -63,8 +59,6 @@ priv fn held_publish(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     lease
 }
 
-// Use a third, private map. Its pin must not become an input to either
-// frozen public still. Keep even uncommitted text private across the edit.
 priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
     mut channel: ipc.Client, mut link: gmdata.Link, begin: str, live: str, next: str) -> str
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -99,8 +93,6 @@ priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s:
     finish
 }
 
-// Exercise Stop with a real lab route. A dirty close may shade the editor,
-// never the safety bar. Keep the prompt and its draft after stopping.
 priv fn held_close(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, start: ui.Id, revision: u64)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -161,7 +153,6 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     } else {
         held_edit(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
     }
-    // A split creates a new editor with its own display controls.
     start = layout_parent(s.active).child("workspace").child("display").child("start")
     mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("blank"),true)?
     if s.table.current != reviewed || !held_pixels(s.table.live,s.table.current.live,a) || !held_pixels(s.table.next,s.table.current.digest,b) ||

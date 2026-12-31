@@ -132,7 +132,6 @@ priv fn expect_closed(p: Peer, data: str) needs { OS } {
     assert sent == 0 && ready(p.fd(),30000)
     let byte = Vec.filled<u8>(1,0)
     let received = OS.read(p.fd(),mut byte.items.slice_mut(0,1))
-    // cgm_test_read reserves -2 for ECONNRESET. EAGAIN stays -1 and fails.
     assert received == 0 || received == -2
 }
 priv fn malformed(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {

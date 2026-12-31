@@ -102,8 +102,6 @@ priv fn check_access(pass: Pass) fails { contract.Problem } {
     if !modes.contains(pass.mode) { fail invalid() }
 }
 
-/// Recompute from immutable recipes without random choices. Only legs incident
-/// to a moved door lose one-shot omissions. Other legs keep their exceptions.
 pub fn refit(network: Network, width: u64, height: u64, doors: Map<str, Point>) -> Network fails { contract.Problem } {
     if width == 0 || width > MAX_AXIS || height == 0 || height > MAX_AXIS { fail invalid() }
     if network.nodes.len() > 256 || network.runs.len() > 128 || network.brushes.len() > 64 ||

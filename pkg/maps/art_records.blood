@@ -1,7 +1,5 @@
 namespace maps;
 
-/// The root has a version independent of map calibration. Only membership
-/// conveys parentage. Children are always stored front first.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Stack {
@@ -30,8 +28,6 @@ pub struct Placement {
     pub eligible: bool = false,
 }
 
-/// A reimport gets a new ID even if the canonical digest is unchanged.
-/// Texture clearance is separate from the clearance of each placed copy.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Source {

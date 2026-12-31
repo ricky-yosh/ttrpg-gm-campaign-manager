@@ -24,7 +24,6 @@ priv fn terrain_texture<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let detail = ""
     if s.board.art.sources.get_view(id) is .Some(source) && s.board.art.rows.get_view(id) is .Some(row) {
         detail = "$id · v${row.version} · ${source.width} × ${source.height} px"
-        // Never present a previously selected texture while the new image loads.
         if s.sheet.swatchId == "$id/${row.version}" {
             let side = std.f32.clamp(inspector_width(s) - 48.0 * t.scale, 1.0, 56.0 * t.scale)
             let ring = ui.Style {
@@ -37,7 +36,6 @@ priv fn terrain_texture<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
                 w: .Fixed { pt: outer }, h: .Fixed { pt: outer }, pad: ui.Insets.all(inset),
                 style: v.style(ring),
             }) { mut v =>
-                // Crop the repeat without stretching the 2:1 sample.
                 v.stack("crop", ui.Box { w: .Fill, h: .Fill, style: v.style(crop) }) { mut v =>
                     v.image("repeat", ui.Size { w: side * 2.0, h: side }, s.sheet.swatch)
                     v.describe_image("Texture repeated from map origin on a checkerboard.")
@@ -73,7 +71,6 @@ priv fn terrain_range<M>(s: State, mut v: ui.View<M>, id: str, label: str, title
         gmstyle.integer_slider(mut child, t, "track", "$title · $number $unit", value,
             if diameter { 1 } else { 0 }, if diameter { 512 } else { 100 }, track)
     }
-    // Keep the same native field and unparsed draft across row/column changes.
     let f = if s.layers.fields.get_view(id) is .Some(field) { field.to_owned() } else {
         let empty = ui.TextField {}
         empty.set(number)

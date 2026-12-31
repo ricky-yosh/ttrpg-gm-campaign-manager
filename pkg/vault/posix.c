@@ -48,7 +48,6 @@ void cgm_vault_digest(const uint8_t *bytes, size_t len, uint8_t *out, size_t cap
 #endif
 }
 
-// Also used by the IPC election. Derive the physical path from the open handle.
 int cgm_vault_path(int fd, uint8_t *out, size_t capacity) {
     char path[PATH_MAX];
 #ifdef __APPLE__
@@ -115,9 +114,6 @@ int cgm_vault_open_directory(const uint8_t *path, size_t len) {
     return -1;
 }
 
-// Never admit Linux tmpfs for campaign storage, even if suitable for IPC.
-// Linux overlayfs is supported for disposable headless checks only. Neither
-// the mount type nor a successful sync qualifies its backing store as durable.
 int cgm_vault_storage(const uint8_t *path, size_t len) {
     int fd = cgm_vault_open_directory(path, len);
 #ifndef __APPLE__
@@ -130,7 +126,6 @@ int cgm_vault_storage(const uint8_t *path, size_t len) {
     return fd;
 }
 
-// All names passed to *at are single components, even on error paths.
 static int component(const uint8_t *bytes, size_t len, char name[NAME_MAX + 1]) {
     if (!len || len > NAME_MAX || memchr(bytes, 0, len) || memchr(bytes, '/', len)) return -1;
     memcpy(name, bytes, len);
@@ -184,7 +179,6 @@ int cgm_vault_file(int parent, const uint8_t *bytes, size_t len, int create, int
     return -1;
 }
 
-// NUL-separated raw names. Neither a full buffer nor a readdir error is EOF.
 int cgm_vault_list(int parent, uint8_t *out, size_t capacity) {
     int fd = openat(parent, ".", DIR_FLAGS);
     if (fd < 0) return -1;
@@ -214,7 +208,6 @@ int64_t cgm_vault_size(int fd) {
     return fstat(fd, &st) < 0 ? -1 : st.st_size;
 }
 
-// The owner holds both locks. Also refuse in-place changes during a file read.
 static int unchanged(int fd, const struct stat *before) {
     struct stat after;
     if (fstat(fd, &after) < 0 || after.st_nlink != 1 || before->st_size != after.st_size) return 0;
@@ -251,7 +244,6 @@ int cgm_vault_write(int fd, const uint8_t *bytes, size_t len) {
     return 0;
 }
 
-// SHA-256 over an exact-size file, optionally copying the same bytes to a new fd.
 int cgm_vault_stream(int fd, int dst, uint64_t len, uint8_t *out, size_t capacity) {
     struct stat st;
     if (capacity != 32 || len > INT64_MAX || fstat(fd, &st) < 0 || st.st_size != (int64_t)len) return -1;

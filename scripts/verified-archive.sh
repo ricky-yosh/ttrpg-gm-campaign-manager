@@ -1,6 +1,4 @@
 #!/bin/sh
-# Every download must match its independently reviewed pin, including
-# local archive arguments and every cache hit. Never cache an extracted tree.
 set -eu
 dest=$1
 digest=$2

@@ -34,7 +34,6 @@ priv fn origin(t: Tree, editor: u64, host: u64) -> Option<Detached> {
     .None
 }
 
-/// Caller waits for the hidden native destination to become trusted first.
 pub fn detach(mut s: State, editor: u64, host: u64) -> bool {
     if host <= 1 || editor == 0 || editor != active(s) { return false }
     let .Some(d) = origin(s.tree, editor, host) else { return false }
@@ -73,8 +72,6 @@ priv fn return_tab(s: State, mut t: Tree, d: Detached) -> bool {
         let .Some(before) = slot(p, d) else { return false }
         return insert_tab(mut t, p.id, d.tab.clone(), before)
     }
-    // Rebuild only the removed parent, around the original surviving sibling.
-    // A changed path cannot be resolved by silently replaying the old tree.
     if d.ancestors.is_empty() || d.before != 0 || d.after != 0 { return false }
     let b = d.ancestors[0]
     let sibling = if b.first == d.origin { b.second } else { b.first }
@@ -107,7 +104,6 @@ pub fn restore(mut s: State, editor: u64, w: f32, h: f32) -> bool {
     false
 }
 
-/// Only the explicit dock action overrides the original return path.
 pub fn dock(mut s: State, editor: u64, target: u64) -> bool {
     let space = home(s, target)
     if space == 0 { return false }

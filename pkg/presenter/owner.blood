@@ -19,8 +19,6 @@ priv struct Publication {
     priv digest: str = "",
 }
 
-/// Volatile per owner. Only the serialized owner queue may call these methods.
-/// One immutable publication, one in-flight image and one replaceable sample.
 pub struct Owner {
     priv gm: u64 = 0,
     priv lastGm: u64 = 0,
@@ -73,8 +71,6 @@ pub fn protects(p: Owner, mut keep: Set<str>) {
     for hash in p.waiting.plane.image.media.items_view() { let _ = keep.insert(hash.clone()) }
 }
 
-/// Recheck only the inputs of the selected private operation. A later
-/// campaign edit can veto a promotion but cannot replace its frozen bytes.
 pub fn selected(p: Owner, method: str) -> view Candidate {
     if method == "presenter.return" { return p.prior.image }
     if method == "presenter.inspectPart" { return p.inspection.image }
@@ -82,8 +78,6 @@ pub fn selected(p: Owner, method: str) -> view Candidate {
     p.next.image
 }
 
-/// A puzzle still depends on the lifetime of its game. Subsequent moves in
-/// that game do not modify the snapshot. Published bytes belong to Live.
 pub fn sync_puzzle(mut p: Owner, session: str) {
     if !p.next.image.puzzleSession.is_empty() && p.next.image.puzzleSession != session {
         p.next = Next {}
@@ -102,7 +96,6 @@ pub fn attach(mut p: Owner, gm: u64) fails { contract.Problem } {
     p.lastStart = 0
 }
 
-/// Revoking output also discards unsent chunks. The runtime closes the channel.
 pub fn player_lost(mut p: Owner) {
     if armed(p) {
         p = Owner { gm: p.gm, lastGm: p.lastGm, previous: p.generation, lastStart: p.lastStart }
@@ -385,8 +378,6 @@ priv fn transition(mut p: Owner, method: str, params: str, candidate: Candidate,
     }
 }
 
-/// Return zero only for an exact retry. The engine also checks this before
-/// asking a renderer or puzzle helper to reconstruct a Stage.
 pub fn decision(p: Owner, method: str, params: str) -> u64 fails { contract.Problem } {
     let id = read<Identity>(params)?
     same(p, id.generation)?
@@ -396,8 +387,6 @@ pub fn decision(p: Owner, method: str, params: str) -> u64 fails { contract.Prob
     id.sequence
 }
 
-/// Dispatch only post-handshake GM requests. Generation, pixel sources and
-/// the digest function come from the owner, never from the calling control.
 pub fn handle(
     mut p: Owner,
     gm: u64,

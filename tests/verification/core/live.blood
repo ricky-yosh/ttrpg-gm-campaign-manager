@@ -1,8 +1,5 @@
 namespace verification;
 
-// A separate domain extends the still model without reinterpreting its
-// actions or tokens. A delivered sample has been acknowledged. The Fence
-// branch instead stops the transport at one of three explicit barriers.
 pub const LIVE_SUITE: str = "presenter-live-v1"
 
 @derive(Copy, Eq, Show)
@@ -41,8 +38,6 @@ pub fn live_choices(path: Vec<LiveStep>) -> Vec<LiveStep> {
         if !path.contains(.Duplicate) { return [.Duplicate] }
         return ending(path)
     }
-    // Neither the ordinary CLI edit nor the forbidden agent action is tied
-    // to a sample. Choose their positions independently on a live gesture.
     let choices: Vec<LiveStep> = []
     if !path.contains(.Note) { choices.push(.Note) }
     if !path.contains(.Denied) { choices.push(.Denied) }
@@ -56,9 +51,6 @@ pub fn live_choices(path: Vec<LiveStep>) -> Vec<LiveStep> {
     choices
 }
 
-// The last published basis does not move with the gesture. One release
-// can advance the durable revision exactly once. A and B are the approved basis
-// and its completed successor. The adapter supplies independent pixels.
 @derive(Copy, Eq)
 pub struct LiveView {
     pub mode: Mode = .Running,

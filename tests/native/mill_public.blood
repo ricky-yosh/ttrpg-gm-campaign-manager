@@ -1,7 +1,5 @@
 namespace trial;
 
-// J3-M.3. Only the red and blue placements and white ground are public.
-// Keep the oracle independent of the owner's tree, sampling and fog code.
 priv fn mill_pixels(red: bool) -> Plane {
     let white = repeat("ffffff",256)
     let blue = repeat("0000ff",8)
@@ -10,8 +8,6 @@ priv fn mill_pixels(red: bool) -> Plane {
     let crossing = "${repeat(blue,4)}${repeat("ffffff",224)}"
     let mill = "$edge$face${repeat("ffffff",232)}"
     let overlap = "$blue$face$blue${repeat("ffffff",224)}"
-    // Static publication uses the opaque blue cover from J3. Gesture
-    // candidates use their own Live basis and are tested separately.
     let masked = "${repeat("ffffff",128)}${repeat("0000ff",128)}"
     let pixels = repeat(white,8)
     pixels.push(repeat(if red { mill } else { white },4))
@@ -91,8 +87,6 @@ priv fn mill_public(mut t: Trial, paused: bool) needs { OS, std.sys.Fs, std.sys.
     let proof = t.stage_art("map:mill",view,true,selection)
     assert proof.text("digest") == first.text("digest")
     let reviewed = t.status()
-    // Neither the private drawing nor its source belongs to the
-    // public selection, even when it overlaps the witness pixel.
     let hidden = on_mill("placement:secret").merge(if paused { point(10,12) } else { point(200,90) })
     bridge_art(mut t,"placement.move","move-secret",hidden,
         ["map:mill","stack:mill","layer:secret","placement:secret","source:secret"])

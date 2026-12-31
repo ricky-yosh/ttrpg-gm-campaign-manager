@@ -1,7 +1,5 @@
 namespace diagnostics;
 
-/// The private account preference applies to every owner. An explicit process
-/// override takes precedence and cannot be changed by the window.
 @derive(Copy, std.Eq)
 pub struct Recording {
     pub enabled: bool,
@@ -44,8 +42,6 @@ priv fn read_preference(root: str, change: Option<bool>) -> bool
     let .Some(next) = change else { return enabled }
     if next == enabled { return enabled }
     if next {
-        // The empty private marker is the complete preference. Never follow
-        // or truncate an existing file, even if it has a similar name.
         let fd = dir.open_at_bytes(OPT_IN, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 384)?
         std.os.close(move fd)?
     } else {
@@ -65,8 +61,6 @@ priv fn capture_if_enabled(failure: Option<Failure>)
     let root = state_root()
     let dir = state_directory(root, false)?
     defer std.os.DirFd.close_quiet(move dir)
-    // Keep consent locked until the append completes. Once opt-out returns,
-    // an owner cannot append using an earlier read of the preference.
     lock(dir, false)?
     if opted_in(dir)? { update(root, failure)? }
 }

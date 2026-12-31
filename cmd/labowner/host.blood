@@ -59,8 +59,6 @@ priv fn command(mut host: Harness, req: wire.Request, owner: wire.Hello) -> str
 
 impl runtime.Host for Harness {
     fn player(mut host: Harness) -> (str, i32) {
-        // 16 distinct pre-opened stream pairs per owner. Never reuse a
-        // former generation or fall back to a production player.
         if host.playerFd > 20 { return ("", -1) }
         let fd = host.playerFd
         host.playerFd += 1

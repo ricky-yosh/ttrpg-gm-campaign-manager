@@ -102,8 +102,6 @@ test "read ahead preserves the render wire, stops at a short line and never cons
             let first = render_arrivals(mut bad)
             assert first.len() == 1 && first[0].raw == "$other\n" && utf8(bad.pending) == blank
         }
-        // The receiver writes swap and ACK before the final done. They
-        // must stay separate and in order, including a lost ACK.
         let swap = "{\"kind\":\"swap\",\"redraw\":true}\n"
         let ack = "{\"kind\":\"ack\"}\n"
         for last in [ack.clone(),blank.clone()] {
@@ -113,7 +111,6 @@ test "read ahead preserves the render wire, stops at a short line and never cons
             assert seen.len() == 3 && seen[1].raw == swap && seen[2].raw == last
             assert seen[1].at <= seen[2].at && utf8(sent.pending) == done
         }
-        // An out-of-order ACK must reach validation unchanged.
         let reordered = Stream {}
         reordered.pending.push_bytes("$raw\n$ack$swap")
         let wrong = render_arrivals(mut reordered)

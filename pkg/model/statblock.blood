@@ -1,6 +1,5 @@
 namespace model;
 
-/// GM-entered values. The field set describes authoring order, never computed rules.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Statblock {
@@ -87,8 +86,6 @@ pub fn stat_issue(block: Statblock) -> str {
         if feature.name.len() > 256 { return "Feature name exceeds 256 bytes." }
         if feature.description.len() > 16384 { return "Feature description exceeds 16384 bytes." }
     }
-    // Leave room for the row, envelope and before/after journal on
-    // the bounded owner channel. Count escaped UTF-8, not characters.
     if std.json.encode(block).len() > 131072 { return "Keep this statblock under 128 KiB." }
     ""
 }

@@ -1,0 +1,122 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd -P)
+checker=$root/scripts/ci/integration
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/cgm-integration-test.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+
+digest() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+reset_case() {
+    rm -rf "$scratch/run"
+    mkdir -p "$scratch/run"
+    folder=$scratch/run
+    suite=$1
+    printf '{"suite":"%s","cases":["lanes","fog","cards"],"complete":false,"revision":"a"}\n' "$suite" > "$folder/inputs.json"
+    : > "$folder/events.jsonl"
+}
+
+write_render_capture() {
+    label=$1
+    printf '%s' "$label" > "$folder/$label.jsonl.gz"
+    capture_digest=$(digest "$folder/$label.jsonl.gz")
+    jq -cn --arg label "$label" --arg digest "$capture_digest" \
+        '{kind:"render-complete",value:{fixture:$label,captureSha256:$digest}}' >> "$folder/events.jsonl"
+}
+
+write_report() {
+    trace_digest=$(digest "$folder/events.jsonl")
+    jq --arg digest "$trace_digest" '. + {complete:true,passed:.cases,traceSha256:$digest}' \
+        "$folder/inputs.json" > "$folder/manifest.json"
+}
+
+verify_ok() {
+    if ! TRIAL_LOG=$folder TRIAL_SUITE=$suite "$checker" --verify >/dev/null; then
+        fail "Expected $suite evidence to verify"
+    fi
+}
+
+verify_fails() {
+    expected=$1
+    if TRIAL_LOG=$folder TRIAL_SUITE=$suite "$checker" --verify >"$scratch/out" 2>&1; then
+        fail "Expected $suite evidence to fail"
+    fi
+    grep -F "$expected" "$scratch/out" >/dev/null || fail "Wrong failure for $suite: $expected"
+}
+
+reset_case render
+for label in west east fog cards; do write_render_capture "$label"; done
+write_report
+verify_ok
+
+for stale in complete passed revision suite traceSha256; do
+    write_report
+    jq --arg field "$stale" '.[$field] = "stale"' "$folder/manifest.json" > "$scratch/stale.json"
+    mv "$scratch/stale.json" "$folder/manifest.json"
+    verify_fails "Incomplete or inconsistent native evidence"
+done
+
+for optional in portraits offer-label; do
+    reset_case render
+    for required in west east fog cards; do write_render_capture "$required"; done
+    write_render_capture "$optional"
+    write_report
+    verify_fails "Unexpected or inconsistent"
+    jq --arg label "$optional" '.cases += [$label]' "$folder/inputs.json" > "$scratch/inputs.json"
+    mv "$scratch/inputs.json" "$folder/inputs.json"
+    write_report
+    verify_ok
+    printf altered > "$folder/$optional.jsonl.gz"
+    verify_fails "Unexpected or inconsistent"
+    rm "$folder/$optional.jsonl.gz"
+    write_report
+    verify_fails "Unexpected or inconsistent"
+done
+
+reset_case render
+for label in west east fog cards; do write_render_capture "$label"; done
+write_report
+printf corrupt > "$folder/cards.jsonl.gz"
+verify_fails "Unexpected or inconsistent"
+sed '$d' "$folder/events.jsonl" > "$scratch/events.jsonl"
+mv "$scratch/events.jsonl" "$folder/events.jsonl"
+write_report
+verify_fails "Missing render captures"
+
+for entry in 'reveal reveal' 'generated reveal' 'puzzle puzzles'; do
+    set -- $entry
+    suite=$1
+    name=$2
+    reset_case "$suite"
+    contract=$root/tests/native/$name.blood
+    blob=$(git -C "$root" hash-object "$contract")
+    contract_digest=$(digest "$contract")
+    jq --arg name "$name" --arg blob "$blob" --arg digest "$contract_digest" \
+        '. + {specification:$name,specificationBlob:$blob,specificationSha256:$digest}' \
+        "$folder/inputs.json" > "$scratch/inputs.json"
+    mv "$scratch/inputs.json" "$folder/inputs.json"
+    write_report
+    verify_ok
+    for field in specification specificationBlob specificationSha256; do
+        jq --arg field "$field" '.[$field] = "stale"' "$folder/inputs.json" > "$scratch/inputs.json"
+        cp "$folder/inputs.json" "$scratch/good-inputs.json"
+        mv "$scratch/inputs.json" "$folder/inputs.json"
+        write_report
+        verify_fails "Wrong replay contract"
+        mv "$scratch/good-inputs.json" "$folder/inputs.json"
+    done
+done
+
+echo "Integration evidence checks passed."

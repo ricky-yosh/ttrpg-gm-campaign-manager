@@ -1,15 +1,11 @@
 namespace gmmap;
 
-// Use the same local rectangles to place private controls, cancel captured
-// pointers, and reserve the visible area for historical marker comparisons.
 priv const TOOL_SIZE: f32 = 36.0
 priv const ZOOM_SIZE: f32 = 32.0
 priv const GAP: f32 = 2.0
 priv const PAD: f32 = 6.0
 priv const INSET: f32 = 14.0
 
-// Only enlarge a horizontal rail when all eight actions already fit.
-// Keep the zoom pad and compact overflow thresholds independent of it.
 priv struct RailMetrics {
     side: f32 = TOOL_SIZE,
     gap: f32 = GAP,
@@ -59,16 +55,12 @@ priv fn sheet_rect(s: State) -> ui.Rect {
     if s.layers.pane == .Brush && !s.vertical && s.width >= 720.0 * scale {
         let zoom = zoom_rect(s)
         if zoom.w > 0.0 { height = std.f32.min(height, zoom.y - pad * 2.0) }
-        // Only explicit disclosure expands the footprint. Keep the card
-        // steady through brush strokes, numeric edits and pointer capture.
         let expanded = s.layers.menu == .Actions || s.layers.choosingTexture ||
             s.layers.points || !s.layers.form.method.is_empty()
         let target: f32 = if expanded { 620.0 } else { 336.0 }
         return ui.Rect.new(pad, pad, width, std.f32.min(height, target * scale))
     }
     if quiet_stack(s) {
-        // Include the scroll insets, section padding and header rule. Keep
-        // the top anchor fixed when a drag preview or warning appears.
         let count = visible_rows(s).len()
         let rows = std.num.max(count, 2).to_f32()
         let extra: f32 = if s.layers.menu == .Quick { 112.0 } else { 0.0 }
@@ -80,8 +72,6 @@ priv fn sheet_rect(s: State) -> ui.Rect {
         return ui.Rect.new(right - width, pad, width, std.f32.min(height, content))
     }
     if popup(s) {
-        // A short action list opens beside the trigger. Larger tool sets
-        // and enlarged labels scroll in this same sheet.
         let anchor = tools.right() - (PAD + rail_metrics(s).side * 0.5) * scale + width * 0.5
         right = if s.vertical { tools.right() + 16.0 * scale + width } else { std.f32.min(right, anchor) }
         let basic = on_bar(s) == 6 && zoom_pad(s) && s.tool == .Move && s.marker.is_empty() && s.ids.len() <= 1
@@ -91,8 +81,6 @@ priv fn sheet_rect(s: State) -> ui.Rect {
     ui.Rect.new(right - width, bottom - height, width, height)
 }
 
-// The transient notice and the inspector are mutually exclusive. Reserve
-// whichever is mounted, including while a pointer is already captured.
 priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let private = s.access == .Ready && !c.isolated && !c.shielded
     if private {

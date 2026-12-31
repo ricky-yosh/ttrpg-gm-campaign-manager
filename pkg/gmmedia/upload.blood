@@ -7,8 +7,6 @@ priv struct Imported {
     height: u64,
 }
 
-/// Called on the GM data worker with a file chosen in the private window.
-/// Keep the upload pinned on that connection until the map action is resolved.
 pub fn upload(mut session: remote.Session, path: str) -> str needs { ipc.Native, std.sys.Fs } fails { contract.Problem } {
     if !session.hello.capabilities.contains("media.write") { fail contract.Problem { kind: "access.denied" } }
     let asset = imageimport.load(path)?

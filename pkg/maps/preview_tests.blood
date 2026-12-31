@@ -88,7 +88,6 @@ test "J2-M.1 cancel, disconnection, off-map, no change or stale guard submit not
     }
 }
 
-// Invert a screen pan of (11, 7) and the display zoom before sampling.
 priv fn screen(x: f64, y: f64, zoom: f64) -> Sample {
     Sample { x: (x - 11.0) / zoom, y: (y - 7.0) / zoom }
 }

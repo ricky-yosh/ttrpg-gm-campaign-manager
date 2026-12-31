@@ -1,6 +1,5 @@
 namespace planner
 
-// Standalone probes have their own workspaces and verification gates.
 priv fn include(path: str, host: str) -> bool {
     if path == "cmd/puzzleprobe" || path == "cmd/puzzlepreview" { return false }
     let desktop: Vec<str> = ["pkg/desktop", "pkg/routing", "pkg/launcher", "cmd/gm",

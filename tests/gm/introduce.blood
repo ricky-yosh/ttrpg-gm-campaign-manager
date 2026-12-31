@@ -1,8 +1,5 @@
 namespace desktop;
 
-// A mounted private Records preview over a published scene, then a fresh
-// review of the same scene from another pane. Every publication control is
-// activated through its mounted Rune node. The driver supplies no content.
 priv fn introduction_frame(mut r: ui.app.Runner<u64, Msg>, choice: str, name: str)
     needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
     let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("intro.directory")
@@ -16,8 +13,6 @@ priv fn introduction_frame(mut r: ui.app.Runner<u64, Msg>, choice: str, name: st
     if !mounted || !captured { fail issue("intro.capture") }
 }
 
-// Exercise focus through real Escape/Enter and sample the composited GM
-// surface as well as checking the complete, separate receiver plane.
 priv fn intro_pixels(mut r: ui.app.Runner<u64, Msg>, at: ui.Id, choice: str, focus: ui.Id)
     needs { ui.WindowHost } fails { contract.Problem } {
     let index = r.find_slot(1) ?? fail issue("intro.slot")
@@ -56,8 +51,6 @@ priv fn intro_again(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
         s.table.current != scene || s.table.returnFocus != show { fail issue("intro.choice") }
     intro_pixels(mut r,card,"image",card.child("close"))?
     introduction_frame(mut r,choice,"first")?
-    // Tab visits the choices without opting in. Shift-Tab returns to the
-    // public name. Enter changes only the private candidate.
     let options = card.child("options")
     let initial = i.status.clone()
     for (option,reverse) in [("image",false),("name",false),("alias",false),("name",true)] {
@@ -82,7 +75,6 @@ priv fn intro_again(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
     if s.table.current != scene || s.table.inspect.is_some() { fail issue("intro.dismissed") }
     intro_pixels(mut r,card,"",show)?
     introduction_frame(mut r,choice,"dismissed")?
-    // Use the same preference and theme path as the Activity switch.
     client.configure(mut s.c,client.Feedback { follow:s.c.follow, reduced:true })
     watch_input(mut r,mut s,.Key { key:.Enter, mods:ui.Mods {} })?
     mounted_step(mut r,mut s,mut channel,mut link,2,card.child("stage"),false)?
@@ -95,8 +87,6 @@ priv fn intro_image(p: Picture) -> bool {
     p.width == 960 && p.height == 600 && !p.id.is_none() && p.pixels.is_empty()
 }
 
-// Revisit both choices by keyboard. Identical pixels must return with
-// a fresh inspection each time, without disturbing the published map.
 priv fn intro_caption(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, show: ui.Id, map: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -184,8 +174,6 @@ priv fn introduction_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut ch
     let .Some(p) = s.press else { fail issue("intro.press") }
     if (back && !(p.action is .Resume)) || (!back && !(p.action is .Publish)) { fail issue("intro.action") }
     let lease = held_lease(s)
-    // Pause is present even while awaiting the ACK. Require the rendered
-    // empty Next before sampling the newly confirmed Live texture.
     mounted_step(mut r,mut s,mut channel,mut link,2,next.child("empty"),false)?
     let after = s.table.current
     if after.mode != "running" || after.live != ready.digest || after.frame != ready.frame+1 ||

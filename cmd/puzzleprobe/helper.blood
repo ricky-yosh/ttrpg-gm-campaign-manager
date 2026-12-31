@@ -5,8 +5,6 @@ priv extern service Mac {
     fn check() -> i32 = "cgm_puzzle_check"
 }
 
-// Development-only. Exercise the compiled game after the OS denials. The
-// comparison drivers batch moves and expect only scene frames on stdout.
 priv fn run() -> u8 needs { Mac, std.sys.Stdio } {
     if !(std.os.target() is .MacOs) { return 69 }
     let status = Mac.check()

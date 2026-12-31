@@ -1,8 +1,5 @@
 namespace trial;
 
-// J1-M.14. Independent PNG chunks from zlib level 9, filter 0. Change
-// one thing at a time from media_sample: tEXt, stored DEFLATE, hidden
-// RGB, half-red alpha, red channel, or scanline shape.
 priv fn png_version(name: str) -> (Vec<u8>, Vec<u8>, u64, u64) {
     let (input,canonical,width) = media_sample("png")
     if name == "base" { return (input,canonical,width,1) }
@@ -85,8 +82,6 @@ priv fn png_identity(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert files.len() == 4
     let before = t.state()
     let reopened = t.reopen(before,false)
-    // Each CLI call connects afresh. Keep the exact original guards and
-    // source file, even though two later versions have since committed.
     assert inventory(t.path) == files
     assert cli.call(retry) == accepted && cli.call(["receipt","alpha"]).get("receipt") == accepted
     assert t.state() == reopened && inventory(t.path) == files

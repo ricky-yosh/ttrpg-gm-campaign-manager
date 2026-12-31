@@ -207,8 +207,6 @@ test "a fence retires a partial plane before a differently sized publication" {
         let late = receive(mut h.receiver, line(packet), 104, sha)?
         assert late.ack.is_empty() && !late.redraw && image(h.receiver).pixels == retained
 
-        // A two-chunk frame with a different header length and short last
-        // chunk must start at pixel offset zero, independent of history.
         let pixels = std.enc.hex_str(Vec.filled<u8>(64 * 513 * 3, 218))
         let digest = sha("RGB8/64/513/$pixels")
         let next = Chunk {

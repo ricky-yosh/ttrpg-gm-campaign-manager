@@ -88,8 +88,6 @@ priv fn assets(d: Draft, id: str) -> Vec<str> {
     ids
 }
 
-/// Build the strict command variant from a typed value. No field accepts raw
-/// RPC input, campaign rows or a transport selector.
 priv fn append<T: std.Json>(mut step: Step, name: str, op: T) fails { contract.Problem } {
     let entry: Map<str, std.json.Value> = Map.new()
     entry.insert(name.clone(), decode<std.json.Value>(std.json.encode(op))?)
@@ -104,8 +102,6 @@ priv fn definition(s: State) -> structure.Asset fails { contract.Problem } {
         width: number(d, "Width")?, height: number(d, "Height")?, parts: [], kind: "group",
     }
     if d.tool == "Save variant" {
-        // Copy only explicitly selected reusable paint, never access, site or
-        // historical objects. The owner rejects missing parents and cycles.
         let .Some(scene) = s.scene else { fail invalid() }
         let .Some(group) = scene.groups.get_view(required(d, "Group")?) else { fail invalid() }
         let selected = values(d, "Selected parts")

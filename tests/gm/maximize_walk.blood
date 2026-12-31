@@ -1,7 +1,5 @@
 namespace desktop;
 
-// The note lives in editor 7. Never address it through the active
-// editor once Map takes focus in the other pane.
 priv fn note_pane() -> ui.Id {
     layout_parent(7).child("workspace").child("forms").child("records")
 }
@@ -29,8 +27,6 @@ priv fn maximize_walk() -> Vec<WalkPhase> {
             .Click(note_pane().child("browser").child("index").child("session:twelve").child("action")),
             .Click(split_note()), .Type("Keep this draft."), .Capture("max-note"),
             .Resize(960,660), .Capture("max-compact-note"), .Resize(1180,760), .Capture("max-note-back"),
-            // Shift-Left selects the final character. Deliver marked
-            // input to the mounted field and resize before canceling it.
             .Key(63234,2), .Preedit("ゆき"), .Capture("max-mark"),
             .Resize(960,660), .Capture("max-mark-small"), .Resize(1180,760), .Capture("max-mark-back"),
             .Preedit(""), .Capture("max-range"), .Key(63235,0), .Capture("max-unmarked"),
@@ -68,8 +64,8 @@ priv fn hides_rail(name: str) -> bool {
 
 priv fn maximize_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let root = ui.key("root").child("arrangement")
-    let rail = root.child("nav-frame").child("navigation")
-    if scene.rect_of(rail).is_some() == hides_rail(name) { fail issue("probe.max-chrome-$name") }
+    let sidebar = root.child("nav-frame").child("navigation")
+    if scene.rect_of(sidebar).is_some() == hides_rail(name) { fail issue("probe.max-sidebar-$name") }
     let sibling = root.child("heading").index(5).child("tabs").child("tab-6")
     let handle = root.child("divider").index(8).child("resize")
     for id in [split_note(),sibling,handle] {
@@ -149,7 +145,6 @@ priv fn maximize_frame(s: State, sample: WalkObservation) -> bool {
         name == "max-compact-note" || name == "max-mark-small"
     let width = if small { 960u64 } else { 1180u64 }
     let height = if small { 660u64 } else { 760u64 }
-    // The visible Mac walk can have two backing pixels per point.
     if sample.width != width || sample.height != height || sample.scaleMilli == 0 ||
         1000*sample.pixelWidth != width*sample.scaleMilli ||
         1000*sample.pixelHeight != height*sample.scaleMilli { return false }
@@ -234,8 +229,6 @@ priv fn compare_split(mut saved: Option<SplitWitness>, s: State, sample: WalkObs
         base.tree = s.layout.tree.clone()
         base.camera = .Some(gmmap.bookmark(s.board))
     }
-    // Resizing the host may persist its own new bounds. Pane placement,
-    // active tabs and ratios must be identical throughout.
     let disk = layout_read(diagnostics.state_root(),s.layoutScope) catch {
         std.os.Errno { .. } => fail issue("probe.max-layout-$name")
     }

@@ -1,7 +1,5 @@
 namespace catalog;
 
-// Validate only the result shapes built here. Owner extensions are allowed.
-// The wire decoder already guarantees a single bounded, duplicate-free value.
 priv fn valid_object(value: std.json.Cursor, shape: std.json.Cursor) -> bool fails { std.json.Bad } {
     if value.kind()? != .Object { return false }
     if shape.get_field("required")? is .Some(names) {

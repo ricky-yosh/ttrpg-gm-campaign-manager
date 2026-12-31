@@ -1,8 +1,5 @@
 namespace ipc;
 
-// Staged in the optional lab-owner twin only. Call the original append
-// exactly once and report only a failed synthetic burst reply. Neither
-// request nor response contents can escape through the witness pipe.
 @derive(Copy, std.Json)
 priv struct PressureRefusal {
     capacity: u64,

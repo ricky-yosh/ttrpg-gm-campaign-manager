@@ -75,12 +75,9 @@ test "fractional pan never expands a Live viewing restriction into a clipped fog
     resize(mut f.s, 260.0, 260.0 + f.s.theme.control * 4.0)
     assert f.s.camera.w == 260.0 && f.s.camera.h == 260.0
     zoom(mut f.s, true)
-    // Each map unit is 65 pt, and each fog cell is two map units.
-    // Visible map bounds [1.5,5.5] on each axis contain one whole cell.
     pan(mut f.s.camera, f.s.board.map, 32.5, 32.5)
     let first = live_bounds(f.s, f.c)
     assert first == [[1u64, 1u64, 2u64]]
-    // Shift both clipped edges by one unit to [2.5,6.5].
     pan(mut f.s.camera, f.s.board.map, -65.0, -65.0)
     assert live_bounds(f.s, f.c) == [[2u64, 2u64, 3u64]]
     assert first == [[1u64, 1u64, 2u64]]
@@ -163,7 +160,6 @@ test "J3-V.1 a 6.5 pt displacement at fit scale keeps the ruler over overlapping
 test "J3-V.2 a held Live preview checks swept cells and edge footprints without constraining private edits" {
     let f = fixture()?
     authorize(mut f.s, "reveal")
-    // Row 1. Endpoint cells 0 and 2 are eligible. The swept cell 1 is not.
     let split: Vec<Vec<u64>> = [[1,0,1],[1,2,3]]
     let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 97.5)
     let drag = live_event(.Move, 312.5, 97.5)
@@ -173,7 +169,6 @@ test "J3-V.2 a held Live preview checks swept cells and edge footprints without 
         assert contact(mut f.s, f.c, f.ctx, "", split, down)? is .Begin { .. }
         assert maps.revealed(f.s.board.map, f.s.board.cells, 0, 1)
         assert f.s.gesture.preview.is_empty() && capturing(f.s)
-        // A later caller cannot broaden the frozen mask by passing no runs.
         assert (try contact(mut f.s, f.c, f.ctx, "", [], end)) is .Err(e) && e.kind == "access.denied"
         cancel(mut f.s)
         assert f.s.gesture.preview.is_empty() && !capturing(f.s)
@@ -185,7 +180,6 @@ test "J3-V.2 a held Live preview checks swept cells and edge footprints without 
     assert contact(mut f.s, f.c, f.ctx, "", wide, down)? is .Begin { radius:1, .. }
     assert f.s.gesture.preview == [[0u64,0,2],[1,1,2],[2,0,2]]
     cancel(mut f.s)
-    // A private stroke retains the full map, with no lingering Live mask.
     f.s.radius = 0
     begin(mut f.s, f.c, f.ctx, maps.Sample { x:3.0, y:3.0 }, false)?
     assert !capturing(f.s) && f.s.gesture.preview == [[1u64,1,2]]
@@ -207,8 +201,6 @@ priv fn bridge_fixture(large: bool, moving: bool) -> Fixture fails { contract.Pr
     move f
 }
 
-// Same 16 x 16 Bridge as edge-fit and edge-zoom in the window driver.
-// Coordinates come from the hand-computed fit, never the app transform.
 test "J2-M.3 approved movement and clipped edge reveal agree with the private Bridge at both zooms" {
     for large in [false,true] {
         let f = bridge_fixture(large,true)?
@@ -250,8 +242,6 @@ test "J2-M.3 approved movement and clipped edge reveal agree with the private Br
         assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,end)? is .Sample { .. }
         assert reveal.s.gesture.preview == bounds
         assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,release)? is .Release { .. }
-        // The last swept corner is now out of scope. Neither a later
-        // wider argument nor skipping a sample may expand the grant.
         let cut: Vec<Vec<u64>> = [[0,0,4],[1,0,3]]
         assert contact(mut reveal.s,reveal.c,reveal.ctx,"",cut,press)? is .Begin { radius:1,.. }
         assert (try contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,release)) is .Err(e) && e.kind == "access.denied"
@@ -264,8 +254,6 @@ test "J2-M.3 approved movement and clipped edge reveal agree with the private Br
 test "J2-M.3 a straight Live ruler leaves its source caption clear at fit and zoom" {
     for large in [false,true] {
         let f = bridge_fixture(false,true)?
-        // The mounted Bridge has just Hero. The generic fixture also
-        // includes Mill at (4,4). Keep the synthetic scene identical.
         let _ = f.c.cache.rows.remove("pin:p")
         select(mut f.s,f.c,"map:m")?
         if large {

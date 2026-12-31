@@ -75,7 +75,6 @@ priv fn notify(clients: Sessions, mut server: ipc.Server, revision: u64, cutoff:
     if clients.watchers.len() == 0 { return }
     let frame = changed(clients, revision, cutoff)?
     for id in clients.watchers.items_view() {
-        // A full output queue closes the subscriber. Recovery goes via watch.
         let _ = ipc.send(mut server, id, frame)
     }
 }
@@ -91,8 +90,6 @@ priv fn inherited<H: Host>(mut host: H, mut server: ipc.Server, event: ipc.Event
     if reply is .Some(frame) { let _ = ipc.send(mut server, event.id, frame) }
 }
 
-// Keep unsent heartbeats only. Already framed IPC bytes remain ordered on
-// the channel, and the receiver fences their application independently.
 priv fn retire_images(mut clients: Sessions) {
     let leases: Vec<str> = []
     for i in clients.sent..clients.output.len() {
@@ -103,16 +100,12 @@ priv fn retire_images(mut clients: Sessions) {
     clients.sent = 0
 }
 
-/// One maximum-size player delivery takes 256 chunks. Also bound retained
-/// lease renewals if a player stops reading before the next delivery.
 priv fn enqueue(mut clients: Sessions, move frames: Vec<str>) -> bool {
     if clients.output.len() + frames.len() > 512 { return false }
     for frame in move frames { clients.output.push(move frame) }
     true
 }
 
-/// Preserve ordered delivery while letting a slow player yield to a safety
-/// stop. At most one frame plus the IPC queue threshold is pending in IPC.
 priv fn pump(mut clients: Sessions, mut server: ipc.Server) -> bool needs { ipc.Native } {
     if clients.gm == 0 || !ipc.alive(server, clients.player) { return false }
     let bytes: u64 = 0

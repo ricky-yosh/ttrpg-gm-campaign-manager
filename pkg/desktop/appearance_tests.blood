@@ -1,8 +1,5 @@
 namespace desktop;
 
-/// In-process Presenter boundary for private UI trials. Send the desktop's
-/// actual requests through the owner and acknowledge the receiver's output.
-/// Only the texture handles are synthetic. Keep the RGB bytes for comparison.
 priv struct HeldDisplay {
     owner: presenter.Owner = presenter.Owner.new(),
     player: presenter.Receiver = presenter.Receiver.new(),
@@ -128,8 +125,6 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     assert client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains("InnAB")
     let baseline = shown_style(scene, compare)?
     let rect = scene.rect_of(field)
-    // One semantic edit with no accessibility preference change. An
-    // already-mounted editor must not keep its previous copy of the bank.
     let beforeMap = shown_style(scene, more)?
     let metrics = gmstyle.Metrics { radius: 10 }
     s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, metrics)
@@ -179,7 +174,6 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
         assert accepts(s, mountedRecord) && accepts(s, mountedMap) && !accepts(s, stale)
         assert_held(s, mut h)
     }
-    // The app setting also takes effect when the host preferences never change.
     let cmds = ui.Cmds.new<Msg>()
     for reduced in [true, false] {
         on(mut s, .Native(mountedRecord, .Activity(.Reduced(reduced))), mut cmds)
@@ -236,8 +230,6 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     assert scene.rect_of(save) == saveBounds && scene.rect_of(compare) == compareBounds
     assert scene.rect_of(actions.child("discard")) == discardBounds
     assert shown_style(scene, more)? == mapStyle && rail.is_some() && scene.rect_of(nav) == rail
-    // Keep the expanded command role. Change just this mounted action
-    // across both palettes, then clear it independently of the role.
     let one = gmstyle.ActionRadius { id: compare, radius: 4 }
     s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, gmstyle.Metrics { local: .Some(one), ..metrics })
     resize(mut s)
@@ -279,8 +271,6 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     assert scene.a11y.node(more) is .Some(closed) && (closed.flags & ui.EXPANDED) == 0
     assert_held(s, mut h)
 
-    // Recoloring during a data outage cannot put Save or a Map edit back
-    // into traversal or create an accessibility activation route.
     let before = s.serial
     s.c.cache.stale = true
     appearance_changed(mut s, routing.Preferences { contrast: true })

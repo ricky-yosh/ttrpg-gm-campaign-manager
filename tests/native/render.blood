@@ -122,8 +122,6 @@ priv fn render_fog(root: str, side: u64) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = s.finish()
 }
 priv fn render_cards(root: str, publish: bool) needs { OS, std.sys.Fs, std.sys.Env } {
-    // Compare equal public text with different private fields. This checks
-    // disclosure, not typography. Only fog uses a 2048² plane in --large.
     let s = screen(root,"cards",960,540)
     let first = obj().s("publicLabel","Inn").s("publicDescription","Go east.")
     let second = first.s("publicLabel",if mac() { "橋" } else { "Bridge" })

@@ -10,8 +10,6 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-// The dedicated socket pair is the sole input to compiled games.
-// Refuse accidental direct invocation or a launcher missing the sandbox.
 int cgm_puzzle_restrict(void) {
     int fd = open("/usr/bin/true", O_RDONLY);
     if (fd >= 0) {
@@ -33,8 +31,6 @@ int cgm_puzzle_restrict(void) {
                 peer <= 1 || peer != getppid()) return 0;
         }
     }
-    // The three validated descriptors must be the complete list. Reserve an
-    // extra slot to detect overflow without walking the inherited open limit.
     struct proc_fdinfo fds[4];
     if (proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds) != 3 * sizeof fds[0]) return 0;
     for (int i = 0; i < 3; ++i) if (fds[i].proc_fd < 0 || fds[i].proc_fd > 2) return 0;

@@ -1,0 +1,76 @@
+namespace desktop;
+
+priv fn directory_caption(s: State, editor: u64) -> str {
+    if editor == 0 { return "" }
+    let binding = gmlayout.binding(s.layout, editor)
+    if binding.kind != .Records { return layout_kind_name(binding.kind) }
+    match binding.directory {
+        "npc" => "NPCs"
+        "note" => "Notes"
+        _ => "Records"
+    }
+}
+
+priv fn current_destination(s: State) -> str {
+    let label = directory_caption(s, gmlayout.active(s.layout))
+    if label == "Map" { "Maps" } else { label }
+}
+
+priv fn destination_kind(name: str) -> gmlayout.Kind {
+    match name {
+        "Maps" => .Map
+        "Puzzles" => .Puzzle
+        "Presenter" => .Table
+        "Settings" => .Settings
+        _ => .Records
+    }
+}
+
+priv fn destination_directory(name: str) -> str {
+    match name {
+        "NPCs" => "npc"
+        "Notes" => "note"
+        _ => ""
+    }
+}
+
+priv fn destination_select(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
+    let directory = destination_directory(name)
+    if directory.is_empty() { return }
+    let effect = gmforms.update(mut s.forms, mut s.c, s.ctx, .DirectoryKind(directory)) catch {
+        e => { s.notice = explain(e.kind); return }
+    }
+    act(mut s, .Records, move effect, mut cmds) catch { e => s.notice = explain(e.kind) }
+}
+
+priv fn open_destination(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
+    if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated || s.closeAsked || s.tab == .Import || layout_composing(s) { return }
+    if name == "Activity" { open_activity(mut s, mut cmds); resize(mut s); s.changed = true; return }
+    if !(name is "Records" | "NPCs" | "Notes" | "Maps" | "Puzzles" | "Presenter" | "Settings") { return }
+    let binding = gmlayout.Binding { kind: destination_kind(name), directory: destination_directory(name) }
+    let pane = gmlayout.current_pane(s.layout)
+    let editor: u64 = 0
+    for p in s.layout.tree.panes {
+        if p.id != pane { continue }
+        for tab in p.tabs {
+            if tab.binding.kind != binding.kind || tab.binding.directory != binding.directory { continue }
+            if editor == 0 || tab.editor == p.active { editor = tab.editor }
+            if tab.editor == p.active { break }
+        }
+        break
+    }
+    if editor != 0 {
+        if gmlayout.active(s.layout) != editor {
+            if !gmlayout.activate(mut s.layout, editor) { return }
+            layout_changed(mut s, mut cmds)
+        }
+    } else {
+        if !gmlayout.add(mut s.layout, pane, move binding) {
+            s.notice = "Cannot open this destination."
+            return
+        }
+        layout_changed(mut s, mut cmds)
+    }
+    destination_select(mut s, name, mut cmds)
+    s.changed = true
+}

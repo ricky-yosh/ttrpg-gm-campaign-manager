@@ -18,7 +18,6 @@ pub shareable extern service Native {
     priv fn unlink(key: [u8]) -> i32 = "cgm_ipc_unlink"
     priv fn bind(key: [u8]) -> i32 = "cgm_ipc_bind"
     priv fn listen(fd: i32) -> i32 = "cgm_ipc_listen"
-    priv fn pid() -> i32 = "cgm_ipc_pid"
     priv fn peer(fd: i32) -> i32 = "cgm_ipc_peer"
     priv fn stream(fd: i32) -> i32 = "cgm_ipc_stream"
     priv fn connect(key: [u8]) -> i32 = "cgm_ipc_connect"

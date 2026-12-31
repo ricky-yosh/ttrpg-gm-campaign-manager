@@ -26,8 +26,6 @@ priv fn body_size(t: gmstyle.Theme, w: f32, h: f32, tab: Pane, note: bool, autho
     b.notes = note
     b.plans = author
     b.side = std.num.min(332.0 * t.scale, w * 0.46)
-    // Two editors below the map can leave no room for even one line
-    // of Notes. Keep them beside it when both fit a narrow column.
     let minimum = if note && author { 470.0 } else { 610.0 }
     if w < minimum * t.scale {
         b.below = true
@@ -42,7 +40,6 @@ priv struct EditorMount {
     editor: u64,
     shortcuts: bool,
     access: client.EditorAccess,
-    // Detached editors have no primary window strip.
     strip: Option<bool>,
     inspecting: bool = false,
     quiet: bool = false,
@@ -65,8 +62,6 @@ priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
     gmmap.configure_shell(mut board, t, body.w, body.h, mount.strip, mount.quiet)
 }
 
-/// Recompute geometry from the actual pane on each host. The editor ID
-/// stays stable if a divider, tab or private window changes.
 priv fn resize(mut s: State) {
     reconcile_panel(mut s)
     resolve_theme(mut s.hosts, s.c.reduced)
@@ -109,14 +104,10 @@ priv fn panel(s: State) -> bool {
     activity_host(s) == 1 && s.c.panel.open && !s.c.shielded && !s.c.isolated && s.tab != .Import
 }
 
-// Each workspace keeps its own scroll position in the primary scene.
 priv fn activity_parent(space: u64) -> ui.Id {
     ui.key("root").child("arrangement").child("history").index(space)
 }
 
-// Focus can move to a sibling while the chosen Map stays visible.
-// Recompute only the selected historical comparison for its own canvas.
-// An inactive editor never takes the active editor's live Follow effects.
 priv fn parked_replay(s: State, id: u64) -> Option<client.View> {
     if id == 0 || id == s.active || gmactivity.replay_editor(s.activity) != .Some(id) ||
         !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated ||
@@ -132,7 +123,6 @@ priv fn parked_replay(s: State, id: u64) -> Option<client.View> {
 
 priv fn activity_content(s: State, mut v: ui.View<Msg>) {
     if gmactivity.replay_editor(s.activity) is .Some(id) && parked_replay(s, id) is .Some(view) {
-        // The live row reservations still belong to this same panel.
         let panel = gmview.Context { generation:s.ctx.generation, view:move view }
         panel.view.reserved = s.ctx.view.reserved.clone()
         panel.frame.inlineRows = s.ctx.frame.inlineRows.clone()
@@ -155,8 +145,6 @@ priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Con
     forms: gmforms.State, board: gmmap.State, author: gmauthor.State, files: launchpad.Browser, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
     let box = ui.Box.fill().with_gap(bounds.gap)
-    // Records reserves a row above its form for proposals. Match the
-    // width and height passed to gmforms.configure at every pane size.
     let root = if pane == .Records { v.open_col("workspace", ui.Box.fill()) }
         else if bounds.below { v.open_col("workspace", box) }
         else { v.open_row("workspace", box) }

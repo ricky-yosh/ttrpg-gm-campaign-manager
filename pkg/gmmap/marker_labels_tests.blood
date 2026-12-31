@@ -1,7 +1,5 @@
 namespace gmmap;
 
-// Rune's speak helper replaces each non-ASCII byte with '?'. Check the
-// exact label exposed to the host, including the private separator.
 priv fn accessible_caption(scene: ui.Scene<Msg>, key: ui.Id) -> str {
     let .Some(node) = scene.a11y.node(key) else { return "" }
     let start = node.label_at.to_u64()

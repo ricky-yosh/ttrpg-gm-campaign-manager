@@ -1,7 +1,5 @@
 namespace maps;
 
-/// Derived from one snapshot. Neither parentage nor effective settings are
-/// independently writable. The path is stable through duplicate labels.
 pub struct Tree {
     pub root: Stack,
     pub order: Vec<str> = [],
@@ -102,8 +100,6 @@ priv fn capture_art(rows: Map<str, contract.Row>, mut expected: Map<str, str>, i
 
 priv fn blocked() -> contract.Problem { contract.Problem { kind: "access.denied" } }
 
-/// Guard each ancestor, the root order and geometry. An explicit lock
-/// toggle may change its own row but cannot override a parent lock.
 priv fn path(rows: Map<str, contract.Row>, tree: Tree, id: str, mut expected: Map<str, str>,
     edit: bool, allowLocked: bool) fails { contract.Problem } {
     let cursor = id.clone()

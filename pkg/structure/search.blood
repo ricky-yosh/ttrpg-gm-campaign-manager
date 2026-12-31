@@ -16,8 +16,6 @@ priv fn rank(item: Candidate) -> u64 {
     score
 }
 
-/// Only search the collection explicitly attached to the selected plot.
-/// Fit concerns the ground footprint, independent of overhangs and decoration.
 priv fn find(cache: Map<str, contract.Row>, q: Search) -> Candidates fails { contract.Problem } {
     if !check_text(q.query) || q.limit == 0 || q.limit > 50 || !q.need.is_empty() && !piece_kind(q.need) {
         fail invalid()

@@ -1,6 +1,5 @@
 namespace artwork;
 
-/// Internal result for the owner only. Dependencies never go to the player.
 pub struct Candidate {
     pub width: u64,
     pub height: u64,
@@ -14,7 +13,6 @@ priv fn parse<T: std.Json>(body: str) -> T fails { contract.Problem } {
     std.json.decode<T>(body) catch { std.json.Bad { .. } => fail invalid() }
 }
 
-/// A collection absent at Stage can become a dependency through its first member.
 priv fn guard(
     rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>, optional: bool,
 ) fails { contract.Problem } {
@@ -28,8 +26,6 @@ priv fn guard(
     }
 }
 
-/// Follow one edge for eligibility and versioning only. A public marker or
-/// card never authorizes copying a target's name, text, links or other fields.
 priv fn reference(
     rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>,
 ) fails { contract.Problem } {
@@ -44,8 +40,6 @@ priv fn card_source(id: str) -> bool {
         id.starts_with("item:") || id.starts_with("thread:") || id.starts_with("session:")
 }
 
-/// Even a nameless dot can disclose the position of a private target.
-/// Historical sharing never grants permission to show a record to players.
 priv fn public_target(
     rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>,
 ) -> bool fails { contract.Problem } {
@@ -86,8 +80,6 @@ priv struct Marker {
     token: bool,
 }
 
-/// A pixel may straddle fog cells. Withhold the entire sample if any
-/// overlapping cell is concealed, even on non-integer or downscaled grids.
 priv fn open_pixel(m: maps.MapRecord, fog: maps.Fog, x: u64, y: u64) -> bool {
     let left = x * m.fogWidth / m.width
     let right = ((x + 1) * m.fogWidth + m.width - 1) / m.width
@@ -161,8 +153,6 @@ priv fn overlays(
             image.rgb[i + 2] = 255
         }
     }
-    // Fixed layer order, independent of insertion order. A marker under fog
-    // cannot cast a visible edge into a neighboring revealed cell.
     for token in [false, true] {
         for mark in marks {
             if mark.token == token && visible[mark.y * m.width + mark.x] != 0 {
@@ -172,8 +162,6 @@ priv fn overlays(
     }
 }
 
-/// The structural renderer has already refitted public roads and removed
-/// hidden geometry. Never derive bounds, placement, or colors from a GM view.
 priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Problem } {
     let area: u64 = 0
     for p in parts {
@@ -200,8 +188,6 @@ priv fn map_candidate(
     read: str -> Result<Vec<u8>, contract.Problem>,
 ) -> Candidate fails { contract.Problem } {
     maps.validate(rows)?
-    // Selecting a scene is a separate, clean tracing. The original scan
-    // never enters the image reader and markers do not join this selection.
     let tracing = row.id.starts_with("scene:")
     let id = if tracing { "map:${row.id[6..row.id.len()]}" } else { row.id.clone() }
     let .Some(map) = rows.get_view(id) else { fail invalid() }
@@ -215,8 +201,6 @@ priv fn map_candidate(
     finish(image, move layer.dependencies)
 }
 
-/// Called on the serialized owner queue with the authoritative validated
-/// cache and a reader that verifies each immutable digest before returning.
 pub fn build(
     rows: Map<str, contract.Row>, source: str, read: str -> Result<Vec<u8>, contract.Problem>,
 ) -> Candidate needs { Native } fails { contract.Problem } {

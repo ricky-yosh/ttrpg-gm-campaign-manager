@@ -1,8 +1,5 @@
 namespace verification;
 
-// The finite domains are relative. Generation and stage IDs are absent,
-// current or stale. Captured versions are current or stale, regardless of
-// how many times they advance. The adapter checks the concrete identities.
 @derive(Copy, Eq, Hash, Show)
 pub enum Mode { Stopped, Running, Paused }
 
@@ -30,8 +27,6 @@ pub struct View {
     pub stale: bool = false,
 }
 
-// Keep the reply and the entire (zero or one frame) delivery interval in
-// the state compared by Sut.observe. A denial is an ordinary transition.
 @derive(Copy, Eq, Hash, Show)
 pub struct Observation {
     pub view: View = View {},
@@ -48,7 +43,6 @@ pub fn pixels(image: Plane) -> str {
     }
 }
 
-// Fixed SHA-256 of ASCII RGB8/2/2/<pixels>, calculated outside the app.
 pub fn digest(image: Plane) -> str {
     match image {
         .Blank => ""

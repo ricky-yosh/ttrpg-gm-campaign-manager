@@ -55,12 +55,8 @@ test "UX-77 the held brush has a clipped outline and a private mode label, both 
         let pins: u64 = 0
         let labeled = false
         for mark in scene.slab.v.decl.paints {
-            // The encoder has passed the parent once it reaches a
-            // child paint. Check the pin and token before the callout.
             let node = scene.slab.v.decl.id[mark.node.to_u64()]
             if node == figures.child("brush-mode") { labeled = true }
-            // Moat is 8 x 8 at 32.5 pt/unit, with a 150 pt inset.
-            // The clear outer cursor ring is also 18 pt across.
             if node == figures && mark.mark.at == ui.Rect.new(173.5,23.5,18.0,18.0) {
                 assert !labeled && mark.mark.radius == 9.0 && mark.mark.fill.a == 1.0
                 tokens += 1

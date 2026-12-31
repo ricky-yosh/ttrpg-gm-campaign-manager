@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+[[ $# == 1 && $1 == --verify ]] || exit 2
+cd "$(dirname "$0")/../.."
+suite=${TRIAL_SUITE:?}
+folder=${TRIAL_LOG:?}
+inputs=$folder/inputs.json
+events=$folder/events.jsonl
+
+fail() { echo "$1" >&2; exit 1; }
+digest() { shasum -a 256 < "$1" | cut -d ' ' -f1; }
+
+trace=$(digest "$events")
+jq -es --arg suite "$suite" --arg digest "$trace" '
+    length == 2 and
+    (.[0] | .suite == $suite and (.cases | type == "array" and length > 0) and .complete == false) and
+    .[1] == (.[0] + {complete:true, passed:.[0].cases, traceSha256:$digest})
+' "$inputs" "$folder/manifest.json" >/dev/null || fail "Incomplete or inconsistent native evidence for $suite"
+
+case $suite in
+    reveal|generated|puzzle)
+        name=reveal
+        if [[ $suite == puzzle ]]; then name=puzzles; fi
+        contract=tests/native/$name.blood
+        blob=$(git hash-object "$contract")
+        hash=$(digest "$contract")
+        jq -e --arg name "$name" --arg blob "$blob" --arg hash "$hash" '
+            .specification == $name and .specificationBlob == $blob and .specificationSha256 == $hash
+        ' "$inputs" >/dev/null || fail "Wrong replay contract for $suite"
+        ;;
+    render)
+        required=(west east fog cards)
+        for label in portraits offer-label; do
+            if jq -e --arg label "$label" '.cases | index($label) != null' "$inputs" >/dev/null; then
+                required+=("$label")
+            fi
+        done
+        captures=$(jq -Rc 'fromjson | if (.kind|type) != "string" then error("Missing event kind")
+            elif .kind == "render-complete" then .value else empty end' "$events" |
+            jq -sc '.')
+        [[ $(jq length <<< "$captures") -ge "${#required[@]}" ]] || fail "Missing render captures"
+        for label in "${required[@]}"; do
+            file="$folder/$label.jsonl.gz"
+            [[ -f $file && ! -L $file ]] || fail "Unexpected or inconsistent render capture"
+            hash=$(digest "$file")
+            jq -e --arg name "$label" --arg hash "$hash" '
+                any(.[]; .fixture == $name and .captureSha256 == $hash)
+            ' <<< "$captures" >/dev/null || fail "Unexpected or inconsistent render capture"
+        done
+        [[ $(jq length <<< "$captures") == "${#required[@]}" ]] || fail "Unexpected or inconsistent render capture"
+        ;;
+esac
+printf 'Verified %s evidence for %s cases.\n' "$suite" "$(jq '.cases | length' "$inputs")"

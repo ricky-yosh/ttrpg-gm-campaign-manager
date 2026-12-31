@@ -14,8 +14,6 @@ priv fn locked(f: Form, key: str) -> bool {
     (key == "x" || key == "y") && f.base.id.starts_with("token:") && f.base.body != "null"
 }
 
-/// Invalid intermediate numeric text remains a local draft. Its wrapper
-/// cannot decode as a map or marker in model.guards, even for a group save.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct Incomplete {
@@ -47,7 +45,6 @@ priv fn load_map(base: contract.Row, body: str) -> Form fails { contract.Problem
         f.visibility = m.visibility
         f.shared = m.shared
     } else {
-        // Pin has the token schema plus an optional caption.
         let p = if fresh { maps.Pin { map: "", x: 0, y: 0 } } else { decode<maps.Pin>(draft.typed)? }
         f.map = p.map
         f.target = p.target
@@ -111,8 +108,6 @@ priv fn map_body(f: Form) -> str {
     std.json.encode(Incomplete { invalidNumbers: bad, typed: encoded })
 }
 
-/// Check only the selected drafts against committed data. A parked draft
-/// cannot satisfy an unsaved link, fix a token or clear a deletion blocker.
 priv fn validate_group(c: client.State, edit: contract.Edit) fails { contract.Problem } {
     let affected = for r in edit.rows {
         if map_kind(kind(r.id)) { break true }
@@ -126,8 +121,6 @@ priv fn validate_group(c: client.State, edit: contract.Edit) fails { contract.Pr
     model.validate(prospective)?
 }
 
-/// A replaced image must never inherit the former image's eligibility.
-/// A marker on a different map likewise needs a fresh placement decision.
 priv fn changed_source(f: Form, incoming: contract.Row) -> bool {
     if incoming.body == "null" { return kind(f.base.id) == "npc" && !f.publicPortrait.is_empty() }
     if kind(f.base.id) == "npc" {
@@ -141,8 +134,6 @@ priv fn changed_source(f: Form, incoming: contract.Row) -> bool {
     f.image != next.image || f.map != next.map
 }
 
-/// Reapply only the GM's edits. A concurrent marker move, concealment or
-/// withdrawal of image eligibility must survive an unrelated label change.
 priv fn merge_map(f: Form, incoming: contract.Row) -> Form fails { contract.Problem } {
     let original = load_map(f.base, f.base.body)?
     let latest = load_map(incoming, incoming.body)?

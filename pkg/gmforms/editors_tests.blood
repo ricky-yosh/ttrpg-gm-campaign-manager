@@ -108,8 +108,6 @@ test "J2-U.3 Rune keeps independent scoped field identities and transfers scroll
     defer hidden.close()
     capture_scroll(mut a.s, mut a.c, hidden)
     assert client.input(a.c, 9) == saved
-    // At the original split width only the document is mounted.
-    // A cached offset for the absent directory must not replace 21.
     let _ = hidden.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     assert hidden.rect_of(old).is_some() && hidden.rect_of(directory_id(a.s)).is_none()
     assert hidden.eph.scroll_by(directory_id(a.s), 7.0, 80.0, 0)
@@ -169,7 +167,6 @@ test "J2-U.1 a directional caret survives a scene transfer and IME while a sibli
     let newer = a.s.form.fields.get("text")?[0]
     assert newer.rev > retained.rev && gmstyle.field_selection(first, text, newer).is_none()
     let _ = second.step_with(a, mut next, ui.OutlineText {}, scene_draw)
-    // A caret-only move can repaint without rebuilding the field declaration.
     for offset in [4u64, 1u64] {
         second.input_with(mut a, .Key { key: .Left }, scene_draw, scene_update)
         assert !capture_input(mut a.s, mut a.c, second)

@@ -1,7 +1,5 @@
 namespace trial;
 
-// A separate unmodified pkg/client process owns the GM cache, pending writes,
-// readiness and feedback. The trial controls real delivery ordering only.
 pub struct Cache {
     process: Job,
     stream: Stream,
@@ -64,8 +62,6 @@ priv fn more(part: J) -> J {
 }
 priv fn pieces(mut p: Peer, first: J) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } { transfer(mut p,first,true).pieces }
 
-// Count the equivalent ASCII-escaped form too. Non-BMP codepoints take
-// twelve ASCII characters when represented as a JSON surrogate pair.
 priv fn escaped_bytes(text: str) -> u64 {
     let n: u64 = 0
     for ch in text.chars() {
@@ -112,7 +108,6 @@ priv fn service_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.cli("npc.update",rename_npc(t,"after",4,"Beech")).text("revision") == "6"
     pages = pieces(mut p,first)
     assert array(p.events).column("params").column("revision") == words(["5","6"])
-    // Withhold revision six. A subsequent head observation must recover it.
     assert client.install(pages,expected,["5"],false).yes("ready")
     let status = p.get("state.head")
     assert client.deliver("head",status.put("future",flag(true))).yes("pull")

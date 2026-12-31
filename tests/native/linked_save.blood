@@ -49,7 +49,6 @@ priv fn linked_save_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.
         assert change.get("before") == rows.or(id,row(id,J {}).s("version","0"))
     }
     assert seen.len() == 6 && after.get("stacks") == stacks(["seed",key.clone()],[])
-    // The ordinary peer must not recover the GM's receipt.
     t.data.deny("receipt.get",by_key(key),"access.denied")
     let rename = obj().put("npc:river",named("Mara River"))
     let (renamed,_) = t.commit(after,"campaign.edit",edit(t.binding,"rename",guards(["npc:river"],"1"),rename),rename)
@@ -73,8 +72,6 @@ priv fn linked_save_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.
     assert t.stop().is_empty()
 }
 
-// Exercise the same note with two views, then compare every row against
-// the closed input and reopen through an ordinary release owner.
 priv fn map_note_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,if visible { .Lab } else { .Release },false)
     t.window_probe = true

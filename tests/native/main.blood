@@ -243,6 +243,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         for name in ["puzzleprobe","puzzlepreview"] { assert stat("${base()}/build/$name").kind == .File }
     }
     if suite == "gate-r" { paths.append_cloned(["trials/gate-r-dev","trials/gate-r-release"]) }
+    if suite == "puzzle" { paths.push("trials/registrar") }
     if suite == "puzzle" || suite == "gm" {
         paths.push("dev/campaign-puzzle")
         assert stat("${dev()}/campaign-puzzle").kind == .File
@@ -333,8 +334,6 @@ pub fn main() -> u8 {
         let status = OS.guard()
         if status < 0 { return 125 }
         if status == 0 { return run(std.os.args()) }
-        // setsid() descendants are outside the leader's signal group. Only
-        // inspect our private fixtures. Never signal PIDs read from a file.
         if stat(scratch).kind != .Dir || identity(scratch) != fixture_id { return 125 }
         if mac() && env("TRIAL_SUITE") == "incident" && !incident_cleanup(scratch) { return 125 }
         let ready = fixtures_unlocked(scratch,now()+30000)

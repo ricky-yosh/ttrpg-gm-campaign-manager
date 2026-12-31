@@ -1,7 +1,5 @@
 namespace trial;
 
-// Keep each incoming edit independent. All three edits cross the normal
-// CLI and one live owner while the GM window is waiting at a checkpoint.
 priv fn revise_trial(root: str, name: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,if visible { .Lab } else { .Release },false)
     t.window_probe = true

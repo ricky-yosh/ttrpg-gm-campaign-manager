@@ -63,8 +63,6 @@ priv fn dirty(s: State) -> bool {
 priv fn cancel_close_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if recovery_host(s).is_some() { return }
     let id = std.mem.replace(mut s.askEditor, 0)
-    // Cancel may have keyboard focus. Return it only to the same
-    // visible puzzle field, leaving other hosts and IME alone.
     if s.hosts.dispatch.host == 1 && s.active == id && gmlayout.active(s.layout) == id &&
         puzzle_editor(s, id) && s.ctrl.trusted && !s.c.isolated && !s.c.shielded &&
         !s.hosts.focus.contains(id) && !layout_composing(s) && !close_busy(s, id) &&
@@ -172,7 +170,6 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
-            // A queued private lookup must never interrupt a Live gesture.
             if m is .Inspect(_) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
             if m is .Input(e) && canvas_focus(s) &&
                 e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. } &&
@@ -234,7 +231,6 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             }
         }
         .Cancel => {
-            // The Quit warning is displayed above a pending draft close.
             if s.closeAsked { s.closeAsked = false; return }
             if s.askEditor != 0 {
                 if layout_picker(s).is_some() { let _ = layout_cancel(mut s, mut cmds); return }

@@ -42,8 +42,6 @@ priv fn sample_selection<M>(scene: ui.Scene<M>, id: ui.Id, mut field: ui.TextFie
     field.selection
 }
 
-/// Native preedit belongs to the scene until Commit. A hidden sibling must
-/// never absorb the current field's composition or overwrite its own scroll.
 pub fn capture_input<M>(mut s: State, mut c: client.State, editor: u64, scope: ui.Id, scene: ui.Scene<M>) -> bool {
     let .Some(i) = index_of(s, editor) else { return false }
     if c.shielded || c.isolated || s.pages[i].revoked { return false }
@@ -79,7 +77,6 @@ pub fn capture_input<M>(mut s: State, mut c: client.State, editor: u64, scope: u
     was != composing
 }
 
-/// Restore once when transferring the editor to another trusted host.
 pub fn restore_scroll<M>(s: State, editor: u64, scope: ui.Id, mut scene: ui.Scene<M>, nowNs: u64) -> bool {
     let .Some(i) = index_of(s, editor) else { return false }
     let p = s.pages[i]

@@ -3,7 +3,6 @@ namespace audit;
 pub const PAGE_BYTES: u64 = 524288;
 priv const TOKEN_LIMIT: u64 = 1024;
 
-/// Supplied only by the owner. Generation must change on each grant or revocation.
 @derive(std.Eq)
 pub struct Scope {
     pub caller: str,
@@ -57,7 +56,6 @@ priv struct Anchor {
     priv revision: u64,
 }
 
-/// One bounded in-memory registry per open owner. Tokens never carry data or grant access.
 pub struct Registry {
     priv tokens: Map<str, Token> = Map.new(),
     priv disclosed: Vec<Anchor> = [],
@@ -72,8 +70,6 @@ pub fn invalidate(mut registry: Registry) {
     registry.tokens = Map.new()
 }
 
-/// Revoking one delegation leaves every other caller's fixed interval
-/// intact. Changes to the shared policy still invalidate all tokens.
 pub fn forget_caller(mut registry: Registry, caller: str) {
     registry.tokens.retain { _, token => token.scope.caller != caller }
 }
@@ -100,7 +96,6 @@ priv fn incomplete() -> Page {
     Page { incompleteHistory: true }
 }
 
-/// Normal dispatch selects and delivers under one owner turn. Recheck any deferred delivery.
 pub fn revalidate(page: Page, selected: Scope, now: Scope, selectedFloor: u64, currentFloor: u64) -> Page fails { contract.Problem } {
     authorize(now)?
     if selected != now || selectedFloor != currentFloor { return incomplete() }
@@ -160,7 +155,6 @@ priv fn select_group(group: contract.Group, request: Request, current: Map<str, 
 }
 
 priv fn issue(mut registry: Registry, nonce: str, token: Token) fails { contract.Problem } {
-    // A fresh 128-bit nonce comes from the owner's native random source.
     if nonce.len() != 32 || registry.tokens.contains(nonce) {
         fail contract.Problem { kind: "internal.error" }
     }
@@ -171,8 +165,6 @@ priv fn issue(mut registry: Registry, nonce: str, token: Token) fails { contract
     registry.tokens.insert(nonce.clone(), token.clone())
 }
 
-/// Read one fixed journal interval, using the inclusive Activity floor from the owner.
-/// Input params have passed the duplicate-free wire parser.
 pub fn query(mut registry: Registry, params: str, scope: Scope, journal: Vec<contract.Group>,
              current: Map<str, contract.Access>, floor: u64, head: u64, nonce: str) -> Page fails { contract.Problem } {
     authorize(scope)?
@@ -210,7 +202,6 @@ pub fn query(mut registry: Registry, params: str, scope: Scope, journal: Vec<con
                 more = true
                 break
             }
-            // Reserve the longer token spelling and the final count. Never split a group.
             let size = std.json.encode(visible).len()
             let envelope = std.json.encode(Page { count: page.count + 1, checkpoint: nonce.clone() }).len()
             if bytes + size + page.count + envelope > PAGE_BYTES {

@@ -65,8 +65,6 @@ priv fn require_asset(b: ArtBoard, mut sheet: Sheet, id: str) -> bool fails { co
 
 priv const ART_CACHE: u64 = 134217728
 
-/// Source and tile bytes share one desktop allowance. Transfer buffers,
-/// preview pixels and textures belong to the separately bounded active work.
 pub fn bytes(s: State) -> u64 { s.sheet.used }
 
 priv fn make_room(mut sheet: Sheet, incoming: u64) -> bool {
@@ -85,16 +83,12 @@ priv fn make_room(mut sheet: Sheet, incoming: u64) -> bool {
     true
 }
 
-/// Apply the remaining process allowance before admitting a reply. Idle
-/// editors can release recoverable bytes without losing the camera or draft.
 pub fn budget(mut s: State, bytes: u64) {
     s.sheet.limit = std.num.min(ART_CACHE, bytes)
     if s.gesture.active && map_tool(s.tool) { return }
     let _ = make_room(mut s.sheet, 0)
 }
 
-/// The digest identifies bytes only. Validation of each use also requires a
-/// reply for that record's current version. Pin only an active region's inputs.
 priv fn admit(mut sheet: Sheet, move request: LayerRequest) fails { contract.Problem } {
     if !sheet.assets.contains(request.digest) {
         if !make_room(mut sheet, request.bytes.len()) { fail contract.Problem { kind: "limit.exceeded" } }

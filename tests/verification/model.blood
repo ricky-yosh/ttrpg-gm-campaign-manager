@@ -33,8 +33,6 @@ impl verify.Model<Observation, Action> for Model {
 
     fn step(m: Self, s: Observation, a: Action) -> Option<Observation> {
         let out = advance(s.view, a)
-        // The still adapter applies an entire plane before withholding
-        // its ACK. In this schedule a Pause fence must confirm that swap.
         if m.fences && s.view.pending {
             if a is .Pause { out = Observation { view: View { mode: .Paused, live: s.view.live } } }
             if a is .WrongGeneration { out = reject(s.view, .Conflict) }

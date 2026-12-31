@@ -1,7 +1,5 @@
 namespace desktop;
 
-// Resize a parked, mounted document while the main editor has a dirty
-// selection and IME preedit. Run the actual post-layout feedback path.
 priv fn reading_offset(mut runner: ui.app.Runner<u64, Msg>, body: ui.Id) -> f32 fails { contract.Problem } {
     let index = runner.find_slot(2) ?? fail mismatch()
     let slot = runner.take_slot(index)

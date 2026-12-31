@@ -143,7 +143,6 @@ priv fn npc(words: Vec<str>) -> Request fails { contract.Problem } {
     Request { method: "npc.update", params: std.json.encode(rename) }
 }
 
-// The linked GM data client shares the catalog with the ordinary CLI.
 priv fn ordinary_method(method: str) -> bool {
     method != "record.preview" && method != "terrain.tile"
 }

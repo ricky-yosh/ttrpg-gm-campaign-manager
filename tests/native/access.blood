@@ -1,7 +1,5 @@
 namespace trial;
 
-// The only proof carrier outside the inherited GM channel is private stdin.
-// Keep all bindings, tokens, submitted bytes and secret fields out of events.
 priv fn access_rule(operation: str, id: str) -> J {
     obj().s("operation",operation).s("target",id)
 }
@@ -115,8 +113,6 @@ priv fn access_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     grouped_links(mut t)
 }
 
-// One scoped caller per operation. A matching CLI command and direct RPC
-// must share the same guard contract, result and single durable revision.
 priv fn flat_case(mut t: Trial, method: str, id: str, body: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let link = method == "map.link" || method == "map.unlink"
     let ids: Vec<str> = [id.clone()]
@@ -177,7 +173,6 @@ priv fn flat_case(mut t: Trial, method: str, id: str, body: J) needs { OS, std.s
                 }
                 let changed = row(id,body.s("name","Unexpected"))
                 peer.deny(method,value.put("rows",array([changed])),"access.denied")
-                // Restricted callers cannot inspect conflicting current values.
                 let stale = value.put("expected",expected.s("map:z","1"))
                 peer.deny(method,stale,"access.denied")
                 t.editor.deny(method,stale,"conflict.version")
@@ -231,8 +226,6 @@ priv fn flat_actions(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 }
 
 
-// A grouped write cannot use record.write to bypass a link action on
-// either endpoint. Moving retained maps in the list requires both directions.
 priv fn grouped_links(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.control.call("access.restrict",obj().put("restricted",flag(true)))
     let grants: Vec<str> = ["state.read","state.write","record.read","record.write","map.link","map.unlink"]

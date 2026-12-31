@@ -8,8 +8,6 @@ priv fn prepare_reattach(mut t: Trial) needs { OS, std.sys.Fs } {
     t.lab = move lab
 }
 
-// Only a private fixture copy of the owner has this test sibling. Pass its
-// inherited GM socket on the fixture's listener, using real SCM_RIGHTS.
 priv fn pass_gm(root: str) needs { OS, std.sys.Fs } {
     assert permissions(root) == 448 && stat("$root/fixture.campaign").kind == .Dir
     let fd = connect("$root/reattach")
@@ -81,8 +79,6 @@ priv fn reveal_lost(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.sys.Env
         deadline = events[0].get("value").num("deadline")
     }
     if kind == "expiry" {
-        // Keep both streams open. The receiver has to expire its own lease
-        // while the only owner capable of sending a stop is suspended.
         t.owner.suspend()
         assert t.blank() == [blank_event()] && now() >= t.deadline
         let renewal = t.token().n("deadline",now()+4500)

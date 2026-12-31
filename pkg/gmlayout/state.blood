@@ -1,7 +1,5 @@
 namespace gmlayout;
 
-/// The private arrangement contains only identifiers and presentation choices.
-/// Input, authority and editor state live with the desktop's editor instances.
 @derive(Copy, std.Eq, std.Json)
 pub enum Kind { Records, Map, Puzzle, Table, Settings }
 
@@ -16,6 +14,7 @@ pub enum Icon { World, Book, Map, People, Star, House }
 pub struct Binding {
     pub kind: Kind = .Records,
     pub target: str = "",
+    pub directory: str = "",
 }
 
 @derive(std.Json, std.Eq)
@@ -79,7 +78,6 @@ pub struct Detached {
     pub selected: u64,
 }
 
-/// Flat references keep a damaged on-disk tree from causing recursive decoding.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Tree {
@@ -90,8 +88,9 @@ pub struct Tree {
     pub splits: Vec<Split> = [],
     pub detached: Vec<Detached> = [],
     pub main: Placement = Placement {},
-    pub edge: Edge = .Left,
-    pub expanded: bool = false,
+    pub edge: Edge = .Top,
+    pub expanded: bool = true,
+    pub sidebarWidth: u64 = 208,
 }
 
 pub struct State {
@@ -155,7 +154,8 @@ pub fn binding(s: State, editor: u64) -> Binding {
 }
 
 pub fn bind(mut s: State, editor: u64, kind: Kind, target: str) {
-    let b = Binding { kind, target: target.clone() }
+    let directory = if kind == .Records { binding(s, editor).directory } else { "" }
+    let b = Binding { kind, target: target.clone(), directory }
     if !valid_target(b) { b.target = "" }
     for p in mut s.tree.panes {
         for t in mut p.tabs {
@@ -215,9 +215,16 @@ pub fn activate(mut s: State, editor: u64) -> bool {
     true
 }
 
-pub fn navigation(mut s: State, edge: Edge, expanded: bool) {
-    s.tree.edge = edge
+pub fn navigation(mut s: State, _edge: Edge, expanded: bool) {
+    s.tree.edge = .Top
     s.tree.expanded = expanded
+    touch(mut s)
+}
+
+pub fn resize_sidebar(mut s: State, width: u64) {
+    let next = std.num.max(160, std.num.min(320, width))
+    if s.tree.sidebarWidth == next { return }
+    s.tree.sidebarWidth = next
     touch(mut s)
 }
 

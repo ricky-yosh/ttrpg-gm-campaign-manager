@@ -1,9 +1,5 @@
 namespace gmstyle;
 
-/// Enabled, unit-step slider for small nonnegative integers. Kit's slider
-/// fixes Light/Dark ink, a 24 pt target and percentage announcements. Keep
-/// its mapping and key conventions with scaled geometry and an actual range.
-/// The caller supplies a measured width and owns the unparsed field draft.
 pub fn integer_slider(mut v: ui.View<u64>, t: Theme, key: str, label: str, value: u64, low: u64, high: u64, width: f32) {
     let spec = ui.kit.SliderSpec { min: low.to_f32(), max: high.to_f32(), step: 1.0, width }
     let track = v.open_stack(key, ui.Box.fixed(spec.width, t.control))
@@ -33,7 +29,6 @@ pub fn integer_slider(mut v: ui.View<u64>, t: Theme, key: str, label: str, value
     v.on_key(.PageDown, ui.Mods {}, ui.kit.slider_step_by(current, -10, spec).to_u64())
     v.on_key(.Home, ui.Mods {}, low)
     v.on_key(.End, ui.Mods {}, high)
-    // Rune paints styled containers. Spacers only reserve layout space.
     let rail = ui.Style { corners: .Capsule, clip_children: true, bg: appearance(t, .Rule).bg, transition: .Snap }
     let fill = ui.Style { corners: .Capsule, bg: appearance(t, .Active).bg, transition: .Snap }
     let field = appearance(t, .Field)
@@ -49,7 +44,6 @@ pub fn integer_slider(mut v: ui.View<u64>, t: Theme, key: str, label: str, value
                 v.rect("fill", ui.Box { w: .Fixed { pt: offset + thumb / 2.0 }, h: .Fill, style: v.style(fill) })
             }
         }
-        // Rune mirrors logical padding and the rail's leading edge together.
         let pad = ui.Insets { left: offset, right: spec.width - thumb - offset }
         v.row("handle", ui.Box { h: .Fill, align: .Center, pad }) { mut v =>
             v.rect("thumb", ui.Box { w: .Fixed { pt: thumb }, h: .Fixed { pt: thumb }, style: v.style(knob) })

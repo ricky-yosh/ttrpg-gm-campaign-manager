@@ -1,7 +1,5 @@
 namespace verification;
 
-// No app fixture construction or transport here. Exercise both halves of
-// the real in-memory Presenter over one deterministic monotonic instant.
 priv struct Runtime {
     priv owner: presenter.Owner = presenter.Owner.new(),
     priv receiver: presenter.Receiver = presenter.Receiver.new(),
@@ -141,8 +139,6 @@ priv fn display(mut r: Runtime, line: str) -> presenter.Display fails { contract
     }?
 }
 
-// The v1 observation is the complete applied plane even when delivery ACK
-// is withheld. Also verify the owner's independently confirmed identity.
 priv fn drain(mut r: Runtime, starting: bool, holding: bool, mut out: Observation) fails { contract.Problem } {
     let lines = presenter.take_output(mut r.owner)
     if !r.injected.is_empty() { lines.push(std.mem.replace(mut r.injected, "")) }
@@ -174,7 +170,6 @@ priv fn drain(mut r: Runtime, starting: bool, holding: bool, mut out: Observatio
             r.confirmed = frame
             r.confirmedDigest = r.seenDigest.clone()
             if !r.ack.is_empty() {
-                // The swap won. A later image ACK cannot undo the hold.
                 presenter.ack(mut r.owner, r.ack, now)?
                 r.ack = ""
             }

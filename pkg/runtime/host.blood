@@ -1,7 +1,5 @@
 namespace runtime;
 
-/// Extra inherited channels are supplied by a separate executable. No caller
-/// of the ordinary socket can select a role or supply an executable or FD.
 pub trait Host {
     fn player(mut host: Self) -> (str, i32)
     fn event(mut host: Self, event: ipc.Event, owner: wire.Hello) -> Option<str> fails { contract.Problem }

@@ -1,7 +1,5 @@
 namespace gmforms;
 
-/// Native single-line fields normally fold whitespace. Keep committed bytes
-/// intact, including empty lines, CRLF, tabs and a final newline.
 priv fn field(value: str) -> ui.TextField {
     let end = value.len()
     ui.TextField { value: value.clone(), selection: ui.doc.Selection { anchor: end, caret: end } }
@@ -43,14 +41,9 @@ priv fn field_id(s: State, id: str, key: str, line: u64) -> ui.Id {
     body.child(key).child("line/$line")
 }
 
-/// A committed sibling edit can change a clean row under the caret.
-/// Unchanged fields retain their widgets. Changed fields reject events
-/// stamped with the former revision and clamp both selection endpoints.
 priv fn reload(previous: Form, current: contract.Row) -> Form fails { contract.Problem } {
     let next = load_previous(current, current.body, previous)?
     if previous.stats.editing && kind(current.id) == "npc" {
-        // Keep a clean editor mounted across a sibling's notes change,
-        // even after earlier edit sessions retired feature keys.
         if std.json.encode(previous.stats.source) == std.json.encode(next.stats.source) {
             next.stats = previous.stats.clone()
             for key in previous.fields.keys_view() {
@@ -81,7 +74,6 @@ priv fn reload(previous: Form, current: contract.Row) -> Form fails { contract.P
     next
 }
 
-/// Recompute the native ID from the editor-local focus after reparenting.
 pub fn focused(s: State, c: client.State) -> ui.Id {
     let point = client.input(c, s.editor).focus
     if point == "records/search" { return s.scope.child("records").child("browser").child("filter") }
@@ -172,8 +164,6 @@ priv fn directory_id(s: State) -> ui.Id {
     s.scope.child("records").child("browser").child(directory_key(s))
 }
 
-/// Never sample a hidden pane as a zero scroll. Each record can also be
-/// parked inside its editor while another record is being edited.
 pub fn capture_scroll<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) {
     if c.shielded { return }
     let directory = directory_id(s)
@@ -186,7 +176,6 @@ pub fn capture_scroll<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) 
     let body = body_id(s)
     if scene.rect_of(body).is_none() { return }
     let offset = scene.scroll_of(body)
-    // The scroll target may change before Rune presents its geometry.
     if !scene.scroll_moved { s.form.anchor = reading_point(s, scene, offset) }
     if s.scroll.lookup(s.form.base.id) != .Some(offset) { s.scroll.insert(selected(s), offset) }
     let input = client.input(c, s.editor)
@@ -197,8 +186,6 @@ pub fn capture_scroll<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) 
     }
 }
 
-/// Transfer once when mounting the same editor in a different native scene.
-/// Rune clamps the restored offset to the measured extent on the next layout.
 pub fn restore_scroll<M>(s: State, c: client.State, mut scene: ui.Scene<M>, nowNs: u64) -> bool {
     if c.shielded { return false }
     let restored = false
@@ -235,8 +222,6 @@ pub fn owns_focus(s: State, c: client.State, id: ui.Id) -> bool {
     id == focused(s, c) || identify(s, id).is_some()
 }
 
-/// Keep the actual directional selection in both the next scene's field
-/// declaration and the editor-local return point without changing the draft.
 priv fn sample_selection<M>(mut s: State, scene: ui.Scene<M>, id: ui.Id, target: FieldTarget, mut input: client.Editor) {
     match target {
         .Search => {
@@ -261,8 +246,6 @@ priv fn sample_selection<M>(mut s: State, scene: ui.Scene<M>, id: ui.Id, target:
     }
 }
 
-/// Sample only this editor’s mounted controls. A hidden pane has no native
-/// preedit sample and must not inherit the active pane’s composition.
 pub fn capture_input<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) -> bool {
     if c.shielded || scene.rect_of(s.scope.child("records")).is_none() { return false }
     capture_scroll(mut s, mut c, scene)
@@ -271,8 +254,6 @@ pub fn capture_input<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) -
     let was = !input.composition.is_empty()
     let active = focused(s, c)
     if !id.is_none() && scene.rect_of(id).is_some() && identify(s, id) is .Some(target) {
-        // A focused field can have marked text before its first change.
-        // Preserve the visible side if a two-column form becomes one.
         s.directory = target is .Search
         sample_selection(mut s, scene, id, target, mut input)
         input.composition = if scene.eph.preedit is .Some(marked) && marked.field == id {

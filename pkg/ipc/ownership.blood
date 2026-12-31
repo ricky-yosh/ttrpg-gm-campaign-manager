@@ -27,8 +27,6 @@ priv fn endpoint(key: str, discoveryGate: i32 = -1) -> str needs { Native } fail
     provide { std.mem.Arena } {
         let buf = std.slice.new<u8>(48, 0)
         let size = Native.endpoint(key, mut buf)
-        // Only initial discovery can wait on a lock holder finishing bind.
-        // Existing connections and owners must reject every mode change.
         if size == -2 && discoveryGate >= 0 && Native.lock(discoveryGate) == 0 {
             fail issue("ipc.unavailable")
         }
@@ -77,8 +75,6 @@ priv fn advertised(anchor: Anchor) -> str needs { Native } fails { contract.Prob
     }
 }
 
-/// Keep these handles through database close. The runtime file remains at a
-/// stable name across crashes and normal release, including package lock loss.
 pub linear struct Server {
     pub identity: str,
     pub nonce: str,
@@ -110,13 +106,12 @@ pub fn acquire(path: str) -> Server needs { Native, vault.Native } fails { contr
     Server { identity: anchor.key.clone(), nonce: vault.nonce(), path: canonical, anchor }
 }
 
-/// Revalidate both held files and their directories before admitting work.
 pub fn verify(server: Server) needs { Native } fails { contract.Problem } {
     recheck(server.path, server.anchor)?
     if server.listener >= 0 {
         let current = endpoint(server.identity)?
         if current != server.socket || advertised(server.anchor)? !=
-            advertisement(server.anchor, server.nonce, current, Native.pid())? {
+            advertisement(server.anchor, server.nonce, current, std.os.current_pid().to_i32())? {
             fail issue("ipc.identity")
         }
     }
@@ -126,7 +121,6 @@ pub fn listen(mut server: Server) needs { Native } fails { contract.Problem } {
     verify(server)?
     if server.listener >= 0 || Native.interrupts() == 0 { fail issue("ipc.unavailable") }
     Native.retire_stale(server.anchor.runtime, server.identity)
-    // Only the double lock winner may retire an abandoned socket.
     if !endpoint(server.identity)?.is_empty() && Native.unlink(server.identity) == 0 {
         fail issue("ipc.identity")
     }
@@ -135,7 +129,7 @@ pub fn listen(mut server: Server) needs { Native } fails { contract.Problem } {
     server.socket = endpoint(server.identity)?
     if server.socket.is_empty() { fail issue("ipc.identity") }
     recheck(server.path, server.anchor)?
-    let info = advertisement(server.anchor, server.nonce, server.socket, Native.pid())?
+    let info = advertisement(server.anchor, server.nonce, server.socket, std.os.current_pid().to_i32())?
     if Native.put(server.anchor.gate, info) == 0 || Native.listen(server.listener) != 0 {
         fail issue("ipc.unavailable")
     }

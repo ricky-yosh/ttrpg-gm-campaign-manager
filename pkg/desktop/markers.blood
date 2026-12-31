@@ -1,7 +1,5 @@
 namespace desktop;
 
-// One private operation marker at a time in each namespace and scope.
-// The caller checks its own exact schema and expected key under this lock.
 priv fn marker_dir() -> std.os.DirFd needs { std.sys.Env, std.os.Libc } fails { std.os.Errno } {
     let dir = layout_dir(diagnostics.state_root(), true)?
     errdefer std.os.DirFd.close_quiet(move dir)

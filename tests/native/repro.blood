@@ -17,12 +17,10 @@ priv fn ordered(j: J) -> J {
 priv fn presenter_inputs(inputs: J, puzzle: bool, hashes: J) -> J needs { std.sys.Env, std.sys.Fs } {
     let recipe = ordered(clue_recipe()).raw()
     let digest = sha(recipe)
-    // Same byte contract as the original clue-v1. A recipe change needs a
-    // version bump and explicit review, even if both sides still render.
     assert digest == "4afe36021905fc18cd99de83081238b2ac5dbff1a23741bea8182ee4ce091d40"
     let compiler = env("TRIAL_COMPILER")
-    let spec = if puzzle { "puzzles" } else { "presenter-checks" }
-    let path = "${base()}/docs/architecture/$spec.md"
+    let spec = if puzzle { "puzzles" } else { "reveal" }
+    let path = "${base()}/tests/native/$spec.blood"
     let blob = if puzzle { env("TRIAL_PUZZLE_BLOB") } else { env("TRIAL_PRESENTER_BLOB") }
     assert compiler != "" && blob != "" && hashes.has("dev/campaign-lab-owner")
     let result = inputs.s("fixture","clue-v1").s(r"test","presenter-v1").s("adapter","host-v1").s("protocol","1.0")
@@ -64,26 +62,12 @@ pub fn Trial.record_player(mut t: Trial, packet: J) needs { OS, std.sys.Fs, std.
     event("player",packet)
 }
 
-// Bind the staged adapters as well as the runner and resulting executables.
-// Release source identity lives separately in the product manifest.
 priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, std.sys.Env } {
-    let paths: Vec<str> = ["scripts/test.sh","scripts/trial.sh","scripts/trial-probe.sh","scripts/blood","workspace.blood","package.lock","tests/package.lock"]
-    let introduction = selected.contains("portrait-live") || selected.contains("portrait-caption")
-    if introduction { paths.push("docs/architecture/npc-projection.md") }
-    for name in selected {
-        if name.starts_with("J3-V.") || name.starts_with("live-") || name == "portraits" || introduction || name == "live" {
-            paths.append_cloned(["docs/architecture/live-checks.md","docs/architecture/live-delivery.md",
-                "docs/architecture/live-play.md"])
-            break
-        }
-    }
-    // All three GM probes copy pkg/ in full before adding test adapters.
-    // The lock binds external source hashes, revisions and approved permissions.
+    let paths: Vec<str> = ["scripts/test.sh","scripts/trial.sh","scripts/trial-probe.sh","scripts/ci/integration","scripts/blood","workspace.blood","package.lock","tests/package.lock"]
     let gm = suite == "gm" || suite == "gm-offscreen" || suite == "gm-visible"
     let raster = suite == "service" && selected.contains("raster-cut")
     if gm || raster || suite == "collection" || suite == "generated" { paths.push("pkg") }
     if raster { paths.append_cloned(["tests/gm/raster_witness.blood","cmd/labowner"]) }
-    // The witnessed owner is built separately from all staged packages.
     let witnessed = suite == "gm-offscreen" && selected.contains("watch-overflow")
     if (suite == "gm-offscreen" || suite == "gm-visible") && selected.contains("artwork-loss") {
         paths.push("tests/vault/faults.c")
@@ -93,9 +77,8 @@ priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, s
         paths.append_cloned(["tests/gm/queue_witness.blood","cmd/labowner"])
     }
     if suite == "debug" { paths.push("scripts/test-debug.sh") }
-    if suite == "reveal" || suite == "puzzle" { paths.push("docs/architecture/journeys.md") }
     if suite == "puzzle" || suite == "gate-h" || suite == "gm" {
-        paths.append_cloned(["scripts/puzzles.py","scripts/puzzles.lock.json","cmd/puzzle"])
+        paths.append_cloned(["scripts/puzzles","scripts/puzzles.blood","scripts/puzzles.lock.json","cmd/puzzle"])
         if !gm { paths.append_cloned(["pkg/puzzlekit","pkg/puzzle","pkg/puzzlehost","pkg/puzzlerun"]) }
         let lock = json(read("${base()}/scripts/puzzles.lock.json"))
         for release in sorted(lock.keys()) {
@@ -122,7 +105,7 @@ priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, s
         "diagnostics" => ["tests/diagnostics/driver.blood"],
         "vault" => ["tests/vault/probe.blood","tests/vault/faults.c"],
         "collection" => ["cmd/labowner","tests/vault/faults.c"],
-        "generated" => ["tests/verification/probe.py","tests/verification/core","tests/verification/process","cmd","scripts/build.sh"],
+        "generated" => ["tests/verification/probe","tests/verification/core","tests/verification/process","cmd","scripts/build.sh"],
         "service" => if raster { ["tests/service"] } else {
             ["tests/service","pkg/contract","pkg/client","pkg/maps","pkg/sync",
                 "pkg/audit","pkg/history","pkg/model","pkg/structure","pkg/roads"]

@@ -1,7 +1,5 @@
 namespace routing;
 
-// The UUID is carried as four words so the ABI has no pointers or padding.
-// Role is local to the process. It never travels as an authority claim.
 @repr(C, nopad)
 @derive(Copy, std.Eq)
 priv struct Screen {
@@ -88,7 +86,6 @@ priv fn separate(a: Screen, b: Screen) -> bool {
 }
 
 priv fn usable(s: Screen) -> bool {
-    // 1 main, 2 online and active, 4 mirrored, 8 sleeping, 16 built-in.
     s.id > 0 && s.session > 0 && !same(s, Screen {}) &&
         (s.flags & ~17i32) == 2 && s.width >= 32 && s.height >= 32 &&
         s.width <= 16384 && s.height <= 16384 && (s.scale == 1 || s.scale == 2) &&
@@ -156,8 +153,6 @@ priv fn describe(s: Screen) -> str {
     "${s.id},${s.a}.${s.b}.${s.c}.${s.d},${s.x},${s.y},${s.width},${s.height},${s.scale},${s.flags},${s.rotation},${s.pixelWidth},${s.pixelHeight}"
 }
 
-/// This is a private comparison value supplied via the inherited channel.
-/// Each process owns its own monotonic revision and independently rechecks it.
 pub fn choice(r: Route) -> str {
     if !safe(r, true) { return "" }
     "1|${r.gm.session}|${describe(r.gm)}|${describe(r.extra)}|${describe(r.player)}"
@@ -196,7 +191,6 @@ pub fn displays() -> Vec<Display> needs { Native } {
     list
 }
 
-/// The native registry also refuses reassignment of any occupied display.
 pub fn assign(d: Display, role: Role) -> bool needs { Native } {
     let t = snapshot()
     if t.revision != d.revision || !valid(t) || (d.internal && role == .Audience) { return false }
@@ -228,8 +222,6 @@ pub fn placement(handle: u64, generation: u64) -> Option<Placement> needs { Nati
     .None
 }
 
-/// Only the first concealed private host can initiate local setup. A saved
-/// destination can select among *currently confirmed* private displays only.
 pub fn bind_private(handle: u64, generation: u64, first: bool, p: Placement) -> bool needs { Native } {
     let t = snapshot()
     if !valid(t) || handle == 0 || generation == 0 { return false }
@@ -270,8 +262,6 @@ pub fn guard() -> bool needs { Native } {
     false
 }
 
-/// Distinguish a settled topology with no remaining private role from a
-/// transient sleep/reconfiguration where guard already conceals all hosts.
 pub fn lost_private() -> bool needs { Native } {
     let t = snapshot()
     Native.session_lost() != 0 || (valid(t) && confirmed(t, Placement {}) == 0)
@@ -281,8 +271,6 @@ pub fn available(handle: u64, generation: u64) -> bool needs { Native } {
     Native.available(handle, generation) == 1
 }
 
-/// A reconnection never bestows a role. Ask once on the original private
-/// screen, with every app surface still covered and no campaign text.
 pub fn recover(handle: u64) -> bool needs { Native } {
     let t = snapshot()
     handle != 0 && valid(t) && confirmed(t, Placement {}) == 0 &&
@@ -342,7 +330,6 @@ pub fn positioned(r: Route, visible: bool) -> bool needs { Native } {
         Native.window(r.revision, r.player.id, if visible { 1 } else { 0 }) == 1
 }
 
-/// Immediately conceal a lost surface before clearing retained GPU resources.
 pub fn conceal() needs { Native } { Native.hide() }
 
 pub fn close() needs { Native } { Native.close() }
@@ -360,13 +347,9 @@ pub fn rgba(rgb: [u8]) -> Vec<u8> {
     bytes
 }
 
-/// A local decision is available to the private process only after role assignment.
 pub fn target() -> Option<Route> needs { Native } { assigned(snapshot()) }
 
-/// Only a key, verified private host can expose Preview to VoiceOver.
 pub fn link_actions(handle: u64, generation: u64, editor: u64, nodes: [u64]) -> u64 needs { Native } {
-    // AppKit owns custom accessibility actions. A headless Rune scene
-    // still processes focus, hover and keyboard input without AppKit.
     if std.os.target_os() != 1u8 { return 0 }
     Native.links(handle, generation, editor, nodes)
 }

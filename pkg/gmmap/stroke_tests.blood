@@ -57,7 +57,6 @@ test "J2-M.8 a pin refresh during a narrowed drag preserves map-aligned Meadow p
         f.s.camera = Camera { w: 256.0, h: 128.0 }
         if zoomed { zoom(mut f.s, true) }
         let camera = f.s.camera
-        // Map (125.5, 64.5) to (131.5, 64.5), zoomed around (128, 64).
         let at = ui.InputEvent {
             kind: .Down { button: .Left, clicks: 1 },
             x: if zoomed { 123.0 } else { 125.5 }, y: if zoomed { 65.0 } else { 64.5 },

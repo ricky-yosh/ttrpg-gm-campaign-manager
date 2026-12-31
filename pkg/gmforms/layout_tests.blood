@@ -4,6 +4,28 @@ priv fn records_root() -> ui.Id {
     ui.key("root").child("workspace").child("forms").child("records")
 }
 
+test "Records type shortcuts scope ordinary rows and create the matching record" {
+    let a = fixture()?
+    local(mut a, .DirectoryKind("npc"))?
+    let scene = ui.Scene.open<Msg>(768, 360.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 360.0, 640.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    assert scene.a11y.speak(browser.child("heading").child("title")).contains("NPCs")
+    assert scene.control(index.child("npc:ash").child("action")).is_some()
+    assert scene.control(index.child("session:s").child("action")).is_none()
+    let create = browser.child("heading").child("new")
+    assert scene.a11y.speak(create).contains("New NPC")
+    scene.input_with(mut a, .Activate(create), scene_draw, scene_update)
+    assert selected(a.s) == "npc:gm1"
+    assert a.c.drafts.contains("npc:gm1")
+    assert a.s.directoryKind == "npc"
+}
+
 test "Sea Glass Records filters named rows and keeps one accessible selection across layouts" {
     let a = fixture()?
     local(mut a, .Open("npc:ash"))?
@@ -75,8 +97,6 @@ test "Sea Glass distinguishes duplicate Unicode names under one named action per
         let .Some(info) = scene.rect_of(row.child("label").child("info")) else { fail invalid() }
         assert info.bottom() <= box.bottom() && box.y >= bottom
         assert shown.contains("NPC  ·  $id")
-        // Access.speak substitutes '?' for every non-ASCII byte. Check the
-        // actual UTF-8 label used by the native accessibility bridge.
         let .Some(node) = scene.a11y.node(action) else { fail invalid() }
         let start = node.label_at.to_u64()
         let end = start + node.label_len.to_u64()
@@ -198,7 +218,6 @@ test "Sea Glass group switch fits beside draft actions at large text and retains
     let group = status.child("actions").child("group")
     visible_switch(scene, status)?
     scene.input_with(mut a, .Focus(group), scene_draw, scene_update)
-    // The 940 × 600 workspace reserves room for the Live strip and tabs.
     configure(mut a.s, t, 352.0, 314.0)
     scene.input_with(mut a, .Resize { width: 352.0, height: 314.0 }, scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
@@ -213,7 +232,6 @@ test "Sea Glass group switch fits beside draft actions at large text and retains
     assert a.s.group.contains("session:s") && !a.sent && a.c.cache.cursor == 1
 }
 
-// Access.speak substitutes question marks for non-ASCII bytes.
 priv fn card_label(scene: ui.Scene<Msg>, id: ui.Id) -> str {
     let .Some(node) = scene.a11y.node(id) else { return "" }
     let start = node.label_at.to_u64()
@@ -381,8 +399,6 @@ test "J2-U.7 the compact filter keeps typing through a resize and can return to 
     assert screen.rect_of(filter).is_none() && value(a.s.form, "text") == "A parked draft" && !a.sent
 }
 
-// A clipped button deliberately has no activation route in the pinned host.
-// Scroll the real body before exercising keyboard and accessibility input.
 priv fn reveal(mut scene: ui.Scene<Msg>, mut a: Fixture, body: ui.Id, target: ui.Id) fails { contract.Problem } {
     let .Some(view) = scene.rect_of(body) else { fail invalid() }
     let .Some(before) = scene.rect_of(target) else { fail invalid() }
@@ -625,8 +641,6 @@ test "J2-U.7 reflow keeps the composing filter or note even before a first chara
         assert before.len() == 1 && client.composing(a.c, a.s.editor)
         configure(mut a.s, t, 570.0, 700.0)
         scene.input_with(mut a, .Resize { width: 570.0, height: 700.0 }, scene_draw, scene_update)
-        // As in desktop.redraw after a host size change, rebuild the
-        // declarations for the newly configured pane bounds.
         scene.invalidate()
         let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
         assert a.s.directory == filter
@@ -686,7 +700,6 @@ test "J2-U.7 a linked NPC keeps its saved portrait, Back and an editable line in
         method: "image.thumbnail",
         value: std.json.encode(gmview.Thumbnail { digest: hash, width: 1, height: 1, pixels: "aabbcc" }),
     })?
-    // The semantic scene has no GPU uploader. Test its loaded layout.
     let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
     a.s.thumb.texture = ui.ImageId.external(slot)
     a.s.thumb.dirty = false

@@ -117,8 +117,6 @@ priv fn source_change(rows: Map<str, contract.Row>, method: str, cmd: ArtEdit, m
     put_art(mut edit, cmd.id, source)
 }
 
-/// Source authorization for a copy is independent of the other users of
-/// the same digest, including another placement on the same leaf.
 priv fn copy_at(rows: Map<str, contract.Row>, tree: Tree, id: str, mut edit: contract.Edit, inspect: bool)
     -> Placement fails { contract.Problem } {
     let placed = tree.placements.get(id) catch { NotFound {} => fail invalid() }
@@ -175,8 +173,6 @@ priv fn placement_change(rows: Map<str, contract.Row>, tree: Tree, method: str, 
     put_art(mut edit, cmd.id, placed)
 }
 
-/// Validate all carried descendants even though only the parent orders
-/// are written. Locked siblings may be passed, never carried.
 priv fn movable(rows: Map<str, contract.Row>, tree: Tree, id: str, mut edit: contract.Edit)
     fails { contract.Problem } {
     let .Some(item) = tree.layers.get_view(id) else { fail invalid() }
@@ -287,8 +283,6 @@ priv fn layer_change(rows: Map<str, contract.Row>, tree: Tree, method: str, cmd:
     }
     if method == "layer.reparent" || method == "layer.reorder" {
         movable(rows, tree, cmd.id, mut edit)?
-        // Order is stored in the parent. Also version the moved identity
-        // so an inverse retains its exact target even for adjacent swaps.
         put_art(mut edit, cmd.id, item)
         if method == "layer.reparent" {
             if parent == cmd.parent { fail invalid() }
@@ -362,13 +356,10 @@ priv fn art_plan(method: str, cmd: ArtEdit, rows: Map<str, contract.Row>) -> con
     edit
 }
 
-/// The submitting client captures this once from its original draft.
 pub fn art_guards(method: str, cmd: ArtEdit, rows: Map<str, contract.Row>) -> Map<str, str> fails { contract.Problem } {
     art_plan(method, cmd, rows)?.expected
 }
 
-/// Check advertised versions first, so a deleted or newly locked parent
-/// still reports the conflict. Then require the exact recomputed read set.
 pub fn art_edit(method: str, raw: str, rows: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
     let cmd = decode<ArtEdit>(raw)?
     envelope(cmd.campaign, cmd.epoch, cmd.key, cmd.actor)?
@@ -393,8 +384,6 @@ pub fn art_edit(method: str, raw: str, rows: Map<str, contract.Row>) -> contract
     edit
 }
 
-/// A content reversal restores saved coordinates or pixels with a fresh
-/// version. It cannot reinstate a clearance issued on the old version.
 pub fn privatize_reversal(mut edit: contract.Edit) fails { contract.Problem } {
     let stroke = false
     for put in edit.rows {

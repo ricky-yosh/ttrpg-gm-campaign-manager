@@ -1,5 +1,3 @@
-// CoreText draws plain UTF-8 into a caller-owned coverage mask. No links,
-// markup, files, external assets or campaign data cross this ABI.
 #include <stdint.h>
 #include <stddef.h>
 

@@ -9,8 +9,6 @@ pub struct Asset {
 
 priv const MAX_INPUT: u64 = 64 * 1024 * 1024
 
-/// inspect has checked the IHDR. The decoder would otherwise strip 16-bit
-/// samples, skip ancillary CRCs and present just one frame of an animation.
 priv fn check_png(raw: [u8], caps: image.Caps) fails { image.Error } {
     if raw[24] > 8 { fail .Unsupported }
     let at: u64 = 33
@@ -68,8 +66,6 @@ priv fn convert(move raw: Vec<u8>) -> Asset fails { image.Error } {
     Asset { digest: std.enc.hex_32(std.crypto.sha256(bytes)), width, height, bytes: move bytes }
 }
 
-/// Only the importing client opens a local path. The owner receives canonical P6 or RGBA8.
-/// Keep stored dimensions and orientation. The decoder omits EXIF rotation and ICC color transforms.
 pub fn load(path: str) -> Asset needs { std.sys.Fs } fails { contract.Problem } {
     let stat = std.sys.Fs.stat(path) catch { _ => fail contract.Problem { kind: "invalid.params" } }
     if stat.kind != .File { fail contract.Problem { kind: "invalid.params" } }

@@ -1,7 +1,6 @@
 namespace wire;
 
 pub struct Request {
-    /// Empty only for a notification. Never dispatch a write or reply to it.
     pub id: str,
     pub method: str,
     pub params: str,
@@ -60,9 +59,6 @@ pub fn parse_request(frame: [u8]) -> Request fails { contract.Problem } {
     Request { id, method: call.method, params: call.params }
 }
 
-/// Preserve correlation when a valid request used unsupported parameters.
-/// Never attempt to recover an ID from ambiguous or malformed JSON.
-/// Return an empty string for rejected notifications. Send no reply.
 pub fn rejection(frame: [u8], problem: contract.Problem) -> str {
     if problem.kind != "invalid.params" { return error("", problem) }
     let raw = read_frame(frame) ?? ""
@@ -71,14 +67,12 @@ pub fn rejection(frame: [u8], problem: contract.Problem) -> str {
     error(id, problem)
 }
 
-// Include the envelope in all outbound limits, including depth and value count.
 priv fn framed(raw: str) -> str fails { contract.Problem } {
     let out = canonical(raw)?
     out.push("\n")
     out
 }
 
-/// An empty ID creates a notification.
 pub fn request(id: str, method: str, params: str) -> str fails { contract.Problem } {
     if (!id.is_empty() && !identifier(id)) || !identifier(method) { fail contract.Problem { kind: "invalid.request" } }
     let body = canonical(params)?

@@ -7,8 +7,6 @@ priv struct Point {
     end: bool,
 }
 
-/// Keep physical input in order. The owner can replace a rendered sample
-/// only after validating the entire path. Backpressure cancels safely.
 priv struct Motion {
     tool: str = "",
     token: str = "",
@@ -143,8 +141,6 @@ priv fn live_input(mut s: State, msg: gmmap.Msg) -> bool fails { contract.Proble
     true
 }
 
-/// Called only after a correlated reply. No private effect is resubmitted,
-/// including when the terminal control response is lost or refused.
 priv fn stream(mut s: State) -> Option<Request> {
     if s.table.motion.tool.is_empty() { return .None }
     if !same_map(s) { cancel_motion(mut s) }

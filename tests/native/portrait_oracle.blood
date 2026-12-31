@@ -1,8 +1,5 @@
 namespace trial;
 
-// A full independent plane on the Linux ASCII path. These two specimens
-// are seven rows high, with four device pixels per square. No production
-// font table, compositor, source bytes or private NPC fields are inputs.
 priv fn caption_mask(name: bool) -> Vec<str> {
     if name { [
         "#...#.........................#...#..................",
@@ -40,9 +37,7 @@ priv fn caption_plane(name: bool) -> str {
     pixels
 }
 
-// CoreText rasterization can vary by OS. Inspect a separate public-only
-// specimen through the opposite caption field. Neither control contains
-// the private heading, description, filename or alternative public value.
+// CoreText rasterization can vary by OS.
 // Actual text shaping on a Mac still requires the visual comparison.
 priv fn public_caption(mut s: Screen, name: bool) -> str needs { OS, std.sys.Fs, std.sys.Env } {
     if !mac() { return caption_plane(name) }

@@ -1,7 +1,5 @@
 namespace trial;
 
-// The existing Blood diagnostics adapter is built separately under the same
-// pin. Every invocation opens the native store in a new process.
 priv fn incident_call(c: Command, args: Vec<str>, status: i32) -> str needs { OS } {
     let req = c.clone()
     req.args.append_cloned(args)
@@ -185,7 +183,7 @@ priv fn offline_diagnostics(root: str, name: str) needs { OS, std.sys.Fs, std.sy
             unavailable(c, ["list"])
             close(lock)
             assert listing(c) == prior
-            if OS.uid() != 0 {
+            if effective_uid() != 0 {
                 chmod(log, 320)
                 let _ = incident(c, "media")
                 chmod(log, 448)

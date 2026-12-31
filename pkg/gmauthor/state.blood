@@ -158,8 +158,6 @@ priv fn dismiss(mut s: State) {
     s.notice = "Plan changed. Review again."
 }
 
-/// A generation change invalidates the comparison. An unrelated commit leaves
-/// the comparison, local text, cursor, pending edits and selected tool alone.
 pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     let switched = s.map != ctx.map
     let rebound = s.generation != ctx.generation || s.campaign != ctx.campaign || s.epoch != ctx.epoch
@@ -196,8 +194,6 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     if s.review is .Some(r) && !valid(r, c, ctx) { dismiss(mut s) }
 }
 
-/// None means draw the committed canvas. Some([]) is an intentionally empty
-/// reviewed scene and must replace any previously drawn structural parts.
 pub fn preview(s: State) -> Option<Vec<structure.Part>> {
     if s.draft.page == "Parts" && s.lifted.is_some() { return s.lifted.clone() }
     if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.parts.clone() }

@@ -96,8 +96,6 @@ priv fn reveal_dependency(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.s
             let rows = obj().put("map:b",previous.merge(patch))
             let expected = guards(["map:b"],"1")
             if kind == "transform" {
-                // Recalibration guards the map's incoming links and every
-                // referencing row. A partial request must preserve the review.
                 let held = t.status()
                 t.editor.deny("campaign.edit",edit(t.binding,"incomplete",expected,rows),"invalid.params")
                 assert t.status() == held && t.body("map:b") == previous

@@ -1,7 +1,5 @@
 namespace desktop;
 
-// All three native windows edit the same record. Use each slot's own
-// measured fields and toolbar, including the two independent side queries.
 priv fn write_sibling(mut s: State, mut runner: ui.app.Runner<u64, Msg>, origin: Ticket,
                       text: str, query: str) -> client.Editor fails { contract.Problem } {
     let id = origin.host
@@ -66,8 +64,6 @@ priv fn sibling_resize(mut s: State, mut runner: ui.app.Runner<u64, Msg>, owner:
     let .Some(index) = runner.find_slot(owner.host) else { fail mismatch() }
     let slot = runner.take_slot(index)
     let .Some(w) = move slot else { fail mismatch() }
-    // Send the viewport change to the same live Rune slot, including
-    // its native size notification in sixteenths of a point.
     w.sh.set_logical_size(width.to_u32(), height.to_u32())
     assert w.sh.post_event(ui.engine.EV_RESIZE, 0, width * 16, height * 16)
     runner.restore_slot(index, move w)
@@ -78,8 +74,6 @@ priv fn sibling_resize(mut s: State, mut runner: ui.app.Runner<u64, Msg>, owner:
 
 priv fn shield_sibling(mut s: State, mut runner: ui.app.Runner<u64, Msg>, owner: Ticket, delayed: PanelFocus)
     needs { ui.WindowHost } fails { contract.Problem } {
-    // Exercise the private UI permission input. Physical route loss
-    // separately invokes the independent safety service.
     s.c.shielded = true
     resize(mut s)
     s.changed = true
@@ -172,7 +166,6 @@ test "J2-U.6 returning a second detached editor keeps the first host's replay an
         assert s.active == second && has_panel(s, owner) && !has_panel(s, other) && !panel(s)
         let (focusedCanvas, focusedBefore, focusedAfter) = sibling_replay(mut runner, owner)?
         assert focusedCanvas == canvas && focusedBefore == before && focusedAfter == after
-        // Keep the inactive owner visible while the native canvas grows.
         sibling_resize(mut s, mut runner, owner, 960, 880)?
         let (larger, movedBefore, movedAfter) = sibling_replay(mut runner, owner)?
         assert larger.w > canvas.w && larger.h > canvas.h
@@ -206,8 +199,6 @@ test "J2-U.6 returning a second detached editor keeps the first host's replay an
         assert client.input(s.c, main) == primary && client.input(s.c, second) == sibling
         assert client.input(s.c, first) == replayed && s.c.drafts == drafts && s.query.value == "Map"
         assert s.hosts.queries.get_view(first) is .Some(q) && q.value == "Ag"
-        // The owner is still parked. Revalidate its projection on a
-        // new group instead of retaining a now-deleted marker's badges.
         activity_change(mut s, "human", "campaign.edit", "pin:p", "null", "")?
         sibling_frame(mut s, mut runner)
         let .Some(stillOpen) = runner.find_slot(2) else { fail mismatch() }

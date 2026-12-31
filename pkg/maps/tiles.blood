@@ -1,8 +1,5 @@
 namespace maps;
 
-/// A tile is private media, never an ordinary source. Its payload is linear
-/// premultiplied RGBA16, high byte first. The header prevents a byte collision
-/// with a P6 or transparent import when the package deduplicates immutable data.
 pub const TILE_TAG: str = "CGMTILE1"
 pub const TILE_HEADER: u64 = 10
 pub const TILE_SIDE: u64 = 128
@@ -34,8 +31,6 @@ pub struct TileRequest {
 @std.Json(deny_unknown_fields: true)
 pub struct TileReply { pub hex: str }
 
-/// A layer suffix is at most 58 bytes. The two decimal tile indices are in
-/// 0..31, so even the longest generated suffix fits the 64-byte ID limit.
 pub fn tile_id(leaf: str, x: u64, y: u64) -> str {
     if !leaf.starts_with("layer:") { return "" }
     "tile:${leaf[6..leaf.len()]}_${x}_$y"
@@ -70,8 +65,6 @@ pub fn check_extent(tile: Tile) fails { contract.Problem } {
     }
 }
 
-/// The caller first verifies the digest with the package or client media
-/// provider. All-zero results must be tombstones, never stored tile records.
 pub fn validate_tile(tile: Tile, data: [u8]) fails { contract.Problem } {
     check_extent(tile)?
     let corrupt = contract.Problem { kind: "storage.corrupt" }

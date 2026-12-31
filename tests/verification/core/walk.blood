@@ -1,13 +1,9 @@
 namespace verification;
 
-// A generated sequence starts only after an acknowledged Publish of A.
-// A step that delivers a frame includes its successful ordered ACK. Races
-// and loss belong in the schedule checks, outside this shrinkable sequence.
 pub const SUITE: str = "presenter-v1"
 pub const MAX_ACTIONS: u64 = 16
 
 priv fn choice(s: View, draw: u64) -> Action {
-    // Bias toward a valid reveal and toward both orders of dependency edits.
     if draw < 12 {
         if s.next is .Blank { return .StageB }
         if !s.reviewed && !s.stale { return .Review }
@@ -57,8 +53,6 @@ pub fn replay(token: str, seed: u64, recorded: Vec<Action>) -> bool {
     actions == recorded
 }
 
-// Use the same named sites for model exploration and real-process walks.
-// The driver records a hit only after checking the complete operation.
 pub fn expected_paths() -> Vec<str> {
     ["unrelated", "dependent", "repeat", "replacement", "publish", "continue",
         "wrong live", "agent stage", "agent reveal", "GM dependency", "GM note"]

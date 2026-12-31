@@ -1,6 +1,5 @@
 namespace structure;
 
-/// Supplied by the authenticated owner, never decoded from the request.
 pub struct Context {
     pub caller: str,
     pub generation: str,
@@ -38,7 +37,6 @@ pub fn expire(mut plans: Plans, window: u64, nowMs: u64) {
     plans.active.retain { _, p => window != 0 && p.owner.window == window && nowMs < p.comparison.offer.expiresMs }
 }
 
-/// A pending review retains the image in its original coordinate system.
 pub fn protect_media(plans: Plans, mut keep: Set<str>) {
     for plan in plans.active.values_view() {
         if !plan.image.is_empty() { let _ = keep.insert(plan.image.clone()) }
@@ -119,8 +117,6 @@ priv fn proposal(
     result
 }
 
-/// Proposals outlive their submitting socket only while a trusted GM can review
-/// them. Replacing any intent constructs a new comparison and clears approval.
 pub fn handle(
     mut plans: Plans, ctx: Context, method: str, params: str, cache: Map<str, contract.Row>,
     nowMs: u64, freshPlan: str, digest: str -> str,
@@ -170,8 +166,6 @@ pub fn handle(
     fail denied()
 }
 
-/// Call after checking the durable operation receipt. The owner writes the
-/// reviewed bytes verbatim and retires the review only after durable success.
 pub fn apply(
     plans: Plans, ctx: Context, params: str, cache: Map<str, contract.Row>, nowMs: u64,
 ) -> contract.Edit fails { contract.Problem } {

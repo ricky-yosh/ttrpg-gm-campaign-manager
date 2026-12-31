@@ -22,7 +22,6 @@ priv fn check_cells(m: MapRecord, cells: str) fails { contract.Problem } {
 
 priv fn mask(index: u64) -> u64 { 8 >> (index % 4) }
 
-/// Read one raster cell in a validated snapshot. Missing cells stay concealed.
 pub fn revealed(m: MapRecord, fog: Fog, column: u64, row: u64) -> bool {
     if m.fogWidth > 4096 || m.fogHeight > 4096 || column >= m.fogWidth || row >= m.fogHeight {
         return false
@@ -33,7 +32,6 @@ pub fn revealed(m: MapRecord, fog: Fog, column: u64, row: u64) -> bool {
     hex_digit(b) && (nibble(b) & mask(index)) != 0
 }
 
-/// Check the whole request before allocating or visiting any selected cells.
 priv fn check_runs(m: MapRecord, value: u64, runs: Vec<Vec<u64>>) fails { contract.Problem } {
     if value > 1 || runs.is_empty() { fail invalid() }
     if runs.len() > MAX_RUNS { fail limit() }

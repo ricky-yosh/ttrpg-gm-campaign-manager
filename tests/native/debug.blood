@@ -157,8 +157,6 @@ priv fn no_debug(text: str) {
 priv fn ordinary_denial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     for i in 0..2 {
         let t = start_trial(nested(root,"$i"),if i == 0 { .Lab } else { .Auto },true)
-        // Give both ordinary connections the same private fixture. A
-        // distribution owner has no inherited GM channel for eligibility.
         let rows = clue_rows(mut t)
         for id in ["map:a","map:b"] {
             rows = rows.put(id,rows.get(id).put("publicImage",flag(false)))

@@ -1,7 +1,5 @@
 namespace engine;
 
-/// Only immutable inputs cross the worker boundary. No database, session,
-/// media provider, mutable owner state or caller-supplied raster crosses it.
 pub struct PaintJob {
     priv binding: str,
     priv brush: maps.PaintStroke,
@@ -21,8 +19,6 @@ pub fn render_paint(move job: PaintJob) -> Painted {
     Painted { binding: job.binding, brush: job.brush, changed }
 }
 
-/// Install a worker reply for one dispatch only. The command, principal,
-/// receipt and original guard set are all checked again before use.
 pub fn paint_result(mut owner: Owner, move value: Option<Painted>) {
     owner.painted = move value
 }
@@ -118,8 +114,6 @@ priv fn capture_paint(owner: Owner, session: wire.Session, move brush: maps.Pain
     PaintJob { binding: paint_binding(owner, session), brush: move brush, work, originals, texture }
 }
 
-/// A known key goes through the normal reauthorized receipt path without
-/// consulting today's geometry or trying to paint the same stroke twice.
 pub fn begin_paint(mut owner: Owner, session: wire.Session, method: str, raw: str, busy: bool)
     -> Option<PaintJob> needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
     if owner.uncertain { fail contract.Problem { kind: "storage.unknown" } }
@@ -142,8 +136,6 @@ priv fn terrain_mutation(owner: Owner, session: wire.Session, method: str, raw: 
             .Err(error) => fail error.clone()
         }
     } else {
-        // Direct engine callers have no event loop. The IPC owner always
-        // supplies a completed result for a new request.
         let job = capture_paint(owner, session, brush.clone())?
         artwork.paint_tiles(job.brush, job.work, job.originals, job.texture)?
     }
@@ -182,8 +174,6 @@ priv fn terrain_mutation(owner: Owner, session: wire.Session, method: str, raw: 
     Mutation { edit, tiles: files }
 }
 
-/// Admission accounts for the verified bytes in memory before installing
-/// anything. Existing tiles on Undo/Redo are read through lifecycle.media.
 priv fn pending_media(path: str, row: contract.Row, tiles: Map<str, Vec<u8>>, mut media: Map<str, u64>)
     needs { vault.Native } fails { contract.Problem } {
     if !tiles.is_empty() && row.id.starts_with("tile:") && row.body != "null" {

@@ -14,8 +14,6 @@ priv fn capacity(p: Owner, now: u64) fails { contract.Problem } {
     }
 }
 
-/// No later database read can substitute pixels. A waiting sample receives
-/// its frame number only when it is actually sent, after the previous ACK.
 priv fn send(mut p: Owner, move f: Flight) {
     p.number += 1
     f.plane.frame = p.number
@@ -54,8 +52,6 @@ priv fn publish(mut p: Owner) {
     p.interrupted = false
 }
 
-/// A fence never extends the ACK budget of the work it supersedes. Drop
-/// unsent chunks here and tell the runtime to purge its unsent tail too.
 priv fn fence(mut p: Owner, effect: str, now: u64) fails { contract.Problem } {
     if p.barrier == std.u64.MAX || now > std.u64.MAX - ACK_MS {
         player_lost(mut p)
@@ -132,8 +128,6 @@ priv fn confirm_frame(mut p: Owner, a: Ack, now: u64) fails { contract.Problem }
     }
 }
 
-/// A formerly bound channel cannot cancel a later generation. All ambiguity
-/// on this channel, including a conflicting applied identity, stops output.
 pub fn ack(mut p: Owner, frame: str, nowMs: u64) fails { contract.Problem } {
     if tick(mut p, nowMs) || !armed(p) { fail delivery() }
     let result = try {

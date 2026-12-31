@@ -1,7 +1,5 @@
 namespace trial;
 
-// Fingerprint only the private layout of this disposable fixture. Never
-// include layout contents, file names, session text or proof tokens in events.
 priv fn workspace_digest(t: Trial) -> str needs { std.sys.Fs } {
     let folder = "${t.root}/state"
     let files = names(folder).filter { f => f.starts_with("layout-") && f.ends_with(".json") }
@@ -15,7 +13,6 @@ priv fn workspace_digest(t: Trial) -> str needs { std.sys.Fs } {
     sha(std.bytes.of_str(text))
 }
 
-// Only the ordinary seed may change campaign history.
 priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,if visible { .Lab } else { .Release },false)
     t.window_probe = true
@@ -26,11 +23,10 @@ priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sy
     event("gm-fixture",records)
     assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
     let before = t.state()
-    visible_steps(mut t,"space-start",["space-note","space-create","space-icon","space-prep","space-map",
-        "space-return","space-again","space-wide","space-left"])
+    visible_steps(mut t,"space-start",["space-note","space-title-nav","space-create","space-icon","space-prep","space-map",
+        "space-return","space-again","space-maps"])
     assert t.state() == before
-    visible_steps(mut t,"space-edges",["space-picker","space-right","space-right-wide","space-top",
-        "space-bottom","space-reset","space-input"])
+    visible_steps(mut t,"space-navigation",["space-prep-selected","space-input","space-picker"])
     assert t.state() == before
     visible_steps(mut t,"space-splits",["space-nest-right","space-nest-pair","space-nest-below","space-nest-trio",
         "space-nest-size","space-nest-taller","space-nest-above","space-nest-back"])
@@ -49,8 +45,6 @@ priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sy
     let saved = workspace_digest(t)
     let prior = t.binding.clone()
     let cold = before.put("stacks",empty_history())
-    // Another mounted process uses the same private state directory and
-    // fresh trusted grant. Keep the separate cold release reopen below.
     t.mode = .Lab
     t.launch()
     let keys: Vec<str> = ["campaign","epoch","packageId"]

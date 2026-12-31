@@ -85,8 +85,6 @@ test "J1-G.1 occupied Create and invalid Open keep the original, draft and recov
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
         assert scene.a11y.speak(recovery.child("status")).contains("unused name")
 
-        // The directory has no owner.lock. Discovery must refuse it before
-        // starting an owner or provisioning any missing package files.
         scene.input_with(mut s, .Activate(recovery.child("file-0")), chooser, handle)
         let .Some(opened) = std.mem.take(mut s.pending) else { assert false; return }
         assert !opened.create && opened.path == path && s.message.is_empty()
@@ -144,8 +142,6 @@ test "the private chooser names blocked controls and dispatches keyboard Create 
         assert scene.a11y.speak(body.child("files-/GM-0").child("opening")).contains("Opening campaign")
         let .Some(request) = std.mem.take(mut s.pending) else { assert false; return }
         assert request.create && request.path == "/GM/River.campaign"
-        // The runner has consumed the Create request. Present the directory
-        // again before using its pointer routes, which were retired above.
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
         assert scene.a11y.speak(first).contains("Game.campaign")
@@ -281,7 +277,6 @@ test "Q09 refreshing the directory keeps the active name and cannot submit a par
         let cmd = ui.Cmds.new<Msg>()
         update(mut s, .Tab(false), mut cmd)
         assert !traverse(mut s, mut scene) && scene.focused() == field
-        // A stale activation can be queued before the runner samples preedit.
         update(mut s, .Create, mut cmd)
         assert s.pending is .Some(prefix) && prefix.path == "/GM/River.campaign"
         assert capture_name(mut s, scene) && s.pending.is_none()

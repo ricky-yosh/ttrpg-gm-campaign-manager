@@ -1,7 +1,5 @@
 namespace verification;
 
-// Both one-shot actors are enabled initially. Neither blocks, and even a
-// canceled ACK finishes its guard. The second actor is therefore forced.
 @derive(Copy, Eq, Show)
 priv struct Event { priv actor: u64, priv action: Action, priv canceled: bool, priv after: Observation }
 
@@ -33,7 +31,6 @@ priv fn race(first: u64, loss: bool, mutant: bool) -> Schedule {
                 view.reviewed = true
             }
         }
-        // Record a canceled guard as a no-op with no delivered frame.
         let after = if !canceled || mutant { advance(view, a) } else { Observation { view } }
         view = after.view
         events.push(Event { actor, action: a, canceled, after })
@@ -49,9 +46,6 @@ priv fn race(first: u64, loss: bool, mutant: bool) -> Schedule {
     Schedule { enabled_at, events, failure }
 }
 
-// Hand-specified outcomes, independent of advance and the pair rerun. Check
-// both steps, including the planted failure, so a transient leak cannot hide
-// behind the correct final state or agreement between two identical runs.
 priv fn expected_events(loss: bool, mutant: bool) -> Vec<Vec<Event>> {
     let promoted = View { mode: .Running, live: .B, pending: true }
     let acknowledged = View { mode: .Running, live: .B }
@@ -85,8 +79,6 @@ priv fn expected_events(loss: bool, mutant: bool) -> Vec<Vec<Event>> {
     ]
 }
 
-// Rerun the reverse order only for the two recognized owner conflicts.
-// This comparison prunes no order and does not schedule threads.
 priv fn rerun_conflicts(loss: bool, mutant: bool) -> Vec<Schedule> {
     let runs: Vec<Schedule> = [race(0, loss, mutant)]
     let a = runs[0].events[0]
@@ -115,9 +107,6 @@ impl verify.Judge for RaceJudge {
     }
 }
 
-// Exercise those serializations against both production endpoints too.
-// Use explicit outcomes for each cut. The applied replacement and its
-// confirmation are deliberately separated by a retained raw ACK.
 priv fn production_order(ackFirst: bool, terminal: Action) {
     let runtime = fresh()
     let steps: Vec<Action> = [.Start, .StageA, .Review, .Publish, .Ack, .Pause, .StageB, .Review, .Resume]
@@ -167,7 +156,6 @@ test "Both serialization orders match the expected Presenter events" {
                 continue
             }
             assert full[1].failure == tag
-            // Count followed by actor choices. Drop the forced second choice.
             let lock = verify.FailureId.in_suite("presenter", "queue", .Custom(tag.clone()))
             let shrunk = verify.shrink(RaceJudge { loss }, lock, 2, 32, [2, 1, 0])
             assert !shrunk.stopped && shrunk.draws == [1, 1]

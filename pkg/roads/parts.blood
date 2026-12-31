@@ -1,7 +1,5 @@
 namespace roads;
 
-/// Only public authoring inputs may reach the second fit. Never trim an
-/// already fitted private street: private exceptions could leave visible holes.
 pub fn public_parts(network: Network, publicDoors: Map<str, Point>) -> Vec<Part> fails { contract.Problem } {
     let visible = Network {}
     for id in network.nodes.keys_view() {
@@ -58,8 +56,6 @@ pub fn public_parts(network: Network, publicDoors: Map<str, Point>) -> Vec<Part>
     parts(refit(visible, MAX_AXIS, MAX_AXIS, publicDoors)?)?
 }
 
-/// Render a validated GM network in explicit drawing order independent of
-/// passage and elevation. Equal order uses stable IDs across JSON reordering.
 pub fn parts(network: Network) -> Vec<Part> fails { contract.Problem } {
     let ordered: Vec<str> = []
     for id in network.runs.keys_view() { ordered.push(id.clone()) }

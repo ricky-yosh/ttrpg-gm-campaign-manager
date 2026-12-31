@@ -1,7 +1,5 @@
 namespace trial;
 
-// Both publications are hand-authored 2×2 planes from the model. The
-// added pin captures a dependency without adding visible player pixels.
 priv fn ferry_rows() -> J {
     json(r#"{
         "session:crossing":{"name":"The Midnight Crossing","links":["npc:mara","location:mill","faction:guild","item:book","thread:missing","note:ferry","encounter:bridge"]},
@@ -82,8 +80,6 @@ priv fn ferry_edit(mut t: Trial, mut offer: FerryReview, action: PrivateStep) ->
             let review = t.control.call("proposal.review",choose_fields(offer.pending))
             assert review.get("selected") == words(["text"])
             offer.approved = acceptance(t.binding,"accept",review)
-            // The ordinary CLI lacks the control method. Even a complete
-            // decision sent directly on the data channel has no authority.
             let _ = t.refuse("proposal.accept",offer.approved,"method.not_found")
             t.data.deny("proposal.accept",offer.approved,"access.denied")
         }

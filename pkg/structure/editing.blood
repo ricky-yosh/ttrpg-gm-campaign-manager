@@ -50,7 +50,6 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
         let g = group_for(scene, op.group)?
         let i = index_of(g.parts, op.part)?
         if asset.kind != "part" || asset.parts.len() != 1 || asset.parts[0].kind != g.parts[i].kind { fail invalid() }
-        // Replace appearance in place. Mount, identity and attached children survive.
         g.parts[i].width = asset.parts[0].width
         g.parts[i].height = asset.parts[0].height
         g.parts[i].color = asset.parts[0].color.clone()
@@ -107,8 +106,6 @@ priv fn add_targets(mut into: Map<str, contract.Row>, cache: Map<str, contract.R
     }
 }
 
-/// The private working set holds only selected definitions, never a second
-/// mutable copy of the whole campaign. The resulting scene embeds accepted fits.
 priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contract.Put> fails { contract.Problem } {
     let dim = dimensions(cache, request.map)?
     let id = scene_id(request.map)

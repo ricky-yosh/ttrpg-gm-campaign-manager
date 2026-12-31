@@ -1,8 +1,5 @@
 namespace artwork;
 
-/// Half-step threshold k expressed in 1/256 pixel units. With outer and
-/// span measured in hundredths of a half pixel, reducing 128/(100*131070)
-/// gives 16/1638375. Compare squares rather than rounding the distance.
 priv const DEN: u64 = 1638375
 
 @derive(Copy)
@@ -20,10 +17,6 @@ priv fn reaches(edge: Feather, k: u64, distance: std.u64.Wide, divisor: u64) -> 
     high > distance.hi || (high == distance.hi && part.lo >= distance.lo)
 }
 
-/// Floating point suggests a level only. Both boundaries are settled with
-/// exact rational comparisons, including half steps. At 4096 px each delta
-/// is <2^20. A projected cross product times DEN fits in 62 bits, and the
-/// largest squared threshold times a segment length squared fits in 115.
 @inline
 priv fn coverage(edge: Feather, px: i64, py: i64, dx: i64, dy: i64, length: i64) -> u16 {
     let dot = px * dx + py * dy
@@ -75,8 +68,6 @@ priv fn segment(mut mask: Vec<u16>, brush: maps.PaintStroke, tile: maps.Tile,
     }
 }
 
-/// Accumulate a wash, never a sequence of overpainted dabs. A preview
-/// passes the old point count as first, so event batching changes no pixel.
 pub fn trace(mut mask: Vec<u16>, brush: maps.PaintStroke, tile: maps.Tile, first: u64) fails { contract.Problem } {
     maps.check_extent(tile)?
     if brush.points.is_empty() || first > brush.points.len() || brush.points.len() > 4096 ||

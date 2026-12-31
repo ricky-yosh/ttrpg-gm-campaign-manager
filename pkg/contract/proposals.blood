@@ -1,6 +1,5 @@
 namespace contract;
 
-/// Only the author and the trusted decision-maker see these receipts.
 @derive(std.Json, std.Eq)
 pub struct ProposalStatus {
     pub offer: str,

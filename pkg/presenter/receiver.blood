@@ -8,8 +8,6 @@ priv struct Plane {
     priv digest: str = "",
 }
 
-// Build exactly the hash input as validated chunks arrive. The wire
-// offset counts pixel digits only. A fence drops the header with the body.
 priv struct Incoming {
     width: u64 = 0,
     height: u64 = 0,
@@ -19,8 +17,6 @@ priv struct Incoming {
 
 priv fn Incoming.digits(i: Incoming) -> u64 { i.encoded.len() - i.header }
 
-/// One verified route and one dedicated inherited channel per Receiver.
-/// Only applied() can replace the retained publication after a real swap.
 pub struct Receiver {
     priv revoked: bool = false,
     priv generation: str = "",
@@ -65,8 +61,6 @@ priv fn visible(r: Receiver) -> view Plane {
     if r.sample.frame != 0 { r.sample } else { r.publication }
 }
 
-// During a swap, lend the target bytes. After application lend exactly
-// what remains on screen. A fence supersedes even a complete decode.
 priv fn target(r: Receiver) -> view Plane {
     if r.pending.ack.is_empty() { return visible(r) }
     if r.pending.effect == "pause" || r.pending.effect == "cancel" { return r.publication }
@@ -216,8 +210,6 @@ priv fn receive_chunk(
     r.pending.clone()
 }
 
-/// Check the same deadline after the native synchronous swap, before ACK.
-/// No deferred callback can make a replaced decode current.
 pub fn applied(mut r: Receiver, reply: str, nowMs: u64) fails { contract.Problem } {
     if expired(mut r, nowMs) || reply.is_empty() || r.pending.ack != reply {
         blank(mut r)
@@ -249,8 +241,6 @@ pub fn applied(mut r: Receiver, reply: str, nowMs: u64) fails { contract.Problem
     r.deadline = 0
 }
 
-/// Process one exact LF message. The caller must check the route and expiry
-/// again at submission, call applied(), and only then transmit the ACK.
 pub fn receive(
     mut r: Receiver,
     frame: str,

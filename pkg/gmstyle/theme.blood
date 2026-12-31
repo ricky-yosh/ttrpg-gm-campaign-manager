@@ -1,7 +1,5 @@
 namespace gmstyle;
 
-/// A private GM surface owns its colors, typography and motion. No player,
-/// map content, publication state or other window participates in resolution.
 @derive(Copy, std.Eq)
 pub struct Preferences {
     pub scale: f32 = 1.0,
@@ -9,17 +7,12 @@ pub struct Preferences {
     pub reduced: bool = false,
 }
 
-/// Match the full Rune identity, including its editor and row. An
-/// instance can change the shape of an action without restyling every
-/// occurrence of a label, replacing its role or changing its hit area.
 @derive(Copy, std.Eq)
 pub struct ActionRadius {
     pub id: ui.Id,
     pub radius: u8,
 }
 
-/// Editable Sea Glass measurements. Kept separate from accessibility
-/// preferences so a palette or text-scale change cannot reset them.
 @derive(Copy, std.Eq)
 pub struct Metrics {
     pub radius: u8 = 6,
@@ -31,12 +24,8 @@ priv fn radius_pt(radius: u8) -> f32 {
     std.f32.min(ui.tokens.RADIUS_XL, radius.to_f32())
 }
 
-/// Rune paints the focus ring and native chrome from the host palette.
-/// Keep the private shell in the same light family as the Sea Glass surfaces.
 pub fn window_theme() -> ui.tokens.Theme { .Light }
 
-/// Register this family on the private Runner before it opens any windows.
-/// Rune registers exact family names. A Fontconfig alias silently falls back to sans.
 pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "DejaVu Serif" } }
 
 @derive(Copy, std.Eq)
@@ -56,8 +45,6 @@ pub struct Theme {
     priv page: f32 = 0.0,
 }
 
-// Rune owns the base colors. The remaining colors describe private GM
-// interactions that need a distinct tone (for example selection vs. submit).
 priv struct Palette {
     base: ui.Theme,
     raised: ui.Color,
@@ -105,7 +92,6 @@ pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
     Theme { prefs, metrics, scale, gap, control: 10.0 + 20.0 * scale, colors: palette(prefs.contrast) }
 }
 
-/// Parked editors may have missed a change to either source while hidden.
 pub fn sync(mut current: Theme, source: Theme) {
     if current.prefs != source.prefs || current.metrics != source.metrics || current.page != source.page {
         current = source.clone()
@@ -146,20 +132,14 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
     }
 }
 
-/// Pair both edges of a historical marker. Neither the dark nor the
-/// light edge alone can distinguish a pin over arbitrary private art.
 pub fn map_outline(t: Theme) -> (ui.Color,ui.Color) {
     (t.colors.base.text,t.colors.raised)
 }
 
-/// Give both GM fog renderers one pigment. During a Live reveal
-/// cover concealed areas without replacing any map textures.
 pub fn fog_color(t: Theme, live: bool) -> ui.Color {
     t.colors.base.text.with_alpha(if live { 1.0 } else { 0.56 })
 }
 
-/// A document can spend extra space on type without scaling the controls
-/// or a neighboring editor. Use the available pane, never screen pixels.
 pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
     let space = std.f32.min((width - 720.0) / 720.0, (height - 440.0) / 360.0)
     let result = t.clone()
@@ -167,8 +147,6 @@ pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
     result
 }
 
-/// A dossier keeps short lines beside the directory. Let the portrait,
-/// title and prose grow together, without inflating tools or tiny panes.
 pub fn dossier_theme(t: Theme, width: f32, height: f32) -> Theme {
     let result = t.clone()
     let range = std.f32.min((width / t.scale - 440.0) / 384.0, (height / t.scale - 440.0) / 360.0)
@@ -176,8 +154,6 @@ pub fn dossier_theme(t: Theme, width: f32, height: f32) -> Theme {
     result
 }
 
-/// A fixed-height list on chrome uses the surrounding surface.
-/// Preserve the regular list alignment, selection and contrast palette.
 pub fn chrome_list(t: Theme, large: bool) -> Theme {
     let result = t.clone()
     result.colors.base.surface = t.colors.base.bg
@@ -189,8 +165,6 @@ pub fn page_gap(t: Theme) -> f32 {
     if t.page >= 0.5 { space(.Group) } else { t.gap }
 }
 
-/// Scale prose within a readable range. A wide table and a reading page
-/// share the same hierarchy, without magnifying the commands around them.
 pub fn typeface(t: Theme, role: Role) -> ui.Font {
     let point: f32 = match role {
         .Document => 28.0 + 16.0 * t.page
@@ -206,7 +180,6 @@ pub fn typeface(t: Theme, role: Role) -> ui.Font {
     ui.Font.sized(point * t.scale, face(role))
 }
 
-/// Resolve each role locally without mutating the next sibling's appearance.
 pub fn appearance(t: Theme, role: Role) -> ui.Style {
     let font = typeface(t, role)
     let base = ui.Style {
@@ -242,13 +215,10 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
     }
 }
 
-/// Keep the floating surface common to blocking menus and decisions
-/// that leave the editor mounted for text input.
 pub fn sheet_style(t: Theme) -> ui.Style {
     surface(t, .Menu)
 }
 
-/// A floating sheet occludes pointer input only within its own bounds.
 pub fn floating<M>(mut v: ui.View<M>, t: Theme) -> ui.StyleId {
     v.style(sheet_style(t))
 }

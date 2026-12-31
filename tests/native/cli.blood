@@ -1,6 +1,5 @@
 namespace trial;
 
-// Each call starts the installed regular CLI. No command registry is shared.
 pub struct Cli { root: str, path: str = "" }
 
 pub fn Cli.prepare(c: Cli, args: Vec<str>) -> Command needs { std.sys.Env } {
@@ -24,8 +23,6 @@ pub fn Cli.deny(c: Cli, args: Vec<str>, error: str) needs { OS, std.sys.Env } {
 }
 
 priv fn key_matches(pattern: str, s: str) -> bool {
-    // Independent interpretation of the exact published regular expression.
-    // Reject unknown patterns instead of silently treating them as equivalent.
     assert pattern == r"^[^\x00-\x1f\x7f]+$"
     for ch in s.chars() { if ch < 32 || ch == 127 { return false } }
     !s.is_empty()
@@ -196,7 +193,6 @@ priv fn cli_edit(c: Cli, local: Cli, binding: J) needs { OS, std.sys.Env } {
     assert restored.call(["list", "--type", "npc"]).get("records") == array([])
 }
 
-// A headless editor can prepare a setup even when that release is unavailable.
 priv fn cli_puzzle(c: Cli, binding: J) needs { OS, std.sys.Env } {
     let id = "puzzlesetup:gate"
     let body = obj().s("name", "West gate").s("packageId", "absent").n("packageVersion", 3)
@@ -233,7 +229,6 @@ priv fn cli_fog(c: Cli) needs { OS, std.sys.Env } {
     assert c.call(["activity", "--before", receipt.text("revision")]).get("groups").at(0).text("key") == "seed"
 }
 
-// J2-S.10. Each call launches an ordinary CLI. Build the edit from its own discovery and reads.
 priv fn cli_prepared(c: Cli) needs { OS, std.sys.Fs, std.sys.Env } {
     let help = c.call(["--help"])
     assert help.text("source") == "owner" && help.get("methods") == c.call(["methods"])
@@ -253,8 +248,6 @@ priv fn cli_prepared(c: Cli) needs { OS, std.sys.Fs, std.sys.Env } {
         counts = counts.n(kind, 0)
     }
     assert first == scope.s("revision", "0").put("types", counts)
-    // Submit the guide's minimal body. Reads must include the owner's
-    // canonical defaults, including private visibility and no shared fields.
     let input = obj().s("name", "Oak").s("text", "Knows the ford")
     let oak = named("Oak").s("text", "Knows the ford")
     let created = c.call(["put", "npc:oak", input.raw(), "--campaign", campaign.clone(),

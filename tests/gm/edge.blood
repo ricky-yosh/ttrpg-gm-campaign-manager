@@ -1,7 +1,5 @@
 namespace desktop;
 
-// The test computes its own transform from the mounted region. At 2x
-// wheel all the way to the top. Keep the horizontal axis centered.
 @derive(Copy)
 priv struct EdgeCanvas {
     rect: ui.Rect,
@@ -50,9 +48,6 @@ priv fn edge_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, zoom: u64,
     w.session.scene.input_with(mut s,input,render,handle)
 }
 
-// Sample synthetic paper away from grid lines, labels, cursor and
-// markers. At 2x the lower rows are off screen. The driver checks all
-// sixteen persisted cells after each edit, Undo and Redo at both zooms.
 priv fn edge_pixels(w: ui.Window, board: EdgeCanvas, zoom: u64, phase: str)
     needs { ui.WindowHost } fails { contract.Problem } {
     let bytes = Vec.filled<u8>(1180*760*4,0)
@@ -76,8 +71,6 @@ priv fn edge_pixels(w: ui.Window, board: EdgeCanvas, zoom: u64, phase: str)
             }
         }
     }
-    // A declared token can disappear on the GPU when the brush
-    // callout fits. Probe its center against adjacent revealed paper.
     if phase == "brush" {
         let x = board.left+7.0*board.scale
         let y = board.top+3.0*board.scale
@@ -123,8 +116,6 @@ priv fn edge_record(mut r: ui.app.Runner<u64, Msg>, s: State, zoom: u64, name: s
         zoom, atMs:ipc.now_ms() }
 }
 
-// Verify the effect before it leaves the real foreground. Recover each
-// owner result independently in the driver, including the two inverses.
 priv fn edge_queued(s: State, brush: bool) -> str fails { contract.Problem } {
     let .Some(item) = s.ordinary else { fail issue("edge.queue") }
     if item.editor != s.active || item.port != .Map { fail issue("edge.origin") }
@@ -243,8 +234,6 @@ priv fn edge_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     }
 }
 
-// Pixel samples are inside the 16 × 16 world. Keep the card, grid
-// and marker rims out of them. The lab bitmap is BGRA8 at scale 1.
 priv fn snap_color(bytes: [u8], board: EdgeCanvas, x: f32, y: f32, expected: u32)
     fails { contract.Problem } {
     let sx = board.left+x*board.scale
@@ -274,8 +263,6 @@ priv fn snap_pixels(w: ui.Window, board: EdgeCanvas, zoom: u64, phase: str, reve
         }
         snap_color(bytes,board,3.0,3.0,0x222837)?
     } else {
-        // First the ghost covers Hero. At the tie it moves and the
-        // original stays until release. The ruler disappears on Up.
         let hero: u32 = 0x1e66bb
         let start = if phase == "first" { 0x1ba79f } else if phase == "second" { hero } else { paper }
         let end = if phase == "first" { paper } else if phase == "second" { 0x7ac09f } else { hero }

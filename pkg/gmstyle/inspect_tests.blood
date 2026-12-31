@@ -19,7 +19,6 @@ priv fn inspect_frame(scene: ui.Scene<u64>, ids: [ui.Id], before: [ui.RectSnapsh
     ui.lint_contrast(scene, ui.ContrastConfig { theme: .Light }, mut findings)
     assert findings.is_empty()
     let after = ui.snapshot_rects(scene, ids)
-    // Invariance only compares matched IDs. Missing controls must fail too.
     assert after.len() == ids.len()
     ui.lint_layout_invariance(before, after, 0.0, mut findings)
     assert findings.is_empty()
@@ -44,7 +43,6 @@ priv fn inspect_interaction(prefs: Preferences) {
     assert before[4].rect.h == field_height(s.theme)
     assert before[2].rect.w == before[4].rect.w
     inspect_frame(scene, ids, before)
-    // Rune skips disabled nodes during contrast lint.
     let .Some(i) = scene.slab.shown.find(save) else { assert false; return }
     let st = scene.slab.shown.style[i]
     assert_contrast(st.color, st.bg)

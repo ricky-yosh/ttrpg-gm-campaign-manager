@@ -1,13 +1,9 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -euo pipefail
 
-# Use the standard library shipped with the selected compiler.
 unset BLOOD_STD_STORE CDPATH
-# Never let an ambient toolchain override switch compilers after validation.
 export BLOOD_TOOLCHAIN=local
 
-# Stage 1 omits the build ID on some hosts. Pin the official executable
-# and its complete std-store before invoking even an explicit BLOOD_BIN.
 host=$(uname -sm)
 case "$host" in
     'Darwin arm64') expected=41d0bdf92f24bcac8fc8d7a5343ba66173e81026de7a1d6474d62d566900e746 ;;
@@ -17,7 +13,6 @@ case "$host" in
 esac
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-# Old ignored SDK trees would be discovered by workspace.blood's pkg/* glob.
 for package in abi bsqlite color gpu image motion ui verify; do
     if [ -e "$root/pkg/$package" ] || [ -L "$root/pkg/$package" ]; then
         echo "Legacy pkg/$package conflicts with locked dependencies. Use a fresh checkout (docs/builds.md)." >&2
@@ -32,42 +27,31 @@ case "$compiler" in
     */*) ;;
     *) compiler=$(command -v "$compiler") ;;
 esac
-compiler=$(python3 -I - "$compiler" "$expected" "$host" <<'PYTHON'
-import hashlib
-from pathlib import Path
-import sys
-
-exe = Path(sys.argv[1]).resolve(strict=True)
-root = exe.parent
-store = root / "std-store"
-if store.is_symlink() or not store.is_dir():
-    sys.exit("Expected the bundled Blood std-store")
-# Hash sorted release-relative names, a NUL, then each raw SHA-256.
-manifest = hashlib.sha256()
-files = {"blood": exe}
-for item in store.rglob("*"):
-    if item.is_symlink() or not (item.is_file() or item.is_dir()):
-        sys.exit("Unexpected entry in Blood std-store")
-    if item.is_file():
-        files[item.relative_to(root).as_posix()] = item
-for name, path in sorted(files.items()):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    manifest.update(name.encode() + b"\0" + digest.digest())
-if manifest.hexdigest() != sys.argv[2]:
-    sys.exit(f"Expected the official Blood 0.0.28 compiler and std-store for {sys.argv[3]}")
-print(exe)
-PYTHON
+compiler=$(realpath "$compiler")
+toolchain_digest() (
+    cd "$(dirname "$compiler")"
+    export LC_ALL=C
+    test -d std-store && test ! -L std-store || exit 1
+    printf 'blood\0'
+    /usr/bin/openssl dgst -sha256 -binary < "$compiler"
+    find std-store ! -type d -print0 | sort -z |
+        while IFS= read -r -d '' file; do
+            test -f "$file" && test ! -L "$file" || exit 1
+            printf '%s\0' "$file"
+            /usr/bin/openssl dgst -sha256 -binary < "$file"
+        done
 )
+digest=$(toolchain_digest | /usr/bin/openssl dgst -sha256 -binary | od -An -v -tx1 | tr -d ' \n')
+if [ "$digest" != "$expected" ]; then
+    echo "Expected the official Blood 0.0.28 compiler and std-store for $host" >&2
+    exit 1
+fi
 actual=$("$compiler" --version)
 case "$actual" in
     'blood 0.0.28 (store vintage #b6a0044a)'|'blood 0.0.28 (#'*', store vintage #b6a0044a)') ;;
     *) echo "Unexpected Blood version for $host: $actual" >&2; exit 1 ;;
 esac
 
-# Trials must fingerprint the same executable this wrapper runs.
 if [ "$#" -eq 1 ] && [ "$1" = --compiler-path ]; then
     printf '%s\n' "$compiler"
     exit 0

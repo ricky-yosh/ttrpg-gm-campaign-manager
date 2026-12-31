@@ -13,8 +13,6 @@ priv fn export_failed() -> contract.Problem {
     contract.Problem { kind: "media.export_failed" }
 }
 
-/// Pin the resolved parent before opening a private staging file. Never write
-/// campaign files through this local export command.
 priv fn destination(parent: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
     let dir = std.os.DirFd.open_dir_nofollow("/")?
     errdefer { std.os.DirFd.close_quiet(move dir) }
@@ -48,7 +46,6 @@ priv fn write_new(path: str, bytes: [u8])
         defer { std.os.close_quiet(move fd) }
         std.os.write_all(fd, bytes)?
         std.os.sync(fd)?
-        // A hard link publishes the complete file or fails if any entry exists.
         dir.link_at_bytes(pending, dir, name, 0)?
     } catch {
         std.os.Errno { code } => {

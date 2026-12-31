@@ -1,8 +1,5 @@
 namespace desktop;
 
-// Compiled only in a disposable GM workspace. Nothing outside this list can
-// be requested by the driver. In particular no driver input can select a
-// campaign, operate the player, read the desktop or dispatch arbitrary events.
 priv enum Interaction {
     Click(ui.Id)
     Save(ui.Id,u64)
@@ -23,6 +20,7 @@ priv enum Interaction {
     Preedit(str)
     Key(i32,u32)
     Resize(u32,u32)
+    RestoreViewport
     Scale(u64)
     Close
     Until(u64)
@@ -41,8 +39,6 @@ priv fn private_walk() -> Vec<WalkPhase> {
     let group = panel.child("group").index(2)
     let show = group.child("show")
     [
-        // The synthetic bootstrap is an ordinary edit too. Fence it
-        // through the same GM confirmation as a user before the three edits.
         WalkPhase { name: "seed-activity", actions: [
             .Until(1), .Key('k',1), .Type("Settings"), .Key(13,0),
             .PlanButton("Clear Activity"), .PlanButton("Confirm Clear Activity"), .Capture("seed-cleared"),
@@ -109,8 +105,6 @@ priv fn handshake_step(mut driver: ipc.Client, method: str) -> str needs { ipc.N
     request.id
 }
 
-// The native inbox belongs only to the current synthetic window. Rune passes
-// these through its normal input, hit testing, focus and render paths.
 priv fn post(sh: ui.Window, kind: u32, mods: u32, a: i32, b: i32)
     needs { ui.WindowHost } fails { contract.Problem } {
     if !sh.post_event(kind, mods, a, b) { fail issue("probe.input") }
@@ -137,6 +131,13 @@ priv fn pointer(w: ui.app.WindowSlot<u64, Msg>, id: ui.Id, click: bool) -> str
     }
     let verb = if click { "Click" } else { "Hover" }
     "$verb $label ($x,$y in 1/16 pt)"
+}
+
+priv fn render(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
 }
 
 priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interaction) -> str
@@ -204,8 +205,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             "Type $text"
         }
         .Preedit(text) => {
-            // Rune's raw host event expects the OS to supply preedit
-            // bytes. Exercise the same decoded input without a fake IME.
+            // Rune's raw host event expects the OS to supply preedit bytes.
             w.session.scene.input_with(mut s,.Preedit { text:text.clone(), cursor_start:0,
                 cursor_end:text.len().to_u32() },render,handle)
             "Preedit ${text.len()} bytes"
@@ -214,10 +214,11 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             post(w.sh, ui.engine.EV_KEY, mods, ch, 0)?
             "Key $ch modifiers $mods"
         }
+        .RestoreViewport => fail issue("probe.missing-viewport")
         .Resize(width,height) => {
             w.sh.set_logical_size(width,height)
-            // A headless shell resizes its backing surface without an OS
-            // notification. Post the matching viewport size in 1/16 pt.
+            // A headless shell resizes its backing surface without an OS notification.
+            // EV_RESIZE uses 1/16 pt.
             if w.sh.mode is .Headless {
                 post(w.sh,ui.engine.EV_RESIZE,0,width.to_i32()*16,height.to_i32()*16)?
             }
@@ -228,8 +229,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             if !w.sh.set_ui_scale(milli) { fail issue("probe.scale") }
             if w.sh.mode is .Headless {
                 // The native Mac document window zooms inside its frame.
-                // A headless shell grows its backing store instead. Keep
-                // the same pixels and send its new point-sized viewport.
+                // A headless shell grows its backing store instead.
                 let width = (backing.w.to_u64()*1000/milli).to_u32()
                 let height = (backing.h.to_u64()*1000/milli).to_u32()
                 w.sh.set_logical_size(width,height)
@@ -285,9 +285,6 @@ priv fn link_rgb(bytes: [u8], x: u64, y: u64) -> u32 {
     (bytes[i+2].to_u32() << 16) | (bytes[i+1].to_u32() << 8) | bytes[i].to_u32()
 }
 
-// The semantic label can survive even when focus paints white type on
-// the unpainted surface of a wrapping text node. Sample actual BGRA8
-// pixels inside the first name, clear of borders and the focus ring.
 priv fn link_ink(w: ui.Window, area: ui.Rect, keyboard: bool) needs { ui.WindowHost } fails { contract.Problem } {
     let size = w.pixel_size()
     if size.w != 1180 || size.h != 760 || area.w < 220.0 || area.h < 16.0 ||
@@ -307,8 +304,6 @@ priv fn link_ink(w: ui.Window, area: ui.Rect, keyboard: bool) needs { ui.WindowH
     }
     if ink < 24 { fail issue("probe.link-ink") }
     if keyboard {
-        // Sample the horizontal ring above the target against the panel.
-        // A tint alone can leave a light native ring nearly invisible.
         if top < 8 { fail issue("probe.link-ring-area") }
         let marked: u64 = 0
         for x in left+28..left+188 {
@@ -324,9 +319,6 @@ priv fn link_ink(w: ui.Window, area: ui.Rect, keyboard: bool) needs { ui.WindowH
     }
 }
 
-// The old turquoise outline disappeared against either pale path or
-// green grass. Probe the inside and outside rims at both midpoints
-// using the 192 x 128 Briar Glen fixture and independent fit geometry.
 priv fn replay_ink(w: ui.Window, scene: ui.Scene<Msg>, board: ui.Id)
     needs { ui.WindowHost } fails { contract.Problem } {
     let size = w.pixel_size()
@@ -411,8 +403,6 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if name == "record-overlap" || name == "record-accepted" {
             let outcome = if name == "record-overlap" { "Finish the overlapping draft, then review again." }
                 else { "Change accepted · Saved" }
-            // Access.speak substitutes a '?' for each non-ASCII byte.
-            // Compare the exact UTF-8 value passed to the native bridge.
             let .Some(n) = scene.a11y.node(focus) else { fail issue("probe.proposal-node") }
             let at = n.value_at.to_u64()
             let value = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[at..at+n.value_len.to_u64()]) ?? ""
@@ -518,8 +508,6 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
         }
         if !s.safe || !s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() ||
             s.table.route.is_some() { fail issue("probe.control") }
-        // A commit may arrive in service after drawing. Require another
-        // native turn at the same cursor before observing the new scene.
         if dwelling || !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
             (witness is .Reverse(_) && (!s.ctrl.method.is_empty() || s.reverse.is_some())) ||
             s.ordinary.is_some() || !record_ready(s, capture) || ipc.now_ms() < target { ready = false; continue }
@@ -569,8 +557,6 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
         return s.c.panel.open && !s.c.follow && observation.windowFocused &&
             observation.focus == pin.bits && s.focus == pin && !observation.focusName.is_empty()
     }
-    // The source draft stays in its Records editor while the private
-    // comparison uses a distinct Map tab.
     let replay = name == "replay" || name == "replay-first"
     let origin = if replay {
         let .Some(point) = s.back else { return false }
@@ -644,8 +630,6 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     (name == "blocked" || name == "comparison") && incoming.version == "5" && incoming.body.contains("North Bridge")
 }
 
-// The sequence, target IDs, input and checks are fixed at build time.
-// Each host supplies its own surface guard. No adapter can select a host.
 priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link,
     mut r: ui.app.Runner<u64, Msg>, mut s: State, directory: str, move first: wire.Request, phases: Vec<WalkPhase>)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -660,6 +644,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
     let nested: Option<gmlayout.Tree> = .None
     let overflow: Option<gmlayout.Tree> = .None
     let dock: Option<gmlayout.Tree> = .None
+    let viewport: Option<Interaction> = .None
     for i in 0..phases.len() {
         let phase = phases[i]
         let method = "window.${phase.name}"
@@ -674,8 +659,6 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 _ => .None
             }
             if tab is .Some(target) {
-                // Drive normal keyboard traversal. The recorded node cannot
-                // be focused directly by the test or supplied by the driver.
                 let order: Vec<u64> = []
                 loop {
                     let previous = client.input(s.c, s.active)
@@ -697,7 +680,10 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 }
                 continue
             }
-            let input = send_input(mut r, mut s, action)?
+            let input = if action is .RestoreViewport {
+                let .Some(originalSize) = viewport.take() else { fail issue("probe.missing-viewport") }
+                send_input(mut r, mut s, originalSize)?
+            } else { send_input(mut r, mut s, action)? }
             if action is .Until(target) { revision = target }
             let witness = Witness.None
             if action is .Save(_,target) {
@@ -720,8 +706,6 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             }
             if name.starts_with("history-") || name.starts_with("plan-") {
                 let .Some(expected) = saved.clone() else { fail issue("probe.missing-input") }
-                // Explicit command search changes only the route. Compare
-                // the full parked editor including its exact destination.
                 if name.starts_with("plan-") { expected.route = plan_route(name) }
                 if drafts != s.c.drafts || expected != client.input(s.c,s.active) {
                     fail issue("probe.draft-$name")
@@ -730,6 +714,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             if name.starts_with("max-") { compare_split(mut split,s,sample)? }
             if name == "space-dock-done" || name.starts_with("restore-") { check_saved_tree(s)? }
             if name == "space-note" {
+                viewport = .Some(.Resize(sample.width.to_u32(),sample.height.to_u32()))
                 saved = .Some(client.input(s.c,4))
                 drafts = s.c.drafts.clone()
             }

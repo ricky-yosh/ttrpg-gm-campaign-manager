@@ -45,8 +45,6 @@ test "J2-U.6 a protected detached window conceals the pending Dock destination a
             assert w.session.scene.a11y.speak(root.child("message")).contains(s.notice)
             runner.restore_slot(at, move w)
             assert s.active == main.editor && s.arrange.panel is .Dock(id) && id == owner.editor
-            // Exercise the UI inputs for denied access and identity mismatch.
-            // Neither simulates physical route loss or an owner restart.
             s.c.shielded = !isolated
             s.c.isolated = isolated
             resize(mut s)
@@ -77,8 +75,6 @@ test "J2-U.6 a protected detached window conceals the pending Dock destination a
             assert s.layout.tree == tree && s.c.drafts == drafts && s.query.value == "Map"
             assert client.input(s.c, owner.editor) == side && client.input(s.c, main.editor) == primary
             assert_held(s, mut held)
-            // Emergency controls stay local to the pressed host and do
-            // not select the concealed editor. Stop cancels queued Blank.
             let live = runner.take_slot(at)
             let .Some(window) = move live else { fail mismatch() }
             window.session.scene.input_with(mut s, .Activate(controls.child("blank")), replay_side, command_input)
@@ -125,7 +121,6 @@ test "J2-U.6 a protected scene cannot consume marked input queued for a returned
         let .Some(ready) = move prior else { fail mismatch() }
         assert ready.session.scene.rect_of(field).is_some() && ready.session.scene.eph.preedit.is_none()
         runner.restore_slot(index, move ready)
-        // The access result can arrive before last frame's field vanishes.
         s.c.shielded = true
         resize(mut s)
         s.changed = true
@@ -141,7 +136,6 @@ test "J2-U.6 a protected scene cannot consume marked input queued for a returned
             runner.restore_slot(index, move protected)
         }
         assert s.c.drafts == drafts && client.input(s.c, owner.editor) == input
-        // This synthetic permission change is not an automatic reconnect.
         s.c.shielded = false
         resize(mut s)
         s.changed = true

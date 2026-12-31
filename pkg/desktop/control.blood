@@ -27,7 +27,6 @@ priv struct Control {
     cancelStart: bool = false,
 }
 
-/// No control grant, client token or endpoint is read from arguments or files.
 priv fn handshake(mut channel: ipc.Client) -> wire.Hello needs { ipc.Native } fails { contract.Problem } {
     let offer = wire.Hello { packageId: "", nonce: "", campaign: "", epoch: "", capabilities: [] }
     ipc.write(mut channel, wire.request("hello", "hello", std.json.encode(offer))?, 1000)?
@@ -36,7 +35,6 @@ priv fn handshake(mut channel: ipc.Client) -> wire.Hello needs { ipc.Native } fa
     hello
 }
 
-/// Child views can never request a presenter method or supply a role.
 priv fn privileged(port: Port, method: str) -> bool {
     match port {
         .History => method == "history.undo" || method == "history.redo"
@@ -63,8 +61,6 @@ priv fn send(mut ctrl: Control, mut channel: ipc.Client, move request: Request)
     ctrl.expires = ipc.now_ms() + 3000
 }
 
-/// A single correlated control reply per turn. Never wait on the owner while
-/// processing a focus, IME or pointer callback. A lost reply is never retried.
 priv fn poll(mut ctrl: Control, mut channel: ipc.Client, now: u64) -> Option<gmview.Reply>
     needs { ipc.Native } fails { contract.Problem } {
     if !ipc.connected(channel) { fail issue("ipc.closed") }

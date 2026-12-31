@@ -69,7 +69,6 @@ priv fn stat_instances_frame(s: State, sample: WalkObservation) -> bool {
         firstStart.values.lookup("initiative") == .Some("+2") && secondStart.values.lookup("initiative") == .Some("+2")
 }
 
-// The form, Save and Cancel all receive ordinary Rune pointer and text events.
 priv fn statblock_walk() -> Vec<WalkPhase> {
     let root = records_root()
     let index = root.child("browser").child("index")

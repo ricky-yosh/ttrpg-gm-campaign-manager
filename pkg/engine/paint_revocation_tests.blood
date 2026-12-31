@@ -1,7 +1,5 @@
 namespace engine;
 
-// A real layer and two tiles. Narrow camera-independent grants match
-// the ordinary Watermill terrain path. Source use stays version-bound.
 priv fn paint_delegate(mut owner: Owner, id: u64, brush: maps.PaintStroke) -> wire.Session fails { contract.Problem } {
     let peer = paint_client(owner)
     peer.id = id
@@ -56,8 +54,6 @@ test "a revoked painter cannot install or replay a pending raster or reverse a c
             drop_painter(mut owner, old)
             let done = render_paint(move work)
             assert done.changed is .Ok(tiles) && tiles.len() == 2
-            // Even if a stale completion were dispatched, another caller with
-            // the very same grants and request cannot claim its result.
             paint_result(mut owner, .Some(move done))
             let next = paint_delegate(mut owner, 8, brush)?
             for peer in [old, next.clone()] {

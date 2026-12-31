@@ -8,7 +8,6 @@ priv fn lantern_pixels(center: bool) -> str {
     "$side$edge${repeat(lit,18)}$edge$side"
 }
 
-// Darwin only. Keep the original fast-start case and hand-authored amber cross.
 priv fn lanterns(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert mac()
     let _ = t.baseline()

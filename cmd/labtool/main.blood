@@ -46,8 +46,6 @@ priv fn seed(mut data: ipc.Client, owner: wire.Hello, number: u64) -> str
     "{\"recipe\":\"large-v1\",\"seed\":$number,\"groups\":50,\"npcs\":5000,\"factions\":50,\"affiliations\":5000,\"notes\":50,\"pins\":1000}"
 }
 
-/// FD 3 remains owned by the harness across invocations. Bind a fresh ordinary
-/// socket on FD 4 to the same owner before any calls, even state.head.
 priv fn execute(args: Vec<str>) -> str needs { ipc.Native } fails { contract.Problem } {
     arguments(args)?
     let control = ipc.channel(3)?

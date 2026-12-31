@@ -78,8 +78,6 @@ priv fn intersects(rect: Part, others: Vec<Part>) -> bool {
     false
 }
 
-/// Reject a collision with a protected prop. An opening skips the entire
-/// intruding curb or lamp, even if only its far edge touches the opening.
 priv fn allowed(p: Piece, obstacles: Obstacles, width: u64, height: u64, mut budget: Budget) -> bool fails { contract.Problem } {
     if budget.pieces == 0 { fail limit() }
     budget.pieces -= 1

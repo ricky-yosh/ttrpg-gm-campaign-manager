@@ -1,6 +1,5 @@
 namespace gmactivity;
 
-/// A stable switch keeps the same native focus target before and after Pin.
 pub fn focus_id(parent: ui.Id) -> ui.Id {
     parent.child("header").child("actions").child("pin")
 }
@@ -65,11 +64,7 @@ priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
     gmstyle.action(mut v, t, "dismiss", "Dismiss comparison", gmstyle.Control { w: .Fill, role: .Link }, send(.Dismiss))
 }
 
-/// The newest row has one reserved line. Skip it in narrow or stacked panes.
-/// Follow may replace its text, never insert controls or change the layout.
 pub fn frame(s: State, mut c: client.State, mut view: client.View, visible: bool, nowMs: u64) -> client.Frame {
-    // Suppress feedback until both the control reply and the cutoff arrive.
-    // The cache prunes covered cues, leaving later commits intact.
     if waiting(s, c) { return client.Frame { animated: false } }
     if visible && c.follow && c.panel.open && c.panel.pinned &&
         s.width >= 300.0 * s.theme.scale && s.height >= 340.0 * s.theme.scale {
@@ -98,8 +93,6 @@ priv fn row_text(c: client.State, ctx: gmview.Context, entry: client.Entry) -> s
 pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
     if !c.panel.open { return }
     let t = s.theme
-    // Keep the command's focus target reachable even when the history
-    // is scrolled. Reopening Activity must not jump to the newest edit.
     let panelStyle = gmstyle.style(mut v, t, .Panel)
     activity_header(s, c, panelStyle, mut v, send)
     let box = ui.Box.fill().with_gap(t.gap).with_pad_all(t.gap).with_style(panelStyle)

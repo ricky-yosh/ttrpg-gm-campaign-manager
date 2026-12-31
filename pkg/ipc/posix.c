@@ -26,8 +26,6 @@
 #define RUN_PARENT "/tmp"
 #endif
 
-// The vault's physical, no-symlink directory walker also enforces the local
-// filesystem allowlist. No ownership descriptor crosses exec.
 extern int cgm_vault_open_directory(const uint8_t *, size_t);
 
 static int copy_text(char *dst, size_t capacity, const uint8_t *src, size_t len) {
@@ -57,8 +55,6 @@ int cgm_ipc_root(const uint8_t *path, size_t len) {
     return fd;
 }
 
-// One location per OS account. Neither environment variables nor campaign
-// content can redirect a second candidate to another election directory.
 static void runtime_path(char *out, size_t len) {
     snprintf(out, len, RUN_PARENT "/cgm-%lu", (unsigned long)geteuid());
 }
@@ -70,8 +66,6 @@ int cgm_ipc_runtime(int create) {
     return cgm_ipc_root((const uint8_t *)path, strlen(path));
 }
 
-// Only the elected owner creates pipes. Proof bytes never enter a regular
-// file. A descriptor and its directory entry must still name the same FIFO.
 static int checked_fifo(int dir, const char *name, int fd) {
     struct stat a, b;
     if (fstatat(dir, name, &a, AT_SYMLINK_NOFOLLOW) ||
@@ -90,8 +84,6 @@ int cgm_ipc_offer(int dir, const uint8_t *name, size_t len, const uint8_t *bytes
     char path[96];
     if (copy_text(path, sizeof path, name, len) || strchr(path, '/') || !size || size > 8192 ||
         mkfifoat(dir, path, 0600)) return -1;
-    // Hold both ends without waiting for the reader. No descriptor crosses
-    // exec. The owner polls the remaining byte count and closes once drained.
     int fd = openat(dir, path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd >= 0 && checked_fifo(dir, path, fd) && write(fd, bytes, size) == (ssize_t)size) return fd;
     cgm_ipc_retire_binding(dir, name, len, fd);
@@ -104,8 +96,6 @@ int cgm_ipc_pending_binding(int fd) {
     return (p.revents & POLLIN) != 0;
 }
 
-// A crash discards all proof bytes. Remove only this package's stale
-// private pipe entries after both locks are held, never unrelated paths.
 void cgm_ipc_retire_stale(int dir, const uint8_t *key, size_t len) {
     char prefix[64];
     if (len >= 48 || copy_text(prefix, sizeof prefix, key, len) ||
@@ -193,8 +183,6 @@ int cgm_ipc_endpoint(const uint8_t *key, size_t len, uint8_t *out, size_t size) 
     if (address(&addr, key, len)) return -1;
     if (lstat(addr.sun_path, &st)) return errno == ENOENT ? 0 : -1;
     if (!S_ISSOCK(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid()) return -1;
-    // A same-account socket can be visible in the 0700 directory for a
-    // moment after bind and before chmod. It is never usable in that state.
     if (!private_mode(&st, 0600)) return -2;
     return identity(&st, out, size);
 }
@@ -211,8 +199,6 @@ static int nonblocking(int fd) {
 #ifdef __APPLE__
     int one = 1;
     if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one)) return -1;
-    // Let a frame chunk progress without dozens of 8 KiB wakeups on Darwin.
-    // Flow control and the receiver's deadline still apply at any buffer size.
     int bytes = 131072;
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof bytes);
 #endif
@@ -234,7 +220,6 @@ int cgm_ipc_bind(const uint8_t *key, size_t len) {
 
 int cgm_ipc_listen(int fd) { return listen(fd, 32); }
 
-int cgm_ipc_pid(void) { return getpid(); }
 
 int cgm_ipc_peer(int fd) {
 #ifdef __APPLE__
@@ -306,7 +291,6 @@ int cgm_ipc_interrupts(void) {
 
 int cgm_ipc_stopping(void) { return atomic_load_explicit(&stopping, memory_order_relaxed); }
 
-// Translate platform poll flags. Bit 0 read, bit 1 write, bit 2 terminal.
 int cgm_ipc_poll(const int *fds, size_t count, uint8_t *events, size_t n, int timeout) {
     struct pollfd items[128];
     if (count > 128 || n != count) return -1;
@@ -325,7 +309,6 @@ int cgm_ipc_poll(const int *fds, size_t count, uint8_t *events, size_t n, int ti
     return rc < 0 ? 0 : rc;
 }
 
-// Check even when there are complete frames already buffered in Blood.
 int cgm_ipc_alive(int fd) {
     struct pollfd p = { .fd = fd, .events = POLLIN };
 #ifdef POLLRDHUP
@@ -372,8 +355,6 @@ int cgm_ipc_exe(uint8_t *out, size_t capacity) {
 #endif
 }
 
-// No shell, credentials or inherited handles. The owner gets no control
-// descriptor. Only an explicitly launched sibling gets one endpoint on 3.
 int cgm_ipc_spawn(const uint8_t *exe, size_t n, const uint8_t *path, size_t len,
                   int trusted, int *pid) {
     char binary[PATH_MAX], package[PATH_MAX];
@@ -393,8 +374,6 @@ int cgm_ipc_spawn(const uint8_t *exe, size_t n, const uint8_t *path, size_t len,
     char *argv[] = {binary, len ? package : NULL, NULL};
     char *envp[] = {"PATH=/usr/bin:/bin", NULL, NULL, NULL};
     char state[4096 + sizeof "CGM_STATE_DIR="];
-    // Only the owner and GM use the account's offline diagnostics settings.
-    // The player has no package argument and receives none of this state.
     if (len) {
         const char *root = getenv("CGM_STATE_DIR");
         const char *key = root ? "CGM_STATE_DIR" : "HOME";
@@ -409,7 +388,6 @@ int cgm_ipc_spawn(const uint8_t *exe, size_t n, const uint8_t *path, size_t len,
     }
     pid_t child = fork();
     if (child == 0) {
-        // Only async-signal-safe calls between fork and exec.
         if (setsid() < 0 || (trusted && chdir("/"))) _exit(127);
         if (trusted && dup2(pair[1], 3) < 0) _exit(127);
         int devnull = open("/dev/null", O_RDWR);

@@ -1,13 +1,9 @@
 namespace trial;
 
-// Compare the whole logical snapshot, every affected row, journal and
-// owner-private key independently of what the window thinks it saved.
 priv fn plan_group(mut t: Trial, before: J, after: J, method: str, rev: str, scene: J) -> str
     needs { OS, std.sys.Fs, std.sys.Env } {
     let rows = before.get("rows")
     let expected = obj().put("scene:m",row("scene:m",scene).s("version",rev))
-    // Only creating or removing the scene changes the set of map
-    // references. Adding a junction inside it must not touch linksmap.
     let absent = !rows.has("scene:m") || rows.get("scene:m").get("body").value.is_null()
     if absent != scene.value.is_null() {
         expected = expected.put("linksmap:m",row("linksmap:m",obj()).s("version",rev))
@@ -74,8 +70,6 @@ priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env
     let (rename,_) = t.commit(restored,"campaign.edit",edit(t.binding,"rename",guards(["map:m"],"1"),change),change)
     visible_steps(mut t,"plan-dependency",["plan-conflict-7","plan-expired"])
     assert t.state() == rename
-    // A stale button disappearing proves little. Create an eligible
-    // Redo and leave earlier undos on the other stack before Settings.
     let next = json(r#"{"road":{"kind":"node","id":"mill","node":{"site":{"x":3,"y":1}}}}"#)
     let fresh = request.s("version","7").s("sceneVersion","6").put("operations",array([next]))
     let other = t.cli("map.propose",fresh)

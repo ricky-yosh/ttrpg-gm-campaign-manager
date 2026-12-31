@@ -1,8 +1,5 @@
 namespace gmdata;
 
-// Inject read pressure below the single-request remote API, on its
-// existing authenticated worker socket. Keep every byte of the snapshot
-// inside the disposable GM. Only counters reach the witness.
 priv fn pressure_part(frame: str, id: u64, owner: wire.Hello) -> str fails { contract.Problem } {
     let part = decode<sync.Part>(wire.parse_response(frame,"pressure-$id")?)?
     if part.revision != "21" || part.campaign != owner.campaign || part.epoch != owner.epoch ||
@@ -36,8 +33,6 @@ priv fn stall(mut session: remote.Session) -> str needs { ipc.Native } fails { c
     let width = sample.len()
     let sent = std.num.max(467u64, (3 * ipc.FRAME_LIMIT) / width + 1)
     if sent > 512 || sent <= 4 { fail problem("pressure.size") }
-    // Same requests, below capacity. Read every reply. Use fixed-width
-    // distinct ids so every response has the same measured byte count.
     let _ = ipc.stalled_reader(session.client,pressure_calls(1001,4)?,width,false)?
     for i in 1001..1005 {
         let reply = ipc.read(mut session.client,500)?
@@ -75,8 +70,6 @@ pub fn stall_subscription(mut link: Link, c: client.State) -> str fails { contra
     let .Ok(result) = link.output.recv_timeout(1000000000) else { fail problem("pressure.timeout") }
     if result.generation != 1 || result.method != "trial.pressure" { fail problem("pressure.worker") }
     if !result.error.is_empty() { fail problem(result.error) }
-    // The unmodified poll path must see the closed socket itself. Put
-    // that very event back for the normal foreground reconnect.
     let .Ok(lost) = link.output.recv_timeout(1000000000) else { fail problem("pressure.poll") }
     if lost.generation != 1 || lost.method != "state.changed" || lost.error != "ipc.closed" ||
         !lost.value.is_empty() || link.output.try_send(move lost).is_err() { fail problem("pressure.disconnect") }

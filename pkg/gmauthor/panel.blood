@@ -105,9 +105,6 @@ priv fn primary<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, title: str, en
     gmstyle.action(mut v, t, key, title, gmstyle.Control { role: .Confirm, w: .Fill, disabled: !enabled }, move message)
 }
 
-// Native Tab only visits the displayed slice of a scroll view. Bridge
-// descriptions that can span an entire viewport. Keep the outer ends
-// unbound so that traversal leaves the inspector normally.
 priv fn visit<M>(mut v: ui.View<M>, source: ui.Id, target: ui.Id, back: bool, send: |move Msg| -> M) {
     v.on_key(.Tab, ui.Mods { shift:back }, send(.Visit { source, target }))
 }

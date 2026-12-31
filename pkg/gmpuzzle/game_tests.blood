@@ -83,7 +83,6 @@ test "finish discards the game and only an explicit Save makes a new private not
     assert c.drafts.len() == 1 && poll(mut s, 4000) is .None
     let change = ui.FieldChange { operation: .Type, selection: s.pages[0].text.selection, text: " Ask Rowan." }
     assert update(mut s, mut c, context(), .Edit(change))? is .None
-    // Rune rebuilds the live controls after dispatching the field edit.
     let v = ui.View.empty<Msg>(620.0, 440.0)
     draw(s, c, context(), mut v) { move message => message }
     assert v.fields.len() == 1 && v.msgs.len() == 3

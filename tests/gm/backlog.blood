@@ -1,8 +1,5 @@
 namespace ipc;
 
-// Compiled only into the disposable window probe. Use one write for the
-// whole burst so the client cannot abort in the middle of an RPC. The
-// owner and its real bounded output queue have no test interface.
 pub fn stalled_reader(client: Client, calls: Vec<str>, width: u64, stall: bool) -> u64
     needs { Native } fails { contract.Problem } {
     let batch = std.bytes.Bytes.new()
@@ -15,7 +12,6 @@ pub fn stalled_reader(client: Client, calls: Vec<str>, width: u64, stall: bool) 
     if !connected(client) || queue_pending(client.input) != 0 ||
         Native.write(client.fd,batch.view_of()) != batch.len().to_i32() { fail issue("pressure.send") }
     if !stall { return 0 }
-    // No read interest. Only a peer hangup can finish this wait.
     let fds = [client.fd]
     let flags: Vec<u8> = [0]
     let before = now_ms()

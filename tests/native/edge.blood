@@ -1,8 +1,5 @@
 namespace trial;
 
-// Independent golden map. A four-unit grid starts at (1,1). The midpoint
-// tie belongs to x=7. A square radius-one sweep across cells 0..2 on the
-// top edge opens exactly the first eight bits of this 4x4 mask.
 priv fn edge_rows() -> J {
     let map = extent(16,16).s("name","Bridge").n("gridSize",4).n("originX",1).n("originY",1)
         .n("fogWidth",4).n("fogHeight",4).put("snap",flag(true))

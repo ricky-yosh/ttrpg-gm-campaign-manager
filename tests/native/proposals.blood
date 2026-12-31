@@ -1,6 +1,5 @@
 namespace trial;
 
-// Keep private test inputs and the grant binding out of the event log.
 priv fn ordinary_offer(binding: J, key: str, version: str) -> J {
     mutation(binding,key,guards(["npc:mara"],version)).s("target","npc:mara").s("actor","agent")
         .put("changes",obj().s("text","Head miller"))
@@ -291,8 +290,6 @@ priv fn proposal_scopes(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     event("J2-R.1",obj().n("scopedPeers",2).put("restartBlocked",flag(true)))
 }
 
-// Measure only a fresh, successful submission on an already attached
-// ordinary peer. Keep CLI startup, validation probes and retries separate.
 priv fn admit_offer(mut peer: Peer, request: J, mut times: Vec<u64>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let start = now()
     let reply = peer.call("proposal.submit",request)
@@ -310,8 +307,6 @@ priv fn proposal_capacity(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let admissions: Vec<u64> = []
     let first = admit_offer(mut t.data,request,mut admissions)
     for i in 1..16 { let _ = admit_offer(mut t.data,request.s("key","local-$i"),mut admissions) }
-    // Each invocation starts a new full local CLI process. A retry returns
-    // the original receipt, but a fresh key cannot get a seventeenth slot.
     let cli = Cli { root:t.root.clone(), path:t.path.clone() }
     assert cli.call(["proposal","submit",request.raw()]) == first
     assert cli.call(["proposal","receipt","local"]) == first
@@ -425,8 +420,6 @@ priv fn proposal_player(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     event("J3-R.1",obj().n("approvedDeliveries",2).put("publicPixelsEqual",flag(true)))
 }
 
-// Drop only the trusted control while a player frame, a reviewed Next
-// and an undecided private offer are all live. The owner stays running.
 priv fn proposal_control_loss(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.clue()
     assert t.data.call("campaign.edit",proposal_record(t.binding)).text("revision") == "2"
@@ -465,7 +458,6 @@ priv fn proposal_control_loss(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env 
     t.control.deny("proposal.accept",commit,"conflict.version")
     assert t.state() == before && t.status() == blank
     t.quiet()
-    // Require a fresh GM decision and prove its retry commits only once.
     let accept = acceptance(t.binding,"new-decision",fresh)
     let saved = t.control.call("proposal.accept",accept)
     assert saved == receipt_expected("new-decision","3",["npc:mara"])

@@ -1,7 +1,5 @@
 namespace sync;
 
-/// Holds only committed GM data. Keep drafts and pending receipts outside the
-/// cache and reconcile them after a successful, quiet watch installation.
 pub struct Cache {
     pub rows: Map<str, contract.Row> = Map.new(),
     pub cursor: u64 = 0,
@@ -26,8 +24,6 @@ priv struct Snapshot {
     rows: Map<str, contract.Row> = Map.new(),
 }
 
-/// Reassemble one bounded JSON value. The caller checks the connection and
-/// campaign binding before accepting any bytes and validates the complete value.
 pub struct Assembly {
     priv started: u64 = 0,
     priv incoming: Option<Part> = .None,
@@ -63,8 +59,6 @@ pub fn cursor(cache: Cache) -> Cursor {
     Cursor { epoch: cache.binding.epoch.clone(), after: "${cache.cursor}" }
 }
 
-/// A different package or epoch requires explicit isolation of the old drafts
-/// and creation of a fresh cache. A new owner always needs a new watch.
 pub fn attach(mut cache: Cache, binding: Binding) -> Cursor fails { contract.Problem } {
     if !valid(binding) || binding.connection <= cache.binding.connection {
         fail contract.Problem { kind: "access.denied" }
@@ -90,8 +84,6 @@ priv fn check(mut cache: Cache, binding: Binding, campaign: str, epoch: str) fai
     }
 }
 
-/// Hints and head replies are watermarks. Coalesce any number of racing hints
-/// to a single high-water mark, even while a watch is incomplete.
 pub fn observe(mut cache: Cache, binding: Binding, status: Head) fails { contract.Problem } {
     check(mut cache, binding, status.campaign, status.epoch)?
     let revision = contract.version(status.revision)?
@@ -117,8 +109,6 @@ priv fn validate_row(row: contract.Row, revision: u64) fails { contract.Problem 
     }
 }
 
-/// Build just the touched rows. Reuse staged versions when consecutive groups
-/// edit one record. No cache writes occur until all preimages are verified.
 priv fn changes(cache: Cache, groups: Vec<contract.Group>, revision: u64) -> Map<str, contract.Row> fails { contract.Problem } {
     if cache.snapshot || revision < cache.cursor || revision - cache.cursor != groups.len() {
         fail contract.Problem { kind: "conflict.version" }
@@ -231,8 +221,6 @@ pub fn assemble(mut assembly: Assembly, part: Part, nowMs: u64, limits: Limits) 
     .Some(move combined)
 }
 
-/// Pass only the response for the outstanding request ID. Old connections
-/// cannot interrupt the current transfer. Reattach on broken part sequences.
 pub fn accept(mut cache: Cache, binding: Binding, part: Part, nowMs: u64, limits: Limits) -> Applied fails { contract.Problem } {
     check(mut cache, binding, part.campaign, part.epoch)?
     if !receiving(cache) && !cache.installed.is_empty() && part.transfer == cache.installed {

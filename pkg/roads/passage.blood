@@ -5,8 +5,6 @@ priv fn permits(pass: Pass, mode: str) -> bool {
     pass.mode == "cart" || (mode == "foot" && (pass.mode == "stairs" || pass.mode == "foot"))
 }
 
-/// Search explicit endpoints only. A painted intersection cannot add a turn.
-/// The result describes recorded access, never inferred physical clearance.
 pub fn passage(network: Network, from: str, to: str, mode: str) -> bool {
     if mode != "foot" && mode != "cart" { return false }
     let .Some(start) = network.nodes.get_view(from) else { return false }

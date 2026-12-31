@@ -1,7 +1,5 @@
 namespace trial;
 
-// The Linux card starts at (48,48). Reuse only the independent glyph
-// specimen. Check every other pixel, including all space below the label.
 priv fn label_plane() -> str {
     let ground = "111d24"
     let pixels = repeat(ground,48*960)
@@ -16,7 +14,6 @@ priv fn label_plane() -> str {
     pixels
 }
 
-// An offer can change independently of the reviewed player label.
 priv fn label_proposals(mut s: Screen, approved: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let c = Cli { root: s.trial.root.clone(), path: s.trial.path.clone() }
     let binding = s.trial.binding

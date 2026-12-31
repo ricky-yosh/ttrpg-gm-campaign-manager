@@ -1,8 +1,5 @@
 namespace trial;
 
-// The first session may finish transferring the bytes. Nothing has
-// admitted a source record yet. B has the same grants and its own first
-// chunk. Neither the digest nor the other connection grants admission.
 priv fn source_order(mut t: Trial, finish: bool, held: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let key = if finish { "complete" } else { "partial" }
     let id = "source:$key"
@@ -50,8 +47,6 @@ priv fn source_order(mut t: Trial, finish: bool, held: J) -> J needs { OS, std.s
     assert t.status() == held
     t.quiet()
 
-    // B's own transfer survived. Even another socket for B must do
-    // its own upload. The actual CLI reads the file and commits once.
     assert other.call("media.putPart",last) == done
     let separate = t.ordinary()
     let _ = separate.call("hello",fresh)
@@ -115,9 +110,6 @@ priv fn source_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     }
     assert t.editor.get("state.head") == current && t.editor.get("activity.list") == effects
     assert art_rows(mut t) == saved && t.editor.get("history.status") == empty_history()
-    // Reopen clears the session stacks. Durable receipts still belong
-    // to the original caller. A full GM lookup distinguishes a missing
-    // key, but cannot read either agent's receipt.
     assert t.editor.call("receipt.get",by_key("missing")) == obj().put("receipt",J {})
     for i in 0..revoked.len() {
         let key = if i == 0 { "partial" } else { "complete" }

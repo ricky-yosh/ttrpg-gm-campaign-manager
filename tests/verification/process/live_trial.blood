@@ -1,14 +1,10 @@
 namespace trial;
 
-// The fixed and generated trials share the real relay and the independent
-// fence oracle, including rejection of the late image or held release ACK.
 priv fn barrier_walk(mut t: Trial, path: Vec<verification.LiveStep>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let order = if path[1] is .HoldImage { "unswapped" } else if path[1] is .HoldAck { "applied" } else { "before" }
     let action = if path[2] is .Pause { "pause" } else { "blank" }
     t.watch_walk = true
     let (relay,held,start,probe) = fenced_gesture(mut t,action,order)
-    // Only resume pass-through after checking the fence and injecting
-    // any held packet. An unread line would fail command() immediately.
     relay.command("forward\n")
     let view = verification.LiveView {}
     let steps: Vec<J> = []
@@ -30,8 +26,6 @@ priv fn barrier_walk(mut t: Trial, path: Vec<verification.LiveStep>) -> J needs 
         let forbidden = t.token().n("frame",1).s("digest",start.text("digest"))
         t.control.deny("presenter.continue",forbidden,"presenter.state")
         t.quiet()
-        // No automatic restoration. A new review is needed even though the
-        // armed generation survives the deliberate Blank.
         let proof = t.stage_plane("map:a",plane(A,0),false)
         t.control.deny("presenter.publish",proof,"presenter.state")
         assert t.status().text("live").is_empty()

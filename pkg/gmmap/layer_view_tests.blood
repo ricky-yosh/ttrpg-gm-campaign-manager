@@ -154,7 +154,6 @@ test "J2-M.8 choose an admitted texture inside Terrain, keep the selected leaf a
     assert !f.s.layers.choosingTexture
     let _ = art_action(mut f, .Textures)?
     let _ = art_action(mut f, move delayed)?
-    // Even a stale open flag cannot authorize changing an in-flight brush.
     f.s.layers.choosingTexture = true
     let _ = art_action(mut f, .Texture("source:blue"))?
     assert f.s.layers.source == "source:red" && f.s.gesture.active

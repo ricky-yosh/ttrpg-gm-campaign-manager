@@ -1,6 +1,3 @@
-// Test-only, independent system SQLite. Resolve the runtime ABI lazily so
-// non-storage trials need neither SQLite development headers nor a library.
-// One connection and one statement at a time, in this single-threaded driver.
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
@@ -46,7 +43,6 @@ int cgm_test_sql_init(uint8_t *version, size_t capacity) {
     return (int)n;
 }
 int cgm_test_sql_open(const char *path, size_t n) {
-    // SQLITE_OPEN_READWRITE. A missing fixture must never become an empty DB.
     if (!lib || db || !n || path[n-1] || strlen(path) != n-1) return -1;
     return sql_open_v2(path, &db, 2, NULL);
 }

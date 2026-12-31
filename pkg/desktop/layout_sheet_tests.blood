@@ -6,7 +6,7 @@ priv fn remember_origin(mut s: State, scene: ui.Scene<Msg>, origin: ui.Id) needs
     assert s.focus == origin
 }
 
-test "workspace position choices have one focused edge, accessible measurements and a reversible name form" {
+test "one workspace hides the top strip while navigation controls the sidebar independently" {
     for scale in [1.0f32, 2.0] {
         let s = chrome_fixture(940.0, 600.0, scale)?
         s.table.current = frame_test()
@@ -19,23 +19,22 @@ test "workspace position choices have one focused edge, accessible measurements 
         let panel = frame.child("choices")
         let list = panel.child("list")
         let brand = root.child("toolbar").child("identity").child("campaign").child("action")
-        let first = list.child("edge").child("Left").child("action")
-        let last = list.child("edge").child("Bottom").child("action")
+        let sidebar = list.child("sidebar")
+        let workspace = list.child("workspace-${s.layout.tree.current}").child("action")
         let start = s.layout.tree.clone()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.rect_of(frame.child("workspaces")).is_none()
+        assert scene.a11y.speak(brand).contains("World")
         scene.input_with(mut s, .Focus(brand), command_view, command_input)
         provide { routing.Native } { remember_origin(mut s, scene, brand) }
         scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert s.arrange.panel is .Navigation && scene.focused() == first
-        assert scene.a11y.speak(first).contains("selected") && scene.a11y.speak(last).contains("Bottom")
+        assert s.arrange.panel is .Navigation && scene.focused() == sidebar
+        assert scene.control(workspace).is_some() && scene.a11y.speak(workspace).contains("World")
+        assert scene.a11y.speak(sidebar).contains("Collapse campaign sidebar")
         let .Some(area) = scene.rect_of(frame) else { fail mismatch() }
         let .Some(body) = scene.rect_of(list) else { fail mismatch() }
-        let .Some(left) = scene.rect_of(first) else { fail mismatch() }
-        let .Some(right) = scene.rect_of(last) else { fail mismatch() }
         let .Some(cancel) = scene.rect_of(panel.child("cancel")) else { fail mismatch() }
-        assert left.x >= body.x && right.right() <= body.right() && right.x > left.right()
-        assert left.w == right.w && left.h > layout_theme(s).control && left.bottom() <= body.bottom()
         assert body.x > area.x && body.y > area.y && body.bottom() <= cancel.y && cancel.bottom() < area.bottom()
         assert cancel.right() == body.right() && scene.rect_of(layout_parent(s.active)).is_none()
         for key in ["pause", "blank", "stop"] {
@@ -44,6 +43,18 @@ test "workspace position choices have one focused edge, accessible measurements 
             assert scene.control(id).is_some() && r.bottom() <= area.y && r.right() <= s.width
             assert scene.a11y.speak(id).contains(if key == "pause" { "Pause" } else if key == "blank" { "Blank" } else { "Stop" })
         }
+        let spaces = s.layout.tree.spaces.clone()
+        let expanded = s.layout.tree.expanded
+        scene.input_with(mut s, .Activate(sidebar), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.layout.tree.spaces == spaces && s.layout.tree.current == spaces[0].id
+        assert s.layout.tree.expanded != expanded
+        assert scene.control(sidebar).is_none()
+        assert scene.focused() == brand
+        scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.a11y.speak(sidebar).contains("Expand campaign sidebar")
+        let afterSidebar = s.layout.tree.clone()
         scene.input_with(mut s, .Activate(list.child("create")), command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert s.arrange.panel is .Create && scene.focused() == list.child("name")
@@ -52,8 +63,9 @@ test "workspace position choices have one focused edge, accessible measurements 
         assert s.arrange.name.value == "New voyage" && scene.control(panel.child("actions").child("create")).is_some()
         scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.focused() == brand && scene.control(first).is_none() && !layout_pending(s)
-        assert s.layout.tree == start && s.c.cache.cursor == 1 && s.table.current == frame_test()
+        assert scene.focused() == brand && scene.control(sidebar).is_none() && !layout_pending(s)
+        assert s.layout.tree == afterSidebar && s.layout.tree != start
+        assert s.c.cache.cursor == 1 && s.table.current == frame_test()
         assert s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
     }
 }
@@ -100,7 +112,6 @@ test "overflow opens a saved tab with its draft intact and Escape returns to the
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.active == original && s.c.drafts == drafts && gmlayout.editors(s.layout) == editors && !layout_pending(s)
-    // Model restore_input after the first layout of the selected tab.
     let .Some(request) = s.hosts.focus.remove(original) else { fail mismatch() }
     assert request.field == field && request.editor == original && request.text.is_empty()
     scene.input_with(mut s, .Focus(request.field), command_view, command_input)
@@ -158,16 +169,16 @@ test "keyboard move has a contained preview and keeps the exact source when canc
     assert s.table.current == frame_test() && s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
 }
 
-test "a queued placement choice expires on cancel, reopen and layout change without reclaiming focus" {
+test "a queued sidebar choice expires on cancel and reopen while workspace creation and focus remain guarded" {
     let s = editor_pair()?
     let held = hold_display(mut s)?
     let cmds = ui.Cmds.new<Msg>()
     let root = ui.key("root").child("arrangement")
     let choices = root.child("choices")
-    let right = choices.child("list").child("edge").child("Right").child("action")
+    let sidebar = choices.child("list").child("sidebar")
     let before = s.layout.tree.clone()
     layout_update(mut s, .Menu(.Navigation), mut cmds)
-    let choose = delayed_control(s, right)?
+    let choose = delayed_control(s, sidebar)?
     let dismiss = delayed_control(s, choices.child("cancel"))?
     assert layout_cancel(mut s, mut cmds)
     let serial = s.serial
@@ -177,9 +188,13 @@ test "a queued placement choice expires on cancel, reopen and layout change with
     on(mut s, move dismiss, mut cmds)
     on(mut s, move choose, mut cmds)
     assert s.arrange.panel is .Navigation && s.layout.tree == before && s.serial == serial
-    let current = delayed_control(s, right)?
+    let current = delayed_control(s, sidebar)?
+    let spaces = s.layout.tree.spaces.clone()
+    let currentSpace = s.layout.tree.current
+    let expanded = s.layout.tree.expanded
     on(mut s, move current, mut cmds)
-    assert s.layout.tree.edge == .Right && !layout_pending(s)
+    assert s.layout.tree.expanded != expanded && s.layout.tree.spaces == spaces
+    assert s.layout.tree.current == currentSpace && !layout_pending(s)
     let pane = gmlayout.current_pane(s.layout)
     layout_update(mut s, .Menu(.NewTab(pane)), mut cmds)
     let add = delayed_control(s, choices.child("list").child("Map"))?
@@ -224,13 +239,13 @@ test "a workspace name stays in composition through delayed Create, Enter and la
     let list = ui.key("root").child("arrangement").child("choices").child("list")
     let name = list.child("name")
     let create = ui.key("root").child("arrangement").child("choices").child("actions").child("create")
+    let brand = delayed_control(s, ui.key("root").child("toolbar").child("identity").child("campaign").child("action"))?
     layout_update(mut s, .Menu(.Create), mut cmds)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     scene.input_with(mut s, .Focus(name), command_view, command_input)
     scene.input_with(mut s, .Commit { text: "River", composed: false }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let late = delayed_control(s, create)?
-    let brand = delayed_control(s, ui.key("root").child("toolbar").child("identity").child("campaign").child("action"))?
     scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 3, cursor_end: 6 }, command_view, command_input)
     assert scene.eph.preedit is .Some(before) && before.field == name
     on(mut s, move late, mut cmds)
@@ -409,7 +424,6 @@ test "only the detached Dock visit can cancel itself and cannot dismiss a later 
 test "a contextual sheet leaves the pane in place without sending keys, queued Save or clicks through it" {
     provide { routing.Native } {
         contextual_sheet(600.0)?
-        // Mac already reserves 26 more points for the native title bar.
         if !std.os.macos() { contextual_sheet(574.0)? }
     }
 }
@@ -511,8 +525,6 @@ test "large text tools scroll to Close and the player safety controls stay above
         assert scene.scroll_of(list) > 0.0 && scene.control(close).is_some()
         assert b.y >= box.y && b.bottom() <= box.bottom() && b.bottom() <= before.y
         assert scene.rect_of(chooser.child("cancel")) == .Some(before)
-        // This isolated scene has no physical route. As in the
-        // detached shield trial, Stop must cancel the queued Blank.
         let issued = s.serial
         if action == "stop" {
             assert s.table.route.is_none()
@@ -649,7 +661,6 @@ test "tab search filters saved captions, protects preedit and cannot activate a 
     let late = delayed_control(s, hit)?
     let sameTurn = delayed_control(s, hit)?
     scene.input_with(mut s, .Preedit { text: "ん", cursor_start: 0, cursor_end: 3 }, command_view, command_input)
-    // The runner can route a queued activation before its next input sample.
     on(mut s, move sameTurn, mut cmds)
     assert s.arrange.submit.is_some()
     assert s.layout.tree == original && s.active == previous && s.c.drafts == drafts
@@ -691,7 +702,8 @@ test "J2-U.2 workspace sheets leave the same two private panes visible but inert
     let host = ui.FakeShell {}
     let root = ui.key("root").child("arrangement")
     let list = root.child("choices").child("list")
-    let trigger = root.child("nav-frame").child("navigation").child("options").child("action")
+    let sidebar = list.child("sidebar")
+    let trigger = ui.key("root").child("toolbar").child("identity").child("campaign").child("action")
     let field = layout_parent(s.active).child("workspace").child("forms").child("records")
         .child("session:s").child("body").child("name").child("line/0")
     let second = layout_parent(s.layout.tree.panes[1].active)
@@ -710,7 +722,7 @@ test "J2-U.2 workspace sheets leave the same two private panes visible but inert
     for creating in [false,true] {
         if creating { scene.input_with(mut s,.Activate(list.child("create")),command_view,command_input) }
         let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
-        let first = if creating { list.child("name") } else { list.child("edge").child("Left").child("action") }
+        let first = if creating { list.child("name") } else { sidebar }
         assert scene.focused() == first && scene.control(first).is_some()
         assert scene.rect_of(field) == .Some(keep) && scene.rect_of(second) == .Some(map)
         for id in [trigger,field] {
@@ -726,7 +738,7 @@ test "J2-U.2 workspace sheets leave the same two private panes visible but inert
     assert s.layout.tree == before && s.c.drafts == drafts && s.c.cache.cursor == 1 && s.table.current == stopped()
 }
 
-test "J2-U.2 centered workspace choices and one fixed decision row fit both text scales" {
+test "J2-U.2 centered workspace navigation and one fixed decision row fit both text scales" {
     for large in [false,true] {
         let scale = if large { 2.0f32 } else { 1.0f32 }
         let s = chrome_fixture(940.0,600.0,scale)?
@@ -741,12 +753,13 @@ test "J2-U.2 centered workspace choices and one fixed decision row fit both text
         let cmds = ui.Cmds.new<Msg>()
         layout_update(mut s,.Menu(.Navigation),mut cmds)
         let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
-        for name in ["Left","Right","Top","Bottom"] {
-            let id = list.child("edge").child(name).child("action")
-            let ink = shown_style(scene,id)?
-            assert ink.text_align == .Some(.Center) && ink.text_trim == .Cap
-            assert scene.control(id).is_some() && scene.a11y.speak(id).contains(name)
-        }
+        let sidebar = list.child("sidebar")
+        let workspace = list.child("workspace-${s.layout.tree.current}").child("action")
+        assert scene.control(sidebar).is_some() && scene.a11y.speak(sidebar).contains("Collapse campaign sidebar")
+        assert scene.control(workspace).is_some() && scene.a11y.speak(workspace).contains(s.layout.tree.spaces[0].name)
+        let .Some(entry) = scene.rect_of(workspace) else { fail mismatch() }
+        let .Some(listBounds) = scene.rect_of(list) else { fail mismatch() }
+        assert entry.x >= listBounds.x && entry.right() <= listBounds.right() && entry.y >= listBounds.y
         scene.input_with(mut s,.Activate(list.child("create")),command_view,command_input)
         let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
         let create = actions.child("create")

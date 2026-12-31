@@ -1,7 +1,5 @@
 namespace gmforms;
 
-/// Use the owning pane's bounds. Resizing keeps the active form and field
-/// identity; it never requests a new selection, focus change or save.
 pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
     gmstyle.sync(mut s.theme, theme)
     s.width = width
@@ -30,8 +28,6 @@ priv fn title_height(s: State) -> f32 {
     std.f32.max(36.0 * t.scale, gmstyle.typeface(page_type(s),.Document).size_pt * 1.25)
 }
 
-// Keep this independent of dirty state. A draft, portrait or refresh
-// must not push the body out of a short pane.
 priv fn record_controls(s: State) -> f32 {
     let t = s.theme
     let room = s.height - title_height(s) - 2.0 * record_padding(s) - t.gap * 2.0 - gmstyle.field_height(t)
@@ -39,9 +35,6 @@ priv fn record_controls(s: State) -> f32 {
     room
 }
 
-// Keep a second column only when the document can still use the
-// horizontal action row after its two gutters. A split beside Map
-// then has the same Records return route as a narrow private window.
 priv fn regular_detail_width(s: State) -> f32 { 380.0 * s.theme.scale }
 
 priv fn compact(s: State) -> bool {
@@ -54,8 +47,6 @@ priv fn detail_space(s: State) -> f32 {
     if compact(s) { s.width } else { s.width - directory_width(s) - s.theme.gap }
 }
 
-// Keep the portrait actions within scanning distance of the name in
-// a wide Records pane. Preserve the same field width without an image.
 priv fn detail_padding(s: State) -> f32 {
     let pad = record_padding(s)
     if dossier(s) { return gmstyle.spread_inset(s.theme, detail_space(s), pad) }
@@ -78,8 +69,6 @@ priv fn actions<M>(s: State, key: str, mut v: ui.View<M>) -> ui.Group {
     if narrow(s) { v.open_col(key, box) } else { v.open_row(key, box) }
 }
 
-/// The native switch label occupies one line. Keep its full name visible in
-/// a wrapping caption when a narrow inspector cannot fit it alongside state.
 priv fn setting<M>(s: State, key: str, label: str, checked: bool, mut v: ui.View<M>, move msg: M) {
     let st = gmstyle.appearance(s.theme, .Active)
     let required = v.measure_text("✓ $label", st.font) + st.pad.left + st.pad.right

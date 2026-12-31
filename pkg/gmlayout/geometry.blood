@@ -46,8 +46,6 @@ priv fn fits(t: Tree, space: u64, area: Rect) -> bool {
     false
 }
 
-/// Do not borrow room from a different branch just because the whole
-/// workspace is wide enough. Measure after a move has released its source.
 priv fn can_split(t: Tree, target: u64, edge: Edge, area: Rect) -> bool {
     let size = minimum(t, target)
     for ws in t.spaces {
@@ -68,8 +66,6 @@ priv fn divide(t: Tree, b: Split, area: Rect, ratio: u64) -> f32 {
     let a = span(b, minimum(t, b.first))
     let z = span(b, minimum(t, b.second))
     let room = std.num.max(0.0, span(b, area) - GAP)
-    // A smaller monitor may no longer fit the old minimum. Keep both sides
-    // reachable, retaining the original ratio for the next larger frame.
     if room < a + z { return room * a / (a + z) }
     std.num.clamp(room * ratio.to_f32() / 10000.0, a, room - z)
 }
@@ -104,7 +100,6 @@ priv fn arrange(t: Tree, node: u64, area: Rect, preview: Resize, mut out: Vec<Ti
     out.push(Tile { id: node, bounds: area, group: area })
 }
 
-/// The original frame remains available while a single pane covers it.
 pub fn measure(s: State, space: u64, area: Rect, preview: Resize) -> Vec<Tile> {
     let out: Vec<Tile> = []
     for ws in s.tree.spaces {

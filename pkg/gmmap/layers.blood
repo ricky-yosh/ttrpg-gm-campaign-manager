@@ -1,7 +1,5 @@
 namespace gmmap;
 
-/// Only the private map view owns this selection. A cleared target stays
-/// empty, even if a row at the same position has the same display name.
 @derive(Copy, std.Eq)
 pub enum ArtPane { Closed, Stack, Drawing, Brush, Sources }
 @derive(Copy, std.Eq)
@@ -202,8 +200,6 @@ priv fn pick_copy(mut s: State, id: str) {
     input_value(mut s.layers, "Top", "${item.y}")
 }
 
-/// A receipt can precede or follow a catch-up frame. Never open a newly
-/// allocated identity from a matching watch row alone.
 priv fn settle_art(mut s: State) {
     if s.pending.revision == 0 || s.board.revision < s.pending.revision { return }
     if s.pending.map != s.board.id {

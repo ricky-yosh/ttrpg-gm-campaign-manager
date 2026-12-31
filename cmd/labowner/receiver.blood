@@ -14,8 +14,6 @@ priv fn packet(mut sink: ipc.Client, kind: str, raw: str) needs { ipc.Native } f
     ipc.write(mut sink, "{\"kind\":\"$kind\",\"raw\":${std.json.encode(raw)}}\n", 500)?
 }
 
-// The driver already captured each original chunk. Hash the decoded bytes
-// for a multi-chunk plane without allocating a second full hex encoding.
 priv fn swap_record(width: u64, height: u64, rgb: [u8], redraw: bool) -> Swap needs { vault.Native } {
     let display = Swap { width, height, redraw }
     if rgb.len() > presenter.CHUNK / 2 {
@@ -30,8 +28,6 @@ priv fn timely(mut receiver: presenter.Receiver, limit: u64, now: u64) -> bool {
     !presenter.expired(mut receiver, now) && now < limit
 }
 
-// Render trials keep this independent of the observation socket. Only
-// monotonic times, byte counts and fixed step names reach the trace.
 @derive(std.Json)
 priv struct Handoff {
     messages: u64 = 0,
@@ -57,9 +53,6 @@ priv fn report(step: str, handoff: Handoff) needs { ipc.Native, std.sys.Stdio } 
     assert (try std.sys.Stdio.write_out(timing(step, handoff, ipc.now_ms()))).is_ok()
 }
 
-/// One synthetic route per generation. Keep the production receiver,
-/// deadlines, image decoder and ACK bytes in the path. The capture stream
-/// is the test display. A failed handoff must never acknowledge a swap.
 priv fn capture(trace: bool) needs { ipc.Native, vault.Native, std.sys.Stdio } fails { contract.Problem } {
     let player = ipc.channel(3)?
     defer { ipc.close(move player) }
@@ -104,7 +97,6 @@ priv fn capture(trace: bool) needs { ipc.Native, vault.Native, std.sys.Stdio } f
         handoff.decodeTotalMs += handoff.decodedMs-handoff.observedMs
         handoff.deadlineMs = presenter.deadline(receiver)
         if !delivery.ack.is_empty() {
-            // Retain the earlier bound through the simulated display handoff.
             let limit = presenter.deadline(receiver)
             let (width, height) = presenter.size(receiver)
             let swap = if delivery.effect.is_empty() {

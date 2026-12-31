@@ -102,8 +102,6 @@ test "the GM header keeps package directories, directional overrides and stale p
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let text = std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? ""
     assert !text.contains("another-account") && !text.contains(".campaign")
-    // Access.speak renders every non-ASCII byte as '?'. Read the exact
-    // UTF-8 value the host receives for this action.
     let .Some(item) = scene.a11y.node(brand) else { fail mismatch() }
     let begin = item.value_at.to_u64()
     let end = begin + item.value_len.to_u64()
@@ -250,8 +248,6 @@ test "starting a player route retires private preview triggers and refuses delay
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.control(idle).is_some() && scene.control(active).is_none()
     let target = selection(s, "session:s")
-    // A real Route requires two approved displays. Model the brief
-    // preflight interval without manufacturing a routing capability.
     assert preview_state(stopped(), false) && !preview_state(stopped(), true)
     assert preview_state(frame_test(), true)
     let start = observed(s.table, .Start)
@@ -340,7 +336,6 @@ priv fn panned_notes() -> State fails { contract.Problem } {
     for key in [ui.KeyIn.Left, .Up] { update(mut s, .Board(.Adjust(key)), mut cmds)? }
     update(mut s, .Board(.More), mut cmds)?
     let view = gmmap.view(s.board, s.c)
-    // Fourfold zoom on a square map. Neither axis is clamped to an edge.
     assert view.map == "map:a" && view.left > 0.0 && view.right < 64.0 && view.top > 0.0 && view.bottom < 64.0
     assert view.left + view.right < 63.0 && view.top + view.bottom < 63.0
     assert (view.bottom - view.top - 16.0).abs() < 0.000001
@@ -354,8 +349,6 @@ priv fn same_framing(original: client.View, now: client.View) {
     assert (now.bottom - now.top - 16.0).abs() < 0.000001
 }
 
-// Inject synthetic control replies through the same asynchronous desktop
-// status handler. No real display route is created by these view tests.
 priv fn bar_status(mut s: State, phase: str) fails { contract.Problem } {
     let value = stopped()
     let method = "presenter.status"
@@ -704,8 +697,6 @@ test "UX-81 the portrait inspector leaves the active Records document and worksp
                     let .Some(rect) = scene.rect_of(node) else { fail mismatch() }
                     assert rect.w > 0.0 && rect.h > 0.0 && rect.right() < preview.x
                 }
-                // Fold the directory with a keyboard route back so
-                // this title still fits alongside the inspector.
                 assert scene.control(photo.child("intro").child("directory")).is_some()
                 assert scene.a11y.speak(title).contains("Secret private title")
                 assert tabs.bottom() <= preview.y && s.layout.tree == tree && s.table.current == basis
@@ -777,8 +768,6 @@ test "UX-81 a private preview cannot occupy the adjacent Map or Activity panel" 
             for node in [title,file.child("body")] {
                 let .Some(rect) = scene.rect_of(node) else { fail mismatch() }
                 if scale == 2.0 && width == 1180.0 {
-                    // A full-size overlay within this very narrow tile.
-                    // Return through Close before editing the record.
                     assert rect.w > 0.0 && rect.h > 0.0 && rect.right() > card.x
                     assert card.w > before.w * 0.85 && card.right() < canvas.x
                 } else { assert rect.w > 0.0 && rect.h > 0.0 && rect.right() < card.x }
@@ -789,8 +778,6 @@ test "UX-81 a private preview cannot occupy the adjacent Map or Activity panel" 
                 let x = under.x+under.w*0.5
                 let y = under.y+under.h*0.5
                 assert x > card.x && x < card.right() && y > card.y && y < card.bottom()
-                // The image and its empty margins may never operate an
-                // obscured menu or text input on behalf of the user.
                 assert scene.pick(.Control,x,y).is_none() || scene.pick(.Control,x,y) != scene.control(back)
                 assert scene.a11y.node(back).is_none()
             } else {

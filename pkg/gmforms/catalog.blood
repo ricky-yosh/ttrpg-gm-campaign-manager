@@ -35,8 +35,6 @@ priv fn title(c: client.State, id: str, body: str) -> str fails { contract.Probl
     decode<model.Prep>(body)?.name
 }
 
-/// Only committed records drive incoming links and membership. Rebuild
-/// after a whole group, outside the per-frame layout and input probes.
 priv fn catalog(c: client.State) -> Catalog {
     let result = Catalog { cursor: c.cache.cursor }
     let supported = kinds()
@@ -62,8 +60,6 @@ priv fn catalog(c: client.State) -> Catalog {
             result.incoming.insert(target.clone(), sources)
         }
     }
-    // Keep endpoint IDs searchable, but show them only when two saved
-    // names collide. Resolve both ends once, after indexing the batch.
     for id in result.ids {
         if !id.starts_with("affiliation:") { continue }
         let .Some(saved) = c.cache.rows.get_view(id) else { continue }
@@ -82,8 +78,6 @@ priv fn endpoint_title(index: Catalog, id: str) -> str {
     if index.ambiguous.contains(id) { "$name ($id)" } else { name }
 }
 
-/// A private tab may use the latest saved name while its editor has a
-/// different draft. Note labels are excerpts of free text, never titles.
 pub fn committed_title(s: State, c: client.State, id: str) -> str {
     if s.access != .Ready || !client.ready(c) || s.catalog.cursor != c.cache.cursor || kind(id) == "note" { return "" }
     let .Some(current) = c.cache.rows.get_view(id) else { return "" }
@@ -121,8 +115,6 @@ priv fn row_button<M>(s: State, mut v: ui.View<M>, key: str, label: str, move ms
     gmstyle.action(mut v, s.theme, key, label, gmstyle.Control { role: .List, w: .Fill }, move msg)
 }
 
-/// A newly created record can be parked before its first save. Both
-/// directories must offer the same local rows, without changing the roster.
 priv fn directory_ids(s: State, c: client.State) -> Vec<str> {
     let ids = s.catalog.ids.clone()
     let supported = kinds()
@@ -167,18 +159,22 @@ priv fn record_type(id: str) -> str {
     capitalized(k)
 }
 
-priv fn directory_heading<M>(t: gmstyle.Theme, width: f32, table: bool, disabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn directory_heading<M>(s: State, width: f32, table: bool, disabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
     let role = if table { gmstyle.Role.Confirm } else { gmstyle.Role.Command }
     let command = gmstyle.appearance(t, role)
-    let button = v.measure_text("New record", command.font) + command.pad.left + command.pad.right + t.gap
-    let full = v.measure_text("Records", gmstyle.appearance(t, .Document).font)
-    let small = v.measure_text("Records", gmstyle.appearance(t, .Section).font)
+    let create = if s.directoryKind == "npc" { "New NPC" } else if s.directoryKind == "note" { "New note" } else { "New record" }
+    let title = if s.directoryKind == "npc" { "NPCs" } else if s.directoryKind == "note" { "Notes" } else { "Records" }
+    let button = v.measure_text(create, command.font) + command.pad.left + command.pad.right + t.gap
+    let full = v.measure_text(title, gmstyle.appearance(t, .Document).font)
+    let small = v.measure_text(title, gmstyle.appearance(t, .Section).font)
     let stack = width < small + button
     let box = ui.Box { gap: t.gap, align: if stack { .Start } else { .Center } }
     let header = if stack { v.open_col("heading", box) } else { v.open_row("heading", box) }
     defer v.end(move header)
-    gmstyle.text(mut v, t, "title", "Records", if stack || width >= full + button { .Document } else { .Section })
-    gmstyle.action(mut v, t, "new", "New record", gmstyle.Control { role, disabled }, send(.Menu))
+    gmstyle.text(mut v, t, "title", title, if stack || width >= full + button { .Document } else { .Section })
+    let msg = if s.directoryKind == "npc" { Msg.New("npc") } else if s.directoryKind == "note" { Msg.New("note") } else { Msg.Menu }
+    gmstyle.action(mut v, t, "new", create, gmstyle.Control { role, disabled }, send(move msg))
 }
 
 priv struct DirectoryRow {
@@ -187,14 +183,11 @@ priv struct DirectoryRow {
     folded: str,
 }
 
-// Both the heading and each row measure against the same scroll viewport.
 priv fn directory_columns<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) -> ui.Group {
     let box = ui.Box { align: .Center, gap: gmstyle.space(.Inset), pad: ui.Insets.xy(gmstyle.space(.Group), t.gap) }
     v.open_grid(key, box, [ui.GridTrack.fr(3.0), ui.GridTrack.fr(1.0)])
 }
 
-/// One accessible button owns the complete name and raw ID. The decorative
-/// text determines the row height even when a long affiliation wraps.
 priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, page: gmstyle.Theme, table: bool, identify: bool, mut v: ui.View<M>, move msg: M) {
     let t = s.theme
     let active = s.picker.is_none() && item.id == s.form.base.id
@@ -255,7 +248,7 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
         gmstyle.text(mut v, t, "choose", picker_label(target), .Section)
         if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(s, mut v, "clear", "Clear selection", send(.Choose(""))) }
     } else {
-        directory_heading(page, inner, table, c.isolated, mut v, send)
+        directory_heading(s, inner, table, c.isolated, mut v, send)
         if one && !selected(s).is_empty() {
             gmstyle.action(mut v, t, "return", "‹ Return to record", gmstyle.Control { role: .Link }, send(.Directory))
         }
@@ -276,6 +269,7 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
     let repeated: Set<str> = Set.new()
     for id in ids {
         if s.picker is .Some(target) && !accepts(s.form, c, s.editor, target, id) { continue }
+        if s.picker.is_none() && !s.directoryKind.is_empty() && kind(id) != s.directoryKind { continue }
         let name = entry_label(s, c, id, search)
         if name.is_empty() { continue }
         let folded = std.text.lower(name)
@@ -298,7 +292,11 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
         directory_row(s, c, item, page, table, identify, mut v, send(action))
     }
     if found == 0 {
-        gmstyle.text(mut v, t, "empty", if search.is_empty() { "No records here yet." } else { "No matches. Try a different name or ID." }, .Status)
+        let empty = if !search.is_empty() { "No matches. Try a different name or ID." }
+            else if s.picker.is_none() && s.directoryKind == "npc" { "No NPCs yet." }
+            else if s.picker.is_none() && s.directoryKind == "note" { "No notes yet." }
+            else { "No records here yet." }
+        gmstyle.text(mut v, t, "empty", empty, .Status)
     }
     v.end(move scroll)
     if found > 0 {

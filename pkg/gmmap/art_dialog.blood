@@ -106,7 +106,6 @@ priv fn wide_inspector(s: State) -> bool {
 
 priv fn wide_layers(s: State) -> bool { s.layers.pane == .Stack && wide_inspector(s) }
 
-// Drag offsets, row hit areas and the floating sheet use one stride.
 priv fn stack_step(s: State) -> f32 {
     if wide_layers(s) { return 51.0 * s.theme.scale }
     s.theme.control + gmstyle.space(.Related) * s.theme.scale

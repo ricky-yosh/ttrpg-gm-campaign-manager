@@ -24,8 +24,6 @@ priv struct Item {
     group: contract.Group,
 }
 
-/// A bounded private view of the owner's journal. Historical details are
-/// projected at display time and never reconstructed from current coordinates.
 priv struct Activity {
     items: Vec<Item> = [],
     bytes: u64 = 0,
@@ -108,8 +106,6 @@ priv fn remember(mut state: State, groups: Vec<contract.Group>, quiet: bool, now
     }
 }
 
-/// Refresh from a correlated full-access activity.list, oldest page first.
-/// Never splice stale results into a newer view or re-expose a cleared entry.
 pub fn refresh(mut state: State, binding: sync.Binding, groups: Vec<contract.Group>,
                cutoff: str) fails { contract.Problem } {
     check(state, binding)?
@@ -153,8 +149,6 @@ priv fn entry(state: State, item: Item) -> Option<Entry> {
     .Some(row)
 }
 
-/// Undo/Redo confirmation is independent of the Activity panel's actor filter.
-/// A reversal key alone never grants access to a hidden or expired change.
 pub fn operation(state: State, key: str) -> Option<Entry> {
     if key.is_empty() || state.cache.stale { return .None }
     for item in state.activity.items {

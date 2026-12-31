@@ -1,5 +1,3 @@
-// Only the disposable GM probe supplies display facts. The receiver is a lab
-// socket, and all Rune surfaces in this build are offscreen.
 #include <stdint.h>
 #include <string.h>
 

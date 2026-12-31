@@ -38,7 +38,6 @@ priv fn runtime_scopes(t: SocketFixture, pid: i32) -> str needs { OS, std.sys.Fs
     proof
 }
 
-// Invoked only through the production owner's scrubbed trusted launch.
 priv fn gm_child(root: str, args: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
     let path = "$root/tiny.campaign"
     assert args == [path.clone()] && env("CGM_STATE_DIR") == root && std.sys.Env.var("HOME").is_none()
@@ -140,8 +139,6 @@ priv fn trusted_children(mut watch: Peer, monitor: i32) needs { OS, std.sys.Fs, 
     close(gm)
 }
 
-// An identity-lost peer may see a reset, EOF or a single explicit refusal.
-// A different error or a successful reply is never interchangeable with EOF.
 priv fn lost_identity(fd: i32, request: J) needs { OS } {
     let sent = OS.write(fd, "${request.raw()}\n", 15000)
     if sent == -2 { return }
@@ -193,7 +190,6 @@ priv fn runtime_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let receipt = json(rpc_cli(root, path, "campaign.edit", first, [], "").ok())
     watch.hint("1", "0")
     assert json(rpc_cli(root, path, "campaign.edit", first, [], "").ok()) == receipt
-    // An intervening duplicate hint fails immediate response matching.
     assert watch.get("state.head").text("revision") == "1"
     let _ = json(rpc_cli(root,path,"campaign.edit",runtime_edit(binding,"Second","1"),[],"").ok())
     watch.hint("2", "0")

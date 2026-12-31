@@ -4,8 +4,6 @@ priv fn report(text: str) needs { std.sys.Stdio } {
     let _ = std.sys.Stdio.write_out("$text\n") ?? ()
 }
 
-/// Deliberately no database or dispatch. A sequence number identifies which
-/// owner accepted a frame and its position in that owner's order.
 priv fn owner(path: str, mode: str) needs { ipc.Native, vault.Native, std.sys.Stdio } fails { contract.Problem } {
     let server = ipc.acquire(path)?
     defer { ipc.release(move server) }

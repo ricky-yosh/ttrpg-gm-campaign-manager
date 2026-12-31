@@ -30,8 +30,6 @@ test "J2-M.8 idle brush coalesces a private tile-edge preview, leaves cleanly an
         preview_hover(mut f.s)
         assert f.s.sheet.preview.temporary.len() == 2 && f.s.sheet.preview.dirty.len() == 2
         assert preview_sample(f.s.sheet, 120, 10, 3)? == 0
-        // These two centers are sqrt(0.5) from the stationary brush.
-        // round(65535 * (2.5 - sqrt(0.5)) / 2) over white leaves sRGB 91.
         assert preview_sample(f.s.sheet, 127, 9, 1)? == 58749
         assert preview_sample(f.s.sheet, 128, 9, 2)? == 58749
         let pixels = region_pixels(f.s, 1, true)?

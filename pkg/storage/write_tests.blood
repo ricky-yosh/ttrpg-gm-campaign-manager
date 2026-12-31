@@ -107,7 +107,6 @@ test "a fused JSON tail leaves no partial edit and corrupt saved bodies fail rea
             let saved = load(mut db)?
             assert saved.head == 1 && saved.journal == [group.clone()] && saved.rows.len() == 2
             for change in group.changes { assert saved.rows.get(change.after.id)? == change.after }
-            // Damage just the test copy after a complete transaction.
             execute(mut db, "UPDATE records SET body=? WHERE id=?", [bad.clone(), "npc:two"])?
         }
         let files = inventory(path)?
@@ -235,8 +234,6 @@ test "failed commit and rollback quarantine the connection until reopen" {
             let group = sample(contract.Row { id: "npc:hero" }, "{}", 1, "epoch")
             begin(mut db)?
             write(mut db, group, DIGEST, receipt(group), 0)?
-            // End the underlying transaction behind the adapter so the next
-            // requested COMMIT or ROLLBACK actually fails in bsqlite.
             execute(mut db, "ROLLBACK", [])?
             let outcome = try finish(mut db, commit)
             assert outcome.is_err()
@@ -300,8 +297,6 @@ test "multi-row commits reject duplicate keys stale before-images and revision g
     }
 }
 
-// Reset edge counting immediately before COMMIT, after setup and the complete
-// staged edit. A cut fails further mutations, including cleanup, until crash.
 priv fn crash_commit(at: u64, before: bool, seed: u64, accepting: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, std.sys.Random } fails { contract.Problem, std.sys.IoError } {
     let path = "/campaign.db"
     create(path, "test", "epoch")?
@@ -310,7 +305,6 @@ priv fn crash_commit(at: u64, before: bool, seed: u64, accepting: bool) -> u64 n
         defer close(move db)?
         let _ = pending_offer(mut db)?
     }
-    // A real vault syncs every package file and its directory before install.
     for file in paths(path) {
         if std.sys.Fs.exists(file)? {
             let fd = std.sys.Fs.open(file, .ReadWrite)?

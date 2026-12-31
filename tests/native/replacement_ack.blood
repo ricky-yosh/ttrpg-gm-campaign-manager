@@ -1,8 +1,5 @@
 namespace trial;
 
-// Hold the real receiver's ACK for frame 1, after checking the exact
-// candidate, delivered bytes and swap. The normal drain waits for the
-// owner to confirm, so seal this interval without releasing the ACK.
 priv fn pending_clue(mut t: Trial, mut relay: Relay) -> (str,J) needs { OS, std.sys.Fs, std.sys.Env } {
     t.begin_view()
     let proof = t.stage("map:b",B)
@@ -24,9 +21,6 @@ priv fn pending_clue(mut t: Trial, mut relay: Relay) -> (str,J) needs { OS, std.
     (ack,pending)
 }
 
-// J3.6. No generation is part of the actual pixels. Reuse the same
-// frame number and digest to isolate the generation check on both sides
-// of the replacement ACK. All three packets travel on one ordered stream.
 priv fn replacement_ack(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let first = interpose(mut t,false)
     let (old,prior) = pending_clue(mut t,mut first)

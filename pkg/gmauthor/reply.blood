@@ -19,8 +19,6 @@ priv fn forget(mut s: State, o: structure.Offer) {
     if s.draft.own is .Some(own) && matches(own, o) { s.draft.own = .None }
 }
 
-/// The window may poll for incoming plans while a separate action is in
-/// flight. A poll updates the inbox only. It must never take the user's focus.
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     if result.method == "map.offers" {
         if !result.error.is_empty() {
@@ -92,8 +90,6 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     }
 }
 
-/// Bind the button to the map and receipt that were displayed. Only the
-/// desktop can request a reversal, after checking eligibility and confirming.
 pub fn can_reverse(s: State, ctx: gmview.Context, target: str, redo: bool) -> bool {
     !target.is_empty() && s.pending.is_none() && s.current.is_some() &&
         s.campaign == ctx.campaign && s.epoch == ctx.epoch && s.generation == ctx.generation &&
@@ -110,8 +106,6 @@ priv fn transfer(mut d: Draft, target: str, receipt: contract.Receipt) {
     }
 }
 
-/// A campaign reversal can also have been initiated from the main toolbar.
-/// Update only the draft that still holds this key, including a parked map.
 pub fn reversed(mut s: State, target: str, receipt: contract.Receipt) {
     if target.is_empty() { return }
     transfer(mut s.draft, target, receipt)

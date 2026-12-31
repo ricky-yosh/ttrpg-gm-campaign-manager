@@ -25,8 +25,6 @@ priv struct Page {
     priv version: str = "",
 }
 
-/// Local buttons carry only the identity of the draft they displayed.
-/// In particular, an old Close must never become Discard after typing.
 @derive(Copy, std.Eq)
 pub struct DraftChoice {
     priv editor: u64,
@@ -74,8 +72,6 @@ priv fn page_dirty(s: Page) -> bool {
         s.setup.name.value != s.setup.name.value.trim() || setup_body(s) != s.setup.base.body))
 }
 
-/// Only the GM strip may use this ID, on an explicit Stage action. The owner
-/// rechecks the exact session and turn before constructing the public still.
 priv fn source(s: Page) -> str {
     if !s.online || s.revoked || !s.pending.is_empty() { return "" }
     puzzle.source(s.game)
@@ -97,9 +93,6 @@ priv fn call(mut s: Page, method: str, move params: str, nowMs: u64) -> gmview.E
     gmview.Effect.Call { method: method.clone(), params }
 }
 
-/// The GM display became unsafe. Drop the board before requesting cleanup
-/// so a late move or Finish cannot restore it or create a result. If Start
-/// is in flight, desktop calls suspend again when the session ID arrives.
 priv fn suspend_page(mut s: Page) -> gmview.Effect {
     if s.game.session.is_empty() { return .None }
     let finish = puzzle.Finish { session: s.game.session.clone() }
@@ -109,7 +102,6 @@ priv fn suspend_page(mut s: Page) -> gmview.Effect {
     call(mut s, "puzzle.finish", std.json.encode(finish), s.checked)
 }
 
-/// Expiry and helper loss can happen while the GM is on another tab.
 priv fn poll_page(mut s: Page, nowMs: u64) -> gmview.Effect {
     let interval: u64 = if s.game.starting { 200 } else { 2000 }
     if s.game.session.is_empty() || !s.pending.is_empty() || nowMs < s.checked || nowMs - s.checked < interval {
@@ -134,8 +126,6 @@ priv fn save(mut s: Page, mut c: client.State, ctx: gmview.Context, session: str
 
 priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move msg: Msg)
     -> gmview.Effect fails { contract.Problem } {
-    // Cancel can supersede an in-flight status check. Desktop serializes the
-    // calls, and the obsolete status reply cannot make the board playable.
     let cancel = s.game.starting && s.pending == "puzzle.status" && msg is .Finish { .. }
     if !s.pending.is_empty() && !cancel { return .None }
     if s.input.composing && !(msg is .Change { .. } | .Edit(_)) {
@@ -251,7 +241,6 @@ priv fn receive(mut s: Page, result: gmview.Reply) fails { contract.Problem } {
     }
     if !result.error.is_empty() {
         if result.error == "display.unsafe" {
-            // An unsent action was refused. Keep only the ID for suspend.
             s.game = puzzle.Status { session: s.game.session.clone() }
         }
         else if result.error != "owner.busy" { ended(mut s, result.error) }

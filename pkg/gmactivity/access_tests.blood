@@ -31,8 +31,6 @@ test "CLI access in private Settings binds the exact request and drops it on dep
     assert access_ready(state, c, ctx, action, request)
     assert (try update(mut state, mut c, ctx, .Access(.Back))).is_err()
     assert access_ready(state, c, ctx, action, request)
-    // Leaving by another route must not expose the result on that route.
-    // The next Settings visit can still recover and revoke the issued grant.
     leave_settings(mut state)
     reply(mut state, gmview.Reply {
         method: action, value: r#"{"caller":"delegate-test","pipe":"/private/tmp/synthetic-pipe"}"#,

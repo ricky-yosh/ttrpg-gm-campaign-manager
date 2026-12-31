@@ -1,8 +1,5 @@
 namespace gmmap;
 
-// Both lists are sorted, non-overlapping row spans. The brush selects
-// only concealed cells, so each cut belongs to a single source span.
-// Work is linear in runs, independent of map pixel area.
 priv fn remaining_fog(m: maps.MapRecord, all: bool, source: Vec<Vec<u64>>,
     cuts: Vec<Vec<u64>>) -> Vec<maps.Stamp> {
     let count = if all { m.fogHeight } else { source.len() }
@@ -32,10 +29,6 @@ priv fn stamp_rect(t: Transform, m: maps.MapRecord, cells: maps.Stamp) -> ui.Rec
         (cells.right-cells.left).to_f64()*w, (cells.bottom-cells.top).to_f64()*h)
 }
 
-// Sharp PaintRect coverage includes both edges. Adjacent translucent
-// rows then shade the same pixel twice at a half-pixel boundary. Rune
-// triangles give shared samples a single owner. Derive each edge from
-// its cell index, even for fractional zoom or a subpixel row.
 priv fn fog_band<M>(mut v: ui.View<M>, t: Transform, m: maps.MapRecord, cells: maps.Stamp, ink: ui.Color) {
     let w = t.scale * m.width.to_f64() / m.fogWidth.to_f64()
     let h = t.scale * m.height.to_f64() / m.fogHeight.to_f64()
@@ -48,8 +41,6 @@ priv fn fog_band<M>(mut v: ui.View<M>, t: Transform, m: maps.MapRecord, cells: m
     v.tri(ui.engine.tri_inst(x,y, right,bottom, x,bottom, ink,ink,ink, 1.0,ui.engine.NO_CLIP,sharp))
 }
 
-// The private board can contain edits and labels absent from the
-// published scene. Only the owner renders an audience aperture.
 priv fn fog_plane<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
     let m = s.board.map
     let all = !s.board.fog.is_empty() && s.board.cells.cells.is_empty()
@@ -73,8 +64,6 @@ priv fn fog_cursor<M>(mut v: ui.View<M>, s: State, t: Transform) -> ui.Rect {
     let .Some(light) = active.color else { return ui.Rect.zero() }
     let .Some(dark) = gmstyle.appearance(s.theme,.Text).color else { return ui.Rect.zero() }
     let side = std.f32.min(area.w,area.h)
-    // The circular cursor follows the clipped footprint. Small corner
-    // ticks show that the raster includes cells beyond the ring.
     let line = std.f32.min(side / 4.0, 3.5 * s.theme.scale)
     for (stroke,ink) in [(line,dark),(line*0.55,light)] {
         let _ = v.paint_rect(ui.PaintRect {
@@ -100,8 +89,6 @@ priv fn fog_cursor<M>(mut v: ui.View<M>, s: State, t: Transform) -> ui.Rect {
     area
 }
 
-// The Rune encoder consumes parent paints before child paints. Keep
-// the callout in a separate pass after all marker badges on figures.
 priv fn fog_label<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, area: ui.Rect) {
     if area.w <= 0.0 || area.h <= 0.0 { return }
     let active = gmstyle.appearance(s.theme,.Active)

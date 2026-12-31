@@ -1,7 +1,5 @@
 namespace engine
 
-/// Only the confirmed publication may supply a working surface. Keep it
-/// separate from the approved original so cancel can restore exact bytes.
 priv struct Motion {
     data: u64 = 0,
     active: Option<Gesture> = .None,
@@ -100,8 +98,6 @@ priv fn begin_motion(mut owner: Owner, data: wire.Session, request: presenter.Ge
         !(request.tool == "reveal" || (request.tool == "move" && request.radius == 0)) {
         fail contract.Problem { kind: "invalid.params" }
     }
-    // Desktop validates its active editor ticket before each control packet.
-    // Bind the entire lifetime, including mount zero on a first attachment.
     let ticket = request.host.split(".")
     if ticket.len() != 4 || ticket[0] != "1" || contract.version(ticket[1])? == 0 ||
         contract.version(ticket[2])? == 0 {
@@ -143,8 +139,6 @@ priv fn same_gesture(start: presenter.Gesture, next: presenter.Gesture) -> bool 
         start.tool == next.tool && start.radius == next.radius
 }
 
-/// Move validates both the pointer and the snapped pose. A sample cannot
-/// cross fog just because a later coalesced image would cover its tracks.
 priv fn advance(mut g: Gesture, request: presenter.Gesture, finish: bool, ctx: maps.Context,
     rows: Map<str, contract.Row>) -> str fails { contract.Problem } {
     let p = point(request, g.basis)?
@@ -182,8 +176,6 @@ priv fn process_motion(mut owner: Owner, session: wire.Session, request: present
     let .Some(g) = std.mem.replace(mut owner.motion.active, .None) else { fail stale_motion() }
     if data.id != owner.motion.data || request.number == std.u64.MAX ||
         (request.number > 0 && request.number != g.number + 1) { fail stale_motion() }
-    // A press is input zero and may already reveal the first cell. Receiver
-    // samples start at one, independently of the GM control decision sequence.
     let number = request.number + 1
     presenter.check_motion(mut owner.display, request.gesture, number, now)?
     authorize_live(owner, data, presenter.basis(owner.display), g.basis, request.tool)?
@@ -208,8 +200,6 @@ priv fn process_motion(mut owner: Owner, session: wire.Session, request: present
         dependencies: prior.dependencies.clone(), media: prior.media.clone(),
         exposed: prior.exposed.clone(), basis: std.json.encode(g.basis),
     }
-    // A receipt can reconcile a lost reply but can never authorize another
-    // swap. A competing write that consumed this key must not look like ours.
     let before = revision(owner)
     let _ = write(mut owner, data, method, command, now, beforeCommit)?
     if revision(owner) == before { fail contract.Problem { kind: "conflict.key" } }
@@ -255,8 +245,6 @@ priv fn live_control(mut owner: Owner, session: wire.Session, method: str, raw: 
         }
         if request.number <= g.number { fail stale_motion() }
     }
-    // Only a correctly bound, newer event can cancel this gesture. Replayed
-    // events or a different host cannot disturb the current publication.
     errdefer {
         owner.motion = Motion {}
         if presenter.active(owner.display) == request.gesture {

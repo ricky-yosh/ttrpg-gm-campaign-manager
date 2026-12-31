@@ -1,7 +1,5 @@
 namespace desktop;
 
-/// Only this window constructs proposal requests. Neither form effects nor
-/// caller-provided JSON can invoke a decision on the inherited control link.
 priv enum ProposalMsg {
     Inbox(u64, ui.Id)
     Inspect(u64, contract.ProposalSummary, ui.Id)
@@ -100,7 +98,6 @@ priv fn proposal_host(s: State, t: Ticket) -> bool {
         gmlayout.binding(s.layout, t.editor).kind == .Records
 }
 
-/// Erase the comparison first, including any already queued intention.
 priv fn proposal_close(mut p: Proposals) {
     if p.panel.take() is .Some(panel) && panel.issued && panel.request is .Some(request) {
         p.close = .Some(Comparison { close: true, ..request })
@@ -183,8 +180,6 @@ priv fn proposal_begin(mut s: State, move summary: contract.ProposalSummary, foc
     s.proposals.panel = .Some(move panel)
 }
 
-// Check the stamped control before native dispatch can activate a sibling.
-// Inbox and Review also exist on Records panes that do not own the sheet.
 priv fn proposal_origin(s: State, t: Ticket, m: ProposalMsg) -> bool {
     if !proposal_host(s, t) || s.proposals.connection != s.ctx.generation || client.composing(s.c, t.editor) { return false }
     let stamp = s.proposals.stamp
@@ -204,8 +199,6 @@ priv fn proposal_origin(s: State, t: Ticket, m: ProposalMsg) -> bool {
     }
 }
 
-// Catch a tab or workspace round trip even between two transport ticks.
-// A sent decision still owns its receipt after its sheet disappears.
 priv fn proposal_prune(mut s: State) {
     let .Some(p) = s.proposals.panel else { return }
     if !proposal_host(s, p.ticket) || (p.ticket.editor == s.active &&
@@ -258,7 +251,6 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
             command.digest = detail.digest.clone()
             dependencies = detail.dependencies.clone()
         }
-        // Keep a live anchor when the decision buttons disable in flight.
         cmds.focus(proposal_controls(t.editor).child("close"))
         s.notice = ""
         s.proposals.pending = .Some(ProposalDecision {

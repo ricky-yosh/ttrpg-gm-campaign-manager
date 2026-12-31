@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset CDPATH
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+root=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
+blood="$root/scripts/blood"
+mode=${1:-}
+target_arg=${2:-}
+if [ -z "$target_arg" ] || { [ "$mode" != --build ] && [ "$mode" != --verify ]; }; then
+    echo "Usage: tests/verification/probe --build|--verify TARGET" >&2
+    exit 2
+fi
+case "$target_arg" in
+    /*) target=$target_arg ;;
+    *) target="$PWD/$target_arg" ;;
+esac
+mkdir -p "$target"
+target=$(CDPATH= cd -- "$target" && pwd -P)
+work=$(pwd -P)
+
+sha256() {
+    local path=$1
+    shasum -a 256 "$path" | cut -d ' ' -f 1
+}
+
+inputs() (
+    directory=$1
+    cd "$directory"
+    for required in workspace.blood package.lock cmd pkg; do
+        if [ ! -e "$required" ] || [ -L "$required" ]; then
+            echo "Expected a regular staged input at $directory/$required" >&2
+            exit 1
+        fi
+    done
+    if [ ! -f workspace.blood ] || [ ! -f package.lock ] || [ ! -d cmd ] || [ ! -d pkg ]; then
+        echo "Expected workspace, lock and source trees at $directory" >&2
+        exit 1
+    fi
+    if find cmd pkg -type l -print -quit | grep . >/dev/null; then
+        echo "Refusing symbolic links in staged sources at $directory" >&2
+        exit 1
+    fi
+    {
+        printf '%s\n' package.lock workspace.blood
+        find cmd pkg -type f -print
+    } | LC_ALL=C sort -u | xargs shasum -a 256 | awk '{ hash = $1; sub(/^[^ ]+  /, ""); print $0 "\t" hash }'
+)
+
+fingerprint() {
+    local file=$1
+    sha256 "$file"
+}
+
+emit_insertion() {
+    local kind=$1
+    case "$kind" in
+        premature)
+            cat <<'INSERT'
+        if p.next.image.pixels == "ffffff0000ff0000ff0000ff" { promote(mut p, "publish", now)? }
+INSERT
+            ;;
+        outside)
+            cat <<'INSERT'
+    if c.width == 4 && c.height == 4 && c.motion.is_some() { bytes[45] = 255 }
+INSERT
+            ;;
+        retired)
+            cat <<'INSERT'
+    if c.motion.is_some() && c.frame == 2 && r.number == 2 && r.retired == 2 && r.sequence == 1 {
+        r.number = 1
+        r.retired = 0
+    }
+INSERT
+            ;;
+        *) echo "Unknown mutation: $kind" >&2; exit 2 ;;
+    esac
+}
+
+emit_anchor() {
+    local kind=$1
+    case "$kind" in
+        premature)
+            cat <<'ANCHOR'
+        stage(mut p, stage_request(params)?, candidate, rows, digest, false)?
+ANCHOR
+            ;;
+        outside)
+            cat <<'ANCHOR'
+    if digest(r.incoming.encoded) != r.hash { fail delivery() }
+    let bytes = std.text.from_hex(r.incoming.encoded[r.incoming.header..r.incoming.encoded.len()]) catch {
+        std.Malformed { .. } => fail delivery()
+    }
+ANCHOR
+            ;;
+        retired)
+            cat <<'ANCHOR'
+    if c.generation != r.generation || (c.frame != 0 && c.frame <= r.retired) { return Display {} }
+ANCHOR
+            ;;
+    esac
+}
+
+insert_mutation() {
+    local source=$1 kind=$2 order=$3 anchor_file=$4 insertion_file=$5 result_file=$6
+    emit_anchor "$kind" >"$anchor_file"
+    emit_insertion "$kind" >"$insertion_file"
+    awk -v anchor_file="$anchor_file" -v order="$order" -v insertion="$insertion_file" '
+        BEGIN {
+            while ((getline line < anchor_file) > 0) anchor[++anchor_count] = line
+            close(anchor_file)
+            while ((getline line < insertion) > 0) inserted[++n] = line
+            close(insertion)
+        }
+        function emit( i) { for (i = 1; i <= n; i++) print inserted[i] }
+        { source[++source_count] = $0 }
+        END {
+            for (i = 1; i + anchor_count - 1 <= source_count; i++) {
+                equal = 1
+                for (j = 1; j <= anchor_count; j++) if (source[i + j - 1] != anchor[j]) equal = 0
+                if (equal) { matches++; start = i; finish = i + anchor_count - 1 }
+            }
+            if (matches != 1) exit 3
+            for (i = 1; i <= source_count; i++) {
+                if (order == "before" && i == start) emit()
+                print source[i]
+                if (order == "after" && i == finish) emit()
+            }
+        }
+    ' "$source" >"$result_file" || {
+        echo "Expected one unmodified $kind insertion point" >&2
+        exit 1
+    }
+}
+
+compile_one() {
+    local directory=$1 binary=$2 expected=$3 actual
+    actual=$(mktemp "${TMPDIR:-/tmp}/campaign-inputs.XXXXXXXX")
+    inputs "$directory" >"$actual"
+    if ! cmp -s "$expected" "$actual"; then
+        rm -f "$actual"
+        echo "Unrecognized staged sources before build" >&2
+        exit 1
+    fi
+    rm -f "$actual"
+    mkdir -p "$(dirname -- "$binary")"
+    if ! (cd "$directory" && "$blood" build labowner.main --dev -o "$binary"); then
+        echo "Could not compile $binary" >&2
+        rm -f "$actual"
+        return 1
+    fi
+    actual=$(mktemp "${TMPDIR:-/tmp}/campaign-inputs.XXXXXXXX")
+    inputs "$directory" >"$actual"
+    if ! cmp -s "$expected" "$actual"; then
+        rm -f "$actual"
+        echo "Staged sources changed during build" >&2
+        exit 1
+    fi
+    rm -f "$actual"
+}
+
+write_manifest() {
+    local output=$1
+    jq -S -n \
+        --arg path "$source" --arg insertion "$insertion_value" \
+        --arg clean "$original_hash" --arg planted "$planted_hash" \
+        --arg workspace "$clean_fingerprint" --arg variant "$variant_fingerprint" \
+        --arg cleanBinary "$control_hash" --arg plantedBinary "$planted_binary_hash" \
+        --arg compiler "$compiler_hash" \
+        --argjson flags '["build","labowner.main","--dev"]' \
+        '{path:$path,insertion:$insertion,flags:$flags,clean:$clean,planted:$planted,workspace:$workspace,variant:$variant,cleanBinary:$cleanBinary,plantedBinary:$plantedBinary,compiler:$compiler}' >"$output"
+}
+
+case "$mode" in
+    --build)
+        case "$work" in
+            "$root"/build/trial-probe-*) ;;
+            *) echo "Expected a disposable trial-probe directory" >&2; exit 1 ;;
+        esac
+        ;;
+    --verify) ;;
+esac
+
+clean=$(mktemp "${TMPDIR:-/tmp}/campaign-inputs.XXXXXXXX")
+trap 'rm -f "$clean"' EXIT HUP INT TERM
+inputs "$root" >"$clean"
+clean_fingerprint=$(fingerprint "$clean")
+control="$target/control/campaign-lab-owner"
+if [ "$mode" = --build ]; then
+    compile_one "$work" "$control" "$clean"
+fi
+compiler=$("$blood" --compiler-path)
+if [ ! -f "$compiler" ] || [ -L "$compiler" ]; then
+    echo "Expected compiler at $compiler" >&2
+    exit 1
+fi
+compiler_hash=$(sha256 "$compiler")
+control_hash=$(sha256 "$control")
+binaries=" $control_hash "
+
+for kind in premature outside retired; do
+    case "$kind" in
+        premature) source=pkg/presenter/owner.blood; order=after ;;
+        outside) source=pkg/presenter/receiver.blood; order=after ;;
+        retired) source=pkg/presenter/receiver.blood; order=before ;;
+    esac
+    original="$root/$source"
+    if [ ! -f "$original" ] || [ -L "$original" ]; then
+        echo "Expected a regular trial input at $original" >&2
+        exit 1
+    fi
+    original_hash=$(sha256 "$original")
+    source_copy="$work/$source"
+    backup=$(mktemp "${TMPDIR:-/tmp}/campaign-source.XXXXXXXX")
+    mutation=$(mktemp "${TMPDIR:-/tmp}/campaign-mutation.XXXXXXXX")
+    anchor=$(mktemp "${TMPDIR:-/tmp}/campaign-anchor.XXXXXXXX")
+    insertion=$(mktemp "${TMPDIR:-/tmp}/campaign-insertion.XXXXXXXX")
+    cp "$source_copy" "$backup"
+    insert_mutation "$source_copy" "$kind" "$order" "$anchor" "$insertion" "$mutation"
+    insertion_value=$(cat "$insertion"; printf '.')
+    insertion_value=${insertion_value%.}
+    planted_hash=$(sha256 "$mutation")
+    planted_inputs=$(mktemp "${TMPDIR:-/tmp}/campaign-inputs.XXXXXXXX")
+    awk -F '\t' -v path="$source" -v hash="$planted_hash" '{ if ($1 == path) print $1 "\t" hash; else print }' "$clean" >"$planted_inputs"
+    variant_fingerprint=$(fingerprint "$planted_inputs")
+    binary="$target/$kind/campaign-lab-owner"
+    manifest="$target/$kind/sources.json"
+    if [ "$mode" = --build ]; then
+        if [ "$(uname -s)" = Darwin ]; then
+            link_count=$(stat -f '%l' "$source_copy")
+        else
+            link_count=$(stat -c '%h' "$source_copy")
+        fi
+        if [ "$link_count" -ne 1 ]; then
+            echo "Expected a private copy of the clean sources" >&2
+            exit 1
+        fi
+        cp "$mutation" "$source_copy"
+        if ! compile_one "$work" "$binary" "$planted_inputs"; then
+            cp "$backup" "$source_copy"
+            exit 1
+        fi
+        cp "$backup" "$source_copy"
+    fi
+    planted_binary_hash=$(sha256 "$binary")
+    case "$binaries" in
+        *" $planted_binary_hash "*) echo "Indistinguishable binaries" >&2; exit 1 ;;
+    esac
+    binaries="$binaries$planted_binary_hash "
+    current=$(mktemp "${TMPDIR:-/tmp}/campaign-inputs.XXXXXXXX")
+    inputs "$root" >"$current"
+    if ! cmp -s "$clean" "$current"; then
+        rm -f "$current"
+        echo "Source drift during generated probe" >&2
+        exit 1
+    fi
+    rm -f "$current"
+    if [ "$mode" = --build ]; then
+        write_manifest "$manifest"
+    else
+        expected_manifest=$(mktemp "${TMPDIR:-/tmp}/campaign-manifest.XXXXXXXX")
+        write_manifest "$expected_manifest"
+        if ! cmp -s "$expected_manifest" "$manifest"; then
+            rm -f "$expected_manifest"
+            echo "Generated replay refused due to input drift" >&2
+            exit 1
+        fi
+        rm -f "$expected_manifest"
+    fi
+    rm -f "$backup" "$mutation" "$anchor" "$insertion" "$planted_inputs"
+done

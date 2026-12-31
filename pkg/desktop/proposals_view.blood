@@ -134,8 +134,6 @@ priv fn proposal_panel(s: State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar
     }, .Proposal(.Decide(list.stamp, true)))
 }
 
-/// This row always reserves the same height. A hint can change the label,
-/// never the focused field, caret, form height, selected record or route.
 priv fn proposal_bar(s: State, t: gmstyle.Theme, editor: u64, target: str, w: f32, mut v: ui.View<Msg>) -> bool {
     let list = s.proposals
     let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
@@ -188,16 +186,12 @@ priv fn proposal_bar(s: State, t: gmstyle.Theme, editor: u64, target: str, w: f3
     false
 }
 
-/// The mounted Records form keeps the same identity and geometry through
-/// hints, inspection and comparison. The sheet blocks only covered controls.
 priv fn proposal_records(s: State, editor: u64, forms: gmforms.State, ctx: gmview.Context, w: f32, mut v: ui.View<Msg>) {
     let bar = v.scope_id().child("proposal-bar")
     let t = layout_theme(s)
     let visible = proposal_bar(s, t, editor, gmforms.selected(forms), w, mut v)
     let surface = v.open_stack("forms", ui.Box.fill())
     defer v.end(move surface)
-    // The sheet's native overlay supplies hit testing and paint order.
-    // Declare its controls next to Close so Tab need not cross the form.
     if visible && s.proposals.panel is .Some(p) {
         proposal_sheet(s, t, p, w, bar, mut v)
     }
@@ -211,8 +205,6 @@ priv fn proposal_sheet(s: State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar
     let align = v.open_row("review", ui.Box { h:.Fill, pad:ui.Insets.all(margin) })
     defer v.end(move align)
     if wide { v.space() }
-    // Hug the comparison, bounded by this pane. Only the body scrolls,
-    // so the decision stays beside short changes and available for long ones.
     let sheet = v.open_col("sheet", ui.Box {
         w: .Fixed { pt: width }, h: .Hug, gap: t.gap, pad: ui.Insets.all(t.gap),
         style: v.style(ui.Style { clip_children: true, ..gmstyle.surface(t, .Inspector) }),

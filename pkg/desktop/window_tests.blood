@@ -264,7 +264,6 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     let _ = client.accept(mut s.c, b, part, 20, sync.Limits {})?
     client.refresh(mut s.c, b, [group], "0")?
     assert client.command(mut s.c, "Agent Activity")
-    // Measure the original map in the same paused session as the replay.
     s.table.current.mode = "paused"
     s.table.current.frame = 9
     s.table.current.live = "approved"
@@ -296,8 +295,6 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     assert s.c.cache.cursor == 2 && s.table.current == live && s.press.is_none()
     assert s.ordinary.is_none() && s.privateCall.is_none()
 
-    // A replacement snapshot during replay can remove the original board.
-    // Back still restores the private editor and never resurrects old artwork.
     update(mut s, .Activity(.Inspect { revision: 2, id: "pin:p" }), mut cmds)?
     update(mut s, .Activity(.Replay { revision: 2, id: "pin:p" }), mut cmds)?
     rows.insert("map:a", contract.Row { id: "map:a", version: "3", body: "null" })
@@ -362,12 +359,9 @@ test "keyboard search focuses Activity on first mount and reuses the pinned filt
 }
 
 test "Activity takes keyboard focus beside Notes with and without a stacked Plan" {
-    // Activity owns a separate column at every width. It must not hide
-    // the GM's existing Notes or Plans to open the command result.
     for size in [(940.0f32, 574.0f32), (940.0f32, 600.0f32), (940.0f32, 760.0f32), (1180.0f32, 760.0f32),
         (1380.0f32, 760.0f32), (1700.0f32, 760.0f32)] {
         let (width, height) = size
-        // The Mac title bar already takes these 26 points at 600.
         if std.os.macos() && height == 574.0 { continue }
         for plansOpen in [false, true] {
             let scene = ui.Scene.open<Msg>(2048, width, height)

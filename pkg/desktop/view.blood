@@ -1,6 +1,5 @@
 namespace desktop;
 
-/// A command result and a Follow cue share a stable keyboard target.
 priv fn command_label(command: str, quiet: bool) -> str {
     if command.is_empty() { return if quiet { "Recent changes" } else { "Commands  ⌘K" } }
     if quiet { "Changed · $command" } else { command.clone() }
@@ -23,8 +22,6 @@ priv fn state_label(s: State) -> str {
     "$saved · ${s.c.drafts.len()} drafts"
 }
 
-// Temporary messages can be dismissed. A missing Live result belongs
-// to the session and remains visible even after an unrelated Save.
 priv fn has_notice(s: State) -> bool {
     !s.notice.is_empty() || s.release.blocked || !s.release.key.is_empty()
 }
@@ -123,6 +120,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     }
     let from = v.msgs.len()
     toolbar(s, mut v)
+    if s.arrange.panel is .Navigation | .Create { cover_menu_background(mut v) }
     stamp(s, 1, 0, from, mut v)
     gmstyle.divider(mut v, t, "header-edge")
     if session_bar(s) { table_bar(s, mut v) }
@@ -158,8 +156,6 @@ priv fn rules(x: presenter.Status) -> str {
 priv fn last_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
-    // Do not display the old image or claim black while the receiver
-    // is still fencing the stream. Only its reply settles the session.
     if blank_waiting(s) {
         gmstyle.text(mut v, theme, "blanking", "Waiting for the display to confirm Blank…", .Pending)
         return

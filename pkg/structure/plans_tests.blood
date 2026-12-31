@@ -60,7 +60,6 @@ test "only the attached GM may apply the reviewed comparison exactly once" {
     cache.insert("note:x", contract.Row { id: "note:x", body: "{}", version: "4" })
     let edit = apply(plans, gm(), apply_body, cache, 13)?
     assert edit.rows == seen.after
-    // A rolled-back write leaves the same review available for another attempt.
     assert apply(plans, gm(), apply_body, cache, 14)?.rows == seen.after
     retire(mut plans, apply_body)
     assert (try apply(plans, gm(), apply_body, cache, 14)).is_err()

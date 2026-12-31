@@ -82,8 +82,6 @@ priv fn start_stroke(s: State, ctx: gmview.Context) -> Stroke fails { contract.P
     Stroke { brush }
 }
 
-// The cursor is local. Only the last stationary dab needs a raster for the
-// next frame. Press always drops it and begins an independent path.
 priv fn leave_brush(mut s: State) {
     if s.layers.hover.is_none() { return }
     s.layers.hover = .None
@@ -125,8 +123,6 @@ priv fn dab(mut s: State, p: maps.Sample) fails { contract.Problem } {
     let stroke = start_stroke(s, gmview.Context {})?
     stroke.brush.points.push(maps.paint_point(m.width, m.height, p)?)
     let footprint = maps.footprint(m.width, m.height, stroke.brush)?
-    // A hover never fetches an evicted texture or repopulates the sheet.
-    // When the basis is unavailable leave only the clipped brush outlines.
     for tile in footprint.tiles {
         let index = tile.y * 32 + tile.x
         if !visible_cell(s.camera, m, index) { continue }
@@ -201,8 +197,6 @@ priv fn overlay_tile(b: ArtBoard, mut sheet: Sheet, mut stroke: Stroke, tile: ma
     sheet.preview.rows.insert(id.clone(), contract.Row { id, body: std.json.encode(result) })
 }
 
-/// Quantize every event once. Accumulated coverage is a maximum over the
-/// path. Blend against the original, including after a self-intersection.
 priv fn stroke_sample(mut s: State, p: maps.Sample) fails { contract.Problem } {
     let m = s.board.map
     let point = maps.paint_point(m.width, m.height, p)?

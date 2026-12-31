@@ -152,7 +152,6 @@ priv fn media_readers(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     old.check(mut t.data,0)
     t.ensure_editor()
     old.check(mut t.editor,0)
-    // Closing a one-shot reader drops its unfinished read pin.
     assert t.cli("media.getPart",old.id().n("offset",0)) == old.part(0)
     next.upload(mut t.data)
     let receipt = replace_asset(mut t,old,next,"1",false)
@@ -206,8 +205,6 @@ priv fn media_backup(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         assert child.alive() && now() < end
         if !stage { OS.sleep(1) }
     }
-    // A missed schedule is a failure. Confirm WIFSTOPPED before the second
-    // owner tries to acquire the same source lock.
     child.suspend()
     assert !exists(dest)
     let blocked = command(t.root,["${release()}/campaign-owner",t.path.clone()]).run()
@@ -223,8 +220,6 @@ priv fn media_backup(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert inventory(dest) == original
     event("backup",json(r#"{"backupBlockedOwner":true,"ownerBlockedBackup":true,"copyPreserved":true}"#))
 }
-// Independent synthetic bytes. The PNG contains hidden RGB, half-red and
-// an opaque sample. The JPEG is a baseline single-component black block.
 priv fn media_sample(name: str) -> (Vec<u8>, Vec<u8>, u64) {
     if name == "png" {
         return (
@@ -246,8 +241,6 @@ priv fn media_sample(name: str) -> (Vec<u8>, Vec<u8>, u64) {
 @derive(Copy)
 priv enum ArtworkCopy { Backup, Restore }
 
-// Bound only the release CLI child. The vault trial independently
-// targets the individual syscalls.
 priv fn artwork_copy(root: str, action: ArtworkCopy, source: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
     let (operation,dest) = match action {
         .Backup => ("backup","$root/backup.campaign"),

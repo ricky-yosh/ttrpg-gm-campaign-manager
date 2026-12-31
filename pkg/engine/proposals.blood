@@ -82,7 +82,6 @@ priv fn submit_offer(owner: Owner, data: wire.Session, method: str, raw: str, di
     }
     let next = owner.state.rows.clone()
     next.insert(id.clone(), contract.Row { id: id.clone(), version: base.version.clone(), body: proposed.body.clone() })
-    // A duplicate pair or dangling reference cannot identify hidden neighbours.
     model.validate(next) catch { _ => fail invalid_offer() }
     let author = wire.principal(data)
     let payload = std.json.encode(model.Proposal {
@@ -148,8 +147,6 @@ priv fn transition_offer(mut owner: Owner, move offer: storage.Offer, beforeComm
     result
 }
 
-/// A hidden transition never wakes a subscriber. A replacement can remove
-/// an older, visible summary even if its successor is outside the GM's scope.
 pub fn take_proposal_hint(mut owner: Owner, control: Option<wire.Session>) -> u64 {
     if owner.proposals.hints.is_empty() { return 0 }
     let events = std.mem.take(mut owner.proposals.hints)

@@ -1,7 +1,5 @@
 namespace trial;
 
-// Use the GM data stream as an independent witness. Compare the actual
-// records, excluding generated incoming-link guards and deletion tombstones.
 priv fn art_rows(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let first = t.editor.get("state.changesSince")
     assert first.yes("resyncRequired")
@@ -37,16 +35,12 @@ priv fn art_requirements(method: str) -> Vec<str> {
     caps
 }
 
-// Parentage is stored on the group. Each child's virtual parent field
-// still requires permission even though that child's row does not change.
 priv fn grouped_children(method: str, params: J, before: J) -> Vec<str> {
     if method == "layer.group" { return strings(params.get("children")) }
     if method == "layer.ungroup" { return strings(before.get(params.text("id")).get("children")) }
     []
 }
 
-// No state feed, raw history, other edits or inherited roles. Include read
-// access to the sibling IDs carried by the old and new children lists.
 priv fn art_grant(method: str, params: J, before: J, omit: str) -> J {
     let caps = art_requirements(method)
     let admission = method.starts_with("source.")
@@ -101,7 +95,6 @@ priv fn deny_missing_child(mut t: Trial, requested: J, operation: str, child: st
 }
 
 priv fn check_art_scope(mut t: Trial, method: str, params: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
-    // Keep the advertised action but withhold the target or destination.
     let target = if method.starts_with("terrain.") {
         let leaf = params.text("leaf")
         "tile:${leaf[6..leaf.len()]}_0_0"
@@ -159,8 +152,6 @@ priv fn art_reversal(t: Trial, mut p: Peer, binding: J, direction: str, target: 
     saved
 }
 
-// Keep the forward caller narrow. A separate delegate can reverse a
-// paired action only with both grants, including each reparented child.
 priv fn undo_art(mut t: Trial, mut p: Peer, binding: J, method: str, params: J, before: J, receipt: J) -> J
     needs { OS, std.sys.Fs, std.sys.Env } {
     let key = receipt.text("key")
@@ -233,7 +224,6 @@ priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, 
     assert valid(spec.get("params"),params) && !valid(spec.get("params"),params.s("role","gm"))
     let args = art_alias(method,params,t.root)
     if method == "placement.adopt" {
-        // Disconnect after a witnessed commit, without consuming its reply.
         let lost = t.ordinary()
         let _ = lost.call("hello",binding)
         let _ = lost.send_request(method,params,"lost-adoption")
@@ -297,8 +287,6 @@ priv fn admit_source(mut t: Trial, mut versions: J, id: str, previous: str, byte
     assert read_bytes("${t.path}/assets/$digest") == canonical
 }
 
-// J1-M.11. Only the leaf carrying red is locked. Keep the ordinary
-// caller's scope identical to the successful Courtyard move below.
 priv fn locked_courtyard(mut t: Trial, mut versions: J, moved: J, order: J, carried: Vec<str>)
     needs { OS, std.sys.Fs, std.sys.Env } {
     let leaf = on_mill("layer:a")
@@ -337,8 +325,6 @@ priv fn locked_courtyard(mut t: Trial, mut versions: J, moved: J, order: J, carr
     art_step(mut t,mut versions,method,"yard-last",order,carried)
 }
 
-// Compare every row, including the unrelated pin, token, fog and locked
-// Roads. A placement stores coordinates, its parent owns membership.
 priv fn nested_market(mut t: Trial, mut versions: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let start = decimal(t.editor.get("state.head").text("revision"))
     let inside = on_mill("layer:yard")
@@ -512,8 +498,6 @@ priv fn read_art_scope(mut t: Trial, records: J, versions: J) needs { OS, std.sy
     let _ = audit_cli(t,["record","version",by_id("layer:mill").raw()],input,caps,"access.denied")
 }
 
-// Two ordinary connections captured the same version. Either may win,
-// but only the winner can reconcile a receipt, and only before revocation.
 priv fn race_art(mut t: Trial, versions: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let before = art_rows(mut t)
     let first = art_request(t,versions,"east",on_mill("layer:mill").s("name","East"),[])
@@ -597,7 +581,6 @@ priv fn map_art_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert copy.call(["get","placement:red"]).get("body") == saved.get("placement:red")
     let old = art_request(t,versions,"old",on_mill("layer:roads").s("name","Bridge"),[])
     copy.deny(["layer","rename",old.raw()],"binding.mismatch")
-    // The owner independently rejects a direct RPC using the old epoch.
     copy.deny(["rpc","layer.rename",old.raw()],"access.denied")
     assert copy.call(["head"]) == fresh
     assert copy.call(["get","layer:roads"]).get("body") == saved.get("layer:roads")

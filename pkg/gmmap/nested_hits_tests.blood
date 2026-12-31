@@ -20,7 +20,6 @@ test "J2-M.7 nested Watermill keeps its hit through folding and never redirects 
     let original = region_pixels(f.s, 0, false)?
     assert original[at] == 255 && original[at + 2] == 0
 
-    // Prove the drawing underneath can actually be grabbed at the same point.
     perform(mut f, .Toggle { id: "layer:road", lock: true })?
     perform(mut f, .Toggle { id: "layer:outer", lock: false })?
     let exposed = region_pixels(f.s, 0, false)?

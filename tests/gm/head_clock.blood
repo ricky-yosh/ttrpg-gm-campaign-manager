@@ -1,12 +1,7 @@
 namespace client;
 
-// Only in the disposable probe. Observe the real application head-check
-// clock. Never set it or advance the five-second interval.
 pub fn probe_checked(state: State) -> u64 { state.checked }
 
-// Only one new record can contribute to the single quiet command cue.
-// Creating a location materializes all seven Prep fields, including
-// private defaults. No catch-up field or duplicate revision may survive.
 pub fn probe_cues(state: State, fresh: bool, revision: u64) -> bool {
     if !fresh { return state.cues.is_empty() }
     let fields: Vec<str> = ["name","text","links","publicLabel","publicDescription","visibility","shared"]

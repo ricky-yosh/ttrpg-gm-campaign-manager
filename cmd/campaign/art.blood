@@ -1,8 +1,5 @@
 namespace campaign;
 
-/// Check named editor commands against the authenticated session before
-/// sending an edit or opening a source file. The owner independently checks
-/// every raw RPC and remains authoritative for target permissions.
 priv fn art_binding(call: Request, hello: wire.Hello) fails { contract.Problem } {
     if !catalog.allowed(call.method, hello.capabilities) { fail contract.Problem { kind: "access.denied" } }
     let raw = wire.canonical(call.params)?
@@ -13,8 +10,6 @@ priv fn art_binding(call: Request, hello: wire.Hello) fails { contract.Problem }
     if !matches { fail contract.Problem { kind: "binding.mismatch" } }
 }
 
-/// Complete the guarded operation locally. Preserve the caller's original
-/// guards and optional fields so a retry has the same request identity.
 priv fn source_params(raw: str, asset: imageimport.Asset) -> (str, str) fails { contract.Problem } {
     let body = std.json.Value.parse(wire.canonical(raw)?) catch { _ => fail invalid() }
     let .Object { keys, values } = body else { fail invalid() }
@@ -52,8 +47,6 @@ priv fn local_source(opts: Options) -> str
         }
     }
     let (id, params) = source_params(call.params, asset)?
-    // An exact retry can already have a receipt. Never upload on a denial,
-    // conflict or uncertain reply, or retry an upload across connections.
     let answer = remote.request(mut session, call.method, params) catch {
         e => {
             if e.kind != "media.upload_required" { fail e }

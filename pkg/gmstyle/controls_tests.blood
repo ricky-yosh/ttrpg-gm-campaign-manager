@@ -76,7 +76,6 @@ test "Sea Glass resolves contrast, hover, focus and reduced motion in both priva
         for role in [Role.Button, .Confirm, .Field, .Danger, .Command] {
             let action = appearance(t, role)
             assert field.caret_ink == action.hover_border && field.caret_ink == action.pressed_border
-            // Check the outer edge against both possible surrounding surfaces.
             require_ratio(action.hover_border, appearance(t, .Chrome).bg, 3.0)
             require_ratio(action.pressed_border, appearance(t, .Panel).bg, 3.0)
         }
@@ -201,7 +200,6 @@ test "wrapping confirmations and selections have a painted surface, one target a
         for key in ["start", "pick"] {
             let id = root.child(key)
             let .Some(i) = scene.slab.shown.find(id) else { assert false; return }
-            // Rune's GPU encoder does not paint a background on a text leaf.
             assert !(scene.slab.shown.kind[i] is .Text)
             let st = scene.slab.shown.style[i]
             assert st.focus_for == id

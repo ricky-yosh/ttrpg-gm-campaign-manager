@@ -19,8 +19,6 @@ priv fn index_of(parts: Vec<Piece>, id: str) -> u64 fails { contract.Problem } {
     fail invalid()
 }
 
-/// Validate every offset before summing even one chain. Paths are at most 64
-/// edges, so signed offsets and map positions fit exactly with room to spare.
 priv fn check_parts(parts: Vec<Piece>) fails { contract.Problem } {
     if parts.is_empty() { fail invalid() }
     if parts.len() > 64 { fail excess() }

@@ -118,8 +118,6 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
         versions.insert(put.id.clone(), version.clone())
     }
     model.validate(next)?
-    // Every accepted post-state must fit a fresh watch, including after
-    // journal pruning or an owner restart. Refuse before any durable effect.
     sync.admit(next, owner.streamLimits)?
     let changes: Vec<contract.Change> = []
     let media: Map<str, u64> = Map.new()
@@ -131,8 +129,6 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
         let .Some(after) = next.get_view(put.id) else { fail contract.Problem { kind: "internal.error" } }
         let oldAccess = classify(before, owner.state.rows)?
         let newAccess = classify(after, next)?
-        // A revived identity can have a different policy from the last
-        // visible version, even after its old access record was pruned.
         if after.body != "null" && before.version != "0" &&
             (before.body == "null" || oldAccess.object != newAccess.object || oldAccess.fields != newAccess.fields) {
             changedPolicy = true
@@ -147,11 +143,7 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
         origin: if session.role == "data" { "cli" } else { "gm" },
         actor: edit.actor.clone(), method: method.clone(), changes,
     }
-    // Undo and Redo restore tile references without rasterizing. They
-    // still need the complete set of textures and a retained group.
     if painting(original) {
-        // Every version requires its own grant, even when the same texture
-        // was admitted many times. Verify the immutable bytes once per hash.
         let checked: Map<str, maps.Source> = Map.new()
         for id in edit.expected.keys_view() {
             if !id.starts_with("source:") { continue }
@@ -168,8 +160,6 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
         }
     }
     let guards = edit.expected.clone()
-    // A new source has no incoming links yet. A later use and removal
-    // must still invalidate an inverse that would retire the source.
     if method == "source.import" || method == "source.reimport" {
         let links = "links${edit.rows[0].id}"
         let version = if owner.state.rows.get_view(links) is .Some(row) { row.version.clone() } else { "0" }
@@ -187,12 +177,9 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
     Commit { group, receipt, pending, changedPolicy }
 }
 
-/// Only a successful ROLLBACK can produce this diagnostic outcome.
 @derive(Copy)
 priv struct ConfirmedRollback {}
 
-/// Never install a prepared group in the cache or the reversal stack until the
-/// database has acknowledged the entire tuple. A failed finish fences the owner.
 priv fn persist(mut db: storage.Db, commit: Commit, digest: str, authority: str, beforeCommit: str -> Option<contract.Problem>)
     needs { std.sys.Fs } fails { contract.Problem, ConfirmedRollback } {
     storage.begin(mut db)?

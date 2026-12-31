@@ -12,8 +12,6 @@ priv enum LayoutPanel {
     Dock(u64)
 }
 
-// A menu can disappear and reopen on the same pane without changing the
-// layout. Keep the visit distinct from the persistent layout generation.
 @derive(Copy, std.Eq)
 priv struct LayoutVisit {
     generation: u64,
@@ -40,7 +38,9 @@ priv enum LayoutMsg {
     Icon(gmlayout.Icon)
     Create
     Switch(u64)
-    Edge(gmlayout.Edge)
+    Destination(str)
+    SidebarDrag(ui.DragEvent)
+    SidebarStep(f32)
     Retract
     Select(u64)
     Add { pane: u64, kind: gmlayout.Kind }
@@ -72,8 +72,6 @@ priv struct Preview {
     moved: bool = false,
 }
 
-// The runner may deliver text composition and selection in one poll.
-// Sample the mounted field before acting on the committed prefix.
 @derive(Copy)
 priv enum PickerCommit {
     Workspace(LayoutVisit)
@@ -91,6 +89,7 @@ priv struct Arrangement {
     icon: gmlayout.Icon = .Book,
     focus: ui.Id = ui.Id.none(),
     preview: Option<Preview> = .None,
+    sidebar: u64 = 0,
     resize: gmlayout.Resize = gmlayout.Resize {},
 }
 
@@ -135,15 +134,13 @@ priv fn layout_run(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) -> bool {
 }
 
 priv fn layout_pending(s: State) -> bool {
-    !(s.arrange.panel is .Closed) || s.arrange.preview.is_some() || s.arrange.resize.id != 0
+    !(s.arrange.panel is .Closed) || s.arrange.preview.is_some() || s.arrange.resize.id != 0 || s.arrange.sidebar != 0
 }
 
 priv fn layout_lost(mut s: State) {
-    // Reflow invalidates the old controls, including an action already
-    // awaiting an IME sample. Keep the open sheet and its draft name.
     s.layoutVisit += 1
     s.arrange.submit = .None
-    if s.arrange.preview.is_some() || s.arrange.resize.id != 0 {
+    if s.arrange.preview.is_some() || s.arrange.resize.id != 0 || s.arrange.sidebar != 0 {
         s.arrange = Arrangement {}
         s.changed = true
     }
@@ -313,8 +310,6 @@ priv fn layout_divider(mut s: State, id: u64, event: ui.DragEvent, mut cmds: ui.
     let _ = layout_cancel(mut s, mut cmds)
 }
 
-// A delayed inline close must still refer to this editor on this mount,
-// with the same visible draft and arrangement in the same campaign.
 @derive(std.Eq)
 priv struct TabClose {
     choice: CloseChoice,
@@ -333,8 +328,6 @@ priv fn tab_close_target(s: State, editor: u64) -> TabClose {
 }
 
 priv fn tab_close_enabled(s: State, origin: Ticket) -> bool {
-    // A focused detached host can leave the home pane selected. Render
-    // the same disabled state that native event dispatch will enforce.
     origin.host == 1 && origin.editor != 0 && origin.editor == s.active && origin.editor == gmlayout.active(s.layout) &&
         accepts(s, origin) && s.safe && s.ctrl.trusted && client.ready(s.c) && !s.c.shielded && !s.c.isolated &&
         !s.ctx.campaign.is_empty() && !s.ctx.epoch.is_empty() && s.ctx.generation != 0 &&
@@ -363,13 +356,10 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
     let generation = s.layout.generation
     let divider: u64 = 0
     let expanded = s.layout.tree.expanded
-    let currentEdge = s.layout.tree.edge
     let focus = s.layout.focus
     match move m {
         .Dismiss => { let _ = layout_cancel(mut s, mut cmds); return }
         .Submit(revision) => {
-            // As in the launcher, check the scene for a same-turn preedit
-            // before accepting the last committed prefix as a whole name.
             if s.arrange.panel is .Create && s.arrange.name.rev == revision {
                 s.arrange.submit = .Some(.Workspace(layout_visit(s)))
             }
@@ -411,8 +401,32 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
                 s.notice = "Enter a short workspace name."
             }
         }
-        .Edge(edge) => gmlayout.navigation(mut s.layout, edge, expanded)
-        .Retract => gmlayout.navigation(mut s.layout, currentEdge, !expanded)
+        .Destination(name) => {
+            if !layout_pending(s) { open_destination(mut s, name, mut cmds) }
+            return
+        }
+        .Retract => {
+            if !s.arrange.focus.is_none() { cmds.focus(s.arrange.focus) }
+            gmlayout.navigation(mut s.layout, .Top, !expanded)
+        }
+        .SidebarStep(delta) => {
+            let width = sidebar_adjust(s, delta)
+            gmlayout.resize_sidebar(mut s.layout, width)
+        }
+        .SidebarDrag(event) => {
+            if event.kind is .Start {
+                if layout_pending(s) { return }
+                s.arrange.generation = s.layout.generation
+                s.arrange.sidebar = s.layout.tree.sidebarWidth
+            }
+            if s.arrange.sidebar == 0 { return }
+            let width = sidebar_adjust(s, event.dx)
+            if event.kind is .End | .Cancel {
+                s.arrange = Arrangement {}
+                if event.kind is .End { gmlayout.resize_sidebar(mut s.layout, width) }
+            } else { s.arrange.sidebar = width }
+            resize(mut s)
+        }
         .Switch(id) => if gmlayout.switch_to(mut s.layout, id) { s.arrange = Arrangement {} }
         .Select(id) => {
             let pane = gmlayout.pane(s.layout, id)
@@ -470,8 +484,6 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
             layout_preview(mut s, editor, whole, .None, false)
             menu_focus(s, mut cmds)
         }
-        // Each destination, edge and insertion changes what Accept
-        // means, even before the persistent layout generation advances.
         .Target(id) => if s.arrange.panel is .Dock(_) {
             s.layoutVisit += 1
             s.arrange.dockTarget = id

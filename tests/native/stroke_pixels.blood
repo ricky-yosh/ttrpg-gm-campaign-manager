@@ -1,13 +1,9 @@
 namespace trial;
 
-// J1-M.12. The ordinary CLI edits the real owner. Only GM data can
-// read back an exact saved tile including its private linear samples.
 @derive(Copy, std.Eq)
 priv enum StripState { First, Second, Sharp, Blue, OverBlue, CutBlue }
 
 priv fn shore_bytes(tile: u64, state: StripState) -> Vec<u8> {
-    // Analytic distance to the horizontal segment (125.5,10)–(131.5,10).
-    // This test does not import the map engine, tile codec or renderer.
     let bytes: Vec<u8> = Vec.with_capacity(10+128*128*8)
     bytes.push_str("CGMTILE1")
     bytes.push(128)
@@ -125,8 +121,6 @@ priv fn stroke_pixels(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     strip_read(mut t,versions,"right",.First,"reopen-right")
 }
 
-// Every receipt must name a readable new tile or a tombstone. Use
-// the dedicated GM route, never raw access through the editing grant.
 priv fn checked_tiles(mut t: Trial, mut peer: Peer, receipt: J, current: J, other: J)
     needs { OS, std.sys.Fs, std.sys.Env } {
     let versions = receipt.get("versions")

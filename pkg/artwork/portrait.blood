@@ -4,8 +4,6 @@ priv const PORTRAIT_HEIGHT: u64 = 600
 priv const PORTRAIT_GROUND: [u8; 3] = [16, 40, 35]
 priv const PORTRAIT_INK: [u8; 3] = [255, 244, 222]
 
-/// Centre a complete, single line. Refuse invisible, wrapped or unsupported
-/// text. The mask contains glyph coverage only, never attributed content.
 priv fn caption_line(mut image: Raster, text: str) needs { Native } fails { contract.Problem } {
     if text.len() > 4096 || text.trim() != text { fail denied() }
     for c in text.chars() {
@@ -44,15 +42,11 @@ priv fn caption_line(mut image: Raster, text: str) needs { Native } fails { cont
     }
 }
 
-/// Flatten once, against the same ground on both sides of the image bounds.
-/// The parser rejects hidden RGB and unrecognized container bytes.
 priv fn portrait_source(bytes: [u8]) -> Raster fails { contract.Problem } {
     let source = inspect(bytes)?
     Raster { width: source.width, height: source.height, rgb: flat(source, bytes, PORTRAIT_GROUND, false) }
 }
 
-/// Bilinear fit of the complete, already flattened source. No automatic crop
-/// or original image bytes travel with the resulting RGB8 pixels.
 pub fn portrait(bytes: [u8], caption: str) -> Raster needs { Native } fails { contract.Problem } {
     let src = portrait_source(bytes)?
     let height = if caption.is_empty() { PORTRAIT_HEIGHT - 32 } else { PORTRAIT_HEIGHT - 112 }
@@ -71,7 +65,6 @@ pub fn portrait(bytes: [u8], caption: str) -> Raster needs { Native } fails { co
     result
 }
 
-/// Used only by the GM's private image worker. Keep the mailbox bounded.
 pub fn thumbnail(bytes: [u8]) -> Raster fails { contract.Problem } {
     let src = portrait_source(bytes)?
     let side = std.num.max(256, std.num.max(src.width, src.height))

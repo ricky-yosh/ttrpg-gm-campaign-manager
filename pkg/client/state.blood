@@ -1,6 +1,5 @@
 namespace client;
 
-/// UI-owned values. Data replies never navigate, change focus or restore overlays.
 @derive(std.Eq)
 pub struct Editor {
     pub route: str = "",
@@ -19,7 +18,6 @@ priv struct Recovery {
     snapshot: bool,
 }
 
-/// One private GM instance per campaign. No player serialization or control token.
 pub struct State {
     pub cache: sync.Cache,
     pub editor: Editor = Editor {},
@@ -74,8 +72,6 @@ pub fn disconnect(mut state: State, binding: sync.Binding, blocked: bool) fails 
     if blocked { sync.block(mut state.cache) }
 }
 
-/// A changed package or restored epoch needs confirmation and a fresh State.
-/// The isolated instance preserves unsaved text only for manual recovery.
 pub fn attach(mut state: State, binding: sync.Binding, nowMs: u64) -> sync.Cursor fails { contract.Problem } {
     if state.isolated || binding.connection <= state.binding.connection { fail denied() }
     offline(mut state)
@@ -93,7 +89,6 @@ pub fn attach(mut state: State, binding: sync.Binding, nowMs: u64) -> sync.Curso
     cursor
 }
 
-/// onFocus is a focus event, not the window's current focus state.
 pub fn head_due(mut state: State, nowMs: u64, onFocus: bool) -> bool {
     if !state.connected { return false }
     if !onFocus && nowMs >= state.checked && nowMs - state.checked < 5000 { return false }
@@ -118,8 +113,6 @@ pub fn summary(state: State) -> str {
     "Recovered $first–${range.last}"
 }
 
-/// A recovery belongs to one connection, completed watch head and
-/// visible history cutoff. Distinct recoveries can have the same text.
 @derive(Copy, std.Eq)
 pub struct RecoveryKey {
     priv connection: u64,
@@ -136,7 +129,6 @@ pub fn dismiss_summary(mut state: State, key: RecoveryKey) {
     if key.through != 0 && !state.cache.stale && key == recovery_key(state) { state.recovery = .None }
 }
 
-/// Call only for the correlated watch, continuation or changesSince response.
 pub fn accept(mut state: State, binding: sync.Binding, part: sync.Part, nowMs: u64,
               limits: sync.Limits) -> sync.Applied fails { contract.Problem } {
     check(state, binding)?

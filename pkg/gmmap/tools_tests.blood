@@ -186,8 +186,6 @@ test "J2-U.7 small map switches keep six controls in view at twice the text size
     let .Some(view) = scene.rect_of(options) else { fail invalid() }
     let .Some(canvas) = scene.rect_of(panel.child("canvas")) else { fail invalid() }
     assert view.bottom() == canvas.y && canvas.h > 186.0
-    // speak() substitutes '?' for non-ASCII bytes. Compare the packed
-    // semantic value so the complete Japanese name is checked too.
     let .Some(title) = scene.a11y.node(picker.child("title")) else { fail invalid() }
     assert title.value_len.to_u64() == name.len()
     for i in 0..name.len() {

@@ -1,7 +1,5 @@
 namespace model;
 
-/// The stable ID distinguishes NPC, faction, location, item, thread and session.
-/// Neither an NPC nor a faction stores a second copy of the roster.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Prep {
@@ -28,7 +26,6 @@ pub struct Note {
     pub shared: Vec<str> = [],
 }
 
-/// Private GM preparation. The pinned release need not be installed to reopen a campaign.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct PuzzleSetup {
@@ -65,7 +62,6 @@ pub struct Participant {
     @std.Json(omit_empty: true) pub starting: Option<Statblock> = .None,
 }
 
-/// Participant order is turn order. The zero-based turn and conditions share a row.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Encounter {
@@ -174,8 +170,6 @@ priv fn encounter(body: str) -> Encounter fails { contract.Problem } {
             fail invalid()
         }
         if p.starting is .Some(block) && !stat_issue(block).is_empty() { fail invalid() }
-        // History shares a whole field. A participant array containing GM
-        // statistics cannot be granted to a narrower reader.
         if shared && private_stats(p) { fail invalid() }
         let seen: Set<str> = Set.new()
         for condition in p.conditions {
@@ -185,7 +179,6 @@ priv fn encounter(body: str) -> Encounter fails { contract.Problem } {
     fight
 }
 
-/// A projection of an already validated cache. Labels never confer membership.
 pub fn roster(cache: Map<str, contract.Row>, faction: str) -> Vec<str> fails { contract.Problem } {
     if kind(faction)? != "faction" { fail invalid() }
     let .Some(row) = cache.get_view(faction) else { fail invalid() }
@@ -202,8 +195,6 @@ pub fn roster(cache: Map<str, contract.Row>, faction: str) -> Vec<str> fails { c
     members
 }
 
-/// The trusted grant pins exactly one immutable asset. Deletion revokes it.
-/// Ordinary edits cannot redirect a previously approved portrait.
 pub fn portrait_eligibility(cache: Map<str, contract.Row>, edit: contract.Edit) -> bool fails { contract.Problem } {
     for put in edit.rows {
         if !put.id.starts_with("npc:") { continue }

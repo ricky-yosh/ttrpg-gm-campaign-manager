@@ -1,8 +1,5 @@
 namespace desktop;
 
-// A blocking Rune overlay would blur the field and end composition.
-// Shield pointer gestures in this workspace only. Keep the focused editor
-// mounted and the player safety bar outside both the shade and the card.
 priv fn close_decision(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let id = s.askEditor
     let choice = close_choice(s, id)
@@ -24,8 +21,6 @@ priv fn close_decision(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
         } else if p.result { "Save the result as a private note and close?" }
         else { "Save the puzzle setup and close?" }
     } else if hint.is_empty() {
-        // A tab can carry parked drafts for other records. Never name
-        // the selected document as the subject of a different save.
         let binding = gmlayout.binding(s.layout, id)
         if count == 1 && binding.target == choice.drafts[0] {
             subject = saved_caption(s, id, binding)

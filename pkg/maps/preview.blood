@@ -1,6 +1,5 @@
 namespace maps;
 
-/// A new client connection must have a new generation, even on the same owner.
 @derive(std.Eq)
 pub struct Context {
     pub campaign: str,
@@ -14,7 +13,6 @@ pub struct Point {
     pub y: u64,
 }
 
-/// Fractional map coordinates after undoing camera pan and zoom.
 @derive(Copy)
 pub struct Sample {
     pub x: f64,
@@ -71,8 +69,6 @@ pub fn begin_drag(context: Context, rows: Map<str, contract.Row>, id: str) -> Dr
     Drag { capture: capture(context, rows, id, token.map)?, origin: origin, ghost: .Some(origin) }
 }
 
-/// Zero-based, half-open grid cells. At a boundary choose the larger center.
-/// A partial edge cell whose center is off-map is not a placement target.
 priv fn snap_axis(p: u64, origin: u64, step: u64, size: u64) -> Option<u64> {
     let offset = (p + step - origin % step) % step
     let mid = p + step / 2
@@ -123,7 +119,6 @@ pub struct Brush {
     bounds: Fog = Fog { map: "" },
 }
 
-/// Square brush, in raster cells. Radius zero touches just the center cell.
 pub fn begin_brush(context: Context, rows: Map<str, contract.Row>, id: str, value: u64, radius: u64) -> Brush fails { contract.Problem } {
     if !id.starts_with("fog:") || value > 1 || radius > 4096 { fail invalid() }
     let .Some(row) = rows.get_view(id) else { fail invalid() }
@@ -133,8 +128,6 @@ pub fn begin_brush(context: Context, rows: Map<str, contract.Row>, id: str, valu
     Brush { capture: c, base: base, value: value, radius: radius }
 }
 
-/// Empty spans choose the entire raster. Nonempty regions use the same
-/// bounds and canonical form as a stroke but do not consult current fog.
 pub fn bounds(m: MapRecord, map: str, runs: Vec<Vec<u64>>) -> Fog fails { contract.Problem } {
     let mask = Fog { map: map.clone() }
     if !runs.is_empty() { mask.cells = painted(m, mask, 1, runs)? }
@@ -164,8 +157,6 @@ pub fn Brush.changed(b: Brush, column: u64, row: u64) -> bool {
 
 priv fn distance(a: u64, b: u64) -> u64 { if a >= b { a - b } else { b - a } }
 
-/// Half-open raster edges of the current stamp, including cells already
-/// at their target value. Rendering and path validation use one geometry.
 @derive(Copy, std.Eq)
 pub struct Stamp {
     pub left: u64, pub top: u64, pub right: u64, pub bottom: u64,
@@ -195,7 +186,6 @@ priv fn stamp(mut b: Brush, center: Point) fails { contract.Problem } {
     for y in at.top..at.bottom {
         let start = at.left
         let end = at.right
-        // Consecutive centers are neighbors. Skip the overlapping rectangle.
         if b.last is .Some(prev) {
             if distance(prev.y, y) <= r {
                 if center.x > prev.x { start = prev.x + r + 1 }
@@ -204,7 +194,6 @@ priv fn stamp(mut b: Brush, center: Point) fails { contract.Problem } {
             }
         }
         for x in start..end {
-            // Check the swept footprint before filtering already-open cells.
             if !b.bounds.cells.is_empty() && !revealed(m, b.bounds, x, y) {
                 b.cancel()
                 fail contract.Problem { kind: "access.denied" }
@@ -221,8 +210,6 @@ priv fn stamp(mut b: Brush, center: Point) fails { contract.Problem } {
     b.last = .Some(center)
 }
 
-/// Feed every sample, including all coalesced samples, in delivery order.
-/// Fill fast-drag gaps in raster space, rounding exact half cells upward.
 pub fn Brush.sample(mut b: Brush, p: Sample) fails { contract.Problem } {
     if !b.capture.active { return }
     let m = b.capture.geometry
@@ -284,13 +271,11 @@ pub fn Brush.release(mut b: Brush, context: Context, rows: Map<str, contract.Row
     })
 }
 
-/// GM-only transient preview. Reading the selected cells never releases the stroke.
 pub fn Brush.preview(b: Brush) -> Vec<Vec<u64>> fails { contract.Problem } {
     if !b.capture.active { return [] }
     spans(b)?
 }
 
-/// Project just the same deduplicated selection that release will commit.
 pub fn Brush.coverage(b: Brush) -> str fails { contract.Problem } {
     if !b.capture.active { fail invalid() }
     if b.selected.is_empty() { return b.base.cells.clone() }

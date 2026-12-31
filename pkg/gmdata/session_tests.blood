@@ -296,7 +296,6 @@ test "Q61 only a bounded local digest request can fetch a Records thumbnail" {
 }
 
 test "J2.3 foreground preserves an uncertain draft on invalid response and settles on verified absence" {
-    // Inject the worker events here. remote tests exercise receipt correlation separately.
     for invalid in [true, false] {
         let f = fixture()
         defer finish(move f)

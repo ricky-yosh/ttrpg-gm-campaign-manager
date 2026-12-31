@@ -98,8 +98,6 @@ test "a narrow scrolled stat Edit and Cancel reveal their own target and keep no
     assert stat_origin(a.s, .Edit) == start
     navigation_reveal(mut scene, mut a, body, start)?
 
-    // Pointer activation of the off-document control starts the editor. Its
-    // first field replaces the clicked control and may initially be clipped.
     let .Some(at) = scene.rect_of(start) else { fail invalid() }
     scene.input_with(mut a, .Down { x:at.x+3.0, y:at.y+3.0 }, scene_draw, scene_update)
     scene.input_with(mut a, .Up { x:at.x+3.0, y:at.y+3.0 }, scene_draw, scene_update)

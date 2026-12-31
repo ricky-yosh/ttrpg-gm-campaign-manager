@@ -6,8 +6,6 @@ priv fn decode<T: std.Json>(body: str) -> T fails { contract.Problem } {
     std.json.decode<T>(body) catch { _ => fail corrupt() }
 }
 
-// A v1 package can only contain the original record vocabulary. Reject even
-// tombstones and collection guards for newer kinds before copying its rows.
 priv fn native_v1(row: contract.Row) fails { contract.Problem } {
     let id = row.id
     let key = if id.starts_with("links") { id[5..id.len()].clone() } else { id.clone() }
@@ -21,8 +19,6 @@ priv fn native_v1(row: contract.Row) fails { contract.Problem } {
         (try body.field("publicAlias")).is_ok() { fail corrupt() }
 }
 
-/// Check bytes independently of the row and media inventories. Historical
-/// comparisons alone do not require a replaced image to survive reopening.
 pub fn media(path: str, row: contract.Row, mut sizes: Map<str, u64>) needs { vault.Native } fails { contract.Problem } {
     required(path, row, mut sizes, false)?
 }
@@ -55,8 +51,6 @@ priv fn required(path: str, row: contract.Row, mut sizes: Map<str, u64>, flat: b
     }
 }
 
-// Check every retained grant description, including closed decisions whose
-// original proposal values were discarded. This never grants a new session.
 priv fn valid_decision(item: storage.Event) -> bool {
     if (try model.validate_proposal_access(item.access, item.target)).is_err() { return false }
     let scope = decode<model.ProposalAccess>(item.access) catch { contract.Problem { .. } => return false }
@@ -85,8 +79,6 @@ priv fn pending(state: storage.State, offer: storage.Offer) fails { contract.Pro
     }
 }
 
-// Terrain retains tile and texture bytes for both sides of the sync journal.
-// A replaced flat underlay remains an optional Activity comparison.
 priv fn historical(path: str, row: contract.Row, mut sizes: Map<str, u64>, flat: bool)
     needs { vault.Native } fails { contract.Problem } {
     if flat { native_v1(row)? }

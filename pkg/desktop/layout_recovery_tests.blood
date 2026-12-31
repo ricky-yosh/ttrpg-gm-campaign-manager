@@ -60,7 +60,6 @@ test "J2-U.5 restart revalidates two detached editors and recovers an unavailabl
                     assert label.name == "Unavailable" && !label.meaning.contains("npc:mara")
                 }
 
-                // Headless failure after declaration and before binding a native handle.
                 let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
                 defer runner.close()
                 runner.set_idle_wait_ms(0)
@@ -84,7 +83,6 @@ test "J2-U.5 restart revalidates two detached editors and recovers an unavailabl
                 }
                 let drafts = s.c.drafts.clone()
                 assert s.hosts.entries[1].id == 2 && s.hosts.entries[1].handle == 0
-                // Native retirement precedes the portable recovery step.
                 let previous = s.hosts.entries[1].phase
                 assert previous == .Restoring
                 s.hosts.entries[1].phase = .Retired
@@ -126,7 +124,6 @@ test "J2-U.5 a lost return slot keeps the restored editor private until the GM c
         assert gmlayout.add(mut s.layout,pane,gmlayout.Binding { target:"session:s" })
         let editor = gmlayout.active(s.layout)
         assert gmlayout.detach(mut s.layout,editor,2)
-        // No surviving neighbour identifies the old tab slot.
         assert gmlayout.add(mut s.layout,pane,gmlayout.Binding {})
         let other = gmlayout.active(s.layout)
         assert gmlayout.close(mut s.layout,first)

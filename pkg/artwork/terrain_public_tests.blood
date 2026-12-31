@@ -62,7 +62,6 @@ priv fn painted_view(privateColor: u8, sharedSource: bool, clearLeaf: bool, alph
             set_row(mut rows, maps.tile_id(tile.leaf, tile.x, tile.y), std.json.encode(tile))
         }
     }
-    // No GM-only texture, source or tile is available to the pixel reader.
     stage(rows, "map:m", ["layer:meadow"], false) { digest =>
         if files.lookup(digest) is .Some(bytes) { .Ok(bytes) } else { .Err(invalid()) }
     }?

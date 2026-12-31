@@ -1,7 +1,5 @@
 namespace desktop;
 
-// The 1× Rune surface returns BGRA8. Derive the fit from the mounted
-// canvas, independently of the camera and the artwork compositor.
 priv fn mill_rgb(bytes: [u8], w: u64, h: u64, area: ui.Rect, x: f32, y: f32) -> u64 {
     let scale = std.num.min(area.w / 256.0, area.h / 128.0)
     let px = (area.x + area.w * 0.5 + (x + 0.5 - 128.0) * scale).to_u64()
@@ -94,7 +92,6 @@ priv fn mill_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
         ipc.write(mut driver,wire.result(response,"{}")?,1000)?
         if step != "redo" { revision += 1 }
     }
-    // Give the layer inspector the full workspace while keeping the draft.
     if !r.send(mut s,1,.Notes,on) || !r.send(mut s,1,.Board(.Art(.Pane(.Stack))),on) {
         fail issue("mill.layers")
     }
@@ -116,7 +113,6 @@ priv fn mill_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
                     fail e
                 }
             }
-            // Geometry and accessibility belong to the last presented frame.
             if step == "cancel" { settle(mut r,mut s,mut channel,mut link,mut reads,revision)? }
         }
         if step != "cancel" && step != "refused" { revision += 1 }
@@ -147,8 +143,6 @@ priv fn mill_selection(mut r: ui.app.Runner<u64, Msg>, panel: ui.Id, row: ui.Id,
     }
     let id = row.child("row")
     let .Some(node) = w.session.scene.a11y.node(id) else { fail issue("mill.row-$step") }
-    // The title carries the checkmark. Rune puts the path and effective
-    // state supplied by describe() in the value, alongside that title.
     let at = node.value_at.to_u64()
     let detail = std.text.from_utf8_slice(w.session.scene.a11y.curr.name_bytes()[at..at+node.value_len.to_u64()]) ?? ""
     let position = if step == "above" { "1. Watermill" } else { "2. Watermill" }
@@ -236,7 +230,6 @@ priv fn mill_action(mut r: ui.app.Runner<u64, Msg>, mut s: State, panel: ui.Id,
         let scale = std.num.min(area.w/256.0,area.h/128.0)
         let x = area.x + area.w*0.5 + (10.5-128.0)*scale
         let y = area.y + area.h*0.5 + (13.5-64.0)*scale
-        // Fractional deltas keep the destination away from integer truncation boundaries.
         let end = x+8.5*scale
         let bottom = y+0.5*scale
         w.session.scene.input_with(mut s,.Down { x,y },render,handle)

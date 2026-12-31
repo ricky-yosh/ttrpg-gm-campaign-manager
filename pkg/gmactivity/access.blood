@@ -58,8 +58,6 @@ priv fn access_intent(c: client.State, ctx: gmview.Context, name: str, params: s
         epoch: ctx.epoch.clone(), generation: ctx.generation, head: c.cache.cursor }
 }
 
-/// Recheck the exact request from the private Settings confirmation, even
-/// if another control action delayed transmission or the host was replaced.
 pub fn access_ready(s: State, c: client.State, ctx: gmview.Context, name: str, params: str) -> bool {
     s.access.open && !s.reports.open && controls(c, ctx) &&
         s.access.active == .Some(access_intent(c, ctx, name, params))
@@ -136,8 +134,6 @@ priv fn access_update(mut s: State, c: client.State, ctx: gmview.Context, move m
     .None
 }
 
-/// The Settings response contains a one-use pipe path. The proof travels
-/// directly from the owner to its recipient and never enters the GM view.
 priv fn access_reply(mut a: Access, response: gmview.Reply) fails { contract.Problem } {
     if !a.open { return }
     let .Some(request) = a.active.take() else { fail stale() }

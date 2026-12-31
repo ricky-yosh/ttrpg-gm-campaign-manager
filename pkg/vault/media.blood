@@ -24,7 +24,6 @@ priv fn media(path: str) -> i32 needs { Native } fails { contract.Problem } {
     require(Native.child(root, "assets"), "storage.corrupt")?
 }
 
-/// Verify bytes again on each read, including old images retained by Undo.
 pub fn read(path: str, hash: str) -> Vec<u8> needs { Native } fails { contract.Problem } {
     fetch(path, hash) catch {
         e => {
@@ -34,7 +33,6 @@ pub fn read(path: str, hash: str) -> Vec<u8> needs { Native } fails { contract.P
     }
 }
 
-/// An arbitrary requested digest may be absent. Required references use read.
 pub fn fetch(path: str, hash: str) -> Vec<u8> needs { Native } fails { contract.Problem } {
     if !hex(hash, 64) { fail problem("invalid.params") }
     let dir = media(path)?
@@ -48,8 +46,6 @@ pub fn fetch(path: str, hash: str) -> Vec<u8> needs { Native } fails { contract.
     bytes
 }
 
-/// Check the same count and byte limits as admission before creating a file.
-/// An interrupted upload (including its temporary name) must still fit.
 priv fn reserve(dir: i32, hash: str, len: u64) -> bool needs { Native } fails { contract.Problem } {
     let entries = names(dir, MAX_ASSETS)?
     if entries.contains(hash) {
@@ -72,7 +68,6 @@ priv fn reserve(dir: i32, hash: str, len: u64) -> bool needs { Native } fails { 
     true
 }
 
-/// The owner must wait for success before committing a reference.
 pub fn put(path: str, bytes: [u8]) -> str needs { Native } fails { contract.Problem } {
     if bytes.is_empty() { fail problem("invalid.params") }
     if bytes.len() > MAX_ASSET { fail problem("limit.exceeded") }
@@ -92,8 +87,6 @@ pub fn put(path: str, bytes: [u8]) -> str needs { Native } fails { contract.Prob
     hash
 }
 
-/// Called on a quiescent store. Ignore interrupted temporary files as media,
-/// but include their bytes in a complete backup and their sizes in the budget.
 priv fn assets(dir: i32, dst: i32, flush: bool) -> Vec<Entry> needs { Native } fails { contract.Problem } {
     let entries = names(dir, MAX_ASSETS)?
     entries.sort()
@@ -116,8 +109,6 @@ priv fn assets(dir: i32, dst: i32, flush: bool) -> Vec<Entry> needs { Native } f
     records
 }
 
-/// Run in the serialized owner queue. The caller unions current, reversal,
-/// presentation, reader and backup pins. Activity alone does not retain media.
 pub fn collect(path: str, keep: Set<str>) -> u64 needs { Native } fails { contract.Problem } {
     let dir = media(path)?
     defer Native.close(dir)

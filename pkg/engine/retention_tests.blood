@@ -15,8 +15,6 @@ priv struct HistoryPayload {
     groups: Vec<contract.Group>,
 }
 
-/// Independently price the full encoded change, post-state guards and envelope.
-/// The note has no media and its version always has one decimal digit.
 priv fn reversal_cost(group: contract.Group, edit: contract.Edit) -> u64 {
     let guards = edit.expected.clone()
     guards.insert("note:n", group.revision.clone())
@@ -74,7 +72,6 @@ test "J1-H.4 and J1-H.5 single-budget boundaries, note admission, exact retries,
                     if budget == "journal" { limits.journalBytes = cap }
                     if budget == "activity" { limits.activityBytes = cap }
                     if budget == "reversal" { limits.reversalBytes = cap }
-                    // Test-only limits. Recreate an empty session stack after calibration.
                     owner.stack = history.open(owner.state.journal, limits)?
                     let command = note_edit(client, 3)
                     let receipt = submit(mut owner, client, command)?

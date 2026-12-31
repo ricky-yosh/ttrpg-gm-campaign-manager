@@ -1,8 +1,5 @@
 namespace gmmap;
 
-// Keep the private dense mask on the GM's own device. Rune replaces a
-// whole image at a time. Bound the number of slots, and replace only
-// tiles whose revealed spans changed since the last upload.
 priv struct FogTile {
     cells: maps.Stamp,
     ink: ui.Color,
@@ -68,8 +65,6 @@ priv fn paint_alpha(mut bytes: Vec<u8>, cells: maps.Stamp, runs: Vec<maps.Stamp>
     }
 }
 
-// The brush only selects concealed cells. Erase just those edits before
-// applying the next set. A new committed basis retires the entire tile.
 priv fn prepare_tile(mut tile: FogTile, b: Board, move openings: Vec<maps.Stamp>) -> bool {
     if !tile.texture.is_none() && tile.openings == openings { return false }
     if tile.working.is_empty() {
@@ -82,8 +77,6 @@ priv fn prepare_tile(mut tile: FogTile, b: Board, move openings: Vec<maps.Stamp>
     true
 }
 
-// A stamp is at most 129 cells wide. Only keep CPU buffers under that
-// stamp (at most four tiles). Idle and parked maps keep GPU images alone.
 priv fn under_cursor(s: State, cells: maps.Stamp) -> bool {
     if s.tool != .Reveal { return false }
     let .Some(brush) = s.gesture.brush else { return false }
@@ -119,7 +112,6 @@ priv fn sync_fog(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
         let image = w.replace_image(old,s.fog.tiles[i].working,cells.right-cells.left,cells.bottom-cells.top)
         if !keep { s.fog.tiles[i].working = [] }
         if image.is_none() {
-            // Never keep a partially updated mask or stale GPU handles.
             release_fog(mut s.fog,mut w)
             s.fog.failed = true
             cancel(mut s)

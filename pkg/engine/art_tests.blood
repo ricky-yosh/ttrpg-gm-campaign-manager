@@ -65,8 +65,6 @@ test "J1-M.11 rollback, exact retry, missing action, stale inverse and map prote
         assert revision(owner) == 1 && storage.lookup(mut owner.db, "mill")?.is_none()
         owner.stack = history.open(owner.state.journal, history.Limits { reversalBytes: cost })?
         assert plan(owner, peer, "layer.create", mutation)?.receipt.undoable
-        // An inverse stores its original operation too. Use the normal
-        // limit for that independent save after checking the boundary.
         owner.stack = history.open(owner.state.journal, history.Limits {})?
         let saved = route(mut owner, peer, "layer.create", raw, 1) { _key => .None }?
         assert route(mut owner, peer, "layer.create", raw, 1, { _key => .None })? == saved
@@ -279,7 +277,6 @@ priv fn recover_layer(mut owner: Owner, peer: wire.Session, method: str, key: st
     -> contract.Receipt needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
     reject_layer(mut owner, peer, method, key, raw, "storage.write_failed")?
     let count = owner.state.journal.len()
-    // Discard the committed reply. Compare the retry to the durable receipt.
     let _ = route(mut owner, peer, method, raw, 1) { _key => .None }?
     let .Some(saved) = storage.lookup(mut owner.db, key)? else { fail contract.Problem { kind: "missing.receipt" } }
     assert owner.state.journal.len() == count + 1
@@ -604,8 +601,6 @@ test "J2-S.11 a lock grant cannot unlock through Undo or recover a revoked inver
 
 priv fn malformed_layer(mut owner: Owner, peer: wire.Session, method: str, cmd: maps.ArtEdit, kind: str)
     needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
-    // A missing guard alone would also reject the RPC. Require the planner
-    // to refuse the operation before checking the supplied guard set.
     let .Err(problem) = try maps.art_guards(method, cmd, owner.state.rows) else { assert false; return }
     assert problem.kind == kind
     reject_layer(mut owner, peer, method, cmd.key, std.json.encode(cmd), kind)?

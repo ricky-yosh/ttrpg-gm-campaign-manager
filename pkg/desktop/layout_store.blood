@@ -1,7 +1,5 @@
 namespace desktop;
 
-/// This file is independent of owner storage, campaign history and game state.
-/// The only free text is the GM's private workspace name.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct SavedLayout {
@@ -58,9 +56,13 @@ priv fn layout_read(root: str, scope: str) -> gmlayout.State
     if count != size { fail bad }
     let raw = std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
     let saved = std.json.decode<SavedLayout>(raw) catch { std.json.Bad { .. } => fail bad }
+    let canonical = std.json.encode(saved)
+    let legacyCanonical = canonical.replace(r#","sidebarWidth":208"#, "").replace(r#","directory":"""#, "")
     if saved.format != 1 || saved.scope != scope || !gmlayout.valid(saved.tree) ||
-        std.json.encode(saved) != raw { fail bad }
-    gmlayout.State { tree: move saved.tree }
+        (canonical != raw && (saved.tree.sidebarWidth != 208 || raw.contains(r#""directory":"#) || legacyCanonical != raw)) { fail bad }
+    let tree = move saved.tree
+    tree.edge = .Top
+    gmlayout.State { tree }
 }
 
 priv fn layout_save(root: str, scope: str, tree: gmlayout.Tree)
@@ -91,8 +93,6 @@ priv fn layout_save(root: str, scope: str, tree: gmlayout.Tree)
     dir.rename_at_bytes(pending, dir, name)?
 }
 
-/// Wait for an authorized committed baseline. A reconnect never reloads an
-/// arrangement over a live editor, or exports it into a different epoch.
 priv fn layout_service(mut s: State) needs { std.sys.Env, vault.Native, std.os.Libc } {
     if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.c.isolated ||
         (!s.layoutScope.is_empty() && !s.layout.changed) { return }
@@ -101,8 +101,6 @@ priv fn layout_service(mut s: State) needs { std.sys.Env, vault.Native, std.os.L
     let root = diagnostics.state_root()
     if s.layoutScope.is_empty() {
         s.layoutScope = key.clone()
-        // Passive initial bounds and selection callbacks can mark the layout dirty
-        // before this first authenticated tick. Only user actions advance generation.
         if s.layout.generation == 1 && !dirty(s) {
             let saved = layout_read(root, key) catch {
                 std.os.Errno { code } => {

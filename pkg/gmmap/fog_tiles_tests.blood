@@ -86,7 +86,6 @@ test "J2-M.3 no new upload on held stillness, retired pixels on rehost or failed
     }
     let window = ui.Window.headless(.Dark)
     provide { ui.WindowHost } {
-        // No device is attached. Any upload, even a redundant one, fails.
         for _ in 0..2 { sync_fog(mut f.s,mut window) }
         assert !f.s.fog.failed && f.s.fog.tiles.len() == 2
         assert f.s.fog.tiles[0].working.is_empty() && f.s.fog.tiles[1].working.len() == 32

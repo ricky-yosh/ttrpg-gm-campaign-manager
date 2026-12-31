@@ -80,9 +80,6 @@ priv fn issue(mut clients: Sessions, request: Delegate) -> Issued
     Issued { caller, binding }
 }
 
-/// Erase pending IPC output as well as owner-side readers and watches.
-/// Previously committed effects survive, but a queued reply cannot be
-/// delivered on a revoked connection.
 priv fn detach(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, caller: str)
     needs { ipc.Native, puzzlerun.Native } {
     let ids: Vec<u64> = []
@@ -156,8 +153,6 @@ priv fn manage(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.
     } else {
         fail problem("method.not_found")
     }
-    // The trusted GM can recover an undelivered handoff after navigating
-    // away while a grant was in flight. This never returns proof bytes.
     let status = Status {
         restricted: clients.restricted, policy: clients.policy.clone(), callers: [],
         awaiting: clients.delivering.clone(), pipe: clients.deliveryPipe.clone(),

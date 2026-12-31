@@ -1,7 +1,5 @@
 namespace desktop;
 
-// The same mounted widgets must show the shared token without losing
-// their distinct roles or accessible actions.
 priv struct PairStyle {
     compare: ui.Style,
     save: ui.Style,
@@ -38,16 +36,12 @@ priv fn pair_action(scene: ui.Scene<Msg>, key: ui.Id, label: str, expanded: bool
     scene.slab.shown.style[i]
 }
 
-// Sample the private GM framebuffer on each side of the CLI commit.
-// The two sites use fixture coordinates, not the desktop camera code.
 priv fn ford_pin(bytes: [u8], area: ui.Rect, x: f32, y: f32) -> bool {
     let scale = std.f32.min(area.w / 300.0, area.h / 200.0)
     let px = (area.x + area.w * 0.5 + (x + 0.5 - 150.0) * scale).to_u64()
     let py = (area.y + area.h * 0.5 + (y + 0.5 - 100.0) * scale).to_u64()
     if px >= 1180 || py >= 760 || px < 9 { return false }
     let i = 4 * (py * 1180 + px)
-    // Rune read_pixels is BGRA8. This private pin has slate inside
-    // (#222837) and orange on the rim (#ae4912), never the public fill.
     if bytes[i] != 55 || bytes[i+1] != 40 || bytes[i+2] != 34 || bytes[i+3] != 255 { return false }
     for offset in 7..10 {
         let edge = i - 4 * offset
@@ -125,8 +119,6 @@ priv fn held_style(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     if control.more.radius != 6.0 || control.compare.radius != 6.0 {
         fail issue("style.initial")
     }
-    // Change the same semantic source used by production's mounted
-    // editors. The application has no test-only preferences or RPC.
     s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs,gmstyle.Metrics { radius: 10 })
     resize(mut s)
     let finish = ""
@@ -144,8 +136,6 @@ priv fn held_style(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
             finish = checkpoint(mut driver,"window.republish")?
             mounted_step(mut r,mut s,mut channel,mut link,3,stop,false)?
         }
-        // Draw after service has advanced the cache, not the frame
-        // painted just before service observed the CLI commit.
         mounted_step(mut r,mut s,mut channel,mut link,if after { 3 } else { 2 },stop,false)?
         let pair = pair_frame(mut r,mut s,board,step)?
         let .Some(map) = s.editors.get_view(board) else { fail issue("style.map") }

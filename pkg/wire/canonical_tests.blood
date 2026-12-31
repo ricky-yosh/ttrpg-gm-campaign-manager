@@ -46,7 +46,6 @@ test "canonical rejects malformed scalar, escape, surrogate, container and trail
 }
 
 test "fused tokens fail both RPC parsing and joined reads at every nested boundary" {
-    // Keep a valid request envelope so only the nested JSON can cause rejection.
     let prefix = r#"{"jsonrpc":"2.0","id":"edit","method":"campaign.edit","params":{"data":"#
     for src in [r#"[{}x]"#, r#"[[]true]"#, r#"{"body":"name"0}"#, r#"{"body":[{"v":1}null]}"#] {
         assert json_failure(src) == "parse.error"

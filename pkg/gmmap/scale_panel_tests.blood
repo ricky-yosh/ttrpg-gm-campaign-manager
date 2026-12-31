@@ -19,7 +19,6 @@ test "J2-U.7 enlarged floating Terrain and Layers retain a brush draft in a shor
     event(mut scene, mut f, .Key { key: .End })
     assert input_text(f.s.layers, "Diameter") == "512"
 
-    // At double text size this pane needs the docked layout to stay over the canvas.
     let large = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true })
     configure_shell(mut f.s, large, 1000.0, 600.0, .Some(true))
     scene.invalidate()

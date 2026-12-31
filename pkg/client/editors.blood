@@ -1,25 +1,18 @@
 namespace client;
 
-/// Editor 0 is the original single-editor client. Layout editors keep their
-/// input across tab, pane and native host moves. None of this is serialized.
 pub fn input(state: State, editor: u64) -> Editor {
     if editor == 0 { return state.editor.clone() }
     state.inputs.lookup(editor) ?? Editor {}
 }
 
-/// An in-memory version for UI decisions about unsaved work. A revision
-/// covers the editor’s parked drafts too. It is never a campaign revision.
 pub fn draft_revision(state: State, editor: u64) -> u64 {
     state.draftRevisions.get(editor) ?? 0
 }
 
-/// Quit covers every editor, including hidden work and native composition.
-/// Its buttons only need this in-memory counter, never the draft contents.
 pub fn draft_serial(state: State) -> u64 {
     state.draftSerial
 }
 
-/// Setup, result and plan fields can change before any row draft exists.
 pub fn advance_draft(mut state: State, editor: u64) {
     state.draftSerial += 1
     let next = draft_revision(state, editor) + 1
@@ -39,8 +32,6 @@ pub fn composing(state: State, editor: u64) -> bool {
     false
 }
 
-/// Committed IDs and the owner protocol never use this private map key.
-/// NUL is not a valid row ID character, including for the unscoped editor.
 priv fn draft_key(editor: u64, id: str) -> str {
     if id.contains("\u{0}") { return "" }
     if editor == 0 { return id.clone() }
@@ -59,7 +50,6 @@ pub fn draft_ids(state: State, editor: u64) -> Vec<str> {
     result
 }
 
-/// Enumerate dirty destinations without disclosing any unsaved bodies.
 pub fn draft_editors(state: State, id: str) -> Vec<u64> {
     let result: Vec<u64> = []
     for d in state.drafts.values_view() {
@@ -69,7 +59,6 @@ pub fn draft_editors(state: State, id: str) -> Vec<u64> {
     result
 }
 
-/// Fresh IDs must not collide with new, unsaved rows in hidden editors.
 pub fn has_draft(state: State, id: str) -> bool {
     for d in state.drafts.values_view() {
         if d.base.id == id { return true }
@@ -98,8 +87,6 @@ pub fn close_editor(mut state: State, editor: u64) fails { contract.Problem } {
     let _ = state.returnTo.remove(editor)
 }
 
-/// Only for an explicit Discard on docked close. An accepted command
-/// belongs to its editor until receipt and feed reconciliation finish.
 pub fn discard_editor(mut state: State, editor: u64) fails { contract.Problem } {
     if pending_for(state, editor) || composing(state, editor) { fail conflict() }
     for id in draft_ids(state, editor) {
@@ -116,9 +103,6 @@ priv fn composing_target(value: Editor, ids: Vec<str>) -> bool {
     false
 }
 
-/// Empty names, incomplete encounters and unfinished marker coordinates
-/// cannot pass save validation. Still honor explicit references, never
-/// matches inside free text. These fields are only for local comparison.
 @derive(std.Json)
 priv struct DraftLinks {
     links: Vec<str> = [],
@@ -150,8 +134,6 @@ priv fn partial_overlap(body: str, previous: Vec<str>, ids: Vec<str>) -> bool {
     false
 }
 
-/// Check the offer's guards against unsent and submitted work across all
-/// hosts. This is local conflict detection; it grants no owner permission.
 pub fn overlaps(state: State, dependencies: Vec<str>) -> bool {
     if composing_target(state.editor, dependencies) { return true }
     for value in state.inputs.values_view() {

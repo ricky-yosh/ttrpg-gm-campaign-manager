@@ -1,6 +1,5 @@
 namespace contract;
 
-/// For a new local edge only the saved target crosses the socket.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct PreviewRequest {
@@ -10,8 +9,6 @@ pub struct PreviewRequest {
     @std.Json(omit_empty) pub expected: str = "",
 }
 
-/// The opaque token has no authority. A full GM watch can also check
-/// its committed cursor. Narrow readers never receive a global revision.
 @derive(std.Json, std.Eq)
 pub struct PreviewValidity {
     pub token: str,

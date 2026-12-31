@@ -38,8 +38,6 @@ test "J2-U.7 private map palette floats above a full canvas without shifting its
     let moveID = tools.child("Move").child("action")
     let .Some(active) = scene.a11y.node(moveID) else { fail invalid() }
     assert active.role is .Button && (active.flags & ui.SELECTED) != 0
-    // Pan starts on any point inside the board, even without a marker.
-    // The padding over the board belongs to the palette, too.
     press_control(mut scene, mut f, tools.child("Pan").child("action"))?
     assert f.s.tool == .Pan
     let x = bar.x + 3.0
@@ -51,7 +49,6 @@ test "J2-U.7 private map palette floats above a full canvas without shifting its
     assert f.s.more && scene.rect_of(canvas) == .Some(rect) && bookmark(f.s) == initial
     let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
     assert sheet.x > 550.0 && sheet.right() < 1100.0 && sheet.y > 0.0 && sheet.bottom() < bar.y
-    // Clicking inside the occluding scroll area must not start a pan.
     event(mut scene, mut f, .Down { x: sheet.x + 4.0, y: sheet.y + 20.0 })
     assert !f.s.gesture.active && f.calls.is_empty()
     event(mut scene, mut f, .Up { x: sheet.x + 4.0, y: sheet.y + 20.0 })
@@ -75,7 +72,6 @@ test "J2-U.7 private map palette floats above a full canvas without shifting its
     press_control(mut scene, mut f, tools.child("Reveal").child("action"))?
     assert f.s.tool == .Reveal && !f.s.gesture.active && f.calls.is_empty()
     press_control(mut scene, mut f, moveID)?
-    // The 8×8 map fits the canvas at 95pt per square with a 170pt margin.
     event(mut scene, mut f, .Down { x: 265.0, y: 95.0 })
     event(mut scene, mut f, .Move { x: 455.0, y: 285.0 })
     assert f.s.gesture.active && f.s.gesture.drag.is_some() && f.calls.is_empty()
@@ -258,7 +254,6 @@ test "J2-U.7 and J3-V.1 pointer capture never samples or saves behind a foregrou
     release.rect = down.rect
     assert inside(f.s.board.map, sample(transform(f.s.camera, f.s.board.map), x, y))
     for cross in [true, false] {
-        // The canvas owns the pointer at the origin, even above a button at release.
         event(mut scene, mut f, .Down { x: down.x, y: down.y })
         assert f.s.gesture.active
         if cross { event(mut scene, mut f, .Move { x, y }) }
@@ -425,7 +420,6 @@ test "J2-L.8 an unmounted private map supplies no Follow geometry during access 
     configure(mut f.s, theme, 1100.0, 760.0)
     let original = view(f.s, f.c)
     assert !original.map.is_empty() && !original.geometry.is_empty() && !original.covers.is_empty()
-    // Check each guard before refresh has had a chance to retire the old board.
     for reason in ["untrusted", "isolated", "shielded", "stale", "blocked"] {
         accessible(mut f.s, if reason != "untrusted" { .Ready } else { .Unavailable })
         f.c.isolated = reason == "isolated"

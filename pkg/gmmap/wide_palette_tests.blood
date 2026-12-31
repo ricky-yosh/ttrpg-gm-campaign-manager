@@ -57,7 +57,6 @@ test "J2-U.7 wide Map reserves the painted rail including its new gaps and keeps
     assert f.s.tool == .Erase && scene.a11y.speak(more).contains("Erase active")
     assert scene.rect_of(more.child("glyph").child("icon")) == .Some(icon)
     let _ = art_action(mut f, .Select("layer:mill"))?
-    // Out-of-band layer selection must be applied before observing Rune.
     scene.invalidate()
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert f.s.tool == .Artwork && scene.a11y.speak(more).contains("Artwork active")

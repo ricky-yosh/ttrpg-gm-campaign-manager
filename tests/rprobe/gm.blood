@@ -19,13 +19,11 @@ priv struct State {
 priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.window_with(1, "GM probe", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.Size.new(260.0, 90.0), visible: false },
-        screen_share_private: true,
     })
     sh.on_close(.Closed)
     if s.generation > 0 && !s.retired {
         sh.window_with(2, "Private probe", ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.Size.new(260.0, 90.0), visible: false, close: .Ask },
-            screen_share_private: true,
         })
         sh.on_close(.SideClose(s.generation))
     }
@@ -68,7 +66,6 @@ priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut s: State) -> bool needs { ui.Wi
     r.next(mut s, shell, draw, on)
 }
 
-/// Deliver synthetic IME input to the focused Blood scene without sending OS events.
 priv fn compose(mut r: ui.app.Runner<u64, Msg>, mut s: State, id: u64, input: ui.Input) fails { contract.Problem } {
     let index = r.find_slot(id) ?? fail issue("ime.slot")
     let slot = r.take_slot(index)
@@ -92,8 +89,6 @@ priv fn composing(mut r: ui.app.Runner<u64, Msg>, id: u64) -> bool {
     } else { false }
 }
 
-/// Reuse a logical ID only after Rune has reconciled away its old host.
-/// Keep both windows hidden. The data watch and main editor must survive.
 priv fn reuse(mut r: ui.app.Runner<u64, Msg>, mut s: State)
     needs { ui.WindowHost } fails { contract.Problem } {
     let handle = r.window_handle(2)

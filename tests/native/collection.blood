@@ -1,7 +1,5 @@
 namespace trial;
 
-// Independently distinguish an unconfirmed cleanup from a rolled-back edit
-// after the exact same public error. Only this lab probe includes the shim.
 priv fn collection_reports(root: str, unused: str) -> J needs { OS, std.sys.Env } {
     let listing = incident_list(root)
     let reports = json(listing)
@@ -35,8 +33,6 @@ priv fn collection_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert inventory(t.path) == keep.n(unused,data.len())
     let held = publish_and_pause(mut t)
     let head = t.data.get("state.head")
-    // Even an inline upload is pinned to its data connection. The
-    // collection shim cannot fail a directory sync until it removes art.
     collect(mut t,0,keep.n(unused,data.len()))
     assert t.status() == held && t.data.get("state.head") == head
     t.quiet()

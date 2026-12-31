@@ -1,6 +1,5 @@
 namespace puzzlehost
 
-/// Only the confined helper and its isolated test probe link this package.
 pub struct Runner {
     priv game: puzzle.Game,
     priv state: State,
@@ -13,7 +12,6 @@ pub fn open(frame: str) -> Option<Runner> {
     .Some(Runner { game, state })
 }
 
-/// None is terminal. The caller must exit without sending a reply.
 pub fn turn(mut runner: Runner, frame: str) -> Option<str> {
     let action = (try puzzle.request(mut runner.game, frame)).ok()?
     let scene = play(mut runner.state, puzzlekit.Input { turn: action.turn, cell: action.cell })?

@@ -1,8 +1,5 @@
 namespace trial;
 
-// Supervise real processes. Only lab owners inherit trusted sockets. Release
-// trials either let the normal CLI elect its owner, or pin a child and verify
-// that it exits before moving the package.
 @derive(Copy)
 pub enum Launch { Lab, Auto, Release }
 pub struct Trial {
@@ -68,8 +65,6 @@ priv fn attach_window(mut t: Trial, fd: i32) needs { OS, std.sys.Env } {
     let gm = command(t.root,[probe(suite),t.path.clone()])
     if visible || suite == "gm-offscreen" { gm.set("CGM_TEST_GM_FRAMES",env("TRIAL_LOG")) }
     if suite == "gm-offscreen" {
-        // External Vulkan installs can supply an explicit ICD to
-        // this probe only. Retain the isolated HOME and runtime.
         gm.set("VK_DRIVER_FILES",env("VK_DRIVER_FILES"))
         gm.set("XDG_RUNTIME_DIR",t.root)
     }
@@ -113,7 +108,6 @@ pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 }
 
 pub fn Trial.valid(t: Trial) -> bool needs { std.sys.Fs } {
-    // Check the final component without following a substituted symlink.
     stat(t.path).kind == .Dir && identity(t.path) == t.key
 }
 pub fn Trial.launch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -126,8 +120,6 @@ pub fn Trial.launch_if_valid(mut t: Trial) -> bool needs { OS, std.sys.Fs, std.s
         let exe = "${release()}/campaign-owner"
         if t.window_probe {
             assert std.os.linux() && env("TRIAL_SUITE") == "gm-offscreen" && !t.debug
-            // Give a byte-identical release owner the driver's private
-            // socket-passing sibling. Never change the release directory.
             let isolated = "${t.root}/campaign-owner"
             executable_copy(exe,isolated)
             executable_copy(executable(),"${t.root}/campaign-gm")

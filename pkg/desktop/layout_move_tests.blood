@@ -56,8 +56,6 @@ test "J2-U.2 removing a keyboard destination retires a queued Return without mov
     let cmds = ui.Cmds.new<Msg>()
     on(mut s,move reply,mut cmds)
     assert cmds.is_empty() && s.layout.tree == after && s.layout.generation == generation
-    // A fresh activation must also reject the expired target and
-    // return to the field. No other pane may be selected on its behalf.
     scene.invalidate()
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
     assert scene.focused() == accept

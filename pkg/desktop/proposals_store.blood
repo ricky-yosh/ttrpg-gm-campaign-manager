@@ -1,8 +1,5 @@
 namespace desktop;
 
-/// A crash can strand a decision on an inherited stream that will never
-/// reconnect. Remember only the receipt query under the private state root.
-/// This file cannot authorize a call, carry review values, or replay a write.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct DecisionMarker {
@@ -21,8 +18,6 @@ priv fn decision_read(dir: std.os.DirFd, name: str, scope: str) -> Option<Decisi
     .Some(move marker)
 }
 
-/// Lock the private directory only while exchanging a small local marker.
-/// A second instance must never replace an outstanding operation's key.
 priv fn decision_exchange(mut s: State, scope: str, initial: bool)
     needs { std.sys.Env, std.os.Libc, vault.Native } fails { std.os.Errno } {
     let dir = marker_dir()?
@@ -56,9 +51,6 @@ priv fn decision_exchange(mut s: State, scope: str, initial: bool)
     s.proposals.stored = ""
 }
 
-/// Called after layout_service establishes the authenticated package scope.
-/// installation() includes the OS account. Owner policy is checked independently
-/// on each proposal.receipt call, including after an ordinary data reconnect.
 priv fn proposal_service(mut s: State) needs { std.sys.Env, std.os.Libc, vault.Native, diagnostics.Log } {
     if !proposal_online(s) || !client.ready(s.c) || s.layoutScope.is_empty() || s.proposals.storeBlocked { return }
     let initial = s.proposals.scope.is_empty()

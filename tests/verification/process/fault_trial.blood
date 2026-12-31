@@ -10,7 +10,6 @@ priv fn fault_signature(kind: str) -> J {
         return failure.s("operation","RetiredPacket").s("assertion","no-swap-after-hold")
             .s("expected",basis).s("actual",pose)
     }
-    // Only the red byte at x=3,y=3 can differ. It is outside the approved region.
     assert kind == "outside" && pose.ends_with("112c2d")
     failure.s("operation","SampleOne").s("assertion","unchanged-outside-scope")
         .s("expected",pose).s("actual","${pose[0..90]}ff2c2d")
@@ -21,8 +20,6 @@ priv fn fault_chunk(generation: str, view: Plane, deadline: u64) -> J needs { OS
     header(generation,view,deadline).n("offset",0).s("pixels",view.pixels).put("motion",view.motion)
 }
 
-// Distinguish the exact planted swap from transport failure or a different
-// mismatch. The wire image, digest, order, approval and ACK remain mandatory.
 priv fn observed_swap(t: Trial, rows: Vec<J>, plane: Plane, kind: str) -> J needs { OS } {
     let end = rows.len()
     assert (end == 4 || (kind == "retired" && end == 2)) && rows[end-1] == wire(lease(t.generation,t.deadline))
@@ -95,8 +92,6 @@ priv fn fault_attempt(root: str, label: str, kind: str, saved: J, planted: bool)
             }
             .Pause => check_hold(mut t,start)
             .RetiredPacket => {
-                // Quarantine any illegal ACK. The owner must see only the
-                // already acknowledged Pause, even in the planted run.
                 relay.command("ack\n")
                 assert now() < json(delayed).num("deadline")
                 relay.inject(false,delayed)

@@ -1,7 +1,5 @@
 namespace contract;
 
-/// These variants use the guarded record envelope. A variant endpoint
-/// accepts exactly one affected record and enforces that exact operation.
 pub fn flat_edits() -> Vec<str> {
     [
         "map.create", "map.rename", "map.recalibrate", "map.update", "map.delete", "map.link", "map.unlink",
@@ -10,8 +8,6 @@ pub fn flat_edits() -> Vec<str> {
     ]
 }
 
-/// Supplement the base read and write capabilities with an operation.
-/// A method with variants must check the selected variant at dispatch.
 pub fn operation(method: str) -> str {
     match method {
         "catalog.methods" | "catalog.describe" => "catalog"
@@ -26,8 +22,6 @@ pub fn operation(method: str) -> str {
     }
 }
 
-/// Full feeds cannot be narrowed without leaking revisions or breaking
-/// contiguous catch-up. These capabilities never go to delegated callers.
 pub fn complete_access(method: str) -> bool {
     (method.starts_with("state.") && method != "state.read" && method != "state.write") || method == "activity.list" || method == "roster.get" ||
         method == "gm.launch" || method == "structure.author" || method == "history.raw"

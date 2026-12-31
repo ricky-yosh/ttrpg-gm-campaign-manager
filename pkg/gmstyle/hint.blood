@@ -1,7 +1,5 @@
 namespace gmstyle;
 
-/// Only pass allowlisted buttons with fixed command names. A press
-/// cancels help until the pointer leaves or focus moves to a new target.
 pub struct Hint {
     pub target: ui.Id = ui.Id.none(),
     pub label: str = "",
@@ -13,8 +11,6 @@ pub struct Hint {
 
 pub fn Hint.new() -> Hint { Hint {} }
 
-/// Sample on the host's existing feedback pass. Only visible changes
-/// require repaint. Cooldown and hover delay need no animation frames.
 pub fn sample_hint<M>(mut hint: Hint, scene: ui.Scene<M>, target: ui.Id, now: u64) -> bool {
     let visible = hint.timer.is_visible()
     let config = ui.kit.TooltipConfig {}
@@ -31,8 +27,6 @@ pub fn sample_hint<M>(mut hint: Hint, scene: ui.Scene<M>, target: ui.Id, now: u6
     let rect = anchor ?? hint.anchor
     let moved = rect != hint.anchor
     hint.anchor = rect
-    // Read only the committed button name. Never copy a value, description,
-    // or the assembled screen reader announcement into the visual hint.
     let label = ""
     if hint.timer.is_visible() && scene.a11y.node(next) is .Some(button) && button.role is .Button {
         if !changed && visible && hint.nameHash == button.label && !hint.label.is_empty() { return moved }
@@ -46,8 +40,6 @@ pub fn sample_hint<M>(mut hint: Hint, scene: ui.Scene<M>, target: ui.Id, now: u6
     renamed || visible != hint.timer.is_visible() || (visible && (changed || moved))
 }
 
-/// An independent overlay never participates in the chrome's layout,
-/// input routing, or accessible names. Skip rather than clip a long label.
 pub fn hint_overlay<M>(mut v: ui.View<M>, t: Theme, hint: Hint, area: ui.Rect) {
     let label = hint.label
     if !hint.timer.is_visible() || label.is_empty() { return }

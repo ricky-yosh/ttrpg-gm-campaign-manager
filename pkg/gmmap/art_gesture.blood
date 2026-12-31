@@ -63,8 +63,6 @@ priv fn move_sample(mut s: State, p: maps.Sample) fails { contract.Problem } {
     s.sheet.preview.tree.placements.insert(s.gesture.id.clone(), move current)
 }
 
-/// Hit testing follows the visible alpha at the same map pixel, in front to
-/// back order. A blocked layer never falls through to a lower layer.
 priv fn hit_copy(b: ArtBoard, mut sheet: Sheet, layer: maps.Layer, p: maps.Sample) -> str fails { contract.Problem } {
     let x = p.x.to_u64()
     let y = p.y.to_u64()

@@ -24,7 +24,6 @@ priv fn trial(actions: Vec<Action>, plant: bool, mut hits: verify.ReachTracker) 
         let a = actions[i]
         let before = r.observation.view
         if plant && a is .StageB {
-            // Corrupt only this interval, using a valid, unapproved frame.
             r.injected = "{\"generation\":\"${r.generation}\",\"frame\":${r.frame + 1},\"deadline\":2100,\"digest\":\"${digest(.B)}\",\"width\":2,\"height\":2,\"offset\":0,\"pixels\":\"${pixels(.B)}\"}\n"
         }
         if compare_action(mut r, a) is .Some(f) { return .Some(f) }

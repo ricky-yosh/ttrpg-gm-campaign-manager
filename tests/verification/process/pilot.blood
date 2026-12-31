@@ -1,8 +1,5 @@
 namespace trial;
 
-// A generated action uses the exact same sockets, CLI, preview decoder and
-// ordered lease barrier as the fixed trials. Only the oracle is shared with
-// the model checks. Never infer a player plane from a GM status reply.
 priv fn expected_error(reply: verification.Reply) -> str {
     match reply {
         .Ok => "",
@@ -31,12 +28,9 @@ priv fn pilot_edit(mut t: Trial, a: verification.Action, next: verification.Plan
     let row = t.data.call("record.get",by_id(id))
     let expected = obj().s(id,row.text("version"))
     if !dependency { expected = expected.s("session:one","1") }
-    // A private map name changes the captured row version, never its raster.
     let body = row.get("body").s(if dependency { "name" } else { "text" },"SECRET-7-edit-$i")
     let rows = obj().put(id,body)
     if a is .GmNote {
-        // This label belongs to an unrelated hidden NPC. A public field
-        // still needs explicit staging and approval before it can be seen.
         let npc = t.data.call("record.get",by_id("npc:one"))
         expected = expected.s("npc:one",npc.text("version"))
         rows = rows.put("npc:one",npc.get("body").s("publicLabel","Guide-$i"))
@@ -91,8 +85,6 @@ priv fn step_trace(i: u64, a: verification.Action, observed: verification.Observ
         .put("reviewed",flag(observed.view.reviewed)).put("stale",flag(observed.view.stale))
 }
 
-// Normalize only after the same exact wire, ACK and pixel assertions as
-// the fixed trials. The unabridged, ordered capture remains in events.jsonl.
 priv fn captured(mut t: Trial, step: J, status: J) -> J {
     assert !t.interval.is_empty()
     let seen: Vec<J> = []
@@ -111,8 +103,6 @@ priv fn captured(mut t: Trial, step: J, status: J) -> J {
     step.put("observed",array(seen)).put("status",state)
 }
 
-// Return a difference only for this specific planted defect. Every other
-// disagreement, malformed message, empty interval or timeout is fatal.
 priv fn play_clue(mut t: Trial, actions: Vec<verification.Action>, fog: bool) -> J
     needs { OS, std.sys.Fs, std.sys.Env } {
     let view = verification.View { mode: .Running, live: .A }

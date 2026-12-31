@@ -31,10 +31,6 @@ priv fn requirement(f: Form) -> str {
     ""
 }
 
-/// Keep the field origin fixed from first edit through save and reconnect.
-/// A linked Save failure can coexist with a new conflict. Reserve two
-/// lines even when clean. Longer ID lists and very short panes scroll
-/// without displacing the first field or hiding any affected record.
 priv fn status_height(s: State, stacked: bool) -> f32 {
     let t = s.theme
     let room = record_controls(s)
@@ -52,8 +48,6 @@ priv fn action_width<M>(mut v: ui.View<M>, t: gmstyle.Theme, role: gmstyle.Role,
 
 priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    // A remote change can introduce a longer Compare label while the
-    // user is typing. Budget for both states from the first layout.
     let save = if s.form.deleting { "Save deletion" } else { "Save" }
     let role: gmstyle.Role = if s.form.deleting { .Danger } else { .Confirm }
     let group = action_width(mut v, t, .Selected, "✓ Include in group")
@@ -101,11 +95,7 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
             else if conflict { .Conflict } else { .Error }
         gmstyle.text(mut v, t, "reason", reason, role)
     }
-    // Reserve enough room for the group switch alongside the commands.
-    // A narrower inspector reflows all four under the same action IDs.
     let compare = if s.comparing { "Hide comparison" } else if conflict { "Resolve conflict" } else { "Compare" }
-    // Size for the longest state before the first click. Compare should
-    // never move Save, Discard or the text under a stationary pointer.
     let required = fixed + pair + (if c.isolated { 0.0 } else { group + gmstyle.space(.Tight) })
     let line = width >= required
     let box = ui.Box { gap: 4.0, align: .Center }
@@ -154,8 +144,6 @@ priv struct VersionRows {
     values: Map<str, str> = Map.new(),
 }
 
-// Compare the fields this editor can actually show, keyed by field or
-// relationship. Preserve their reading order and leave all versions intact.
 priv fn version_rows(id: str, body: str) -> VersionRows {
     if body == "null" { return VersionRows { absent:true } }
     let .Ok(f) = try load(contract.Row { id: id.clone() }, body) else { return VersionRows { unavailable:true } }
@@ -207,8 +195,6 @@ priv fn version_rows(id: str, body: str) -> VersionRows {
     rows
 }
 
-// Empty optional fields stay quiet unless another version has a value.
-// Compare raw presence before rendering an empty marker.
 priv fn populated(rows: VersionRows, mut fields: Vec<str>) {
     for key in rows.values.keys_view() {
         if key.starts_with("field/") && rows.values.get_view(key) is .Some(text) && !text.is_empty() &&
@@ -253,8 +239,6 @@ priv fn comparison<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View
     let id = selected(s)
     let .Some(d) = client.draft(c, s.editor, id) else { return }
     {
-        // Show the same versions in reading order in a narrow inspector.
-        // Keep every recovery action outside the responsive comparison.
         let t = s.theme
         let columns: f32 = if d.incoming.is_some() { 3.0 } else { 2.0 }
         let wide = detail_width(s) >= columns * 196.0 * t.scale + (columns - 1.0) * t.gap

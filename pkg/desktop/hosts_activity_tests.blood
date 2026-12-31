@@ -72,8 +72,6 @@ priv fn mara_commit(mut s: State, edit: contract.Edit, reconnect: bool) fails { 
     assert client.ready(s.c) && s.c.cache.cursor == next
 }
 
-// A multi-line comparison can extend well below the scrolled note.
-// Reveal the actual action before using the accessibility route.
 priv fn reveal_side(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, panel: ui.Id, action: ui.Id)
     fails { contract.Problem } {
     scene.invalidate()
@@ -151,7 +149,6 @@ test "J2-U.8 a mounted sibling Save and rewatch retain the detached Mara selecti
         let .Some(conflict) = client.draft(s.c, copy, "npc:mara") else { fail mismatch() }
         assert conflict.base == original.base && conflict.local == original.local && s.c.drafts.len() == 1
         assert conflict.incoming == s.c.cache.rows.lookup("npc:mara")
-        // The save has settled. Composition alone still defers command focus.
         on(mut s, .Native(ticket(s, 2, copy), .Find), mut cmds)
         assert s.serial == stamp && cmds.is_empty() && client.input(s.c, copy) == composing
         let actions = mara_body(copy)
@@ -225,8 +222,6 @@ test "J2-U.8 a private host explicitly invokes its home Activity and returns to 
         side.input_with(mut s, .Key { key:.Enter }, replay_side, command_input)
         side_view(mut s, mut side, mut host, mut runner)
         replay_view(mut s, mut root, mut host, mut runner)
-        // The primary panel is already open. A command can focus that
-        // same instance, never move it to a different window.
         assert root.control(pin).is_some() && side.control(pin).is_none() && s.c.panel.pinned
         assert s.c.panel.actor == "agent" && s.query.value == "Primary query"
         root.input_with(mut s, .Activate(activity_parent(1).child("header").child("actions").child("close")),
@@ -379,8 +374,6 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             assert s.c.panel.pinned && scene.focused() == pin && scene.rect_of(pin) == .Some(toggle)
             let .Some(trigger) = scene.rect_of(cue_id()) else { fail mismatch() }
             assert query.right() <= trigger.x && trigger.right() <= w && trigger.w > 0.0
-            // An inbound move may add a quiet cue to this host's toolbar.
-            // Activating the cue fills its query, without touching the other one.
             s.query.set("Keep this query")
             let root = ui.Scene.open<Msg>(2048, s.width, s.height)
             defer root.close()
@@ -405,8 +398,6 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             side_view(mut s, mut scene, mut host, mut runner)
             assert scene.focused() == pin && s.c.panel.pinned && s.query.value == "Keep this query"
             assert_held(s, mut held)
-            // This is a UI permission input only. A real route loss goes
-            // through the independent safety service before the next draw.
             let serial = s.serial
             s.c.shielded = true
             side_view(mut s, mut scene, mut host, mut runner)
@@ -426,7 +417,6 @@ test "a detached command can only focus an existing Activity panel on the same t
     let other = ticket(s, 2, copy)
     let primary = ticket(s, 1, 0)
     let cmds = ui.Cmds.new<Msg>()
-    // Use the native shell's initial dimensions in both headless slots.
     on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:1180.0, h:760.0 })), mut cmds)
     on(mut s, .Host(.Changed(other, ui.WindowInfo { focused:true, w:640.0, h:680.0 })), mut cmds)
     let query = ui.TextField {}
@@ -436,7 +426,6 @@ test "a detached command can only focus an existing Activity panel on the same t
     let .Some(request) = s.hosts.activityFocus else { fail mismatch() }
     assert request.space == 1 && request.origin == other && request.target == primary
     assert focus_allowed(s, request) && has_panel(s, primary) && !has_panel(s, other) && cmds.is_empty()
-    // The user moved to a different editor before the delayed raise.
     assert editor_activate(mut s, gmlayout.active(s.layout)) && !focus_allowed(s, request)
     assert editor_activate(mut s, copy) && focus_allowed(s, request)
     let stamp = s.serial
@@ -464,8 +453,6 @@ test "a detached command can only focus an existing Activity panel on the same t
     s.c.cache.stale = false
     assert focus_allowed(s, request)
     provide { ui.WindowHost } {
-        // Exercise Rune delivery in both actual host slots. A headless
-        // handle cannot order windows or verify a native display.
         let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
         defer runner.close()
         runner.set_idle_wait_ms(0)
@@ -477,8 +464,6 @@ test "a detached command can only focus an existing Activity panel on the same t
         let side = runner.window_handle(2)
         assert handle != 0 && side != 0 && handle != side
         s.hosts.entries[1].handle = side
-        // A slot whose handle disagrees with the registry cannot receive
-        // a focus request, even with the right ticket and visible panel.
         s.hosts.entries[0].handle = side
         let stampBefore = s.serial
         focus_verified_panel(mut s, mut runner, request.target)
@@ -515,9 +500,6 @@ test "a detached command can only focus an existing Activity panel on the same t
     assert_held(s, mut h)
 }
 
-// Repeat one historical move from both dirty Mara editors after the
-// primary Save, including a lost receipt and full rewatch. The secondary
-// conflict must survive each host's local navigation and Back.
 test "J2-U.8 replay twice from each Mara editor while a sibling conflict is unresolved" {
     provide { ui.WindowHost } {
         for (width,reconnect) in [(820.0f32,false),(820.0f32,true),(1360.0f32,false),(1360.0f32,true)] {
@@ -625,8 +607,6 @@ test "J2-U.8 replay twice from each Mara editor while a sibling conflict is unre
             let original = side.rect_of(field)
             let offset = side.scroll_of(mara_body(copy))
             assert active.anchor == 19 && active.caret == 18
-            // Moving the panel between hosts resizes the primary canvas.
-            // Freeze both editor bookmarks before inspecting in the copy.
             let .Some(mara) = s.editors.get_view(main) else { fail mismatch() }
             let .Some(map) = s.editors.get_view(destination) else { fail mismatch() }
             let camera = gmmap.bookmark(mara.board)
@@ -639,8 +619,6 @@ test "J2-U.8 replay twice from each Mara editor while a sibling conflict is unre
                 side.input_with(mut s,.Activate(group.child("show")),replay_side,command_input)
                 side_view(mut s,mut side,mut host,mut runner)
                 assert s.active == copy && s.tab == .Map && s.back.is_some()
-                // The compact detached toolbar covers the old position.
-                // Keep the coordinates in Activity without panning the map.
                 let visible = width == 1360.0
                 let board = layout_parent(copy).child("workspace").child("map").child("panel").child("canvas")
                 let ghost = board.child("comparison-pin:p")

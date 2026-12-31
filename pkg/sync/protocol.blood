@@ -1,7 +1,5 @@
 namespace sync;
 
-/// The authenticated transport supplies these values on both sides. A connection
-/// number is unique within the owner and increases locally across client attaches.
 @derive(std.Eq, std.Json)
 pub struct Binding {
     pub identity: str,
@@ -23,10 +21,8 @@ pub struct Limits {
     pub lifetimeMs: u64 = 30_000,
 }
 
-/// Allow the RPC envelope and a maximally escaped 128-byte request ID.
 pub const ENVELOPE: u64 = 300;
 priv const MAX_PARTS: u64 = 65_536;
-/// Two independently bounded pages for a snapshot. Reads and replay use one.
 priv const MAX_PAGES: u64 = 2;
 
 priv fn elapsed(started: u64, now: u64, lifetime: u64) -> bool {

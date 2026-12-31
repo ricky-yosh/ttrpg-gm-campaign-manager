@@ -1,7 +1,5 @@
 namespace maps;
 
-// The test world is a plain boolean grid. It has no packed arithmetic, selection
-// set or overlap optimization in common with the production rasterizer.
 priv fn oracle_digits(cells: Vec<bool>) -> str {
     let out = ""
     let symbols = "0123456789abcdef"
@@ -98,7 +96,6 @@ test "generated strokes agree with an independent grid at every sample and after
 }
 
 test "grid centers match nearest legal lattice point with high-side ties" {
-    // Include off-map centers in the search before deciding whether to reject.
     for size in 1..=12 {
         for origin in 0..size {
             for step in 1..=9 {

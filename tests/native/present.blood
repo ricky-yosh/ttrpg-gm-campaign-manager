@@ -29,7 +29,6 @@ pub fn Trial.stage_art(mut t: Trial, source: str, view: Plane, review: bool, sel
     needs { OS, std.sys.Fs, std.sys.Env } {
     let before = t.status()
     let token = t.token()
-    // Never seed the owner with the oracle. Request IDs only and compare all returned pixels.
     let request = token.s("source",source)
     if !selected.is_empty() { request = request.put("art",words(selected)) }
     let staged = t.control.call("presenter.stage",request)

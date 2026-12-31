@@ -1,7 +1,5 @@
 namespace trial;
 
-// The second reader has exactly the same grants, not the first one's
-// history tokens or byte stream.
 priv fn reader_grant() -> J {
     let grants = words(["catalog","state.read","record.read","history.query","media.read","media.release"])
     let rules = array([access_rule("record.read",PIN), access_rule("history.query",PIN),
@@ -18,7 +16,6 @@ priv fn next_caption(mut peer: Peer, page: J) needs { OS, std.sys.Fs, std.sys.En
     let _ = exact_page(peer.call("history.query",page),[projected([caption()])],false)
 }
 
-// Check the receive queue even when a write would already fail.
 priv fn reader_closed(mut peer: Peer) needs { OS } {
     assert peer.reader.pending.is_empty() && ready(peer.fd(),30000)
     let byte = Vec.filled<u8>(1,0)
@@ -46,8 +43,6 @@ priv fn read_order(mut t: Trial, image: Asset, finish: bool) needs { OS, std.sys
     let saved = exact_page(fresh.call("history.query",own),[projected([caption()])],false)
     let resume = query.s("checkpoint",saved)
     assert chunks.call("media.getPart",part) == image.part(0)
-    // Sharing a digest cannot authorize a different record. Even another
-    // connection with A's proof must open its own byte stream.
     denied(mut chunks,"media.getPart",rest.s("id","map:twin"))
     history.deny("media.getPart",rest,"invalid.params")
     assert fresh.call("history.query",page) == incomplete()
@@ -57,8 +52,6 @@ priv fn read_order(mut t: Trial, image: Asset, finish: bool) needs { OS, std.sys
         next_caption(mut history,page)
         assert chunks.call("media.getPart",rest) == image.part(PART)
     } else {
-        // Send only the JSON bytes. The ordinary request helper appends
-        // the framing newline and would move us past this boundary.
         let pageBytes = frame("page","history.query",page).raw()
         let chunkBytes = frame("tail","media.getPart",rest).raw()
         assert !pageBytes.contains("\n") && !chunkBytes.contains("\n")
@@ -81,9 +74,6 @@ priv fn read_order(mut t: Trial, image: Asset, finish: bool) needs { OS, std.sys
     event("read-cut",obj().put("completed",flag(finish)).n("offset",PART).n("bytes",image.size))
 }
 
-// Harbor and the twin share an image and a version. Grant the read
-// field on both, but export only on Harbor. Check the reverse omission
-// too, so neither right can accidentally stand in for the other.
 priv fn export_cut(mut t: Trial, image: Asset) needs { OS, std.sys.Fs, std.sys.Env } {
     let dest = "${t.root}/scoped.ppm"
     let rejected = "${t.root}/refused.ppm"
@@ -104,8 +94,6 @@ priv fn export_cut(mut t: Trial, image: Asset) needs { OS, std.sys.Fs, std.sys.E
         assert !exists(rejected)
         let _ = t.control.call("access.revoke",offer.only(["caller"]))
     }
-    // The CLI must not need an independent raw-read operation just
-    // to export the specifically authorized attachment.
     let minimum: Vec<str> = ["state.read","record.read","media.export"]
     let rights = obj().put("capabilities",words(minimum)).put("rules",array([read.clone(),export.clone()]))
     let limited = t.control.call("access.grant",rights)
@@ -145,8 +133,6 @@ priv fn export_cut(mut t: Trial, image: Asset) needs { OS, std.sys.Fs, std.sys.E
     assert peer.call("media.exportPart",part) == image.part(0)
     peer.deny("media.getPart",tail,"invalid.params")
     denied(mut peer,"media.exportPart",tail.s("id","map:twin"))
-    // Revoke before the delimiter of a valid continuation. No bytes
-    // from the remaining part can be queued on this socket.
     let pending = frame("tail","media.exportPart",tail).raw()
     assert !pending.contains("\n")
     send(peer.fd(),pending)

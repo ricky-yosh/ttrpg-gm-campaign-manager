@@ -1,6 +1,5 @@
 namespace puzzle;
 
-/// Canonical frames include the LF. Only initialization carries a package digest.
 pub const INIT_FRAME: u64 = 96
 pub const FRAME: u64 = 48
 pub const TURNS: u64 = 256
@@ -12,7 +11,6 @@ pub struct Press {
     pub cell: u64,
 }
 
-/// Keep the original wire field for the packed public board.
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct Scene {
@@ -20,7 +18,6 @@ priv struct Scene {
     lights: u64,
 }
 
-/// One instance per dedicated channel. Only the helper has the actual game state.
 pub struct Game {
     priv active: bool = true,
     priv pending: bool = false,
@@ -52,7 +49,6 @@ pub fn config(game: Game) -> puzzlekit.Config {
     puzzlekit.Config { setting: game.setting, initial: game.definition.settings[game.setting].initial }
 }
 
-/// Call on EOF, timeout or crash. An owner must also revoke this game's unpublished Next.
 pub fn finish(mut game: Game) {
     game.active = false
     game.pending = false
@@ -103,7 +99,6 @@ pub fn receive(mut game: Game, frame: str) fails { contract.Problem } {
     game.pending = false
 }
 
-/// Trusted RGB8 template. The helper cannot supply pixels, text, paths or draw commands.
 pub fn still(game: Game) -> Still fails { contract.Problem } {
     if !game.active || game.pending || game.scene.turn == 0 {
         fail contract.Problem { kind: "puzzle.state" }

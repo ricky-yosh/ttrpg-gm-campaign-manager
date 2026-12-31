@@ -169,8 +169,6 @@ priv fn refresh(mut s: State) {
     s.changed = true
 }
 
-// A newly split or restored editor has not passed through navigate.
-// Give its very first mounted input the same route as a later Back.
 priv fn route_input(mut c: client.State, editor: u64, pane: Pane) {
     let input = client.input(c, editor)
     input.route = match pane {
@@ -195,7 +193,6 @@ priv fn navigate(mut s: State, pane: Pane) {
     }
     if s.tab == .Map && pane != .Map { gmmap.cancel(mut s.board) }
     if s.tab == .Import && pane != .Import {
-        // A command or host transition can also dismiss the picker.
         if s.importPort.take() is .Some(port) { refused(mut s, port, "image.import", "cancelled") }
         s.files = launchpad.open(s.home, true)
     }
@@ -268,13 +265,10 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
     if port == .Proposals { proposal_reply(mut s, result); return }
     if result.method == "media.collect" {
         if port != .Activity { fail issue("access.denied") }
-        // Only show the bounded count or safe failure message in Settings.
         gmactivity.reply(mut s.activity, result)?
         return
     }
     if result.method == "history.clearActivity" && result.error.is_empty() {
-        // Hide the old comparison. The pending cutoff suppresses the
-        // recovery status until its visible range can be recomputed.
         client.dismiss(mut s.c)
     }
     if result.method == "history.clearUndo" && result.error.is_empty() {
@@ -309,7 +303,6 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
         }
         .Activity => gmactivity.reply(mut s.activity, result)?
         .Puzzle => {
-            // Finish can add an unsaved result while the Quit warning is open.
             let before = gmpuzzle.dirty_for(s.puzzle, s.active)
             gmpuzzle.reply_for(mut s.puzzle, s.active, result)?
             if gmpuzzle.dirty_for(s.puzzle, s.active) != before { client.advance_draft(mut s.c, s.active) }

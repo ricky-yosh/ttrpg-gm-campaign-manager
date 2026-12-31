@@ -63,8 +63,6 @@ priv fn turn_row<M>(s: State, mut v: ui.View<M>, key: str, title: str, face: Tur
     if !face.stats.is_empty() { gmstyle.text(mut v, t, "stats", face.stats, .Text) }
 }
 
-/// The turn list and editor share each instance's fields. Reference
-/// actions always inspect the original NPC, even after a reorder.
 priv fn initiative<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let f = s.form
     let current = f.people[f.turn]

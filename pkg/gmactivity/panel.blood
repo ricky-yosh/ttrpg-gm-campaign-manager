@@ -30,12 +30,9 @@ priv fn activity_header<M>(s: State, c: client.State, style: ui.StyleId, mut v: 
     gmstyle.action(mut v, t, "close", "Close", gmstyle.Control { role: .Link }, send(.Close))
 }
 
-/// Both lines belong to a single wrapping, keyboard-operable history entry.
-/// Use the retained, authorized description. Never consult a newer record.
 priv fn inspect<M>(mut v: ui.View<M>, t: gmstyle.Theme, label: str, selected: bool, move msg: M) {
     let st = gmstyle.appearance(t, if selected { .Selected } else { .List })
     st.focus_for = v.scope_id().child("inspect")
-    // Child text retains its own ink even on press.
     st.pressed_bg = st.hover_bg
     let title = label.find("\n") ?? label.len()
     let body = label[0..title]

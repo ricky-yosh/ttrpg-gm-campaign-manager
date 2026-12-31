@@ -38,8 +38,6 @@ priv fn validate_key(binding: sync.Binding, params: str, key: str) fails { contr
     if !matches { fail problem("invalid.params") }
 }
 
-/// Include non-draft commands such as marker moves. A disconnected editor
-/// still owns an uncertain save until its original receipt is reconciled.
 pub fn pending_editor(link: Link) -> u64 {
     if link.state.pending.key.is_empty() { return 0 }
     link.state.pending.editor
@@ -102,8 +100,6 @@ pub fn submit_for(mut link: Link, mut c: client.State, editor: u64, move effect:
     link.state.pending = pending
 }
 
-/// An explicit image eligibility change uses the inherited GM channel.
-/// Only the ordinary client tracks the draft, feed and eventual receipt.
 pub fn controlled(mut link: Link, mut c: client.State, editor: u64, edit: contract.Edit) -> str fails { contract.Problem } {
     if !ready(link, c) { fail problem("owner.busy") }
     if edit.actor != "human" || !client.eligibility(c, edit)? { fail problem("access.denied") }
@@ -115,8 +111,6 @@ pub fn controlled(mut link: Link, mut c: client.State, editor: u64, edit: contra
     params
 }
 
-/// Unlike record edits this command has no unsent form body. Keep the
-/// originating editor and operation key through data reconnect and feed.
 pub fn controlled_art(mut link: Link, c: client.State, editor: u64, params: str, key: str) -> str fails { contract.Problem } {
     if !ready(link, c) { fail problem("owner.busy") }
     let body = wire.canonical(params)?
@@ -130,8 +124,6 @@ pub fn controlled_art(mut link: Link, c: client.State, editor: u64, params: str,
     body
 }
 
-/// The inherited channel correlates its own reply. Never look up an
-/// absence while that command could still be waiting to reach the owner.
 pub fn settle_control(mut link: Link, mut c: client.State, result: gmview.Reply) fails { contract.Problem } {
     let expected = if link.state.pending.method == "campaign.edit" { "record.eligibility" } else { "art.eligibility" }
     if result.method != expected || !link.state.pending.controlled { fail problem("invalid.response") }
@@ -144,7 +136,6 @@ pub fn settle_control(mut link: Link, mut c: client.State, result: gmview.Reply)
     let _ = resolve(mut link, mut c, event)?
 }
 
-/// Never retry a write. A rewatch only asks for its original receipt.
 priv fn resolve(mut link: Link, mut c: client.State, event: Event) -> bool fails { contract.Problem } {
     let pending = link.state.pending.clone()
     let save = pending.method == "campaign.edit"

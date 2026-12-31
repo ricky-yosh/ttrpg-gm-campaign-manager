@@ -1,12 +1,8 @@
 namespace gmforms;
 
-/// Map shares the active record, field keys, parked drafts and save guards
-/// with Records. A change of map never chooses a different note.
 pub fn draw_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     if c.shielded { v.label("GM access lost. Reopen the campaign."); return }
     let t = s.theme
-    // Leave the first editable line below its caption when Plan shares
-    // a short column. Keep horizontal gutters and the Save targets intact.
     let short = s.height < 9.0 * t.control
     let vertical = if short { gmstyle.space(.Tight) } else { t.gap }
     let root = v.open_col("records", ui.Box {

@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $# == 2 && $1 == --install && $2 != /* ]]; then
+    set -- --install "$(pwd -P)/${2#./}"
+fi
+cd "$(dirname "$0")/.."
+root=$(pwd -P)
+case ${BLOOD_BIN:-} in
+    /*) ;;
+    */*) export BLOOD_BIN="$root/$BLOOD_BIN" ;;
+esac
+work=$(mktemp -d "${TMPDIR:-/tmp}/campaign-puzzles.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cp scripts/puzzles.blood "$work/"
+echo 'Package { name: "puzzles", caps: [.Env, .Fs, .Stdio] }' > "$work/package.blood"
+(cd "$work" && "$root/scripts/blood" build puzzles.main --offline --dev -o "$work/registrar")
+if [[ $# == 2 && $1 == --build ]]; then
+    mv "$work/registrar" "$2"
+else
+    "$work/registrar" "$@" || {
+        status=$?
+        echo "Puzzle registration failed. Check package sources, locked digests and generated files." >&2
+        exit "$status"
+    }
+fi

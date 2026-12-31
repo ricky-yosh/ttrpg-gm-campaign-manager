@@ -1,7 +1,5 @@
 namespace gmforms;
 
-// The saved block stays intact while its editor is closed. A local row
-// key survives deletions and reflow and is never serialized as a rule.
 priv struct FeatureKey {
     slot: u64,
     group: str,
@@ -47,9 +45,6 @@ priv fn stat_value(f: Form) -> Option<model.Statblock> {
     if !f.stats.editing { return f.stats.source.clone() }
     if f.stats.removing { return .None }
     let block = model.new_statblock()
-    // Put.body is embedded JSON. The wire orders object keys, and the
-    // owner preserves that order when encoding this string map. Match it
-    // before submission so receipt checks can remain byte-exact.
     let keys: Vec<str> = []
     for field in model.stat_fields() { keys.push(field.key.clone()) }
     keys.sort()
@@ -78,8 +73,6 @@ priv fn stat_input(body: ui.Id, key: str, line: u64) -> ui.Id {
     group.child(key).child("line/$line")
 }
 
-/// Capture the actual control before replacing Read with Edit (or back).
-/// A narrow record can have a long stretch of notes before this target.
 pub fn stat_origin(s: State, action: StatAction) -> ui.Id {
     let editor = body_id(s).child("stat-editor")
     match action {
@@ -98,8 +91,6 @@ pub enum StatAction {
     Drop(u64)
 }
 
-// Save uses the normal guarded record path. Cancel rolls back this
-// section only, including while there is an unrelated notes draft.
 priv fn change_stats(mut s: State, mut c: client.State, move action: StatAction) fails { contract.Problem } {
     let id = selected(s)
     if kind(id) != "npc" || s.form.deleting || client.pending_for(c, s.editor) { fail conflict() }
@@ -135,8 +126,6 @@ priv fn change_stats(mut s: State, mut c: client.State, move action: StatAction)
     remember(mut s, mut c)?
 }
 
-// Only close a successful edit after the cache confirms the exact body.
-// If the GM kept typing, Cancel must return to the newly committed copy.
 priv fn accept_stats(mut f: Form, saved: contract.Row) {
     if !f.stats.editing || saved.body == "null" { return }
     let .Ok(npc) = try decode<model.Prep>(saved.body) else { return }

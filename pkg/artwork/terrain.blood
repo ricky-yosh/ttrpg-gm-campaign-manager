@@ -11,8 +11,6 @@ priv fn repeat_sample(source: Source, texture: [u8], x: u64, y: u64, coverage: u
     let at = source.offset + index * source.channels
     let alpha = if source.channels == 3 { 65535u64 } else { texture[at + 3].to_u64() * 257 }
     let b = (coverage * alpha + 32767) / 65535
-    // Paint from straight linear RGB. Premultiplying a texel first would
-    // introduce an additional rounding before the final weighted sum.
     Linear {
         r: mix(linear(texture[at]), p.r, b),
         g: mix(linear(texture[at + 1]), p.g, b),
@@ -61,8 +59,6 @@ pub fn blend_tile(brush: maps.PaintStroke, tile: maps.Tile, original: [u8], text
     apply_mask(tile, original, texture_header(brush, texture)?, texture, mask)?
 }
 
-/// The private GM preview already checked each immutable asset on admission.
-/// Recheck its layout locally without scanning an entire RGBA image per tile.
 pub fn preview_tile(brush: maps.PaintStroke, tile: maps.Tile, original: [u8], texture: [u8],
     mask: Vec<u16>) -> Vec<u8> fails { contract.Problem } {
     if texture.len() < 16 || !std.bytes.eq(texture[0..8], contract.RGBA_TAG) {
@@ -83,9 +79,6 @@ pub fn paint_tile(brush: maps.PaintStroke, tile: maps.Tile, original: [u8], text
     blend_tile(brush, tile, original, texture, mask)?
 }
 
-/// The owner captures a bounded immutable region. Inspect a possibly
-/// map-sized texture once and return changed tiles only. An empty buffer
-/// marks an actual transition to a transparent tile.
 pub fn paint_tiles(brush: maps.PaintStroke, work: maps.Footprint, originals: Map<str, Vec<u8>>,
     texture: [u8]) -> Map<str, Vec<u8>> fails { contract.Problem } {
     let source = texture_header(brush, texture)?

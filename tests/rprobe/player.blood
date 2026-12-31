@@ -7,7 +7,6 @@ priv fn paint(id: ui.ImageId, mut v: ui.View<u64>) {
     }
 }
 
-/// Blood's Metal readback is tightly packed BGRA8. Every alpha byte must be opaque.
 priv fn solid(pixels: [u8], blue: u8) -> bool {
     if pixels.len == 0 || pixels.len % 4 != 0 { return false }
     for i in 0..pixels.len / 4 {

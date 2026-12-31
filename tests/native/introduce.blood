@@ -1,7 +1,5 @@
 namespace trial;
 
-// Lease renewals are the only accepted traffic between the three explicit
-// publications and the Pause fence. Match every chunk, swap and ACK.
 priv fn introduction_output(events: Vec<J>, generation: str, leases: J, portrait: str) needs { OS } {
     assert leases.len() == 3 && generation.len() == 32 && lowercase_hex(generation)
     let prior = events[0].get("value").num("deadline")
@@ -40,8 +38,6 @@ priv fn introduction_trial(root: str, caption: bool) needs { OS, std.sys.Fs, std
     t.attach_receiver()
     let method = if caption { "window.portrait-caption" } else { "window.portrait-live" }
     t.generation = t.control.get(method).string()
-    // Drain the observer while the GM is posting a full-sized frame.
-    // The GM continues through Stop without waiting for a second request.
     let id = t.control.send_request("window.introduce",obj(),"")
     let events = t.blank()
     let leases = t.control.response(id,"")

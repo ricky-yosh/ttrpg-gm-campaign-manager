@@ -78,8 +78,6 @@ pub fn main() -> u8 fails { contract.Problem, std.sys.IoError } {
         storage.write_authorized(mut db, change(revision), digest(revision), receipt(revision), 0, authority())?
         if mode != "before" { storage.finish(mut db, true)? }
         if mode == "seed" { return 0 }
-        // The test host owns the pipe. It kills us while blocked here, on a
-        // specified side of the same COMMIT used by the production owner.
         std.sys.Stdio.write_out("$mode\n")?
         let input = std.bytes.Bytes.new()
         let _ = std.sys.Stdio.read_in(mut input)?

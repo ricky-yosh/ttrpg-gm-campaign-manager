@@ -1,0 +1,344 @@
+#!/bin/bash
+set -euo pipefail
+unset CDPATH
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+
+fail() { echo "distribution: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || fail "required tool not found: $1"; }
+need jq
+need shasum
+need find
+need tar
+temp_to_clean=
+cleanup() { [ -z "$temp_to_clean" ] || rm -rf "$temp_to_clean"; }
+trap cleanup EXIT HUP INT TERM
+
+app='Campaign GM.app'
+headless='Campaign GM Headless'
+mac=macos-arm64
+linux=linux-x86_64
+cli='campaign campaign-owner'
+desktop='campaign campaign-owner campaign-launcher campaign-gm campaign-player campaign-puzzle'
+version=$(cat VERSION)
+[[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*)|([0-9]*[A-Za-z-][0-9A-Za-z-]*))(\.((0|[1-9][0-9]*)|([0-9]*[A-Za-z-][0-9A-Za-z-]*)))*)?$ ]] || fail 'invalid VERSION'
+case $(uname -sm) in
+    'Darwin arm64') target=$mac ;;
+    'Linux x86_64') target=$linux ;;
+    *) fail "unsupported host $(uname -sm)" ;;
+esac
+
+hash_file() { shasum -a 256 "$1" | awk '{print $1}'; }
+full_commit() {
+    local value
+    value=${1:-${GITHUB_SHA:-}}
+    [[ "$value" =~ ^[0-9a-f]{40}$ ]] || fail 'expected full lowercase commit SHA'
+    printf '%s\n' "$value"
+}
+
+base_name() {
+    local product
+    case "$1" in "$mac") product=Campaign-GM ;; "$linux") product=Campaign-GM-Headless ;; *) fail "unknown target: $1" ;; esac
+    printf '%s-%s-%s-%s' "$product" "$version" "$1" "$(printf '%s' "$2" | cut -c1-8)"
+}
+
+is_executable() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] && [ -x "$1" ] || fail "invalid executable: $1"
+}
+
+check_file_set() {
+    local folder expected actual dirs expected_dirs
+    folder=$1
+    expected=$2
+    actual=$(find "$folder" -type f -print | sed "s|^$folder/||" | LC_ALL=C sort | tr '\n' ' ')
+    [ "$actual" = "$(printf '%s\n' "$expected" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ' )" ] || fail "unexpected package files in $folder: $actual"
+    dirs=$(find "$folder" -type d ! -path "$folder" -print | sed "s|^$folder/||" | LC_ALL=C sort | tr '\n' ' ')
+    expected_dirs=$(printf '%s\n' 'Contents' 'Contents/MacOS' 'Contents/Resources' 'Contents/_CodeSignature' | LC_ALL=C sort | tr '\n' ' ')
+    [ "$dirs" = "$expected_dirs" ] || fail "unexpected bundle directories in $folder: $dirs"
+    [ -z "$(find "$folder" -type l -print -quit)" ] || fail "symlink in package: $folder"
+}
+
+check_build_manifest() {
+    local manifest commit assigned
+    manifest=$1
+    commit=$2
+    jq -e --arg commit "$commit" --arg version "$version" \
+        '.revision == $commit and (.build|type == "number" and . >= 10000 and . < 100000000 and floor == .) and (.compiler|type == "string" and length > 0)' \
+        "$manifest" >/dev/null || fail 'build identity does not match clean checkout'
+    assigned=${CGM_BUILD_NUMBER:-}
+    [ -z "$assigned" ] || [ "$(jq -r .build "$manifest")" = "$assigned" ] || fail 'build number differs from this run'
+}
+
+package() {
+    local build out commit base archive app_path manifest expected binaries executables actual stage binary
+    build=$1
+    out=$2
+    commit=$(full_commit "${3:-}")
+    [ ! -e "$out" ] && [ ! -L "$out" ] || fail "output already exists: $out"
+    mkdir -p "$(dirname "$out")"
+    mkdir "$out"
+    base=$(base_name "$target" "$commit")
+    case "$target" in
+        "$mac")
+            archive="$out/$base.zip"
+            app_path="$build/$app"
+            manifest="$app_path/Contents/Resources/manifest.json"
+            [ -d "$app_path" ] && [ ! -L "$app_path" ] || fail 'missing app bundle'
+            check_build_manifest "$manifest" "$commit"
+            expected='Contents/Info.plist Contents/Resources/LICENSE Contents/Resources/manifest.json Contents/_CodeSignature/CodeResources Contents/MacOS/campaign Contents/MacOS/campaign-owner Contents/MacOS/campaign-launcher Contents/MacOS/campaign-gm Contents/MacOS/campaign-player Contents/MacOS/campaign-puzzle'
+            check_file_set "$app_path" "$expected"
+            /usr/bin/codesign --verify --deep --strict "$app_path"
+            [ "$(/usr/bin/codesign -dv --verbose=4 "$app_path" 2>&1 | grep -c '^Signature=adhoc$')" = 1 ] || fail 'expected an ad-hoc signed app bundle'
+            /usr/bin/ditto -c -k --norsrc --keepParent "$app_path" "$archive"
+            binaries="$app_path/Contents/MacOS"
+            executables=$desktop
+            ;;
+        "$linux")
+            archive="$out/$base.tar.gz"
+            manifest="$build/release/manifest.json"
+            check_build_manifest "$manifest" "$commit"
+            binaries="$build/release"
+            for binary in $cli; do is_executable "$binaries/$binary"; done
+            [ "$(jq -r '.files|keys|sort|join(" ")' "$manifest")" = 'campaign campaign-owner' ] || fail 'unexpected release binary set'
+            for binary in $cli; do [ "$(jq -r --arg name "$binary" '.files[$name]' "$manifest")" = "$(hash_file "$binaries/$binary")" ] || fail "release binary changed: $binary"; done
+            stage=$(mktemp -d "${TMPDIR:-/tmp}/cgm-package.XXXXXX")
+            temp_to_clean=$stage
+            mkdir "$stage/$headless"
+            cp -p "$binaries/campaign" "$binaries/campaign-owner" "$binaries/manifest.json" "$stage/$headless/"
+            cp -p "$root/LICENSE" "$stage/$headless/LICENSE"
+            tar -czf "$archive" -C "$stage" "$headless"
+            rm -rf "$stage"
+            temp_to_clean=
+            executables=$cli
+            ;;
+    esac
+    actual=$(hash_file "$archive")
+    printf '%s  %s\n' "$actual" "$(basename "$archive")" > "$archive.sha256"
+    jq -n --arg archive "$(basename "$archive")" --arg sha256 "$actual" --arg version "$version" \
+        --arg commit "$commit" --arg compiler "$(jq -r .compiler "$manifest")" \
+        --arg target "$target" --arg signing "$( [ "$target" = "$mac" ] && printf ad-hoc || printf unsigned )" \
+        --argjson build "$(jq -r .build "$manifest")" --argjson binaries "$(for binary in $executables; do printf '%s\n' "$binary"; done | jq -R . | jq -s 'map({key:.,value:""})|from_entries')" \
+        '{archive:$archive,sha256:$sha256,version:$version,commit:$commit,compiler:$compiler,build:$build,target:$target,signing:$signing,binaries:$binaries,verification:{status:"unverified"}}' > "$out/$base.json"
+    for binary in $executables; do jq --arg key "$binary" --arg value "$(hash_file "$binaries/$binary")" '.binaries[$key]=$value' "$out/$base.json" > "$out/.manifest.tmp" && mv "$out/.manifest.tmp" "$out/$base.json"; done
+    cat "$archive.sha256"
+}
+
+check_package() {
+    local folder expected_target commit signing status base suffix archive checksum manifest actual path expected_binaries
+    folder=$1
+    expected_target=$2
+    commit=$(full_commit "${3:-}")
+    signing=$4
+    status=$5
+    base=$(base_name "$expected_target" "$commit")
+    case "$expected_target" in "$mac") suffix=zip ;; "$linux") suffix=tar.gz ;; esac
+    archive="$folder/$base.$suffix"
+    checksum="$archive.sha256"
+    manifest="$folder/$base.json"
+    [ -d "$folder" ] && [ ! -L "$folder" ] || fail 'invalid package directory'
+    [ "$(find "$folder" -type f | wc -l | tr -d ' ')" = 3 ] && [ "$(find "$folder" -type d | wc -l | tr -d ' ')" = 1 ] || fail 'unexpected or missing package files'
+    for path in "$archive" "$checksum" "$manifest"; do [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe package file: $path"; done
+    actual=$(hash_file "$archive")
+    [ "$(cat "$checksum")" = "$actual  $(basename "$archive")" ] || fail 'package checksum mismatch'
+    if [ "$expected_target" = "$mac" ]; then expected_binaries='["campaign","campaign-gm","campaign-launcher","campaign-player","campaign-puzzle","campaign-owner"]'
+    else expected_binaries='["campaign","campaign-owner"]'; fi
+    jq -e --arg archive "$(basename "$archive")" --arg sha "$actual" --arg version "$version" \
+        --arg commit "$commit" --arg target "$expected_target" --arg signing "$signing" --arg status "$status" --argjson expected "$expected_binaries" \
+        '.archive==$archive and .sha256==$sha and .version==$version and .commit==$commit and .target==$target and .signing==$signing and .verification.status==$status and (.build|type=="number" and .>=10000 and .<100000000 and floor==.) and ((.binaries|keys|sort)==($expected|sort)) and ([.binaries[]|select(test("^[0-9a-f]{64}$")|not)]|length)==0' "$manifest" >/dev/null || fail 'package manifest mismatch'
+}
+
+extract_package() {
+    local archive destination expected_target signing listing expected verbose folder binaries resources
+    archive=$1
+    destination=$2
+    expected_target=$3
+    signing=$4
+    mkdir -m 700 "$destination"
+    if [ "$expected_target" = "$mac" ]; then
+        listing=$(unzip -Z1 "$archive") || fail 'invalid app archive'
+        expected='Campaign GM.app/
+Campaign GM.app/Contents/
+Campaign GM.app/Contents/Info.plist
+Campaign GM.app/Contents/Resources/
+Campaign GM.app/Contents/Resources/LICENSE
+Campaign GM.app/Contents/Resources/manifest.json
+Campaign GM.app/Contents/_CodeSignature/
+Campaign GM.app/Contents/_CodeSignature/CodeResources
+Campaign GM.app/Contents/MacOS/
+Campaign GM.app/Contents/MacOS/campaign
+Campaign GM.app/Contents/MacOS/campaign-owner
+Campaign GM.app/Contents/MacOS/campaign-launcher
+Campaign GM.app/Contents/MacOS/campaign-gm
+Campaign GM.app/Contents/MacOS/campaign-player
+Campaign GM.app/Contents/MacOS/campaign-puzzle'
+        [ "$(printf '%s\n' "$listing" | LC_ALL=C sort)" = "$(printf '%s\n' "$expected" | LC_ALL=C sort)" ] || fail 'unexpected app archive members'
+        zipinfo -l "$archive" | awk '$1=="Archive:" || $1=="Zip" || $1~/^[0-9]+$/ {next} $1 !~ /^[-d]/ || substr($1,6,1)=="w" || substr($1,9,1)=="w" || $1 ~ /[sStT]/ {exit 1}' || fail 'unsafe app archive member mode or type'
+        /usr/bin/ditto -x -k "$archive" "$destination"
+        folder="$destination/$app"
+        binaries="$folder/Contents/MacOS"
+        resources="$folder/Contents/Resources"
+    else
+        listing=$(tar -tzf "$archive") || fail 'invalid headless archive'
+        expected="$headless/
+$headless/campaign
+$headless/campaign-owner
+$headless/manifest.json
+$headless/LICENSE"
+        [ "$(printf '%s\n' "$listing" | LC_ALL=C sort)" = "$(printf '%s\n' "$expected" | LC_ALL=C sort)" ] || fail 'unexpected headless archive members'
+        verbose=$(tar -tvzf "$archive")
+        printf '%s\n' "$verbose" | awk '{mode=substr($0,1,10); if((substr(mode,1,1)!="-" && substr(mode,1,1)!="d") || substr(mode,6,1)=="w" || substr(mode,9,1)=="w" || mode ~ /[sStT]/)exit 1}' || fail 'unsafe archive member mode or type'
+        tar -xzf "$archive" -C "$destination"
+        folder="$destination/$headless"
+        binaries=$folder
+        resources=$folder
+    fi
+    [ -d "$folder" ] && [ ! -L "$folder" ] || fail 'missing extracted package root'
+    [ -z "$(find "$folder" -type l -print -quit)" ] || fail 'link after extraction'
+    if [ "$expected_target" = "$mac" ]; then
+        [ "$(find "$folder" -type f | wc -l | tr -d ' ')" = 10 ] || fail 'wrong app file count'
+    else
+        [ "$(find "$folder" -type f | wc -l | tr -d ' ')" = 4 ] || fail 'wrong headless file count'
+    fi
+}
+
+check_installed_modes() {
+    local folder expected_target path mode relative executable
+    folder=$1
+    expected_target=$2
+    while IFS= read -r -d '' path; do
+        if [ "$expected_target" = "$mac" ]; then mode=$(stat -f %Lp "$path")
+        else mode=$(stat -c %a "$path"); fi
+        (( (8#$mode & 07022) == 0 )) || fail "unsafe installed permissions: $path"
+        if [ -d "$path" ]; then
+            (( (8#$mode & 0100) != 0 )) || fail "unsearchable package directory: $path"
+            continue
+        fi
+        relative=${path#"$folder"/}
+        executable=0
+        if [ "$expected_target" = "$mac" ]; then
+            case "$relative" in Contents/MacOS/campaign|Contents/MacOS/campaign-owner|Contents/MacOS/campaign-launcher|Contents/MacOS/campaign-gm|Contents/MacOS/campaign-player|Contents/MacOS/campaign-puzzle) executable=1 ;; esac
+        else
+            case "$relative" in campaign|campaign-owner) executable=1 ;; esac
+        fi
+        if [ "$executable" -eq 1 ]; then
+            (( (8#$mode & 0100) != 0 )) || fail "non-executable release binary: $relative"
+        else
+            (( (8#$mode & 0100) == 0 )) || fail "unexpected executable package resource: $relative"
+        fi
+    done < <(find "$folder" -print0)
+}
+
+verify() {
+    local folder commit signing base archive tmp binaries resources build_manifest binary path marker smoke
+    folder=$1
+    commit=$(full_commit "${2:-}")
+    signing=unsigned
+    [ "$target" != "$mac" ] || signing=ad-hoc
+    check_package "$folder" "$target" "$commit" "$signing" unverified
+    base=$(base_name "$target" "$commit")
+    archive="$folder/$base.$([ "$target" = "$mac" ] && printf zip || printf tar.gz)"
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/cgm-distribution.XXXXXX")
+    temp_to_clean=$tmp
+    extract_package "$archive" "$tmp/installed" "$target" "$signing"
+    if [ "$target" = "$mac" ]; then check_installed_modes "$tmp/installed/$app" "$target"
+    else check_installed_modes "$tmp/installed/$headless" "$target"; fi
+    if [ "$target" = "$mac" ]; then
+        /usr/bin/codesign --verify --deep --strict "$tmp/installed/$app"
+        [ "$(/usr/bin/codesign -dv --verbose=4 "$tmp/installed/$app" 2>&1 | grep -c '^Signature=adhoc$')" = 1 ] || fail 'expected an ad-hoc signed app bundle'
+        info="$tmp/installed/$app/Contents/Info.plist"
+        number=$(jq -r .build "$folder/$base.json")
+        bundle_version="$((number / 10000)).$(((number / 100) % 100)).$((number % 100))"
+        short_version=${version%%-*}
+        plutil -convert json -o "$tmp/info.json" "$info"
+        jq -e --arg executable campaign-launcher --arg bundle org.ricky-yosh.campaign-gm \
+            --arg bundle_version "$bundle_version" --arg short_version "$short_version" \
+            '.CFBundleExecutable==$executable and .CFBundlePackageType=="APPL" and .CFBundleIdentifier==$bundle and .CFBundleVersion==$bundle_version and .CFBundleShortVersionString==$short_version and (.CFBundleDocumentTypes|length)==1 and (.UTExportedTypeDeclarations|length)==1 and .CFBundleDocumentTypes[0].LSTypeIsPackage==true and .CFBundleDocumentTypes[0].CFBundleTypeRole=="Editor" and .CFBundleDocumentTypes[0].LSItemContentTypes==[.UTExportedTypeDeclarations[0].UTTypeIdentifier] and (.UTExportedTypeDeclarations[0].UTTypeConformsTo|index("com.apple.package"))!=null and .UTExportedTypeDeclarations[0].UTTypeTagSpecification["public.filename-extension"]==["campaign"]' \
+            "$tmp/info.json" >/dev/null || fail 'bundle metadata or campaign association changed'
+        for binary in $desktop; do
+            path="$tmp/installed/$app/Contents/MacOS/$binary"
+            is_executable "$path"
+            [ "$(lipo -archs "$path")" = arm64 ] || fail "wrong Mac architecture: $binary"
+            xcrun vtool -show-build "$path" | awk '$1=="platform"&&$2=="MACOS"{mac=1} $1=="minos"&&mac{split($2,v,"."); if(v[1]>15||(v[1]==15&&v[2]>0)){bad=1}; found=1} END{if(!found||bad)exit 1}' || fail "unsupported macOS deployment target: $binary"
+            otool -L "$path" | tail -n +2 | awk 'NF && $1 !~ /^\/(System\/Library|usr\/lib)\// {exit 1}' || fail "non-system Mac dependency: $binary"
+            [ "$(codesign -dv --verbose=4 "$path" 2>&1 | grep -c '^Signature=adhoc$')" = 1 ] || fail "not ad-hoc signed: $binary"
+        done
+        binaries="$tmp/installed/$app/Contents/MacOS"
+        resources="$tmp/installed/$app/Contents/Resources"
+    else
+        for binary in $cli; do
+            path="$tmp/installed/$headless/$binary"
+            is_executable "$path"
+            file -b "$path" | grep -q 'ELF 64-bit.*x86-64' || fail "wrong Linux architecture: $binary"
+            ldd "$path" | awk '/not found/{bad=1} /=> \//&&$3!~/^\/(lib|usr\/lib)\//{bad=1} END{if(bad)exit 1}' || fail "unresolved or non-system Linux dependency: $binary"
+        done
+        binaries="$tmp/installed/$headless"
+        resources=$binaries
+    fi
+    build_manifest="$resources/manifest.json"
+    jq -e --arg commit "$commit" --arg compiler "$(jq -r .compiler "$folder/$base.json")" \
+        --argjson build "$(jq -r .build "$folder/$base.json")" ".revision==\$commit and .compiler==\$compiler and .build==\$build" "$build_manifest" >/dev/null || fail 'embedded build identity mismatch'
+    for binary in $(jq -r '.binaries|keys[]' "$folder/$base.json"); do
+        is_executable "$binaries/$binary"
+        [ "$(hash_file "$binaries/$binary")" = "$(jq -r --arg name "$binary" '.binaries[$name]' "$folder/$base.json")" ] || fail "unexpected binary: $binary"
+        for marker in $(cat scripts/ci/test-only-markers.txt); do
+            LC_ALL=C grep -aFq -- "$marker" "$binaries/$binary" && fail "test-only code in $binary"
+        done
+    done
+    smoke=$(scripts/ci/smoke "$binaries")
+    jq -e '.ownerCli=="passed" and ((.launcherArguments=="passed" and (.appKitStartup=="passed" or .appKitStartup=="unverified-no-metal")) or (.launcherArguments=="not-applicable" and .appKitStartup=="not-applicable"))' <<EOFJSON >/dev/null || fail 'missing smoke result'
+$smoke
+EOFJSON
+    [ "$(hash_file "$archive")" = "$(jq -r .sha256 "$folder/$base.json")" ] || fail 'package changed during verification'
+    jq --arg platform "$(uname -a)" --arg suite "${CAMPAIGN_SUITE:-local}" --arg run "${GITHUB_RUN_ID:-}" \
+        --argjson checks "$smoke" '.verification = ($checks + {status:"verified",platform:$platform,suite:$suite,run:$run})' \
+        "$folder/$base.json" > "$folder/.manifest.tmp"
+    mv "$folder/.manifest.tmp" "$folder/$base.json"
+    rm -rf "$tmp"
+    temp_to_clean=
+    printf 'Verified %s (%s)\n' "$(basename "$archive")" "$target"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '### %s\n\nSHA-256 `%s`\n\nAd-hoc Mac signature. Owner and CLI smoke passed. No physical presentation qualification.\n' "$(basename "$archive")" "$(hash_file "$archive")" >> "$GITHUB_STEP_SUMMARY"; fi
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'name=verified-%s\n' "$base" >> "$GITHUB_OUTPUT"; fi
+}
+
+check_release() {
+    local folder tag commit run expected actual builds platform signing dir manifest
+    folder=$1
+    tag=${GITHUB_REF_NAME:-}
+    commit=$(full_commit "${2:-}")
+    run=${GITHUB_RUN_ID:-}
+    [ "$tag" = "v$version" ] || fail 'tag differs from VERSION'
+    [ -n "$run" ] || fail 'missing CI run ID'
+    expected="verified-$(base_name "$mac" "$commit") verified-$(base_name "$linux" "$commit")"
+    actual=$(find "$folder" -type d ! -path "$folder" -print | sed "s|^$folder/||" | LC_ALL=C sort | tr '\n' ' ')
+    [ "$actual" = "$(printf '%s\n' $expected | LC_ALL=C sort | tr '\n' ' ')" ] || fail 'unexpected release asset set'
+    builds=
+    for platform in "$mac" "$linux"; do
+        signing=unsigned
+        [ "$platform" != "$mac" ] || signing=ad-hoc
+        dir="$folder/verified-$(base_name "$platform" "$commit")"
+        check_package "$dir" "$platform" "$commit" "$signing" verified
+        manifest="$dir/$(base_name "$platform" "$commit").json"
+        jq -e --arg run "$run" '.verification.run==$run and .verification.suite=="full" and .verification.ownerCli=="passed"' "$manifest" >/dev/null || fail 'wrong verification run or suite'
+        if [ "$platform" = "$mac" ]; then
+            jq -e '.verification.launcherArguments=="passed" and (.verification.appKitStartup=="passed" or .verification.appKitStartup=="unverified-no-metal")' "$manifest" >/dev/null || fail 'missing Mac launcher verification'
+        else
+            jq -e '.verification.launcherArguments=="not-applicable" and .verification.appKitStartup=="not-applicable"' "$manifest" >/dev/null || fail 'unexpected desktop claim on Linux'
+        fi
+        builds="$builds $(jq -r .build "$manifest")"
+    done
+    set -- $builds
+    [ "$1" = "$2" ] || fail 'platforms do not share one build number'
+    [ "$1" -lt 40000000 ] || fail 'CI build number outside release range'
+    echo 'Release assets passed integrity and full-run checks.'
+}
+
+[ "$#" -ge 2 ] || fail 'usage: distribution package|verify|check-release DIR [COMMIT]'
+action=$1
+folder=$2
+commit=${3:-${GITHUB_SHA:-}}
+case "$action" in
+    package) package "${BUILD_DIR:-build}" "$folder" "$commit" ;;
+    verify) verify "$folder" "$commit" ;;
+    check-release) check_release "$folder" "$commit" ;;
+    *) fail "unknown action: $action" ;;
+esac

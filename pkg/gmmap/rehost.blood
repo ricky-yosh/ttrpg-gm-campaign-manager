@@ -1,7 +1,5 @@
 namespace gmmap;
 
-/// Texture IDs belong to the old native device. Keep media leases, partial
-/// reads, paint state and the camera. Recreate GPU resources on the new host.
 pub fn rehost(mut s: State, mut window: ui.Window) needs { ui.WindowHost } {
     cancel(mut s)
     release_layers(mut s, mut window)

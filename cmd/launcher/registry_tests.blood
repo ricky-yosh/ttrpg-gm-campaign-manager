@@ -7,7 +7,7 @@ priv fn hidden_shell(_s: State, mut sh: ui.app.Shell<u64, Msg>) {
                 initial_size: ui.Size.new(620.0, 540.0),
                 visible: false, close: .Ask,
             },
-            capacity: 128, screen_share_private: true,
+            capacity: 128,
         })
         sh.on_close(.Quit)
     }

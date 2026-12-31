@@ -1,8 +1,5 @@
 namespace labowner;
 
-/// The harness creates a disposable root. No path can be selected through
-/// arguments or the Debug protocol. Check its pinned directory identity
-/// before opening any database, including on an intentional restart.
 priv fn launch() needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
     fails { contract.Problem } {
     let startup = ipc.channel(21)?

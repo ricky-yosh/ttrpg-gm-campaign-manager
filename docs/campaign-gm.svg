@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 256" width="1200" height="256" role="img" aria-labelledby="title">
+  <title id="title">Campaign GM</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#0b1927"/><stop offset="1" stop-color="#235354"/>
+    </linearGradient>
+    <path id="star" d="M0-10 2-2 9 0 2 2 0 10-2 2-9 0-2-2Z"/>
+    <path id="pine" d="M0-68 10-39 5-42 15-23 9-26 20-5 3-9 3 0H-3V-9L-20-5-9-26-15-23-5-42-10-39Z"/>
+    <g id="ridge">
+      <path fill="#28575b" d="M0 74 34 108 58 95 130 162 146 153 226 207 310 256H0Z"/>
+      <path fill="#417477" d="M34 108 58 95 130 162 72 121 86 140 56 111 45 120Z"/>
+      <path fill="#14373f" d="M0 128 74 172 111 163 195 221 225 214 332 256H0Z"/>
+      <g fill="#0a202b">
+        <path d="M0 179 104 202 172 237 268 256H0Z"/>
+        <use href="#pine" transform="translate(15 201) scale(1.8)"/><use href="#pine" transform="translate(48 206) scale(.95)"/>
+        <use href="#pine" transform="translate(78 220) scale(1.5)"/><use href="#pine" transform="translate(111 226) scale(.85)"/>
+        <use href="#pine" transform="translate(141 237) scale(1.15)"/><use href="#pine" transform="translate(170 248) scale(.65)"/>
+      </g>
+    </g>
+  </defs>
+  <rect width="1200" height="256" fill="url(#sky)"/>
+  <use href="#ridge"/><use href="#ridge" transform="translate(1200 12) scale(-1 1)"/>
+  <g fill="#f0cf91">
+    <use href="#star" x="125" y="62"/><use href="#star" x="992" y="89"/>
+    <use href="#star" transform="translate(222 119) scale(.6)"/><use href="#star" transform="translate(1084 46) scale(.65)"/>
+    <circle cx="318" cy="67" r="1.8"/><circle cx="871" cy="48" r="2"/><circle cx="65" cy="40" r="1.5"/><circle cx="1134" cy="77" r="2"/>
+    <circle cx="189" cy="80" r="1.4"/><circle cx="1036" cy="128" r="1.7"/><circle cx="941" cy="168" r="1.6"/>
+  </g>
+  <g transform="translate(600 61)" stroke="#f2ce90" stroke-width="2" stroke-linejoin="round" fill="none">
+    <path d="M0-35 31-17 31 17 0 35-31 17-31-17Z M0-35V-21L-19 12H19L0-21-31-17-19 12-31 17M0-21 31-17 19 12 31 17M-19 12 0 35 19 12"/>
+    <path d="M-48 0H-160M48 0H160" opacity=".55"/>
+  </g>
+  <text x="600" y="182" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="92" fill="#fff6e5">Campaign GM</text>
+  <path d="M441 221H583M617 221H759" stroke="#7eb3ab"/>
+  <use href="#star" x="600" y="221" fill="#f2ce90"/>
+</svg>

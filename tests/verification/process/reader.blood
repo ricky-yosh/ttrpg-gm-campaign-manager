@@ -1,8 +1,5 @@
 namespace trial;
 
-// A scoped ordinary reader can inspect a granted field, never request a GM
-// card. Revoke the reader and replay the same proof. An independent unlink
-// challenges the saved GM card against both source versions.
 priv fn ferry_reader(root: str, entry: J, steps: Vec<PrivateStep>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let paused = steps[0] is .Pause
     let t = ferry_start(root,paused)

@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir "$scratch/docs"
+cat >"$scratch/docs/guide.md" <<'EOF'
+[Old](removed.md) [Setup](build.md#setup) [OK](build.md#build)
+EOF
+cat >"$scratch/docs/build.md" <<'EOF'
+# Build
+EOF
+if "$root/scripts/check-doc-links" --root "$scratch/docs" >/dev/null 2>&1; then
+    echo 'Expected missing links and fragments to fail' >&2
+    exit 1
+fi
+
+printf '%s\n' '[OK](#q05)' '| <a name="q05"></a> |' '~~~' '| <a name="q06"></a> |' '~~~' '[Missing](#q06)' >"$scratch/docs/guide.md"
+if "$root/scripts/check-doc-links" --root "$scratch/docs" >/dev/null 2>&1; then
+    echo 'Expected fenced anchors to be ignored' >&2
+    exit 1
+fi
+
+printf '%s\n' '| <a name="ux31"></a> | [OK](#ux31) |' '| <a name="ux31"></a> | [Local](file:///tmp/preview.png) |' >"$scratch/docs/guide.md"
+if "$root/scripts/check-doc-links" --root "$scratch/docs" >/dev/null 2>&1; then
+    echo 'Expected duplicate anchors and absolute paths to fail' >&2
+    exit 1
+fi
+mkdir "$scratch/docs/with space"
+printf '%s\n' '[Encoded](with%20space.md#hello-world)' >"$scratch/docs/guide.md"
+printf '%s\n' '# Hello World' >"$scratch/docs/with space.md"
+if ! "$root/scripts/check-doc-links" --root "$scratch/docs" >/dev/null; then
+    echo 'Expected percent-encoded local paths to resolve' >&2
+    exit 1
+fi
+echo 'Documentation link checks passed.'

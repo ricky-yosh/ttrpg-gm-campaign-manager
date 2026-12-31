@@ -1,7 +1,5 @@
 namespace engine;
 
-/// The IPC peer has already been checked against the effective UID. Keep
-/// that account's installation binding out of hellos, rows and diagnostics.
 pub fn configure_access(mut owner: Owner, installation: str, grants: Vec<str>) {
     owner.installation = installation.clone()
     owner.grants = grants.clone()
@@ -12,7 +10,6 @@ pub fn policy(owner: Owner) -> str { owner.state.policy.clone() }
 
 priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
 
-/// A control descriptor proves neither a live subscription nor write rights.
 priv fn linked_data(owner: Owner, session: wire.Session) -> wire.Session fails { contract.Problem } {
     bound(owner, session)?
     if !context(owner, session).trusted { fail denied() }
@@ -57,8 +54,6 @@ priv fn same_rights(a: wire.Session, b: wire.Session) -> bool {
     true
 }
 
-/// Recover a recorded author only if the original authorization can still
-/// be proved. The owner retains delegated bindings across CLI exits only.
 priv fn author_session(owner: Owner, principal: str, policy: str, grants: Vec<str>) -> wire.Session fails { contract.Problem } {
     if owner.installation.is_empty() || policy != owner.state.policy { fail denied() }
     if !owner.state.restricted {
@@ -88,8 +83,6 @@ priv fn author_session(owner: Owner, principal: str, policy: str, grants: Vec<st
     fail denied()
 }
 
-/// Immutable rights are held by one owner. Revocation invalidates the
-/// binding, even if a descriptor or request outlives the grant.
 priv fn current_access(owner: Owner, session: wire.Session) fails { contract.Problem } {
     bound(owner, session)?
     if session.role == "gm" { return }
@@ -108,8 +101,6 @@ priv fn current_access(owner: Owner, session: wire.Session) fails { contract.Pro
     if !same_rights(session, original) || session.scope.restricted != owner.state.restricted { fail denied() }
 }
 
-/// Store exactly one non-reversible fingerprint in the atomic receipt.
-/// A proof, credential, request body or grant table never appears there.
 priv fn receipt_authority(session: wire.Session) -> str needs { vault.Native } {
     let rights = session.capabilities.clone()
     rights.sort()

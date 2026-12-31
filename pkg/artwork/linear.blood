@@ -1,6 +1,5 @@
 namespace artwork
 
-/// Premultiplied, linear sRGB. Each component is in 0..=65535.
 @derive(Copy, Eq)
 pub struct Linear {
     pub r: u64,
@@ -65,7 +64,6 @@ pub fn srgb(channel: u64) -> u8 {
 @inline
 priv fn product(x: u64, y: u64) -> u64 { (x * y + 32767) / 65535 }
 
-/// Apply coverage once to both the premultiplied color and its alpha.
 pub fn scale(sample: Linear, coverage: u64) -> Linear {
     Linear {
         r: product(sample.r, coverage), g: product(sample.g, coverage),
