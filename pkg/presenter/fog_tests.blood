@@ -1,0 +1,24 @@
+namespace presenter
+
+test "map fog defaults to opaque and explicit base review is bound to a map version" {
+    let stage = stage_request(r#"{"generation":"g","source":"map:m"}"#)?
+    assert stage.fogOpacity == 100 && stage.fogColor == 0x24282c && !stage.includeBase
+    stage.includeBase = true
+    assert (try stage_request(std.json.encode(stage))).is_err()
+    stage.version = "1"
+    for opacity in [0u64, 40, 100] {
+        stage.fogOpacity = opacity
+        assert stage_request(std.json.encode(stage))?.fogOpacity == opacity
+    }
+    stage.omitImage = true
+    assert (try stage_request(std.json.encode(stage))).is_err()
+    stage.omitImage = false
+    stage.fogOpacity = 101
+    assert (try stage_request(std.json.encode(stage))).is_err()
+    stage.fogOpacity = 50
+    stage.fogColor = 0x1000000
+    assert (try stage_request(std.json.encode(stage))).is_err()
+    stage.fogColor = 0
+    stage.source = "scene:m"
+    assert (try stage_request(std.json.encode(stage))).is_err()
+}
