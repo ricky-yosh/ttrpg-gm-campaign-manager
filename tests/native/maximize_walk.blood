@@ -5,8 +5,7 @@ priv fn maximize_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys
     t.window_probe = true
     t.launch()
     let image = ford_image()
-    // The full P6 hex exceeds Linux's single-argument limit. Feed this
-    // synthetic fixture through the normal data socket before the CLI edit.
+    // The full P6 hex exceeds Linux's single-argument limit.
     assert t.data.call("media.put",image) == image.only(["digest"])
     let records = visible_records(image.text("digest"))
     event("gm-fixture",records)

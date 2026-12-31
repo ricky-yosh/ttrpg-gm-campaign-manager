@@ -205,8 +205,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             "Type $text"
         }
         .Preedit(text) => {
-            // Rune's raw host event expects the OS to supply preedit
-            // bytes. Exercise the same decoded input without a fake IME.
+            // Rune's raw host event expects the OS to supply preedit bytes.
             w.session.scene.input_with(mut s,.Preedit { text:text.clone(), cursor_start:0,
                 cursor_end:text.len().to_u32() },render,handle)
             "Preedit ${text.len()} bytes"
@@ -218,8 +217,8 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
         .RestoreViewport => fail issue("probe.missing-viewport")
         .Resize(width,height) => {
             w.sh.set_logical_size(width,height)
-            // A headless shell resizes its backing surface without an OS
-            // notification. Post the matching viewport size in 1/16 pt.
+            // A headless shell resizes its backing surface without an OS notification.
+            // EV_RESIZE uses 1/16 pt.
             if w.sh.mode is .Headless {
                 post(w.sh,ui.engine.EV_RESIZE,0,width.to_i32()*16,height.to_i32()*16)?
             }
@@ -230,8 +229,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             if !w.sh.set_ui_scale(milli) { fail issue("probe.scale") }
             if w.sh.mode is .Headless {
                 // The native Mac document window zooms inside its frame.
-                // A headless shell grows its backing store instead. Keep
-                // the same pixels and send its new point-sized viewport.
+                // A headless shell grows its backing store instead.
                 let width = (backing.w.to_u64()*1000/milli).to_u32()
                 let height = (backing.h.to_u64()*1000/milli).to_u32()
                 w.sh.set_logical_size(width,height)
