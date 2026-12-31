@@ -361,6 +361,9 @@ priv fn data(mut s: State, mut link: gmdata.Link, now: u64)
     s.ctx.campaign = binding.campaign.clone()
     s.ctx.epoch = binding.epoch.clone()
     s.ctx.generation = if s.ctrl.trusted { binding.connection } else { 0 }
+    if incoming.workspace is .Some(query) {
+        let _ = gmdata.answer_workspace(mut link, workspace_answer(s, query))
+    }
     proposal_data(mut s, incoming.proposals)
     if incoming.changed {
         if s.c.cache.stale { cancel_hosts(mut s); pause_reader(mut s) }

@@ -1,0 +1,11 @@
+namespace desktop;
+
+priv fn workspace_answer(s: State, query: contract.WorkspaceQuery) -> contract.WorkspaceReply {
+    let reply = contract.WorkspaceReply { ticket: query.ticket.clone() }
+    if !s.safe || !s.ctrl.trusted || s.closeAsked || s.ctx.generation == 0 ||
+        !client.ready(s.c) ||
+        !accepts(s, ticket(s, 1, 0)) { return reply }
+    let layout = gmlayout.summary(s.layout)
+    if contract.valid_workspace(layout) { reply.summary = .Some(move layout) }
+    reply
+}

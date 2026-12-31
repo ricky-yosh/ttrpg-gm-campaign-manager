@@ -6,6 +6,7 @@ pub enum AccessMsg {
     Mode(bool)
     Edit(ui.FieldChange)
     Review
+    ReviewWorkspace
     Revoke(str)
     Cancel
     Confirm
@@ -128,6 +129,14 @@ priv fn access_update(mut s: State, c: client.State, ctx: gmview.Context, move m
             }
             access_intent(c, ctx, "access.grant", std.json.encode(grant))
         },
+        .ReviewWorkspace => {
+            if !status.restricted || !s.access.field.marked_line.is_empty() { fail stale() }
+            let grant = Grant {
+                capabilities: ["workspace.inspect"],
+                rules: [wire.Rule { operation: "workspace.inspect", target: "current" }],
+            }
+            access_intent(c, ctx, "access.grant", std.json.encode(grant))
+        },
         _ => fail stale(),
     }
     s.access.review = .Some(move request)
@@ -183,6 +192,10 @@ priv fn access_view<M>(a: Access, theme: gmstyle.Theme, mut v: ui.View<M>, send:
             gmstyle.text(mut v, theme, "rights", std.text.join(grant.capabilities, ", "), .Text)
             for i in 0..grant.rules.len() {
                 let rule = grant.rules[i]
+                if rule.operation == "workspace.inspect" {
+                    gmstyle.text(mut v, theme, "rule-$i", "Read the current workspace number, pane layout and active destinations. No names, record text or drafts.", .Text)
+                    continue
+                }
                 let field = if rule.field.is_empty() { "all fields" } else { rule.field.clone() }
                 let version = if rule.version.is_empty() { "all versions" } else { "version ${rule.version}" }
                 gmstyle.text(mut v, theme, "rule-$i", "${rule.operation} · ${rule.target} · $field · $version", .Text)
@@ -213,6 +226,7 @@ priv fn access_view<M>(a: Access, theme: gmstyle.Theme, mut v: ui.View<M>, send:
     gmstyle.text(mut v, theme, "mode", "Restricted. Each grant lasts until revoked or the campaign owner exits.", .Text)
     gmstyle.text(mut v, theme, "trust", "Only grant access to trusted local tools. This account can also access campaign files.", .Status)
     gmstyle.text(mut v, theme, "heading", "Grant to a local tool", .Title)
+    gmstyle.button(mut v, theme, "workspace", "Review workspace summary access…", send(.Access(.ReviewWorkspace)))
     gmstyle.text(mut v, theme, "instructions", "Paste the grant request as JSON. Leave out passwords, proofs and campaign data.", .Status)
     gmstyle.field(mut v, theme, "grant", "Capabilities and rules", a.field) { move change => send(.Access(.Edit(move change))) }
     gmstyle.button(mut v, theme, "review-grant", "Review grant", send(.Access(.Review)))

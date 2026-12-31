@@ -74,7 +74,7 @@ priv fn workspace_summary_result() -> str {
     ], true, ""), 24)
     let pane = object([
         field("index", r#"{"type":"integer","minimum":1,"maximum":320}"#),
-        field("destination", r#"{"enum":["None","Records","Map","Puzzle","Table","Settings"]}"#),
+        field("destination", r#"{"enum":["None","Records","NPCs","Notes","Map","Puzzle","Table","Settings"]}"#),
         field("active", BOOLEAN), field("detached", BOOLEAN),
         field("path", path),
     ], true, "")

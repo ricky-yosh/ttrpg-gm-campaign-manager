@@ -4,7 +4,11 @@ priv const SUMMARY_PANES: u64 = 64
 
 priv fn destination(binding: Binding) -> contract.WorkspaceDestination {
     match binding.kind {
-        .Records => .Records
+        .Records => match binding.directory {
+            "npc" => .NPCs
+            "note" => .Notes
+            _ => .Records
+        }
         .Map => .Map
         .Puzzle => .Puzzle
         .Table => .Table
