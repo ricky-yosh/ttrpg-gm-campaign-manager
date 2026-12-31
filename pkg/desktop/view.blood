@@ -277,14 +277,16 @@ priv fn show(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
         return
     }
     if x.mode == "stopped" {
-        gmstyle.text(mut v, theme, "title", "Presenter", .Title)
-        gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .PanelTitle)
+        gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .Title)
         gmstyle.text(mut v, theme, "display-explanation", feedback.explanation, .Status)
         if s.ctrl.method == "presenter.start" {
             return
         }
-        gmstyle.action(mut v, theme, "start", "▶ Present",
-            gmstyle.Control { role: .Confirm, w: .Fill }, press(t, .Start))
+        let label = "Open player window"
+        let cramped = v.measure_text(label, gmstyle.appearance(theme, .Confirm).font) + 2.0 * theme.gap > width
+        let button = if cramped { gmstyle.Control { role: .Confirm, w: .Fill } }
+            else { gmstyle.Control { role: .Confirm, h: .Fixed { pt: theme.control } } }
+        gmstyle.action(mut v, theme, "start", label, button, press(t, .Start))
         return
     }
     gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .PanelTitle)

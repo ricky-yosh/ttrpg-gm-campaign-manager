@@ -885,8 +885,13 @@ test "J2.5 data replay leaves Presenter offline and rejects a delayed Start" {
     defer scene.close()
     let host = ui.FakeShell {}
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    let button = layout_parent(s.active).child("workspace").child("display").child("start")
-    assert scene.control(button).is_some()
+    let display = layout_parent(s.active).child("workspace").child("display")
+    let button = display.child("start")
+    assert scene.control(button).is_some() && scene.a11y.speak(button).contains("Open player window")
+    let .Some(area) = scene.rect_of(display) else { fail mismatch() }
+    let .Some(startButton) = scene.rect_of(button) else { fail mismatch() }
+    assert startButton.x >= area.x + gmstyle.space(.Group) && startButton.right() < area.right()
+    assert startButton.h == layout_theme(s).control
 
     s.ctrl.trusted = false
     blank(mut s.table)

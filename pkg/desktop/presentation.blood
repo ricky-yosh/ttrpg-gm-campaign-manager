@@ -123,7 +123,7 @@ priv fn player_display_explanation(s: State) -> str {
         return "Choose Present to reopen it. The window stays blank until you review and publish again."
     }
     if x.mode == "stopped" {
-        return "Present opens a separate read-only window with a waiting screen. Choose Review, then Show to Players."
+        return "Present opens a separate read-only window. Players see a waiting screen until you approve a preview and choose Show to Players."
     }
     if !s.ctrl.trusted && x.mode != "stopped" {
         return "Player View may still show its last confirmed frame."
