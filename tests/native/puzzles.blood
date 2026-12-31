@@ -96,6 +96,179 @@ priv fn rune_pairs(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.body("note:result") == note && t.gm_data("receipt.get",by_key("save-result")) == obj().put("receipt",receipt)
 }
 
+priv fn toll_setup(name: str, clue: str, answer: str) -> J needs { std.sys.Fs, std.sys.Env } {
+    puzzle_config("toll-lock",0).s("packageId","toll-lock").n("packageVersion",1)
+        .s("name",name).s("clue",clue).s("answer",answer)
+}
+
+priv fn toll_symbol(board: u64, cell: u64) -> u64 {
+    let place: u64 = 1
+    for _ in 0..cell { place *= 5 }
+    board / place % 5
+}
+
+priv fn toll_glyph_row(tile: u64, row: u64) -> str {
+    let rows: [str; 6] = match tile {
+        0 => ["......", "..##..", ".#..#.", ".#..#.", "..##..", "......"]
+        1 => ["..####", ".##...", "##....", "##....", ".##...", "..####"]
+        2 => ["......", "..##..", "##..##", "......", "..##..", "##..##"]
+        3 => [".####.", "######", "##..##", "######", ".####.", "..##.."]
+        _ => ["..##..", ".####.", "######", ".####.", "..##..", ".#..#."]
+    }
+    rows[row].clone()
+}
+
+priv fn toll_color(tile: u64) -> str {
+    match tile {
+        0 => "34383c"
+        1 => "9e8750"
+        2 => "467d83"
+        3 => "9a5e39"
+        _ => "66577f"
+    }
+}
+
+priv fn toll_ink(tile: u64) -> str {
+    match tile {
+        0 => "f2d58c"
+        1 => "fff4cc"
+        2 => "eefbff"
+        3 => "fff3e4"
+        _ => "f7f0ff"
+    }
+}
+
+priv fn toll_etched(tile: u64, row: u64, column: u64) -> bool {
+    toll_glyph_row(tile,row).byte(column) == 35
+}
+
+priv fn toll_pixels(board: u64) -> str {
+    let pixels = ""
+    for row in 0..8 {
+        for cell in 0..4 {
+            let tile = toll_symbol(board,cell)
+            for column in 0..8 {
+                if row == 0 || row == 7 || column == 0 || column == 7 {
+                    pixels.push("121d30")
+                } else if toll_etched(tile,row-1,column-1) {
+                    pixels.push(toll_ink(tile))
+                } else {
+                    pixels.push(toll_color(tile))
+                }
+            }
+        }
+    }
+    pixels
+}
+
+priv fn toll_lock(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.baseline()
+    let unrelated = t.stage("map:b",B)
+    let stable = t.status()
+    assert stable.text("live") == frame_digest(A) && stable.text("stage") == unrelated.text("stage")
+
+    let clue = "PRIVATE CLUE Bellwater"
+    let answer = "1234"
+    let body = toll_setup("Bellwater gate",clue,answer)
+    let setup = obj().put("puzzlesetup:toll",body)
+    let saved = t.change("toll-setup",setup,guards(setup.keys(),"0"),true)
+    let persisted = t.state()
+    let request = saved_game("toll",saved.get("versions").text("puzzlesetup:toll"))
+    assert !request.raw().contains(clue) && !request.raw().contains(answer)
+
+    let started = t.control.call("puzzle.start",request)
+    let old = started.text("session")
+    assert token32(old) && started.yes("starting") && started.num("turn") == 0 && started.num("lights") == 0
+    assert !started.raw().contains(clue) && !started.raw().contains(answer)
+    let deadline = now()+6000
+    let game = t.control.get("puzzle.status")
+    while game.yes("starting") {
+        assert now() < deadline
+        OS.sleep(50)
+        t.quiet()
+        game = t.control.get("puzzle.status")
+        assert game.text("session") == old && game.num("turn") == 0 && game.num("lights") == 0
+    }
+    assert game == puzzle_status(old,0,0,false)
+    assert !game.raw().contains(clue) && !game.raw().contains(answer)
+
+    let cells: [u64; 10] = [0, 0, 0, 1, 1, 2, 3, 3, 3, 3]
+    let boards: [u64; 10] = [1, 2, 3, 8, 13, 38, 163, 288, 413, 538]
+    for turn in 0..cells.len() {
+        play_move(mut t,old,turn,cells[turn],boards[turn],false)
+    }
+    assert t.control.get("puzzle.status") == puzzle_status(old,10,538,false)
+    assert t.status() == stable && t.state() == persisted
+
+    let oldView = Plane { pixels: toll_pixels(538), width: 32, height: 8 }
+    let oldProof = t.stage_plane("puzzle:${old}_10",oldView,true)
+    let reviewed = t.status()
+    assert reviewed.yes("reviewed") && reviewed.text("live") == frame_digest(A)
+    t.control.deny("puzzle.reset",obj().s("session",old).n("turn",9),"conflict.version")
+    t.control.deny("puzzle.reset",obj().s("session","00000000000000000000000000000000").n("turn",10),"conflict.version")
+    assert t.control.get("puzzle.status") == puzzle_status(old,10,538,false)
+    assert t.status() == reviewed && t.state() == persisted
+
+    let reset = t.control.call("puzzle.reset",obj().s("session",old).n("turn",10))
+    let fresh = reset.text("session")
+    assert token32(fresh) && fresh != old && reset == puzzle_status(fresh,0,0,false).put("starting",flag(true))
+    let deadline = now()+6000
+    let game = t.control.get("puzzle.status")
+    while game.yes("starting") {
+        assert now() < deadline
+        OS.sleep(50)
+        t.quiet()
+        game = t.control.get("puzzle.status")
+        assert game.text("session") == fresh && game.num("turn") == 0 && game.num("lights") == 0
+    }
+    assert game == puzzle_status(fresh,0,0,false)
+    assert !game.raw().contains(clue) && !game.raw().contains(answer)
+    t.control.deny("puzzle.press",obj().s("session",old).n("turn",10).n("cell",0),"conflict.version")
+    t.control.deny("puzzle.reset",obj().s("session",old).n("turn",10),"conflict.version")
+    t.control.deny("presenter.resume",oldProof,"presenter.state")
+    t.control.deny("presenter.publish",oldProof,"presenter.state")
+    t.control.deny("presenter.stage",t.token().s("source","puzzle:${old}_10"),"conflict.version")
+    let afterReset = t.status()
+    assert afterReset.text("stage").is_empty() && afterReset.text("live") == frame_digest(A)
+    assert t.state() == persisted
+    t.quiet()
+
+    let unrelatedAgain = t.stage("map:b",B)
+    let stableAgain = t.status()
+    assert stableAgain.text("stage") == unrelatedAgain.text("stage") && stableAgain.text("live") == frame_digest(A)
+    play_move(mut t,fresh,0,0,1,false)
+    assert t.control.get("puzzle.status") == puzzle_status(fresh,1,1,false)
+    assert t.status() == stableAgain && t.state() == persisted
+
+    let freshView = Plane { pixels: toll_pixels(1), width: 32, height: 8, frame: 2 }
+    let freshProof = t.stage_plane("puzzle:${fresh}_1",freshView,true)
+    assert t.status().text("live") == frame_digest(A)
+    assert !t.status().raw().contains(clue) && !t.status().raw().contains(answer)
+    let _ = t.show("resume",freshProof,freshView)
+    assert t.status().text("live") == fingerprint(freshView.pixels,32,8)
+    assert t.state() == persisted
+
+    let displayed = t.status()
+    let solutionCells: [u64; 9] = [1, 1, 2, 2, 2, 3, 3, 3, 3]
+    let solutionBoards: [u64; 9] = [6, 11, 36, 61, 86, 211, 336, 461, 586]
+    for turn in 0..solutionCells.len() {
+        play_move(mut t,fresh,turn+1,solutionCells[turn],solutionBoards[turn],turn == 8)
+        assert t.status() == displayed && t.state() == persisted
+    }
+    let solvedStatus = t.control.get("puzzle.status")
+    assert solvedStatus == puzzle_status(fresh,10,586,true)
+    assert !solvedStatus.raw().contains(clue) && !solvedStatus.raw().contains(answer)
+    let solvedView = Plane { pixels: toll_pixels(586), width: 32, height: 8, frame: 3 }
+    let solvedProof = t.stage_plane("puzzle:${fresh}_10",solvedView,true)
+    assert t.status().text("live") == fingerprint(freshView.pixels,32,8)
+    assert !t.status().raw().contains(clue) && !t.status().raw().contains(answer)
+    let _ = t.show("publish",solvedProof,solvedView)
+    assert t.status().text("live") == fingerprint(solvedView.pixels,32,8)
+    finish_game(mut t,fresh)
+    assert t.status().text("live") == fingerprint(solvedView.pixels,32,8) && t.state() == persisted
+    t.quiet()
+}
+
 priv fn refresh_install(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
     let checkout = nested(root,"sources")
     dir("$checkout/scripts")
@@ -189,6 +362,7 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     play_move(mut t,next,0,0,1,false)
     finish_game(mut t,next)
     assert t.state() == restored
+    toll_lock(mut t)
 }
 
 priv fn puzzle_rejections(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
