@@ -31,9 +31,8 @@ priv fn requirement(f: Form) -> str {
     ""
 }
 
-priv fn status_height(s: State, c: client.State, stacked: bool) -> f32 {
+priv fn status_height(s: State, stacked: bool) -> f32 {
     let t = s.theme
-    if client.draft(c, s.editor, selected(s)).is_none() { return t.control }
     let room = record_controls(s)
     if s.form.base.id.starts_with("npc:") && !s.form.deleting { room -= portrait_height(s) + t.gap }
     let lines = ui.FontMetrics.fallback(t.scale).line_h() * 2.0 + 4.0
@@ -56,7 +55,7 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     let pair = std.f32.max(action_width(mut v, t, .Button, "Resolve conflict"),
         action_width(mut v, t, .Command, "Hide comparison"))
     let width = detail_width(s)
-    let height = status_height(s, c, width < fixed + group + 4.0 + pair)
+    let height = status_height(s, width < fixed + group + 4.0 + pair)
     let area = v.open_scroll("status", ui.Box { h: .Fixed { pt: height }, gap: 4.0 })
     defer v.end(move area)
     let id = selected(s)
