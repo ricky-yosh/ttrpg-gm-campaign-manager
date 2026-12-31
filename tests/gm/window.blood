@@ -326,7 +326,7 @@ priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
 }
 
 priv fn walk_surface(w: ui.Window) -> bool {
-    std.os.linux() && (w.mode is .Headless)
+    (std.os.linux() || std.os.macos()) && (w.mode is .Headless)
 }
 
 priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link)
@@ -358,14 +358,14 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         gesture_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
         return
     }
-    if std.os.linux() && (command.method == "window.record-preview" || command.method == "window.fields-start" || command.method == "window.seed-activity" ||
+    if command.method == "window.plan-open" ||
+        (std.os.linux() && (command.method == "window.record-preview" || command.method == "window.fields-start" || command.method == "window.seed-activity" ||
         command.method == "window.group-note" || command.method == "window.visit-note" || revising(command.method) ||
         command.method == "window.history-draft" || command.method == "window.notebook-start" ||
         command.method == "window.turn-start" || command.method == "window.stat-start" || command.method == "window.stat-instances-start" ||
-        command.method == "window.plan-open" ||
         command.method == "window.max-start" || command.method == "window.space-start" ||
         command.method == "window.restore-layout" || command.method == "window.stat-reopen" ||
-        command.method == "window.art-clean-open" || command.method == "window.art-loss-open") {
+        command.method == "window.art-clean-open" || command.method == "window.art-loss-open")) {
         let directory = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("walk.directory")
         if !directory.contains("/build/evidence/native/run-") { fail issue("walk.directory") }
         let queued = false

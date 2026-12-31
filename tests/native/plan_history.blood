@@ -171,7 +171,7 @@ priv fn site_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = start_trial(root,.Lab,false)
     let ready = prepare_site(mut t)
-    t.mode = if visible { .Lab } else { .Release }
+    t.mode = if visible || mac() { .Lab } else { .Release }
     t.window_probe = true
     let seed = t.reopen(ready,false)
     let board = seed.get("rows").get("map:m").get("body")

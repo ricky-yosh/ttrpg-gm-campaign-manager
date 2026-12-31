@@ -154,6 +154,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
     let slot = r.take_slot(index)
     let .Some(w) = move slot else { fail issue("probe.slot") }
     defer r.restore_slot(index, move w)
+    if host != 1 && w.sh.mode is .Headless { post(w.sh,ui.engine.EV_FOCUS,0,0,0)? }
     match action {
         .Click(id) => pointer(w, id, true)?
         .AuxiliaryClick(id) => pointer(w, id, true)?
@@ -712,7 +713,8 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             if action is .ConfirmKey(_,target) { revision = target }
             if action is .PlanButton("Apply to campaign") { revision += 1 }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
-            let name = if action is .Capture(shot) || action is .AuxiliaryCapture(shot) { shot.clone() }
+            let name = if action is .Capture(shot) { shot.clone() }
+                else if action is .AuxiliaryCapture(auxiliaryShot) { auxiliaryShot.clone() }
                 else if action is .ReconnectCard(_) { "record-rejoined" } else { "" }
             advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
             let sample = observe(mut r, s, input, name, directory)?

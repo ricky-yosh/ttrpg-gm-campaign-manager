@@ -1,5 +1,14 @@
 namespace desktop;
 
+priv const PLAN_NOTE_SEED: str = "private-context-sentinel /private/tmp/private-map.ppm"
+priv const PLAN_NOTE_APPEND: str = "Keep this draft."
+
+priv fn plan_note_expected() -> str {
+    let expected = PLAN_NOTE_SEED.clone()
+    expected.push(PLAN_NOTE_APPEND)
+    expected
+}
+
 priv fn plan_button(scene: ui.Scene<Msg>, label: str) -> ui.Id fails { contract.Problem } {
     let result = ui.Id.none()
     for id in scene.slab.v.decl.id {
@@ -23,7 +32,7 @@ priv fn plan_walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name:"plan-open", actions:[
             .Until(2), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
-            .Click(note), .Type("Keep this draft."), .Capture("plan-draft"),
+            .Click(note), .Key(63275,0), .Type(PLAN_NOTE_APPEND), .Capture("plan-draft"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(plans), .Capture("plan-offers"),
             .PlanButton("Plans 1"), .Capture("plan-list"),
             .PlanButton("Review "), .Capture("plan-comparison"),
@@ -111,21 +120,23 @@ priv fn plan_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     }
     if name == "plan-cleared" {
         if plan_button(scene,"Clear Undo/Redo")?.is_none() ||
-            plan_button(scene,"Confirm Clear Undo/Redo")?.is_some() { fail issue("probe.plan-cleared") }
+            !plan_button(scene,"Confirm Clear Undo/Redo")?.is_none() { fail issue("probe.plan-cleared") }
         return
     }
     if name == "plan-comparison" {
         let placement = false
         let entrance = false
         let apply = false
+        let reject = false
         for id in scene.slab.v.decl.id {
             if id.is_none() { continue }
             let label = accessible(scene,id)
             if label == "Place agent-copy at 20,10" { placement = true }
             if label == "door door · private" { entrance = true }
             if label == "Apply to campaign" { apply = true }
+            if label == "Reject proposal" { reject = true }
         }
-        if !placement || !entrance || !apply { fail issue("probe.plan-copy-review") }
+        if !placement || !entrance || !apply || !reject { fail issue("probe.plan-copy-review") }
     }
     if plan_prompt(name) {
         let verb = if name.starts_with("plan-undo-") { "Undo" } else { "Redo" }
@@ -146,8 +157,10 @@ priv fn plan_frame(s: State, sample: WalkObservation) -> bool {
     let name = sample.frame
     if name == "plan-draft" || name == "plan-draft-return" {
         let .Some(draft) = client.draft(s.c,s.active,"session:twelve") else { return false }
+        let note = std.json.decode<model.Prep>(draft.local) catch { std.json.Bad { .. } => return false }
+        let expected = plan_note_expected()
         return s.tab == .Records && gmforms.selected(s.forms) == "session:twelve" &&
-            draft.local.contains("Keep this draft.") && sample.caret == 16 && sample.anchor == 16
+            note.text == expected && sample.caret == expected.len && sample.anchor == expected.len
     }
     if name == "plan-cleared" || name == "plan-clear-prompt" {
         return s.auxiliary.settings.open && s.tab == .Map && s.reverse.is_none()

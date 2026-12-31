@@ -61,9 +61,8 @@ priv fn attach_window(mut t: Trial, fd: i32) needs { OS, std.sys.Env } {
     assert !t.debug && ((mac() && (suite == "gm" || suite == "gm-visible")) ||
         (std.os.linux() && suite == "gm-offscreen"))
     let (adapter, child) = pair(true)
-    let visible = suite == "gm-visible"
     let gm = command(t.root,[probe(suite),t.path.clone()])
-    if visible || suite == "gm-offscreen" { gm.set("CGM_TEST_GM_FRAMES",env("TRIAL_LOG")) }
+    gm.set("CGM_TEST_GM_FRAMES",env("TRIAL_LOG"))
     if suite == "gm-offscreen" {
         gm.set("VK_DRIVER_FILES",env("VK_DRIVER_FILES"))
         gm.set("XDG_RUNTIME_DIR",t.root)
