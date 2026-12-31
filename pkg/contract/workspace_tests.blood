@@ -1,0 +1,39 @@
+namespace contract;
+
+test "workspace summaries accept bounded closed numeric pane descriptors" {
+    let summary = WorkspaceSummary {
+        current: 2, workspaces: 3,
+        panes: [
+            WorkspacePane { index: 1, destination: .Records, active: false, path: [] },
+            WorkspacePane { index: 2, destination: .Map, active: true, path: [WorkspaceSplitStep { across: true, second: true }] },
+        ],
+    }
+    assert valid_workspace(summary)
+    assert workspace_text(summary) == "Workspace 2/3\nPane 1: records\nPane 2: map active path=R\n"
+}
+
+test "workspace summary rejects invalid indexes, ordering, active panes and path bounds" {
+    let summary = WorkspaceSummary { current: 1, workspaces: 1,
+        panes: [WorkspacePane { index: 1, destination: .Records, active: true }] }
+    assert valid_workspace(summary)
+    let bad = summary.clone()
+    bad.panes.push(WorkspacePane { index: 1, destination: .Map, active: true })
+    assert !valid_workspace(bad)
+    let too_many_steps: Vec<WorkspaceSplitStep> = []
+    for _ in 0..25 { too_many_steps.push(WorkspaceSplitStep { across: true, second: false }) }
+    assert !valid_workspace(WorkspaceSummary {
+        current: 1, workspaces: 1,
+        panes: [WorkspacePane { index: 1, destination: .Records, path: too_many_steps }],
+    })
+    assert !valid_workspace(WorkspaceSummary { current: 2, workspaces: 1 })
+}
+
+test "workspace summary text contains only closed ASCII labels and numbers" {
+    let summary = WorkspaceSummary { current: 1, workspaces: 1, omitted: 5,
+        panes: [WorkspacePane { index: 7, destination: .Settings, detached: true, path: [
+            WorkspaceSplitStep { across: false, second: true },
+        ] }] }
+    let text = workspace_text(summary)
+    assert text == "Workspace 1/1\nPane 7: settings detached path=B\nOmitted panes: 5\n"
+    for c in text.chars() { assert c < 128 }
+}

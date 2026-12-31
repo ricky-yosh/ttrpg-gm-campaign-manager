@@ -55,6 +55,18 @@ owner restart or a policy change. Keep the binding private.
    the intended caller and confirm to disconnect it. **Restore shared access**
    ends all delegations and enables shared local access again.
 
+To permit the bounded workspace summary, add only the `workspace.inspect`
+capability and the rule `{"operation":"workspace.inspect","target":"current"}`
+to a reviewed grant. Use this command with that binding:
+
+```sh
+campaign --package PATH --proof-stdin workspace summary
+```
+
+The summary reports workspace position, split paths and fixed destination kinds;
+it excludes labels and campaign content. Shared access and ordinary campaign
+read grants do not include it.
+
 Use `record list '{"kind":"map"}'`, `record version '{"id":"map:gate"}'`
 or `record inspect '{"id":"map:gate","fields":["name"]}'` for bounded
 reads. Full snapshots, feeds, search and broad activity require complete

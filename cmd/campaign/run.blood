@@ -63,7 +63,11 @@ priv fn execute(opts: Options) -> str needs { std.sys.Stdio, ipc.Native, diagnos
         }
         let session = connect(opts)?
         defer remote.close(move session)
-        if !catalog.allowed("catalog.methods", session.hello.capabilities) { return help(opts, []) }
+        if !catalog.allowed("catalog.methods", session.hello.capabilities) {
+            let methods: Vec<str> = []
+            if session.hello.capabilities.contains("workspace.inspect") { methods.push("workspace.inspect") }
+            return help(opts, methods)
+        }
         let raw = remote.request(mut session, "catalog.methods", "{}")?
         let methods = std.json.decode<Vec<str>>(raw) catch {
             std.json.Bad { .. } => fail contract.Problem { kind: "invalid.response" }
@@ -95,6 +99,7 @@ priv fn execute(opts: Options) -> str needs { std.sys.Stdio, ipc.Native, diagnos
     } else {
         remote.request(mut session, call.method, call.params)?
     }
+    if words[0] == "workspace" { return workspace_result(value, opts.json)? }
     render(value, opts.json || words[0] == "rpc")
 }
 
@@ -111,6 +116,8 @@ priv fn show_error(problem: contract.Problem, machine: bool) -> u8 needs { std.s
             "media.destination_exists" => "Destination already exists. Choose a new filename."
             "media.import_failed" => "Cannot read this image. Use a regular PNG, JPEG or binary P6 PPM file."
             "media.export_failed" => "Cannot export here. Choose a writable local folder outside any campaign."
+            "workspace.unavailable" => "The GM workspace is unavailable. Open the GM window and try again."
+            "workspace.disconnected" => "The GM workspace disconnected before the summary was ready. Try again."
             _ => failure(problem)
         }
         std.sys.Stdio.eprintln(message)

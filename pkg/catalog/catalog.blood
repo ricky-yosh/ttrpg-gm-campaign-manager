@@ -35,6 +35,7 @@ priv fn registry() -> Map<str, str> {
     entries.insert("history.query", "history.query")
     entries.insert("record.preview", "record.preview")
     entries.insert("gm.launch", "gm.launch")
+    entries.insert("workspace.inspect", "workspace.inspect")
     entries
 }
 
@@ -59,6 +60,7 @@ pub fn capabilities() -> Vec<str> {
             if !grants.contains(grant) { grants.push(grant.clone()) }
         }
     }
+    grants.retain { grant => grant != "workspace.inspect" }
     grants
 }
 
@@ -73,6 +75,7 @@ pub fn requirements(method: str) -> Vec<str> {
         return ["state.read", "state.write", "record.read", "media.read", "media.use", "media.write", method.clone()]
     }
     if method == "record.preview" { return ["record.preview", "state.read", "record.read"] }
+    if method == "workspace.inspect" { return ["workspace.inspect"] }
     let base = capability(method)
     if base.is_empty() { return [] }
     if base == "record.propose" { return ["record.propose", "state.read", "record.read"] }
@@ -164,6 +167,13 @@ priv fn specification(method: str) -> Spec fails { contract.Problem } {
             params: params([]), result: result([field("launched", BOOLEAN)]),
             effects: "Request a GM window from the owner. The caller retains ordinary access.",
         }
+        "workspace.inspect" => Spec {
+            params: params([]), result: workspace_summary_result(),
+            guards: "Requires the explicit workspace.inspect capability for the current workspace.",
+            effects: "Read the current workspace pane arrangement and active destination kind. Does not expose labels or campaign content.",
+            limits: "At most 64 pane descriptors, 24 split steps per pane, and 320 total panes.",
+            example: "{}",
+        }
         "record.get" | "npc.get" | "roster.get" | "receipt.get" | "history.status" | "activity.list" => read(method)?
         "media.metadata" | "media.get" | "media.put" | "media.getPart" | "media.exportPart" | "media.putPart" | "media.release" | "map.replaceImage" => media(method)?
         "map.site" | "assets.find" | "map.propose" | "map.inspect" | "map.cancel" => structure(method)?
@@ -233,6 +243,10 @@ priv fn description(method: str, source: str) -> str fails { contract.Problem } 
     }
     if method == "history.undo" || method == "history.redo" || method == "state.continue" {
         errors.push("history.expired")
+    }
+    if method == "workspace.inspect" {
+        errors.push("workspace.unavailable")
+        errors.push("workspace.disconnected")
     }
     std.json.encode(Description {
         source: source.clone(), method: method.clone(), authority: move grant, capabilities: requirements(method),

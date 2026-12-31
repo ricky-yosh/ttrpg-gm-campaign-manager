@@ -1,0 +1,88 @@
+namespace gmlayout;
+
+priv const SUMMARY_PANES: u64 = 64
+
+priv fn destination(binding: Binding) -> contract.WorkspaceDestination {
+    match binding.kind {
+        .Records => .Records
+        .Map => .Map
+        .Puzzle => .Puzzle
+        .Table => .Table
+        .Settings => .Settings
+    }
+}
+
+priv fn pane_destination(t: Tree, id: u64) -> contract.WorkspaceDestination {
+    for pane in t.panes {
+        if pane.id != id || pane.active == 0 { continue }
+        for tab in pane.tabs {
+            if tab.editor == pane.active { return destination(tab.binding) }
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn append_node(t: Tree, node: u64, active: u64, path: Vec<contract.WorkspaceSplitStep>,
+    mut out: Vec<contract.WorkspacePane>) {
+    for pane in t.panes {
+        if pane.id == node {
+            out.push(contract.WorkspacePane {
+                index: out.len() + 1, destination: pane_destination(t, node), active: node == active,
+                detached: false, path: path.clone(),
+            })
+            return
+        }
+    }
+    for split in t.splits {
+        if split.id != node { continue }
+        let first = path.clone()
+        first.push(contract.WorkspaceSplitStep { across: split.across, second: false })
+        append_node(t, split.first, active, first, mut out)
+        let second = path.clone()
+        second.push(contract.WorkspaceSplitStep { across: split.across, second: true })
+        append_node(t, split.second, active, second, mut out)
+        return
+    }
+}
+
+pub fn summary(s: State) -> contract.WorkspaceSummary {
+    let current: u64 = 0
+    for i in 0..s.tree.spaces.len() {
+        if s.tree.spaces[i].id == s.tree.current { current = i + 1; break }
+    }
+    let all: Vec<contract.WorkspacePane> = []
+    for space in s.tree.spaces {
+        if space.id == s.tree.current {
+            append_node(s.tree, space.root, space.active, [], mut all)
+            break
+        }
+    }
+    for detached in s.tree.detached {
+        if detached.space != s.tree.current { continue }
+        let path: Vec<contract.WorkspaceSplitStep> = []
+        let i = detached.ancestors.len()
+        while i > 0 {
+            i -= 1
+            let split = detached.ancestors[i]
+            let child = if i == 0 { detached.origin } else { detached.ancestors[i - 1].id }
+            path.push(contract.WorkspaceSplitStep { across: split.across, second: split.second == child })
+        }
+        all.push(contract.WorkspacePane {
+            index: all.len() + 1, destination: destination(detached.tab.binding), active: false,
+            detached: true, path,
+        })
+    }
+    let panes: Vec<contract.WorkspacePane> = []
+    let active_pane = all.filter { pane => pane.active }
+    for pane in all {
+        if !pane.active && panes.len() < SUMMARY_PANES - (if active_pane.is_empty() { 0 } else { 1 }) {
+            panes.push(pane.clone())
+        }
+    }
+    if active_pane.len() > 0 { panes.push(active_pane[0].clone()) }
+    panes.sort_by { a, b => if a.index < b.index { .Less } else if a.index > b.index { .Greater } else { .Equal } }
+    contract.WorkspaceSummary {
+        current, workspaces: s.tree.spaces.len(), panes, omitted: all.len() - panes.len(),
+    }
+}

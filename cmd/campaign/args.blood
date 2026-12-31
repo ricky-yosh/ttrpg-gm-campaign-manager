@@ -158,6 +158,7 @@ priv fn request(words: Vec<str>) -> Request fails { contract.Problem } {
             method: "catalog.describe", params: "{\"method\":${std.json.encode(words[1])}}",
         }
         "open" if count == 1 => Request { method: "gm.launch" }
+        "workspace" if count == 2 && words[1] == "summary" => Request { method: "workspace.inspect" }
         "head" if count == 1 => Request { method: "state.head" }
         "get" if count == 2 => by_id("record.get", words[1])
         "npc" => npc(words)?

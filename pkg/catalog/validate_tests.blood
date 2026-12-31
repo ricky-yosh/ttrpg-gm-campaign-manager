@@ -25,6 +25,15 @@ test "results require correct types and canonical versions but permit extensions
     assert !valid_result("unknown", "{}")
 }
 
+test "workspace result validation enforces bounds, closed enums and label-free shape" {
+    let good = r#"{"current":2,"workspaces":3,"panes":[{"index":1,"destination":"Map","active":true,"detached":false,"path":[{"across":true,"second":false}]}],"omitted":0}"#
+    assert valid_result("workspace.inspect", good)
+    assert !valid_result("workspace.inspect", good.replace("Map", "Campaign"))
+    assert !valid_result("workspace.inspect", good.replace("\"index\":1", "\"index\":0"))
+    assert !valid_result("workspace.inspect", good.replace("\"current\":2", "\"current\":4"))
+    assert !valid_result("workspace.inspect", "[]")
+}
+
 test "result validation checks nested receipts and history values" {
     let receipt = r#"{"key":"k","revision":"1","versions":{"note:n":"7"},"undoable":false}"#
     assert valid_result("campaign.edit", receipt)

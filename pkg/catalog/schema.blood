@@ -28,6 +28,10 @@ priv fn array(schema: str) -> str {
     "{\"type\":\"array\",\"items\":$schema}"
 }
 
+priv fn bounded_array(schema: str, maximum: u64) -> str {
+    "{\"type\":\"array\",\"items\":$schema,\"maxItems\":$maximum}"
+}
+
 priv fn typed_id(kinds: str) -> str {
     ID.replace("[a-z]{1,64}", "($kinds)")
 }
@@ -62,6 +66,24 @@ priv fn receipt() -> str {
         field("key", REQUIRED_TEXT), field("revision", VERSION),
         field("versions", versions()), field("undoable", BOOLEAN),
     ])
+}
+
+priv fn workspace_summary_result() -> str {
+    let path = bounded_array(object([
+        field("across", BOOLEAN), field("second", BOOLEAN),
+    ], true, ""), 24)
+    let pane = object([
+        field("index", r#"{"type":"integer","minimum":1,"maximum":320}"#),
+        field("destination", r#"{"enum":["None","Records","Map","Puzzle","Table","Settings"]}"#),
+        field("active", BOOLEAN), field("detached", BOOLEAN),
+        field("path", path),
+    ], true, "")
+    object([
+        field("current", r#"{"type":"integer","minimum":1,"maximum":64}"#),
+        field("workspaces", r#"{"type":"integer","minimum":1,"maximum":64}"#),
+        field("panes", bounded_array(pane, 64)),
+        field("omitted", r#"{"type":"integer","minimum":0,"maximum":320}"#),
+    ], true, "")
 }
 
 priv fn guarded(extra: Vec<Field>) -> str {
