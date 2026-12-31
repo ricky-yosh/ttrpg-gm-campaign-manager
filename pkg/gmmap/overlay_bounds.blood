@@ -2,29 +2,18 @@ namespace gmmap;
 
 priv const TOOL_SIZE: f32 = 36.0
 priv const ZOOM_SIZE: f32 = 32.0
-priv const GAP: f32 = 2.0
-priv const PAD: f32 = 6.0
+priv const GAP: f32 = 4.0
+priv const PAD: f32 = 4.0
+priv const ZOOM_PAD: f32 = 6.0
+priv const ZOOM_GAP: f32 = 2.0
 priv const INSET: f32 = 14.0
-
-priv struct RailMetrics {
-    side: f32 = TOOL_SIZE,
-    gap: f32 = GAP,
-}
-
-priv fn rail_metrics(s: State) -> RailMetrics {
-    let scale = s.theme.scale
-    if s.vertical || s.width < 1200.0 * scale || s.height < 680.0 * scale { return RailMetrics {} }
-    if s.width < 1400.0 * scale { return RailMetrics { side: 48.0, gap: gmstyle.space(.Inset) } }
-    RailMetrics { side: 56.0, gap: gmstyle.space(.Section) }
-}
 
 priv fn tool_rect(s: State) -> ui.Rect {
     let scale = s.theme.scale
     let inset = INSET * scale
     let count = (on_bar(s) + 2).to_f32()
-    let rail = rail_metrics(s)
-    let span = (2.0 * PAD + count * (rail.side + rail.gap) - rail.gap) * scale
-    let side = (2.0 * PAD + rail.side) * scale
+    let span = (2.0 * PAD + count * (TOOL_SIZE + GAP) - GAP) * scale
+    let side = (2.0 * PAD + TOOL_SIZE) * scale
     if s.vertical { return ui.Rect.new(inset, s.height - inset - span, side, span) }
     ui.Rect.new((s.width - span) / 2.0, s.height - inset - side, span, side)
 }
@@ -33,9 +22,9 @@ priv fn zoom_rect(s: State) -> ui.Rect {
     if !show_zoom(s) { return ui.Rect.zero() }
     let scale = s.theme.scale
     let inset = INSET * scale
-    let height = (2.0 * PAD + 3.0 * ZOOM_SIZE + 2.0 * GAP) * scale
+    let height = (2.0 * ZOOM_PAD + 3.0 * ZOOM_SIZE + 2.0 * ZOOM_GAP) * scale
     let top = if s.vertical || s.width < 490.0 * scale { inset } else { s.height - inset - height }
-    ui.Rect.new(inset, top, (ZOOM_SIZE + 2.0 * PAD) * scale, height)
+    ui.Rect.new(inset, top, (ZOOM_SIZE + 2.0 * ZOOM_PAD) * scale, height)
 }
 
 priv fn quiet_stack(s: State) -> bool {
@@ -72,7 +61,7 @@ priv fn sheet_rect(s: State) -> ui.Rect {
         return ui.Rect.new(right - width, pad, width, std.f32.min(height, content))
     }
     if popup(s) {
-        let anchor = tools.right() - (PAD + rail_metrics(s).side * 0.5) * scale + width * 0.5
+        let anchor = tools.right() - (PAD + TOOL_SIZE * 0.5) * scale + width * 0.5
         right = if s.vertical { tools.right() + 16.0 * scale + width } else { std.f32.min(right, anchor) }
         let basic = on_bar(s) == 6 && zoom_pad(s) && s.tool == .Move && s.marker.is_empty() && s.ids.len() <= 1
         let short: f32 = if s.layers.layer.is_empty() { 204.0 } else { 234.0 }

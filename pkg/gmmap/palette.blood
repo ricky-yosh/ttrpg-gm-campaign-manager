@@ -57,8 +57,7 @@ priv fn instrument(tool: Tool) -> str {
 
 priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    let metrics = rail_metrics(s)
-    let side = metrics.side * t.scale
+    let side = TOOL_SIZE * t.scale
     let count = on_bar(s)
     let list = [Tool.Move, .Pan, .Reveal, .Conceal, .Author]
     let ready = client.ready(c)
@@ -93,7 +92,7 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
     let (axis, mark) = if s.vertical { ("Horizontal", "arrow.left.arrow.right") }
         else { ("Vertical", "arrow.up.arrow.down") }
     gmstyle.icon(mut v, t, "orientation", mark, "Use $axis tools", false, side, send(.Orientation))
-    let indirect = metrics.side > TOOL_SIZE && (s.tool is .Paint | .Erase | .Artwork)
+    let indirect = s.tool is .Paint | .Erase | .Artwork
     let expanded: u8 = if s.more { ui.EXPANDED } else { 0 }
     if indirect {
         gmstyle.active_tool_menu(mut v, t, "more", instrument(s.tool), "More map tools",
@@ -149,15 +148,15 @@ priv fn palette<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
         pad: ui.Insets.all(PAD * t.scale), gap: GAP * t.scale, snap: true,
     }
     v.col("dock", anchored(tools)) { mut v =>
-        let row = ui.Box { gap: rail_metrics(s).gap * t.scale, ..bar }
-        let rail = if s.vertical { v.open_col("tools", row) } else { v.open_row("tools", row) }
+        let rail = if s.vertical { v.open_col("tools", bar) } else { v.open_row("tools", bar) }
         choices(s, c, false, mut v, send)
         v.end(move rail)
     }
     let zoom = zoom_rect(s)
     if zoom.w > 0.0 {
         v.col("zoom", anchored(zoom)) { mut v =>
-            v.col("actions", ui.Box { w: .Fixed { pt: zoom.w }, h: .Fixed { pt: zoom.h }, ..bar }) { mut v =>
+            v.col("actions", ui.Box { w: .Fixed { pt: zoom.w }, h: .Fixed { pt: zoom.h },
+                pad: ui.Insets.all(ZOOM_PAD * t.scale), gap: ZOOM_GAP * t.scale, ..bar }) { mut v =>
                 let side = ZOOM_SIZE * t.scale
                 gmstyle.icon(mut v, t, "in", "plus", "Zoom in", false, side, send(.Zoom(true)))
                 gmstyle.icon(mut v, t, "fit", "arrow.up.left.and.arrow.down.right", "Fit map", false, side, send(.Fit))
