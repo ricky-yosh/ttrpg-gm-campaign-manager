@@ -16,7 +16,7 @@ priv fn workspace_walk() -> Vec<WalkPhase> {
         .child("zoom").child("actions").child("in").child("action")
     [
         WalkPhase { name:"space-start", actions:[
-            .Until(1), .Click(records_root().child("browser").child("index").child("session:twelve").child("action")),
+            .Until(1), .Resize(1180,760), .Click(records_root().child("browser").child("index").child("session:twelve").child("action")),
             .Click(note), .Type("Return to the mill."), .Key('a',1), .Capture("space-note"),
             .Click(title), .Capture("space-title-nav"), .Key(27,0),
             .Key('k',1), .Type("New workspace"), .Key(13,0), .Capture("space-create"),
@@ -159,7 +159,7 @@ priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contr
     if bar.bottom() > body.y || bar.bottom() > side.y { fail issue("probe.overlap-$name") }
     for ws in t.spaces {
         let id = nav.child("space-${ws.id}").child("icon").child("action")
-        let label = if ws.id == 1 { "World · Globe" } else { "Prep · Book" }
+        let label = if ws.id == 1 { "Workspace · World · Globe" } else { "Workspace · Prep · Book" }
         let .Some(node) = scene.a11y.node(id) else { fail issue("probe.nav-node-$name") }
         if scene.control(id).is_none() || accessible(scene,id) != label ||
             ((node.flags & ui.SELECTED) != 0) != (ws.id == t.current) { fail issue("probe.nav-choice-$name") }
