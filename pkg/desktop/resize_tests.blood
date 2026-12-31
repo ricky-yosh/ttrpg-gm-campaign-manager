@@ -12,28 +12,73 @@ priv fn check_resized_controls(mut runner: ui.app.Runner<u64, Msg>, id: u64, res
     else { assert scene.slab.v.fields.is_empty() && scene.slab.v.msgs.is_empty() }
 }
 
-test "private windows shrink to a strip and restore focus and drafts without changing paused output" {
+priv fn resume_display(mut s: State, mut h: HeldDisplay) fails { contract.Problem } {
+    let request = command(s.table, observed(s.table, .Resume), 100)?
+    assert request.method == "presenter.resume"
+    let result = presenter.handle(mut h.owner, 7, 100, request.method, request.params, "",
+        presenter.Candidate {}, s.c.cache.rows, display_digest)?
+    response(mut s, gmview.Reply { method: request.method, value: result }, 100)?
+    let frames = presenter.take_output(mut h.owner)
+    assert frames.len() == 1
+    let shown = presenter.receive(mut h.player, frames[0], 100, display_digest)?
+    assert shown.redraw
+    presenter.applied(mut h.player, shown.ack, 100)?
+    presenter.ack(mut h.owner, shown.ack, 100)?
+    h.status = presenter.status(h.owner, s.c.cache.rows)
+    status_update(mut s.table, "presenter.status", h.status)?
+    assert h.status.mode == "running" && !h.status.pending
+}
+
+priv fn assert_display_unchanged(s: State, mut h: HeldDisplay, status: presenter.Status,
+    player_pixels: str, live_pixels: str, preview_pixels: str) {
+    assert s.table.current == status && presenter.status(h.owner, s.c.cache.rows) == status
+    assert presenter.image(h.player).pixels == player_pixels
+    assert presenter.selected(h.owner, "presenter.live").pixels == live_pixels
+    assert presenter.selected(h.owner, "presenter.preview").pixels == preview_pixels
+    assert presenter.take_output(mut h.owner).is_empty() && presenter.pending(h.player).ack.is_empty()
+}
+
+test "live and paused output survive repeated editing and tiny resizes in both private windows" {
     provide { ui.WindowHost, routing.Native } {
-        let s = activity_desk(1180.0)?
-        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
-        defer runner.close()
-        let (main, side) = shield_pair(mut s, mut runner)?
-        let held = hold_display(mut s)?
-        for owner in [main, side] {
-            let _ = write_sibling(mut s, mut runner, owner, "Mara", "Ag")?
-            sibling_frame(mut s, mut runner)
-            feedback(mut s, mut runner, 100)
-            let drafts = s.c.drafts.clone()
-            let tree = s.layout.tree.clone()
-            let revision = s.c.cache.cursor
-            for (w, h) in [(1i32, 640i32), (800, 1), (1, 1)] {
-                sibling_resize(mut s, mut runner, owner, w, h)?
-                feedback(mut s, mut runner, 101)
-                check_resized_controls(mut runner, owner.host, false)?
-                sibling_resize(mut s, mut runner, owner, 1180, 760)?
-                check_resized_controls(mut runner, owner.host, true)?
-                assert s.c.drafts == drafts && s.c.cache.cursor == revision && s.layout.tree == tree
-                assert_held(s, mut held)
+        for live in [false, true] {
+            let s = activity_desk(1180.0)?
+            let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+            defer runner.close()
+            let (main, side) = shield_pair(mut s, mut runner)?
+            let held = hold_display(mut s)?
+            if live { resume_display(mut s, mut held)? }
+            let status = held.status.clone()
+            let playerPixels = presenter.image(held.player).pixels.clone()
+            let livePixels = presenter.selected(held.owner, "presenter.live").pixels.clone()
+            let previewPixels = presenter.selected(held.owner, "presenter.preview").pixels.clone()
+            assert status.mode == if live { "running" } else { "paused" }
+            assert !playerPixels.is_empty()
+            for owner in [main, side] {
+                let input = write_sibling(mut s, mut runner, owner, "Mara", "Ag")?
+                sibling_frame(mut s, mut runner)
+                feedback(mut s, mut runner, 100)
+                let drafts = s.c.drafts.clone()
+                let tree = s.layout.tree.clone()
+                let revision = s.c.cache.cursor
+                assert client.input(s.c, owner.editor) == input
+                for _ in 0..2 {
+                    for (w, h) in [(1i32, 640i32), (800, 1), (1, 1)] {
+                        for restored in [false, true] {
+                            let width = if restored { 1180 } else { w }
+                            let height = if restored { 760 } else { h }
+                            sibling_resize(mut s, mut runner, owner, width, height)?
+                            feedback(mut s, mut runner, if restored { 102 } else { 101 })
+                            check_resized_controls(mut runner, owner.host, restored)?
+                            assert s.c.drafts == drafts && s.c.cache.cursor == revision && s.layout.tree == tree
+                            assert client.input(s.c, owner.editor) == input
+                            if live {
+                                assert_display_unchanged(s, mut held, status, playerPixels, livePixels, previewPixels)
+                            } else {
+                                assert_held(s, mut held)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
