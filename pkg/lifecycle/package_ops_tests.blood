@@ -58,7 +58,7 @@ test "offline demo creation installs a playable private graph and refuses to rep
         let session = std.json.decode<model.Prep>(demo_body(first, "session:the-bell-below")?) catch {
             _ => fail corrupt()
         }
-        assert session.name == "Start here: The Bell Below"
+        assert session.name == "The Bell Below"
         assert session.links == ["npc:mara-vale", "npc:orin-pike", "map:bellwater-ford", "encounter:bellwater-watch"]
         let note = std.json.decode<model.Note>(demo_body(first, "note:first-night")?) catch {
             _ => fail corrupt()
@@ -79,6 +79,7 @@ test "offline demo creation installs a playable private graph and refuses to rep
         let lock = std.json.decode<model.PuzzleSetup>(demo_body(first, "puzzlesetup:tollhouse-lock")?) catch {
             _ => fail corrupt()
         }
+        assert lock.name == "Bellwater Lock" && session.text.contains(lock.name)
         assert lock.packageId == "toll-lock" && lock.packageVersion == 1 && lock.setting == 0
         let game = puzzle.open_setup(puzzle.Launch { digest: lock.digest, setting: lock.setting }, lock.answer)?
         assert lock.answer == "3214" && !lock.clue.contains(lock.answer)
