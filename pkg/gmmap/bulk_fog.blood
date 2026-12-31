@@ -1,0 +1,33 @@
+namespace gmmap;
+
+priv fn bulk_fog_limits(m: maps.MapRecord) fails { contract.Problem } {
+    if m.fogWidth == 0 || m.fogHeight == 0 || m.fogWidth > 4096 || m.fogHeight > 4096 ||
+        m.fogHeight > maps.MAX_RUNS || m.fogWidth * m.fogHeight > maps.MAX_AREA {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+}
+
+pub fn bulk_fog(mut s: State, c: client.State, ctx: gmview.Context, value: u64)
+    -> gmview.Effect fails { contract.Problem } {
+    if value > 1 { fail contract.Problem { kind: "invalid.params" } }
+    check_tools(s, c, ctx)?
+    if s.gesture.active { cancel(mut s) }
+    if s.board.fog.is_empty() {
+        s.status = "Add a fog layer in Records to change the whole map."
+        return .None
+    }
+    bulk_fog_limits(s.board.map)?
+    let brush = maps.begin_brush(binding(ctx), c.cache.rows, s.board.fog, value, 4096)?
+    let center = maps.Sample {
+        x: s.board.map.width.to_f64() / 2.0,
+        y: s.board.map.height.to_f64() / 2.0,
+    }
+    brush.sample(center)?
+    let .Some(stroke) = brush.release(binding(ctx), c.cache.rows, ctx.key, center)? else {
+        s.status = if value == 1 { "Fog is already revealed." } else { "Fog is already concealed." }
+        return .None
+    }
+    let method = "fog.edit"
+    s.status = ""
+    .Call { method, params: std.json.encode(stroke), key: ctx.key.clone() }
+}
