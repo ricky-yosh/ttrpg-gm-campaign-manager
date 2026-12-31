@@ -158,6 +158,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .VisitLink => route_link(mut s, mut cmds)?
         .Form(m) => {
             if m is .ViewActivity { open_activity(mut s, mut cmds); resize(mut s); return }
+            if m is .ViewMaps {
+                if s.hosts.dispatch.host > 1 { navigate(mut s, .Map) }
+                else { layout_update(mut s, .Destination("Maps"), mut cmds) }
+                return
+            }
             if m is .PickPortrait && s.tab != .Records { fail issue("access.denied") }
             if m is .Portrait { id, focus } {
                 if gmlayout.host(s.layout, s.active) != 1 || s.tab != .Records || id != gmforms.selected(s.forms) { fail issue("access.denied") }

@@ -80,7 +80,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
     s.saveIssue = ""
     let group = msg is .SaveGroup
     match move msg {
-        .ViewActivity => fail contract.Problem { kind: "access.denied" }
+        .ViewActivity | .ViewMaps => fail contract.Problem { kind: "access.denied" }
         .Follow(link) => { activate_link(mut s, c, ctx, link, .None); return .None }
         .ReturnLink => { return_link(mut s, mut c, ctx)?; return .None }
         .ResumeLink(editor) => {

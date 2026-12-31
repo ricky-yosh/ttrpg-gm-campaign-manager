@@ -29,6 +29,8 @@ test "fresh Records explains first steps and opens only a private session or NPC
     assert scene.control(actions.child("empty-npc")).is_some()
     assert_action_bounds(scene, actions.child("empty-session"), 320.0, 640.0)?
     assert_action_bounds(scene, actions.child("empty-npc"), 320.0, 640.0)?
+    assert_action_bounds(scene, actions.child("empty-maps"), 320.0, 640.0)?
+    assert scene.a11y.speak(actions.child("empty-maps")).contains("Open Maps")
     assert a.c.drafts.is_empty() && a.c.cache.cursor == 2 && !a.sent
     scene.input_with(mut a, .Focus(actions.child("empty-session")), scene_draw, scene_update)
     scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
@@ -84,7 +86,8 @@ test "blocked Records sync explains recovery and disables creation" {
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(index.child("empty")).contains("Campaign sync is blocked")
     assert scene.a11y.speak(index.child("empty")).contains("Reopen the campaign")
-    assert scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+    assert scene.control(index.child("empty-actions").child("empty-maps")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
         scene.control(index.child("empty-actions").child("empty-npc")).is_none()
     assert scene.control(browser.child("heading").child("new")).is_none()
     assert a.c.drafts.is_empty() && !a.sent
@@ -104,7 +107,8 @@ test "unavailable GM access explains recovery and keeps an empty private campaig
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(index.child("empty")).contains("GM access unavailable")
     assert scene.a11y.speak(index.child("empty")).contains("Reopen the campaign")
-    assert scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+    assert scene.control(index.child("empty-actions").child("empty-maps")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
         scene.control(index.child("empty-actions").child("empty-npc")).is_none()
     assert scene.control(browser.child("heading").child("new")).is_none()
     assert a.c.drafts.is_empty() && a.c.cache.cursor == 2 && !a.sent
@@ -150,7 +154,8 @@ test "Records do not show a campaign-empty state before sync is ready" {
     let index = records_root().child("browser").child("index")
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(index.child("empty")).contains("Waiting for current campaign records")
-    assert scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+    assert scene.control(index.child("empty-actions").child("empty-maps")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
         scene.control(index.child("empty-actions").child("empty-npc")).is_none()
     assert a.c.drafts.is_empty() && !a.sent
 }

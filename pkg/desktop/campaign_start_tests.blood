@@ -62,6 +62,26 @@ test "an ordinary blank campaign opens on actionable Records and exposes Maps in
     assert s.c.drafts.is_empty() && s.c.cache.cursor == 2 && s.press.is_none() && s.ordinary.is_none()
 }
 
+test "the start screen opens Maps directly by keyboard without creating data or starting presentation" {
+    let s = empty_campaign(1120.0, 760.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let actions = start_records(s).child("empty-actions")
+    let maps = actions.child("empty-maps")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(npc) = scene.rect_of(actions.child("empty-npc")) else { fail mismatch() }
+    let .Some(button) = scene.rect_of(maps) else { fail mismatch() }
+    assert npc.w == button.w && npc.h == button.h && npc.right() < button.x
+    assert scene.a11y.speak(maps).contains("Open Maps")
+    scene.input_with(mut s, .Focus(maps), command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    assert s.tab == .Map && gmlayout.binding(s.layout, s.active).kind == .Map
+    assert s.c.drafts.is_empty() && s.c.cache.cursor == 2 && s.table.current == stopped()
+    assert s.privateCall.is_none() && s.press.is_none() && s.ordinary.is_none()
+}
+
 test "the first session action creates a private draft only after explicit activation" {
     let s = empty_campaign(1120.0, 760.0)?
     let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
