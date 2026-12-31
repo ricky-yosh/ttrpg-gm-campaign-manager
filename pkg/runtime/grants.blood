@@ -133,6 +133,7 @@ priv fn manage(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.
     if call.method == "access.revoke" {
         let caller = parameters<Revoke>(call.params)?.caller
         if !caller.starts_with("delegate-") { fail problem("invalid.params") }
+        work_clear_caller(mut clients, mut server, caller)
         if clients.delivering == caller { end_delivery(mut clients, mut server, true) }
         clients.scopes.retain { _, scope => scope.caller != caller }
         detach(mut clients, mut server, mut owner, caller)
@@ -144,6 +145,7 @@ priv fn manage(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.
             engine.set_restricted(mut owner, session, requested)?
             clients.policy = engine.policy(owner)
             clients.restricted = requested
+            work_clear_all(mut clients, mut server)
             end_delivery(mut clients, mut server, true)
             clients.scopes.clear()
             detach(mut clients, mut server, mut owner, "")

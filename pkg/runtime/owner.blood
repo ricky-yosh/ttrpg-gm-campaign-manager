@@ -84,9 +84,11 @@ priv fn serve_loop<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut
 priv fn disconnected(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, id: u64)
     needs { ipc.Native, puzzlerun.Native } {
     if id == clients.gm {
+        work_clear_all(mut clients, mut server)
         end_delivery(mut clients, mut server, true)
         close_control(mut clients, mut server)
     }
+    work_disconnected(mut clients, mut server, id, ipc.now_ms())
     let _ = clients.pending.remove(id)
     let _ = clients.watchers.remove(id)
     if clients.connections.remove(id) is .Some(session) {
@@ -186,6 +188,7 @@ priv fn handle<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
         wire.result(call.id, value)?
     } catch {
         e => {
+            work_rejected(mut clients, mut server, event.id, e.kind, ipc.now_ms())
             let frame = wire.error(call.id, e)
             if e.kind == "ipc.identity" || e.kind == "storage.unknown" || e.kind == "storage.corrupt" {
                 let _ = ipc.send(mut server, event.id, frame)
@@ -217,6 +220,7 @@ priv fn invoke<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
         let auth = login(mut clients, event, call.params)?
         if !clients.evicted.is_empty() {
             let old = std.mem.take(mut clients.evicted)
+            work_clear_caller(mut clients, mut server, old)
             detach(mut clients, mut server, mut owner, old)
         }
         engine.connected(mut owner, auth.session)?
@@ -236,10 +240,18 @@ priv fn invoke<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
     if session.role != "gm" && !exposed(session, call.method) { fail problem("access.denied") }
     if call.method == "gm.launch" { return launch_gm(mut clients, mut server, call.params)? }
     let now = ipc.now_ms()
+    work_start(mut clients, mut server, session, call.method, now)
+    let revision = engine.revision(owner)
     let result = engine.dispatch(mut owner, session, call.method, call.params, now) { key =>
         before_commit(mut host, server, key)
     }?
-    if call.method == "state.watch" { let _ = clients.watchers.insert(event.id) }
+    if work_eligible(session, call.method) {
+        let outcome = if call.method == "proposal.submit" || call.method == "proposal.replace" || call.method == "map.propose" { contract.AgentWorkState.Offered }
+            else if engine.revision(owner) > revision { contract.AgentWorkState.Saved }
+            else { contract.AgentWorkState.Completed }
+        work_finish(mut clients, mut server, event.id, outcome, engine.revision(owner), ipc.now_ms())
+    }
+    if call.method == "state.watch" { watch_work(mut clients, mut server, event.id)? }
     if call.method == "presenter.start" {
         clients.player = launch_player(mut host, mut server) catch {
             e => {

@@ -151,6 +151,39 @@ test "an oversized watch blocks retries, preserving local state" {
     assert !pump(mut f.link, mut f.client, 99999, true).ready && f.input.len() == 0
 }
 
+test "owner work notices pass through the private GM data worker independently of revision changes" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let receiving = contract.AgentWork {
+        id: "work-a", agent: "agent-a", state: .Receiving, startedAt: 1000, updatedAt: 1000,
+    }
+    assert f.output.try_send(Event {
+        generation: 1, method: "agent.work", value: std.json.encode(receiving),
+    }).is_ok()
+    let first = pump(mut f.link, mut f.client, 1001, false)
+    assert first.work.len() == 1 && first.work[0].state == .Receiving &&
+        first.work[0].agent == "agent-a" && first.ready && first.binding.connection == 1
+    assert f.client.cache.cursor == 0 && client.entries(f.client).is_empty()
+    let saved = contract.AgentWork {
+        id: receiving.id.clone(), agent: receiving.agent.clone(), state: .Saved,
+        startedAt: 1000, updatedAt: 1020, revision: "1",
+    }
+    assert f.output.try_send(Event {
+        generation: 1, method: "agent.work", value: std.json.encode(saved),
+    }).is_ok()
+    let second = pump(mut f.link, mut f.client, 1021, false)
+    assert second.work.len() == 1 && second.work[0].state == .Saved &&
+        second.work[0].revision == "1" && second.ready && f.client.cache.cursor == 0
+    let cleared = contract.AgentWork { agent: "agent-a", state: .Cleared }
+    assert f.output.try_send(Event {
+        generation: 1, method: "agent.work", value: std.json.encode(cleared),
+    }).is_ok()
+    let third = pump(mut f.link, mut f.client, 1022, false)
+    assert third.work.len() == 1 && third.work[0].state == .Cleared &&
+        third.work[0].agent == "agent-a" && third.ready && f.client.cache.cursor == 0
+}
+
 priv fn created(n: u64) -> contract.Group {
     let id = "npc:n$n"
     let access = contract.Access { policy: "1", object: "private" }

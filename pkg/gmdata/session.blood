@@ -8,6 +8,7 @@ pub struct Update {
     pub editor: u64 = 0,
     pub reply: Option<gmview.Reply> = .None,
     pub release: Option<ReleaseResult> = .None,
+    pub work: Vec<contract.AgentWork> = [],
     pub error: str = "",
 }
 
@@ -29,6 +30,7 @@ priv struct Data {
     preview: Option<PreviewRead> = .None,
     releaseKey: str = "",
     releaseResult: Option<ReleaseResult> = .None,
+    work: Vec<contract.AgentWork> = [],
     pending: Pending = Pending {},
     reply: Option<gmview.Reply> = .None,
 }
@@ -109,6 +111,17 @@ priv fn receive(mut link: Link, mut c: client.State, event: Event, nowMs: u64) -
     if event.method == "state.changed" {
         if !event.error.is_empty() { fail problem(event.error) }
         return observe(mut link, mut c, decode<sync.Head>(event.value)?)?
+    }
+    if event.method == "agent.work" {
+        if !event.error.is_empty() { fail problem(event.error) }
+        let work = decode<contract.AgentWork>(event.value)?
+        if link.state.work.len() >= 64 {
+            let _ = link.state.work.remove(0) catch {
+                std.NotFound { .. } => contract.AgentWork { agent: "", state: .Cleared }
+            }
+        }
+        link.state.work.push(work)
+        return true
     }
     if event.method != link.state.waiting { fail problem("invalid.response") }
     link.state.waiting = ""
@@ -225,5 +238,6 @@ pub fn pump(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) -> Upd
     Update {
         changed, binding: link.state.binding.clone(), ready: ready(link, c),
         proposals: proposals && !c.cache.stale && !c.shielded, editor, reply, release, error,
+        work: std.mem.take(mut link.state.work),
     }
 }

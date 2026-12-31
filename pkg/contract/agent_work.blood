@@ -1,0 +1,23 @@
+namespace contract;
+
+@derive(Copy, std.Eq, std.Json)
+pub enum AgentWorkState {
+    Receiving
+    Saved
+    Completed
+    Offered
+    Rejected
+    Unknown
+    Cleared
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct AgentWork {
+    pub id: str = "",
+    pub agent: str,
+    pub state: AgentWorkState,
+    pub startedAt: u64 = 0,
+    pub updatedAt: u64 = 0,
+    pub revision: str = "",
+}

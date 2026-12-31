@@ -2,11 +2,16 @@ namespace remote;
 
 priv const TIMEOUT_MS: u64 = 30000
 
+pub struct Event {
+    pub method: str,
+    pub value: str,
+}
+
 pub linear struct Session {
     pub client: ipc.Client,
     pub hello: wire.Hello,
     priv sequence: u64 = 0,
-    priv pending: str = "",
+    priv pending: Vec<Event> = [],
     priv usable: bool = true,
 }
 
@@ -90,26 +95,44 @@ priv fn bound(hello: wire.Hello, json: str) -> bool {
     } catch { std.json.Bad { .. } => false }
 }
 
-priv fn hint(frame: str, hello: wire.Hello) -> str fails { contract.Problem } {
+priv fn hint(frame: str, hello: wire.Hello) -> Event fails { contract.Problem } {
     let event = wire.parse_request(frame) catch { contract.Problem { .. } => fail malformed() }
-    if !event.id.is_empty() || event.method != "state.changed" ||
-        !catalog.valid_result("state.head", event.params) || !bound(hello, event.params) {
-        fail malformed()
+    if !event.id.is_empty() { fail malformed() }
+    if event.method == "state.changed" {
+        if !catalog.valid_result("state.head", event.params) || !bound(hello, event.params) { fail malformed() }
+        return Event { method: event.method, value: event.params.clone() }
     }
-    event.params
+    if event.method == "agent.work" {
+        let work = std.json.decode<contract.AgentWork>(event.params) catch {
+            std.json.Bad { .. } => fail malformed()
+        }
+        if work.agent.len() > 128 || work.id.len() > 128 || work.startedAt > work.updatedAt ||
+            (work.state == .Cleared && !work.id.is_empty()) ||
+            (work.state != .Cleared && (work.agent.is_empty() || work.id.is_empty())) {
+            fail malformed()
+        }
+        if work.state == .Saved {
+            let revision = contract.version(work.revision) catch { contract.Problem { .. } => fail malformed() }
+            if revision == 0 { fail malformed() }
+        } else if !work.revision.is_empty() {
+            fail malformed()
+        }
+        return Event { method: event.method, value: std.json.encode(work) }
+    }
+    fail malformed()
 }
 
-pub fn poll(mut session: Session, timeoutMs: u64) -> str needs { ipc.Native } fails { contract.Problem } {
+pub fn poll(mut session: Session, timeoutMs: u64) -> Option<Event> needs { ipc.Native } fails { contract.Problem } {
     if !session.usable { fail contract.Problem { kind: "ipc.closed" } }
-    if !session.pending.is_empty() { return std.mem.take(mut session.pending) }
+    if !session.pending.is_empty() { return .Some(session.pending.remove(0) ?? Event { method: "", value: "" }) }
     errdefer { session.usable = false }
     let frame = ipc.read(mut session.client, timeoutMs) catch {
         e => {
-            if e.kind == "ipc.timeout" { return "" }
+            if e.kind == "ipc.timeout" { return .None }
             fail e
         }
     }
-    hint(frame, session.hello)?
+    .Some(hint(frame, session.hello)?)
 }
 
 priv fn lost(method: str, problem: contract.Problem) -> contract.Problem {
@@ -117,6 +140,12 @@ priv fn lost(method: str, problem: contract.Problem) -> contract.Problem {
         return contract.Problem { kind: "write.uncertain" }
     }
     problem.clone()
+}
+
+priv fn queue_hint(mut events: Vec<Event>, move update: Event) fails { contract.Problem } {
+    if update.method == "state.changed" { events.retain { old => old.method != "state.changed" } }
+    if events.len() >= 64 { fail contract.Problem { kind: "ipc.closed" } }
+    events.push(move update)
 }
 
 priv fn receive(mut session: Session, deadline: u64) -> str needs { ipc.Native } fails { contract.Problem } {
@@ -128,7 +157,8 @@ priv fn receive(mut session: Session, deadline: u64) -> str needs { ipc.Native }
             std.json.Bad { .. } => fail malformed()
         }
         if hasMethod.is_none() { return frame }
-        session.pending = hint(frame, session.hello)?
+        let update = hint(frame, session.hello)?
+        queue_hint(mut session.pending, move update)?
     }
     fail malformed()
 }

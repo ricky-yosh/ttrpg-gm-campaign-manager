@@ -52,15 +52,21 @@ priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Chan
                         return
                     }
                 }
-                if !hint.is_empty() && output.send(Event { generation, method: "state.changed", value: hint }).is_err() {
-                    return
+                if hint is .Some(update) {
+                    if output.send(Event { generation, method: update.method, value: update.value }).is_err() { return }
                 }
             }
         } else {
-            event.value = remote.poll(mut session, 16) catch {
-                e => { event.error = e.kind; "" }
+            let update = remote.poll(mut session, 16) catch {
+                e => { event.error = e.kind; .None }
             }
-            if event.value.is_empty() && event.error.is_empty() { continue }
+            let .Some(update) = update else {
+                if event.error.is_empty() { continue }
+                let _ = output.send(move event)
+                return
+            }
+            event.method = update.method
+            event.value = update.value
         }
         let failed = transport(event.error) || (event.method == "state.changed" && !event.error.is_empty())
         if output.send(move event).is_err() || failed { return }
