@@ -38,7 +38,11 @@ priv fn board<M>(s: Page, t: gmstyle.Theme, pane: Pane, preset: str, enabled: bo
     gmstyle.section(mut v, t, "title", s.definition.title)
     gmstyle.text(mut v, t, "move", "Move ${s.game.turn} of ${puzzle.TURNS}", .Status)
     let room = v.height() - top - 260.0 - (if wide { 0.0 } else { 100.0 * t.scale })
-    tiles(s, t, width - 2.0 * inset, room, enabled, mut v, send)
+    if s.definition.id == "toll-lock" {
+        lock_dials(s, t, width - 2.0 * inset, room, enabled, mut v, send)
+    } else {
+        tiles(s, t, width - 2.0 * inset, room, enabled, mut v, send)
+    }
     v.end(move grid)
     let inspector = v.open_col("inspector", ui.Box {
         w: if wide { .Fixed(side) } else { .Fill }, gap: t.gap,
@@ -47,14 +51,18 @@ priv fn board<M>(s: Page, t: gmstyle.Theme, pane: Pane, preset: str, enabled: bo
     defer v.end(move inspector)
     gmstyle.text(mut v, t, "private", "GM only", .Brand)
     if !wide {
+        reset_action(s, t, enabled, mut v, send)
         finish_action(s, t, enabled, mut v, send)
         gmstyle.divider(mut v, t, "finish-rule")
     }
     gmstyle.text(mut v, t, "preset", preset, .Status)
     gmstyle.text(mut v, t, "rules", s.definition.instructions, .Text)
-    if s.game.solved { gmstyle.text(mut v, t, "solved", "Solved!", .Brand) }
+    if s.game.solved {
+        gmstyle.text(mut v, t, "solved", if s.definition.id == "toll-lock" { "The lock opens!" } else { "Solved!" }, .Brand)
+    }
     else if s.game.turn == puzzle.TURNS { gmstyle.text(mut v, t, "limit", "Move limit reached.", .Status) }
-    if s.pending == "puzzle.finish" { gmstyle.text(mut v, t, "closing", "Closing game…", .Pending) }
+    if s.pending == "puzzle.reset" { gmstyle.text(mut v, t, "resetting", "Starting a fresh private attempt…", .Pending) }
+    else if s.pending == "puzzle.finish" { gmstyle.text(mut v, t, "closing", "Closing game…", .Pending) }
     else if s.pending == "puzzle.press" { gmstyle.text(mut v, t, "moving", "Waiting for the next board…", .Pending) }
     gmstyle.divider(mut v, t, "stage-rule")
     gmstyle.text(mut v, t, "stage", "Player view", .Difference)
@@ -63,12 +71,82 @@ priv fn board<M>(s: Page, t: gmstyle.Theme, pane: Pane, preset: str, enabled: bo
     gmstyle.text(mut v, t, "review", "$guidance Only the board is shown. Review before Publish or Resume.", .Status)
     if wide {
         gmstyle.divider(mut v, t, "finish-rule")
+        reset_action(s, t, enabled, mut v, send)
         finish_action(s, t, enabled, mut v, send)
     }
     if !s.setup.clue.value.is_empty() || !s.setup.answer.value.is_empty() {
         gmstyle.divider(mut v, t, "hint-rule")
         private_fields(s.setup.clue.value, s.setup.answer.value, t, mut v)
     }
+}
+
+priv fn reset_action<M>(s: Page, t: gmstyle.Theme, enabled: bool,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
+    if s.definition.id != "toll-lock" { return }
+    gmstyle.action(mut v, t, "reset", "Reset dials", gmstyle.Control {
+        role: .Danger, disabled: !enabled, w: .Fill, h: .Fixed(t.control),
+        name: "Start a fresh Bellwater Lock attempt",
+    }, send(.Reset(puzzle.Reset { session: s.game.session.clone(), turn: s.game.turn })))
+    gmstyle.text(mut v, t, "reset-guidance", "Clears this puzzle’s unpublished still. Live stays unchanged.", .Caption)
+}
+
+priv fn lock_dials<M>(s: Page, t: gmstyle.Theme, width: f32, room: f32, enabled: bool,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
+    let playable = enabled && !s.game.solved && s.game.turn < puzzle.TURNS
+    let columns = if width < 500.0 * t.scale { 2.0 } else { 4.0 }
+    let rows = 4.0 / columns
+    let gap = gmstyle.space(.Related)
+    let cellWidth = (width - gap * (columns - 1.0)) / columns
+    let height = std.f32.max(88.0 * t.scale, std.f32.min(cellWidth * 1.18, room / rows))
+    for row in 0..rows.to_u64() {
+        let line = v.open_row_ix(row, ui.Box { gap })
+        defer v.end(move line)
+        for col in 0..columns.to_u64() {
+            let cell = row * columns.to_u64() + col
+            let tile = puzzle.tile(s.definition, s.game.lights, cell)
+            let shape = if tile.label == "Closed" || tile.label == "Blank" { [] } else { tile.glyph }
+            let ink = color(tile.ink)
+            let bg = color(tile.color)
+            let shell = gmstyle.appearance(t, .Button)
+            shell.bg = .Some(bg)
+            shell.color = .Some(ink)
+            shell.radius = gmstyle.space(.Group) * t.scale
+            shell.border_w = if t.prefs.contrast { 3.0 } else { 2.0 }
+            shell.border = .Some(ink.with_alpha(0.48))
+            shell.hover_border = .Some(ink)
+            shell.pressed_border = .Some(ink)
+            shell.hover_color = .Some(ink)
+            shell.pressed_color = .Some(ink)
+            shell.hover_bg = .Some(bg)
+            shell.pressed_bg = .Some(bg)
+            shell.transition = .Snap
+            shell.focus_for = if playable { v.scope_id().child("cell-$cell").child("turn") } else { ui.Id.none() }
+            let labelSize = std.f32.min(16.0 * t.scale, cellWidth * 0.18)
+            let unit = std.f32.min(7.0 * t.scale, cellWidth / 12.0)
+            shell.font = ui.Font.sized(labelSize, ui.FACE_SEMIBOLD)
+            shell.text_trim = .Cap
+            shell.pad = ui.Insets.xy(gmstyle.space(.Tight), gmstyle.space(.Related))
+            if !shape.is_empty() { shell.pad.top = 6.0 * unit + labelSize * 0.5 }
+            let style = v.style(shell)
+            let label = tile.label
+            let accessible = if playable { "Dial ${cell + 1}, $label. Turn to advance to the next symbol." }
+                else { "Dial ${cell + 1}, $label" }
+            let buttonLabel = "${cell + 1}\n$label"
+            let dial = v.open_stack("cell-$cell", ui.Box { w: .Fill, h: .Fixed(height) })
+            defer v.end(move dial)
+            if playable {
+                let action = puzzle.Move { session: s.game.session.clone(), turn: s.game.turn, cell }
+                v.button_box("turn", buttonLabel, .Fill, .Fill, style, send(.Press(move action)))
+            } else {
+                v.text_box("turn", buttonLabel, .Fill, .Fill, style)
+            }
+            v.describe(if playable { 0 } else { ui.DISABLED }, accessible)
+            if !shape.is_empty() {
+                glyph(mut v, shape, ink, unit, labelSize)
+            }
+        }
+    }
+    gmstyle.text(mut v, t, "dial-hint", "Select a dial to turn it one symbol clockwise.", .Caption)
 }
 
 priv fn finish_action<M>(s: Page, t: gmstyle.Theme, enabled: bool,

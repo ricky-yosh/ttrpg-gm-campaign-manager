@@ -6,6 +6,7 @@ test "GM view ports never grant presentation or puzzle actions to other panels" 
         assert !privileged(port, "presenter.publish")
         assert !privileged(port, "debug.call")
         assert privileged(port, "puzzle.start") == (port == .Puzzle)
+        assert privileged(port, "puzzle.reset") == (port == .Puzzle)
         assert privileged(port, "map.apply") == (port == .Author)
         assert privileged(port, "history.clearActivity") == (port == .Activity)
     }

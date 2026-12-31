@@ -1,5 +1,36 @@
 namespace gmpuzzle
 
+test "Bellwater setup starts with an editable story clue and private four-symbol answer" {
+    let c = connected()?
+    let s = open()
+    let lock = puzzle.definitions()[2].clone()
+    let _ = update(mut s, mut c, context(), .NewSetup(puzzle.Launch { digest: lock.digest, setting: 0 }))?
+    assert s.pages[0].setup.name.value == "Bellwater Lock"
+    assert s.pages[0].setup.clue.value.contains("Bell calls, Wave follows")
+    assert s.pages[0].setup.answer.value == "3214"
+    let v = ui.View.empty<Msg>(480.0, 700.0)
+    draw(s, c, context(), mut v) { move msg => msg }
+    let text = std.text.from_utf8_lossy(v.decl.bytes.view_of())
+    assert text.contains("Private clue") && text.contains("Private dial combination")
+    assert v.fields.len() == 2 && !selected(s).contains("3214")
+}
+
+test "custom combination validation blocks Save until all four human symbol choices are valid" {
+    let c = connected()?
+    let s = open()
+    let lock = puzzle.definitions()[2].clone()
+    let _ = update(mut s, mut c, context(), .NewSetup(puzzle.Launch { digest: lock.digest, setting: 0 }))?
+    s.pages[0].setup.answer.value = "12x4"
+    assert setup_issue(s.pages[0].definition, s.pages[0].setting, s.pages[0].setup) ==
+        "Choose Moon, Wave, Bell, or Star on every dial."
+    assert (try update(mut s, mut c, context(), .SaveSetup(draft_choice(c, 0)))).is_err()
+    let _ = update(mut s, mut c, context(), .SetSymbol { position: 2, symbol: 2 })?
+    assert s.pages[0].setup.answer.value == "1234"
+    assert s.pages[0].definition.settings[0].goal == 586
+    let .Save(edit) = update(mut s, mut c, context(), .SaveSetup(draft_choice(c, 0)))? else { assert false; return }
+    assert std.json.decode<model.PuzzleSetup>(edit.rows[0].body)?.answer == "1234"
+}
+
 test "one game survives pane changes without sharing a launch or a Stage source with any sibling" {
     let c = connected()?
     install(mut c, gate()?, "1")
@@ -33,6 +64,20 @@ test "one game survives pane changes without sharing a launch or a Stage source 
     let .Save(copy) = save_close(mut s, mut c, context())? else { assert false; return }
     assert std.json.decode<model.PuzzleSetup>(copy.rows[0].body)?.name == "Second Gate"
     assert copy.rows[0].id == "puzzlesetup:k1" && c.cache.cursor == 1
+}
+
+test "an unsent guarded dial reset can be cancelled without changing the active board" {
+    let c = connected()?
+    let s = playing()
+    s.pages[0].definition = puzzle.definitions()[2].clone()
+    assert (try update(mut s, mut c, context(), .Reset(puzzle.Reset { session: "private", turn: 0 }))).is_err()
+    let reset = Msg.Reset(puzzle.Reset { session: "private", turn: 1 })
+    assert update(mut s, mut c, context(), reset.clone())? is .Call { method: "puzzle.reset", .. }
+    assert dispatchable(s, 0, "puzzle.reset")
+    assert cancel_unsent(mut s, 0, "puzzle.reset")
+    assert !dispatchable(s, 0, "puzzle.reset")
+    assert s.pages[0].game.session == "private" && s.pages[0].game.turn == 1 && s.pages[0].game.lights == 11
+    assert update(mut s, mut c, context(), move reset)? is .Call { method: "puzzle.reset", .. }
 }
 
 test "an explicit Save on close stays with the originating editor and checks the receipt" {
