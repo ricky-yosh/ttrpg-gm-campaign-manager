@@ -25,6 +25,7 @@ pub enum Msg {
     New(str)
     Browse
     Filter(ui.FieldChange)
+    ClearFilter
     Pick(Target)
     Choose(str)
     ShowMap(str)
