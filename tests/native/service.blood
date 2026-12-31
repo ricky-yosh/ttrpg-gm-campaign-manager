@@ -187,6 +187,7 @@ priv fn malformed(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 priv fn anchor(t: Trial, rev: u64) -> J { t.binding.only(["epoch"]).s("after","$rev") }
 priv fn service_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     if name == "raster-cut" { raster_trial(root); return }
+    if name == "map-control-loss" { map_control_loss_trial(root); return }
     let t = start_trial(root,.Lab,true)
     match name {
         "contract" => check_contract(mut t),

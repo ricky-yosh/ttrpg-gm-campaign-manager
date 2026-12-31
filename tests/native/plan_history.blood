@@ -197,6 +197,37 @@ priv fn site_review_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     site_policy(mut t,request.s("sceneVersion",restored.get("rows").get("scene:m").text("version")))
 }
 
+priv fn map_control_loss_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    prepare_reattach(mut t)
+    t.launch()
+    t.ensure_editor()
+    let readyState = prepare_site(mut t)
+    let (request,offer) = offer_site_copy(mut t,readyState)
+    let ref = offer.only(["id","version"])
+    let oldBinding = t.binding.clone()
+    let reviewed = t.control.call("map.review",ref)
+    assert reviewed.get("offer") == offer && t.state() == readyState
+    let apply = plan_apply(t,offer,"after-control-loss")
+    assert OS.shutdown(t.control.fd(),1) == 0
+    assert ready(t.control.fd(),30000)
+    t.editor.close()
+    reattach(mut t)
+    for current in t.control.get("map.offers").get("offers").list() {
+        assert current.text("id") != offer.text("id")
+    }
+    t.control.deny("map.review",ref,"access.denied")
+    t.control.deny("map.apply",apply,"access.denied")
+    assert t.binding.text("proof") != oldBinding.text("proof") && t.state() == readyState
+    let fresh = t.cli("map.propose",request)
+    assert fresh.text("id") != offer.text("id")
+    assert t.control.call("map.review",fresh.only(["id","version"])).get("offer") == fresh
+    assert t.state() == readyState
+    event("map-control-loss",obj().s("offer",offer.text("id")).s("review","replied")
+        .s("reattach","fresh").s("replay","denied").s("revision",readyState.get("head").text("revision")))
+    assert t.stop().is_empty()
+}
+
 priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = start_trial(root,.Lab,false)
     let ready = prepare_site(mut t)

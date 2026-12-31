@@ -59,7 +59,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
         "media" => ["transfer","readers","staged","backup","png","png-identity","jpeg","ppm","alpha-overlap","asset-uses"],
         "collection" => ["cleanup-and-rollback"],
-        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages","access","access-cut","agent-work","workspace-summary","inn-review","road-review","road-history","site-review","read-cut","placement-cut","source-cut","raster-cut","map-art","stroke-pixels","stroke-fork","preview"],
+        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages","access","access-cut","agent-work","workspace-summary","inn-review","road-review","road-history","site-review","map-control-loss","read-cut","placement-cut","source-cut","raster-cut","map-art","stroke-pixels","stroke-fork","preview"],
         "audit" => audit_cases(),
         "reveal" => reveal_cases(),
         "generated" => generated_cases(),
