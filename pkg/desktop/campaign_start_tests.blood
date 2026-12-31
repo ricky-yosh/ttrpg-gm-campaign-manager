@@ -12,6 +12,10 @@ priv fn start_records(s: State) -> ui.Id {
     layout_parent(s.active).child("workspace").child("forms").child("records").child("browser").child("index")
 }
 
+priv fn start_browser(s: State) -> ui.Id {
+    layout_parent(s.active).child("workspace").child("forms").child("records").child("browser")
+}
+
 priv fn start_sidebar() -> ui.Id {
     ui.key("root").child("arrangement").child("nav-frame").child("navigation").child("destinations")
 }
@@ -29,8 +33,15 @@ test "an ordinary blank campaign opens on actionable Records and exposes Maps in
     let nav = start_sidebar()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.a11y.speak(index.child("empty")).contains("Start with a session or NPC")
-    assert scene.control(index.child("empty-session")).is_some()
-    assert scene.control(index.child("empty-npc")).is_some()
+    assert scene.control(start_browser(s).child("filter")).is_none()
+    assert scene.a11y.speak(start_browser(s).child("heading").child("new")).contains("Other record types")
+    let sessionAction = index.child("empty-actions").child("empty-session")
+    let npcAction = index.child("empty-actions").child("empty-npc")
+    assert scene.control(sessionAction).is_some()
+    assert scene.control(npcAction).is_some()
+    let .Some(sessionBounds) = scene.rect_of(sessionAction) else { fail mismatch() }
+    let .Some(npcBounds) = scene.rect_of(npcAction) else { fail mismatch() }
+    assert sessionBounds.h == npcBounds.h && sessionBounds.w == npcBounds.w
     let maps = nav.child("Maps").child("action")
     assert scene.control(maps).is_some() && scene.a11y.speak(maps).contains("Maps")
     assert s.c.drafts.is_empty() && s.c.cache.cursor == 2 && s.press.is_none() && s.ordinary.is_none()
@@ -57,7 +68,7 @@ test "the first session action creates a private draft only after explicit activ
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
-    let action = start_records(s).child("empty-session")
+    let action = start_records(s).child("empty-actions").child("empty-session")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     scene.input_with(mut s, .Focus(action), command_view, command_input)
     scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
@@ -73,7 +84,7 @@ test "the first NPC action creates a private draft without changing campaign or 
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
-    let action = start_records(s).child("empty-npc")
+    let action = start_records(s).child("empty-actions").child("empty-npc")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     scene.input_with(mut s, .Activate(action), command_view, command_input)
     assert s.tab == .Records && gmforms.selected(s.forms).starts_with("npc:")

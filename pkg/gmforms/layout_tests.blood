@@ -21,15 +21,16 @@ test "fresh Records explains first steps and opens only a private session or NPC
     let host = ui.FakeShell {}
     let browser = records_root().child("browser")
     let index = browser.child("index")
+    let actions = index.child("empty-actions")
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(index.child("empty")).contains("Start with a session or NPC")
     assert scene.a11y.speak(index.child("empty")).contains("Open Maps")
-    assert scene.control(index.child("empty-session")).is_some()
-    assert scene.control(index.child("empty-npc")).is_some()
-    assert_action_bounds(scene, index.child("empty-session"), 320.0, 640.0)?
-    assert_action_bounds(scene, index.child("empty-npc"), 320.0, 640.0)?
+    assert scene.control(actions.child("empty-session")).is_some()
+    assert scene.control(actions.child("empty-npc")).is_some()
+    assert_action_bounds(scene, actions.child("empty-session"), 320.0, 640.0)?
+    assert_action_bounds(scene, actions.child("empty-npc"), 320.0, 640.0)?
     assert a.c.drafts.is_empty() && a.c.cache.cursor == 2 && !a.sent
-    scene.input_with(mut a, .Focus(index.child("empty-session")), scene_draw, scene_update)
+    scene.input_with(mut a, .Focus(actions.child("empty-session")), scene_draw, scene_update)
     scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
     assert selected(a.s) == "session:gm1" && a.c.drafts.contains("session:gm1")
     assert a.c.cache.cursor == 2 && !a.sent
@@ -40,7 +41,7 @@ test "fresh Records explains first steps and opens only a private session or NPC
     refresh(mut npc.s, npc.c, context())
     scene.invalidate()
     let _ = scene.step_with(npc, mut host, ui.OutlineText {}, scene_draw)
-    scene.input_with(mut npc, .Activate(index.child("empty-npc")), scene_draw, scene_update)
+    scene.input_with(mut npc, .Activate(actions.child("empty-npc")), scene_draw, scene_update)
     assert selected(npc.s) == "npc:gm1" && npc.c.drafts.contains("npc:gm1")
     assert npc.c.cache.cursor == 2 && !npc.sent
 }
@@ -83,9 +84,30 @@ test "blocked Records sync explains recovery and disables creation" {
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(index.child("empty")).contains("Campaign sync is blocked")
     assert scene.a11y.speak(index.child("empty")).contains("Reopen the campaign")
-    assert scene.control(index.child("empty-session")).is_none() && scene.control(index.child("empty-npc")).is_none()
+    assert scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-npc")).is_none()
     assert scene.control(browser.child("heading").child("new")).is_none()
     assert a.c.drafts.is_empty() && !a.sent
+}
+
+test "unavailable GM access explains recovery and keeps an empty private campaign inert" {
+    let a = fixture()?
+    a.c.cache.rows.clear()
+    a.c.cache.cursor = 2
+    refresh(mut a.s, a.c, context())
+    accessible(mut a.s, .Unavailable)
+    let scene = ui.Scene.open<Msg>(512, 320.0, 640.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(index.child("empty")).contains("GM access unavailable")
+    assert scene.a11y.speak(index.child("empty")).contains("Reopen the campaign")
+    assert scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-npc")).is_none()
+    assert scene.control(browser.child("heading").child("new")).is_none()
+    assert a.c.drafts.is_empty() && a.c.cache.cursor == 2 && !a.sent
 }
 
 test "empty scoped directories keep one in-context creation action" {
@@ -128,7 +150,8 @@ test "Records do not show a campaign-empty state before sync is ready" {
     let index = records_root().child("browser").child("index")
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(index.child("empty")).contains("Waiting for current campaign records")
-    assert scene.control(index.child("empty-session")).is_none() && scene.control(index.child("empty-npc")).is_none()
+    assert scene.control(index.child("empty-actions").child("empty-session")).is_none() &&
+        scene.control(index.child("empty-actions").child("empty-npc")).is_none()
     assert a.c.drafts.is_empty() && !a.sent
 }
 
