@@ -116,7 +116,7 @@ priv fn group_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } 
 
 priv fn linked_frame(s: State, sample: WalkObservation) -> bool {
     if s.tab != .Records || !sample.windowFocused || sample.player != "stopped" || client.pending_for(s.c,s.active) ||
-        s.press.is_some() || s.table.route.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+        s.press.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
     let selected = gmforms.selected(s.forms)
     let .Some(dawn) = client.draft(s.c,s.active,"session:dawn") else { return false }
     if !dawn.local.contains("Follow the tracks.") || dawn.base.version != "1" || dawn.incoming.is_some() { return false }

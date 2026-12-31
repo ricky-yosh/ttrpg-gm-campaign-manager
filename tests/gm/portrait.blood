@@ -33,7 +33,7 @@ priv fn portrait_surface(w: ui.Window, at: ui.Rect, choice: str) needs { ui.Wind
 
 priv fn portrait_frame(mut r: ui.app.Runner<u64, Msg>, s: State, show: ui.Id, choice: str, step: str)
     -> str needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
-    if s.table.current != stopped() || s.table.route.is_some() || s.press.is_some() ||
+    if s.table.current != stopped() || s.press.is_some() ||
         s.table.check || dirty(s) || s.writing || s.ordinary.is_some() { fail issue("portrait.authority") }
     let index = r.find_slot(1) ?? fail issue("portrait.slot")
     let slot = r.take_slot(index)
@@ -150,7 +150,7 @@ priv fn portrait_anchor(mut r: ui.app.Runner<u64, Msg>, s: State, root: ui.Id, s
                 at.right() > 1180.0 || at.bottom() > 760.0 { fail issue("identity.bounds") }
         }
     }
-    if s.table.current != stopped() || s.table.route.is_some() || s.table.inspect.is_some() ||
+    if s.table.current != stopped() || s.table.inspect.is_some() ||
         s.press.is_some() || s.table.check || s.privateCall.is_some() || s.writing ||
         s.ordinary.is_some() || !s.ctrl.method.is_empty() || !s.ctrl.trusted || s.c.cache.cursor != 2 ||
         s.c.drafts.len() != 1 || gmforms.selected(s.forms) != "npc:mara" { fail issue("identity.private") }

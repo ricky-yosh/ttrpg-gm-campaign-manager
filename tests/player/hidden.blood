@@ -4,16 +4,18 @@ priv struct Output {
     window: ui.Window,
     width: f32 = 32.0,
     height: f32 = 32.0,
-    shown: bool = false,
-    loseAfterSwap: bool,
+    reveals: u64 = 0,
+    closeAfterFrame: bool,
     trace: str = "",
 }
 
-priv fn valid(output: Output, visible: bool) -> bool needs { ui.WindowHost, routing.Native } {
-    output.window.is_open() && visible == output.shown && !(output.loseAfterSwap && output.trace == "KAB")
+priv fn valid(output: Output, visible: bool) -> bool needs { ui.WindowHost } {
+    output.window.is_open() && visible == (output.reveals != 0)
 }
 
-priv fn reveal(mut output: Output) needs { ui.WindowHost } { output.shown = true }
+priv fn reveal(mut output: Output) needs { ui.WindowHost } {
+    output.reveals += 1
+}
 
 priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui.WindowHost } {
     if output.window.flush_offscreen("", kind, false) == 0 { return false }
@@ -31,25 +33,27 @@ priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui
         }
     }
     output.trace.push(if blue > 0 { "A" } else if green > 0 { "B" } else { "K" })
+    if output.closeAfterFrame && output.trace == "KAB" {
+        return output.window.post_event(ui.engine.EV_QUIT, 0, 0, 0)
+    }
     true
 }
 
-priv fn trial(lose: bool) -> bool needs { ipc.Native, vault.Native, routing.Native, ui.WindowHost } fails { contract.Problem } {
+priv fn trial(closeAfterFrame: bool) -> bool needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract.Problem } {
     let channel = ipc.channel(3)?
     defer ipc.close(move channel)
     let receiver = arm(mut channel)?
     let window = ui.Window.open(32.0, 32.0, "Campaign Player", .Dark,
-        .OverlayHud { start_hidden: true, ignores_mouse: true })
-    let out = Output { window: move window, loseAfterSwap: lose }
+        .Standard { start_hidden: true })
+    let out = Output { window: move window, closeAfterFrame }
     defer out.window.close()
     if !out.window.is_open() { return false }
     let _ = try serve(mut channel, mut out, move receiver)
-    out.trace == "KABK"
+    out.trace == "KABK" && out.reveals == 2
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ipc.Native, vault.Native, routing.Native, ui.WindowHost } {
-        let lose = std.os.args()[0] == "route"
-        if (trial(lose) ?? false) { 0 } else { 1 }
+    provide { std.sys.Host, ipc.Native, vault.Native, ui.WindowHost } {
+        if (trial(std.os.args()[0] == "reopen") ?? false) { 0 } else { 1 }
     }
 }

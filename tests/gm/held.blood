@@ -104,16 +104,16 @@ priv fn held_close(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
     let stop = ui.key("root").child("player").child("stop")
     if !editor_dirty(s,editor) || !r.send(mut s,1,.Layout(.Close(editor)),on) { fail issue("held.close") }
     mounted_step(mut r,mut s,mut channel,mut link,revision,cancel,false)?
-    if !close_visible(s) || s.askEditor != editor || s.table.route.is_none() || stopping(s) ||
+    if !close_visible(s) || s.askEditor != editor || stopping(s) ||
         s.table.current.mode != "running" || s.table.current.frame != 2 { fail issue("held.card") }
     mounted_step(mut r,mut s,mut channel,mut link,revision,stop,true)?
     if !stopping(s) || !close_visible(s) || s.c.drafts != drafts { fail issue("held.close-stop") }
     mounted_step(mut r,mut s,mut channel,mut link,revision,start,false)?
-    if s.table.current != stopped() || s.table.route.is_some() || !close_visible(s) ||
+    if s.table.current != stopped() || !close_visible(s) ||
         s.askEditor != editor || s.c.drafts != drafts { fail issue("held.stop") }
     mounted_step(mut r,mut s,mut channel,mut link,revision,cancel,true)?
     if s.askEditor != 0 || s.active != editor || s.c.drafts != drafts ||
-        s.table.current != stopped() || s.table.route.is_some() { fail issue("held.cancel") }
+        s.table.current != stopped() { fail issue("held.cancel") }
 }
 
 priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
@@ -161,7 +161,7 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("stop"),false)?
     let hidden = s.table.current.clone()
     if hidden.mode != "blank" || hidden.frame != 0 || !hidden.stage.is_empty() || !hidden.live.is_empty() ||
-        hidden.generation != generation || s.table.route.is_none() || hidden.reviewed || hidden.canContinue ||
+        hidden.generation != generation || hidden.reviewed || hidden.canContinue ||
         !s.table.live.id.is_none() || !s.table.next.id.is_none() { fail issue("held.blank") }
     held_stage(mut r,mut s,mut channel,mut link,end,"map:b",b,reviewed.stage)?
     let third = held_publish(mut r,mut s,mut channel,mut link,end,b,2)?

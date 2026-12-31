@@ -5,7 +5,7 @@ priv fn held_frames(events: Vec<J>, leases: J) needs { OS } {
     let generation = events[0].get("value").text("generation")
     assert generation.len() == 32 && lowercase_hex(generation)
     let deadline = events[0].get("value").num("deadline")
-    assert deadline > 0 && events[0] == wire(lease(generation,deadline).s("route",display_route()))
+    assert deadline > 0 && events[0] == wire(lease(generation,deadline))
     let i = check_ready(events,generation,1)
     let phase: u64 = 0
     while i + 1 < events.len() {

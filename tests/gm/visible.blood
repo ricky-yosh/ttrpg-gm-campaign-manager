@@ -20,7 +20,7 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
     }
     r.wake_now()
     if !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.open") }
-    if !bind_primary(mut s, mut r) || !routing.guard() || routing.target().is_some() { fail issue("probe.private-display") }
+    if !bind_primary(mut s, mut r) || !r.is_open(1) { fail issue("probe.player-window") }
     s.safe = true
     s.changed = true
     resize(mut s)

@@ -32,7 +32,8 @@ priv fn render(mut w: ui.Scene<u64>, mut sh: ui.Window, id: ui.ImageId) -> bool 
 
 priv fn receive(mut c: ipc.Client)
     needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract.Problem } {
-    let sh = ui.Window.open(32.0, 32.0, "Player probe", .Dark, .OverlayHud { start_hidden: true, ignores_mouse: true })
+    let sh = ui.Window.open(32.0, 32.0, "Player probe", .Dark,
+        .Standard { start_hidden: true })
     defer sh.close()
     if !sh.is_open() { fail issue("window.open") }
     let w = ui.Scene.open<u64>(8, 32.0, 32.0)

@@ -373,7 +373,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         replay: s.back.is_some(), closeAsked: s.closeAsked, player: s.table.current.mode.clone(),
     }
     if !name.is_empty() {
-        if !walk_surface(w.sh) || result.semanticNodes == 0 || !routing.guard() ||
+        if !walk_surface(w.sh) || result.semanticNodes == 0 ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
         if (name == "replay-first" || name == "replay") && (w.sh.mode is .Headless) {
             let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
@@ -477,9 +477,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < target + 8000 {
-        guard(mut s, mut link, mut channel)
         if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
-        guard(mut s, mut link, mut channel)
         if witness is .Group && s.ordinary is .Some(item) && item.effect is .Save(save) {
             if item.editor != s.active || item.port != .Records || save.rows.len() != 3 ||
                 (!key.is_empty() && key != save.key) { fail issue("probe.group-request") }
@@ -506,8 +504,9 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
                 s.privateCall.is_some() { fail issue("probe.history-wire") }
             sent = true
         }
-        if !s.safe || !s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() ||
-            s.table.route.is_some() { fail issue("probe.control") }
+        if !s.safe || !s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() {
+            fail issue("probe.control")
+        }
         if dwelling || !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
             (witness is .Reverse(_) && (!s.ctrl.method.is_empty() || s.reverse.is_some())) ||
             s.ordinary.is_some() || !record_ready(s, capture) || ipc.now_ms() < target { ready = false; continue }

@@ -6,10 +6,9 @@ priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
     fails { contract.Problem } {
     let until = ipc.now_ms()+8000
     while ipc.now_ms() < until {
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("lost.window") }
         service(mut s,mut r,mut link,mut channel)
-        if !s.ctrl.trusted || s.table.route.is_none() || s.table.stop { fail issue("lost.offline") }
+        if !s.ctrl.trusted || s.table.current.mode == "stopped" || s.table.stop { fail issue("lost.offline") }
         if s.ctrl.method == "presenter.live.release" { break }
     }
     let scope = s.release.scope.clone()
@@ -35,7 +34,7 @@ priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
     let disconnect = checkpoint(mut driver,"window.disconnect")?
     ipc.abort(mut channel)
     service(mut s,mut r,mut link,mut channel)
-    if s.ctrl.trusted || s.table.current != stopped() || s.table.route.is_some() || s.press.is_some() ||
+    if s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() ||
         s.release.key != key || (release_exchange(scope,.Load) ?? "") != key ||
         !s.c.shielded { fail issue("lost.unsafe") }
     ipc.write(mut driver,wire.result(disconnect,"{}")?,1000)?
@@ -51,10 +50,9 @@ priv fn recovered_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < until {
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("cold.window") }
         service(mut s,mut r,mut link,mut channel)
-        if !s.ctrl.trusted || s.table.current != stopped() || s.table.route.is_some() ||
+        if !s.ctrl.trusted || s.table.current != stopped() ||
             s.press.is_some() || s.release.blocked || s.release.awaiting || s.writing ||
             s.ordinary.is_some() || s.ctrl.method.starts_with("presenter.") { fail issue("cold.authority") }
         if key.is_empty() && !s.release.key.is_empty() {

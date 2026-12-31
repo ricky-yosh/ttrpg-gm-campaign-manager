@@ -15,7 +15,7 @@ priv struct WatchView {
 priv fn watch_guard(s: State, view: WatchView) fails { contract.Problem } {
     let editor = view.record.editor
     let board = view.board.editor
-    if !s.safe || !s.ctrl.trusted || s.table.route.is_none() || s.table.current != view.held ||
+    if !s.safe || !s.ctrl.trusted || s.table.current != view.held ||
         !held_pixels(s.table.live,s.table.current.live,view.live) ||
         !held_pixels(s.table.next,s.table.current.digest,view.next) { fail issue("watch.approval") }
     if s.layout.tree != view.layout || s.active != editor || !accepts(s,view.record) || !accepts(s,view.board) ||
@@ -101,7 +101,6 @@ priv fn watch_until(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < deadline {
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("watch.window") }
         service(mut s,mut r,mut link,mut channel)
         watch_guard(s,view)?
@@ -238,7 +237,6 @@ priv fn watch_barrier(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
         if gmdata.probe_waiting(link) == "hello" {
             return gmdata.watch_barrier(mut link,mut s.c,after,ipc.now_ms())?
         }
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("watch.window") }
         service(mut s,mut r,mut link,mut channel)
     }
@@ -402,7 +400,6 @@ priv fn watch_batch(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     let deadline = ipc.now_ms()+8000
     while ipc.now_ms() < deadline {
         r.wake_now()
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("gap.window") }
         service(mut s,mut r,mut link,mut channel)
         watch_guard(s,view)?

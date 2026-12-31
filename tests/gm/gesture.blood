@@ -138,10 +138,9 @@ priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < until {
-        guard(mut s,mut link,mut channel)
         if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("gesture.window") }
         service(mut s,mut r,mut link,mut channel)
-        if !s.ctrl.trusted || s.table.route.is_none() || s.table.stop || s.ordinary.is_some() || s.writing ||
+        if !s.ctrl.trusted || s.table.current.mode == "stopped" || s.table.stop || s.ordinary.is_some() || s.writing ||
             s.c.cache.cursor > revision { fail issue("gesture.boundary-$phase") }
         let t = s.table
         let current = t.current
@@ -419,7 +418,7 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("stop"),true)?
     if !stopping(s) { fail issue("gesture.stop-request") }
     mounted_step(mut r,mut s,mut channel,mut link,end,canvas,false)?
-    if s.table.current != stopped() || s.table.route.is_some() || session_bar(s) { fail issue("gesture.stop") }
+    if s.table.current != stopped() || session_bar(s) { fail issue("gesture.stop") }
     if !accepts(s,board) || s.active != board.editor || s.tab != .Map { fail issue("gesture.parked") }
     let .Some(area) = editor_area(s,s.active) else { fail issue("gesture.stopped-bounds") }
     let theme = layout_theme(s)

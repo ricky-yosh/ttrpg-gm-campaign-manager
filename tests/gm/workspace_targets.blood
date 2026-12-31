@@ -198,7 +198,7 @@ priv fn restart_frame(s: State, sample: WalkObservation) -> bool {
     let note = sample.frame == "restore-notes"
     if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.layoutScope.is_empty() ||
         !sample.windowFocused || sample.player != "stopped" || sample.revision != 1 ||
-        sample.draftCount != 0 || s.table.current != stopped() || s.table.route.is_some() ||
+        sample.draftCount != 0 || s.table.current != stopped() ||
         s.table.inspect.is_some() || s.press.is_some() || s.ordinary.is_some() || s.privateCall.is_some() ||
         s.layout.focus || s.layout.maximized != 0 || layout_pending(s) || s.hosts.entries.len() != 1 ||
         tree.spaces.len() != 2 || tree.spaces[0].name != "World" || tree.spaces[1].name != "Prep" ||
