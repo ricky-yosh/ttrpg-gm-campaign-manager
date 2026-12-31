@@ -149,6 +149,93 @@ test "shared button states stay consistent across native and wrapping controls" 
     }
 }
 
+priv fn interaction_contract(s: Sample, mut v: ui.View<u64>) {
+    v.col("root", ui.Box.fill().with_gap(s.theme.gap)) { mut v =>
+        action(mut v, s.theme, "button", "Open records", Control { role: .Button }, 11)
+        action(mut v, s.theme, "wrapped", "Read campaign notes", Control { role: .Link, w: .Fill }, 12)
+        action(mut v, s.theme, "selected", "Current tab", Control { role: .Tab, selected: true }, 13)
+        tool(mut v, s.theme, "tool", "cursorarrow", "Move marker", Instrument {}, s.theme.control, 14)
+        icon(mut v, s.theme, "selected_icon", "map", "Map", true, s.theme.control, 15)
+        action(mut v, s.theme, "row", "Records", Control { role: .List, w: .Fill }, 18)
+        target(mut v, s.theme, "tab", "Maps", Control { role: .Tab, w: .Fill, h: .Fixed { pt: s.theme.control } }, 19)
+        active_tool_menu(mut v, s.theme, "menu", "map", "Map tools", "Active tool", s.theme.control, false, 20)
+        v.stack("art", ui.Box.fixed(120.0, 64.0)) { mut layer =>
+            illustrated_choice(mut layer, s.theme, "Map", true, 64.0, 21)
+        }
+        action(mut v, s.theme, "disabled", "Unavailable", Control { role: .Button, disabled: true }, 16)
+        tool(mut v, s.theme, "disabled_tool", "cloud", "Conceal fog", Instrument { disabled: true }, s.theme.control, 17)
+    }
+}
+
+test "shared interaction contract covers pointer, keyboard, selection and disabled controls" {
+    for prefs in [Preferences {}, Preferences { contrast: true, reduced: true }] {
+        let s = Sample { theme: sea_glass(prefs) }
+        let scene = ui.Scene.open<u64>(128, 480.0, 560.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let root = ui.key("root")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, interaction_contract)
+        let enabled: Vec<(ui.Id, u64)> = [
+            (root.child("button"), 11),
+            (root.child("wrapped"), 12),
+            (root.child("selected"), 13),
+            (root.child("tool").child("action"), 14),
+            (root.child("selected_icon").child("action"), 15),
+            (root.child("row"), 18),
+            (root.child("tab"), 19),
+            (root.child("menu"), 20),
+            (root.child("art").child("action"), 21),
+        ]
+        for (id, hit) in enabled {
+            let count = s.hits.len()
+            let .Some(rect) = scene.rect_of(id) else { assert false; return }
+            let x = rect.x + rect.w * 0.5
+            let y = rect.y + rect.h * 0.5
+            scene.input_with(mut s, .Move { x, y }, interaction_contract, record)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, interaction_contract)
+            assert scene.hovered() == id
+            let .Some(index) = scene.slab.shown.find(id) else { assert false; return }
+            let style = scene.slab.shown.style[index]
+            assert style.hover_bg != style.pressed_bg
+            assert_contrast(style.color, style.hover_bg)
+            assert_contrast(style.pressed_color, style.pressed_bg)
+            scene.input_with(mut s, .Down { x, y }, interaction_contract, record)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, interaction_contract)
+            assert scene.pressed() == id
+            scene.input_with(mut s, .Up { x, y }, interaction_contract, record)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, interaction_contract)
+            assert scene.pressed().is_none() && s.hits.len() == count + 1 && s.hits[count] == hit
+            scene.input_with(mut s, .Move { x: -8.0, y: -8.0 }, interaction_contract, record)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, interaction_contract)
+            assert scene.hovered().is_none()
+            scene.input_with(mut s, .Focus(id), interaction_contract, record)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, interaction_contract)
+            assert scene.focused() == id && scene.focus_visible()
+            scene.input_with(mut s, .Key { key: .Space }, interaction_contract, record)
+            assert s.hits.len() == count + 2 && s.hits[count + 1] == hit
+            assert scene.rect_of(id) == .Some(rect)
+            if hit == 13 || hit == 15 || hit == 20 || hit == 21 {
+                assert scene.a11y.node(id) is .Some(node) && (node.flags & ui.SELECTED) != 0
+            }
+        }
+        let count = s.hits.len()
+        for id in [root.child("disabled"), root.child("disabled_tool").child("action")] {
+            let .Some(rect) = scene.rect_of(id) else { assert false; return }
+            assert scene.control(id).is_none()
+            assert scene.a11y.node(id) is .Some(node) && (node.flags & ui.DISABLED) != 0
+            scene.input_with(mut s, .Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }, interaction_contract, record)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, interaction_contract)
+            assert scene.hovered() != id
+            scene.input_with(mut s, .Down { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }, interaction_contract, record)
+            scene.input_with(mut s, .Up { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }, interaction_contract, record)
+            scene.input_with(mut s, .Focus(id), interaction_contract, record)
+            scene.input_with(mut s, .Activate(id), interaction_contract, record)
+            assert scene.focused() != id
+        }
+        assert s.hits.len() == count
+    }
+}
+
 test "one local override leaves siblings, hit targets, VoiceOver actions and keyboard focus intact" {
     let s = Sample { theme: sea_glass(Preferences {}) }
     let scene = ui.Scene.open<u64>(80, 240.0, 540.0)

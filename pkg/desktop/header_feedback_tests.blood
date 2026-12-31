@@ -34,3 +34,35 @@ test "command search feedback spans its input and keeps the cue independent" {
         assert scene.focused() == field && s.press.is_none()
     }
 }
+
+test "command search cancels releases over the field and runs only the adjacent action" {
+    for width in [410.0f32, 1180.0] {
+        let s = chrome_fixture(width, 760.0, 1.0)?
+        s.query.set("Settings")
+        let scene = ui.Scene.open<Msg>(4096, width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(field) = scene.rect_of(query_id()) else { fail mismatch() }
+        let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
+        let x = cue.x + 2.0
+        let y = cue.y + cue.h * 0.5
+        let inside = field.right() - 2.0
+        let original = s.tab
+        assert original != .Settings
+        scene.input_with(mut s, .Move { x, y }, command_view, command_input)
+        assert scene.hovered() == cue_id()
+        scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+        assert scene.pressed() == cue_id() && s.tab == original
+        scene.input_with(mut s, .Move { x: inside, y }, command_view, command_input)
+        scene.input_with(mut s, .Up { x: inside, y }, command_view, command_input)
+        assert scene.pressed().is_none() && s.query.value == "Settings" && s.tab == original
+        scene.input_with(mut s, .Down { x: inside, y }, command_view, command_input)
+        scene.input_with(mut s, .Up { x: inside, y }, command_view, command_input)
+        assert scene.focused() == query_id() && s.tab == original
+        scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+        scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+        assert s.tab == .Settings && s.query.value.is_empty() && s.press.is_none()
+    }
+}
