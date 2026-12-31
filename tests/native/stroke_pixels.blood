@@ -1,7 +1,5 @@
 namespace trial;
 
-// The ordinary CLI edits the real owner. Only GM data can
-// read back an exact saved tile including its private linear samples.
 @derive(Copy, std.Eq)
 priv enum StripState { First, Second, Sharp, Blue, OverBlue, CutBlue }
 

@@ -1,8 +1,5 @@
 namespace trial;
 
-// Independent PNG chunks from zlib level 9, filter 0. Change
-// one thing at a time from media_sample: tEXt, stored DEFLATE, hidden
-// RGB, half-red alpha, red channel, or scanline shape.
 priv fn png_version(name: str) -> (Vec<u8>, Vec<u8>, u64, u64) {
     let (input,canonical,width) = media_sample("png")
     if name == "base" { return (input,canonical,width,1) }

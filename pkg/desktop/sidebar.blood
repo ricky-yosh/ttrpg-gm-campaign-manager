@@ -1,10 +1,7 @@
 namespace desktop;
 
-// Width belongs to the private layout. Temporary compression for a split,
-// a narrow window or pinned Activity must not overwrite that preference.
 priv fn sidebar_width(s: State, t: gmstyle.Theme, available: f32) -> f32 {
     let compact = std.num.max(32.0, t.control) + 8.0
-    // Leave enough room for both scaled tab strips and inspector controls.
     let reserve = 560.0 * t.scale
     for space in s.layout.tree.spaces {
         if space.id == s.layout.tree.current && space.root != space.active && s.layout.maximized == 0 {

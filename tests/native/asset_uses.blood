@@ -1,7 +1,5 @@
 namespace trial;
 
-// Reuse the same pixels and deliberately repeat IDs in the
-// second campaign. Only the local ordinary CLI edits the drawings.
 priv fn uses_request(mut t: Trial, key: str, change: J, depends: Vec<str>) -> J
     needs { OS, std.sys.Fs, std.sys.Env } {
     let rows = t.snapshot()

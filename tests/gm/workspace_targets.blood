@@ -74,7 +74,6 @@ priv fn overflow_walk() -> WalkPhase {
     let menu = root.child("choices")
     let list = menu.child("list")
     let steps: Vec<Interaction> = [.Resize(940,660)]
-    // A Mac window manager may keep the window wider than the requested 940 pt.
     for _ in 0..15 {
         steps.push(.Key('t',1))
         steps.push(.Click(list.child("Records")))

@@ -64,7 +64,6 @@ pub enum Msg {
 }
 
 pub struct State {
-    /// Restrict the ordinary Records directory to NPCs or notes. Empty shows all records.
     pub directoryKind: str = "",
     priv form: Form = Form {},
     priv importing: Option<PortraitEdit> = .None,

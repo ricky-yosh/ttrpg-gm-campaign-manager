@@ -707,8 +707,6 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 }
                 continue
             }
-            // Restore the actual starting size after forcing overflow. A tiled
-            // window can be wider than the default launch dimensions.
             let input = if action is .RestoreViewport {
                 let .Some(originalSize) = viewport.take() else { fail issue("probe.missing-viewport") }
                 send_input(mut r, mut s, originalSize)?

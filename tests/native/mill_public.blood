@@ -1,7 +1,5 @@
 namespace trial;
 
-// Only the red and blue placements and white ground are public.
-// Keep the oracle independent of the owner's tree, sampling and fog code.
 priv fn mill_pixels(red: bool) -> Plane {
     let white = repeat("ffffff",256)
     let blue = repeat("0000ff",8)

@@ -1,8 +1,5 @@
 namespace trial;
 
-// These two rows cover both round ends and the 125.5–131.5
-// straight section. Linear-light source-over on blue, once per stroke,
-// at x = 123…133. Keep this independent of the owner compositor.
 priv fn seam_plane(alpha: bool, fog: bool) -> Plane {
     let edge = if alpha { "0000ff7400ea0403bc0000ff8900e00403bc0000ff8900e00403bc0000ff0000ff" }
         else { "0000ff009fd30000ffbc00bc00bcbc0000ffbc00bc00bcbc0000ff9f00d30000ff" }

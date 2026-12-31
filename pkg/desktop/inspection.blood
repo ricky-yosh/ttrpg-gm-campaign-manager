@@ -90,8 +90,6 @@ priv fn portrait_slot(s: State, editor: u64, area: gmlayout.Rect) -> Option<gmla
     if editor == 0 || editor != inspecting_editor(s) { return .None }
     let t = layout_theme(s)
     let inset = t.gap
-    // At the reference size the portrait takes about a third
-    // of the editor. Compact views keep the shorter 344 point dock.
     let wide = std.f32.clamp(area.w*0.31,344.0*t.scale,432.0*t.scale)
     let target = std.f32.clamp(area.w*0.40,232.0*t.scale,wide)
     // Before falling back to a local overlay, let the picture shrink

@@ -106,7 +106,6 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
                 assert client.pending_for(s.c, copy)
             }
             if route == "narrow" {
-                // Even compact navigation cannot fit this split with the returning panel.
                 gmlayout.navigation(mut s.layout, .Left, true)
                 on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:760.0, h:600.0 })), mut cmds)
                 let width = layout_area(s).w

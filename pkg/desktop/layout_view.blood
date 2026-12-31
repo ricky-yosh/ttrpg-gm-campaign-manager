@@ -112,8 +112,6 @@ priv fn workspace_height(s: State, t: gmstyle.Theme) -> f32 {
     if s.layout.tree.spaces.len() > 1 { t.control + 8.0 } else { 0.0 }
 }
 
-// The campaign title always opens the workspace menu, including when
-// there is only one workspace. Only add a second entry for overflow.
 priv fn workspace_tabs(s: State, t: gmstyle.Theme, r: gmlayout.Rect, mut v: ui.View<Msg>) {
     if r.h == 0.0 { return }
     let wrap = v.open_col("workspaces", layout_place(r))
