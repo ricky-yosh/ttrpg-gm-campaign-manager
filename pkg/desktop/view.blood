@@ -26,8 +26,8 @@ priv fn dismissible(s: State) -> bool {
 }
 
 priv fn notice_label(s: State) -> str {
-    if dismissible(s) && s.notice != EDIT_SAVED { return s.notice.clone() }
     if !s.ctrl.trusted || s.c.isolated || s.c.cache.stale || s.writing { return state_label(s) }
+    if dismissible(s) && s.notice != EDIT_SAVED { return s.notice.clone() }
     let dirty = !client.can_close(s.c)
     if s.release.blocked {
         if dirty { return "Unsaved changes · Save, then Reopen to check Live" }
@@ -79,16 +79,22 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
     }
+    let commandMessage = command_feedback(s)
     if has_notice(s) {
         gmstyle.text(mut v, t, "message", notice_label(s), .Status)
         if dismissible(s) { gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss) }
+    } else if !commandMessage.is_empty() {
+        gmstyle.text(mut v, t, "command-feedback", commandMessage, .Status)
+        v.describe_live_polite()
     } else {
         gmstyle.text(mut v, t, "status", state_label(s), if s.writing { .Pending } else { .Status })
     }
     if !s.safe || !s.ctrl.trusted || layout_pending(s) { return }
     let work = gmactivity.work_summary(s.activity, s.c, s.ctx)
     if work.is_empty() { return }
-    let line = if has_notice(s) { notice_label(s) } else { state_label(s) }
+    let line = if has_notice(s) { notice_label(s) }
+        else if !commandMessage.is_empty() { commandMessage }
+        else { state_label(s) }
     let occupied = v.measure_text(line, gmstyle.appearance(t, .Status).font) +
         (if s.tab == .Map { 144.0 * t.scale } else { 0.0 }) +
         (if dismissible(s) { 96.0 * t.scale } else { 0.0 }) + gmstyle.space(.Spread)

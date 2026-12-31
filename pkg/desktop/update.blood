@@ -26,7 +26,7 @@ priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     palette_dismiss(mut s)
     if s.hosts.dispatch.host <= 1 && name == "Settings" {
         open_destination(mut s, "Settings", mut cmds)
-        s.notice = if auxiliary_settings_open(s) { "Opened Settings." } else { "Settings is unavailable." }
+        command_feedback_set(mut s, if auxiliary_settings_open(s) { "Opened Settings." } else { "Settings is unavailable." })
         return
     }
     if s.hosts.dispatch.host <= 1 && layout_run(mut s, name, mut cmds) { return }
@@ -34,7 +34,7 @@ priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
         open_activity(mut s, mut cmds)
     } else if name == "Review map proposals" {
         open_map_plans(mut s, mut cmds)
-        s.notice = if plans(s) { "Opened map proposals." } else { "Map proposals are unavailable." }
+        command_feedback_set(mut s, if plans(s) { "Opened map proposals." } else { "Map proposals are unavailable." })
     } else {
         let page: Pane = match name {
             "Records" => .Records
@@ -45,7 +45,7 @@ priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
         }
         let current = s.tab == page
         navigate(mut s, page)
-        s.notice = if current { "Already in $name." } else { "Opened $name." }
+        command_feedback_set(mut s, if current { "Already in $name." } else { "Opened $name." })
     }
 }
 
@@ -72,6 +72,7 @@ priv fn cancel_close_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    command_feedback_clear(mut s)
     s.serial += 1
     s.ctx.key = "${s.session}-${s.serial}"
     defer { s.ctx.key = "" }

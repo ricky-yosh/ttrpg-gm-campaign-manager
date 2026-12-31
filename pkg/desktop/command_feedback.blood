@@ -1,0 +1,20 @@
+namespace desktop;
+
+priv fn command_feedback_clear(mut s: State) {
+    s.commandFeedback = ""
+    s.commandFeedbackRevision = 0
+}
+
+priv fn command_feedback_set(mut s: State, message: str) {
+    s.commandFeedback = message.clone()
+    s.commandFeedbackRevision = s.c.cache.cursor
+}
+
+priv fn command_feedback(s: State) -> str {
+    if s.commandFeedback.is_empty() || s.commandFeedbackRevision != s.c.cache.cursor ||
+        !s.notice.is_empty() || !s.ctrl.trusted || s.c.isolated || s.c.cache.stale || s.writing ||
+        !client.can_close(s.c) || s.release.blocked || !s.release.key.is_empty() {
+        return ""
+    }
+    s.commandFeedback.clone()
+}

@@ -85,7 +85,8 @@ test "navigation command feedback distinguishes opening from an already open des
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert s.tab == .Map && s.notice == message && s.query.value.is_empty() && !s.palette.open
+        assert s.tab == .Map && command_feedback(s) == message && s.notice.is_empty() && s.query.value.is_empty() && !s.palette.open
+        assert scene.a11y.speak(ui.key("root").child("status").child("command-feedback")).contains(message)
     }
 }
 

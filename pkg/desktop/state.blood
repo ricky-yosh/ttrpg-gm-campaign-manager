@@ -115,6 +115,8 @@ priv struct State {
     files: launchpad.Browser,
     importPort: Option<Port> = .None,
     reverse: Option<Reversal> = .None,
+    commandFeedback: str = "",
+    commandFeedbackRevision: u64 = 0,
     query: ui.TextField = ui.TextField {},
     palette: ui.kit.MenuState = ui.kit.MenuState {},
     paletteReturn: ui.Id = ui.Id.none(),
