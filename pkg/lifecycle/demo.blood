@@ -1,0 +1,118 @@
+namespace lifecycle
+
+priv const DEMO_SESSION: str = "session:the-bell-below"
+priv const DEMO_NPC_MARA: str = "npc:mara-vale"
+priv const DEMO_NPC_ORIN: str = "npc:orin-pike"
+priv const DEMO_MAP: str = "map:bellwater-ford"
+priv const DEMO_TOKEN_MARA: str = "token:mara"
+priv const DEMO_TOKEN_ORIN: str = "token:orin"
+priv const DEMO_ENCOUNTER: str = "encounter:bellwater-watch"
+priv const DEMO_NOTE: str = "note:first-night"
+priv const DEMO_PUZZLE: str = "puzzlesetup:lantern-sequence"
+priv const DEMO_LOCK: str = "puzzlesetup:tollhouse-lock"
+
+pub struct DemoIdentity {
+    pub campaign: str,
+    pub epoch: str,
+}
+
+priv fn demo_definition(id: str) -> puzzle.Definition fails { contract.Problem } {
+    for game in move puzzle.definitions() {
+        if game.id == id && game.version == 1 { return game }
+    }
+    fail contract.Problem { kind: "puzzle.unavailable" }
+}
+
+priv fn demo_row(id: str, body: str) -> contract.Put {
+    contract.Put { id: id.clone(), body: body.clone() }
+}
+
+priv fn demo_state(campaign: str, epoch: str, image: str) -> storage.State fails { contract.Problem } {
+    let mara = model.Prep {
+        name: "Mara Vale", text: "Mara knows the ford better than anyone. Last night she heard the drowned bell ring and watched a wave climb upstream. She remembers the first line of the keeper’s verse. “The bell calls the wave.”",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_NOTE],
+    }
+    let orin = model.Prep {
+        name: "Orin Pike", text: "The young keeper is trapped outside the lantern room. He remembers the last line of the verse etched into its lock. “A crescent follows, then the last star.”",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+    }
+    let map = maps.MapRecord {
+        name: "Bellwater Ford", width: BELLWATER_WIDTH, height: BELLWATER_HEIGHT,
+        image: image.clone(), gridSize: 64, snap: true,
+    }
+    let session = model.Prep {
+        name: "Start here: The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nOpen Mara Vale below to learn her half of the verse. Move Mara across Bellwater Ford and ask Orin for the rest. In Puzzles, try the Tollhouse Lock, then light the lanterns.",
+        links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER],
+    }
+    let note = model.Note {
+        session: DEMO_SESSION,
+        text: "Opening beat: the bell sounds once from below the ford. Give the table the river, the sound, and Mara's request; let the players decide how to approach the tollhouse.",
+        links: [DEMO_NPC_MARA, DEMO_MAP],
+    }
+    let mara_token = maps.Token {
+        map: DEMO_MAP, x: 304, y: 272, target: DEMO_NPC_MARA, label: "Mara", hidden: true,
+    }
+    let orin_token = maps.Token {
+        map: DEMO_MAP, x: 608, y: 152, target: DEMO_NPC_ORIN, label: "Orin", hidden: true,
+    }
+    let encounter = model.Encounter {
+        name: "The Keeper at the Ford", map: DEMO_MAP, turn: 0,
+        participants: [
+            model.Participant { actor: DEMO_NPC_ORIN, token: DEMO_TOKEN_ORIN, conditions: ["frightened"] },
+            model.Participant { actor: DEMO_NPC_MARA, token: DEMO_TOKEN_MARA },
+        ],
+    }
+    let lanterns = demo_definition("nine-lanterns")?
+    let lock = demo_definition("toll-lock")?
+    let combination = model.PuzzleSetup {
+        name: "The Tollhouse Lock", packageId: lock.id, packageVersion: lock.version,
+        digest: lock.digest, setting: 0, answer: "3214",
+        clue: "The bell calls the wave. A crescent follows, then the last star.",
+    }
+    let sequence = model.PuzzleSetup {
+        name: "The Tollhouse Lantern Sequence", packageId: lanterns.id, packageVersion: lanterns.version,
+        digest: lanterns.digest, setting: 1,
+        clue: "The keeper's slate says: each touch changes one lantern and the lanterns directly beside it. Set every light aglow before the water reaches the stair.",
+        answer: "Nine Lanterns · Four Corners. Press only the center lantern to light all nine.",
+    }
+    let puts: Vec<contract.Put> = [
+        demo_row(DEMO_NPC_MARA, std.json.encode(mara)),
+        demo_row(DEMO_NPC_ORIN, std.json.encode(orin)),
+        demo_row(DEMO_MAP, std.json.encode(map)),
+        demo_row(DEMO_SESSION, std.json.encode(session)),
+        demo_row(DEMO_NOTE, std.json.encode(note)),
+        demo_row(DEMO_TOKEN_MARA, std.json.encode(mara_token)),
+        demo_row(DEMO_TOKEN_ORIN, std.json.encode(orin_token)),
+        demo_row(DEMO_ENCOUNTER, std.json.encode(encounter)),
+        demo_row(DEMO_LOCK, std.json.encode(combination)),
+        demo_row(DEMO_PUZZLE, std.json.encode(sequence)),
+    ]
+    let expected = model.guards(puts, Map.new())?
+    let request = contract.Edit {
+        campaign: campaign.clone(), epoch: epoch.clone(), key: "demo-initial-content", actor: "human", expected, rows: puts,
+    }
+    let edit = model.edit(std.json.encode(request), Map.new())?
+    let writes = edit.rows.clone()
+    writes.append_cloned(model.collections(Map.new(), edit)?)
+    let state = storage.State { format: 2, campaign: campaign.clone(), epoch: epoch.clone(), baseline: 1, head: 1, cutoff: 1 }
+    for put in writes {
+        state.rows.insert(put.id.clone(), contract.Row { id: put.id.clone(), version: "1", body: put.body.clone() })
+    }
+    model.validate(state.rows)?
+    state
+}
+
+pub fn create_demo(path: str) -> DemoIdentity needs { std.sys.Fs, std.sys.Random, vault.Native } fails { contract.Problem } {
+    let campaign = vault.nonce()
+    let epoch = vault.nonce()
+    let stage = vault.create(path, campaign)?
+    errdefer { let _ = try vault.discard(stage) }
+    let manifest = vault.Manifest { format: 2, campaign: campaign.clone(), database: "campaign.db" }
+    let digest = vault.put(stage, bellwater_map_art())?
+    let state = demo_state(campaign, "demo-seed", digest)?
+    vault.prepare_restore(stage, manifest)?
+    storage.restore("$stage/campaign.db", state, epoch)?
+    let _ = check_copy(stage, campaign, epoch, 2)?
+    vault.install(stage, path)?
+    DemoIdentity { campaign, epoch }
+}

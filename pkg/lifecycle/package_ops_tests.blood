@@ -7,6 +7,11 @@ priv fn inspect(path: str) -> storage.State
     preflight(lock)?
 }
 
+priv fn demo_body(state: storage.State, id: str) -> str fails { contract.Problem } {
+    let .Some(row) = state.rows.get_view(id) else { fail corrupt() }
+    row.body.clone()
+}
+
 test "exclusive creation and offline copies preserve identity and renew the restored epoch" {
     provide { std.sys.Host, ipc.Native, vault.Native } {
         let tmp = std.r#test.TempDir.with_prefix("cgm-copy-")?
@@ -30,5 +35,88 @@ test "exclusive creation and offline copies preserve identity and renew the rest
         let lock = ipc.acquire(path)?
         defer ipc.release(move lock)
         assert (try backup(path, tmp.join("busy.campaign")?)).is_err()
+    }
+}
+
+test "offline demo creation installs a playable private graph and refuses to replace an existing package" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-demo-")?
+        defer tmp.close()?
+        let path = tmp.join("demo.campaign")?
+        let freshPath = tmp.join("fresh-demo.campaign")?
+        let identity = create_demo(path)?
+        let first = inspect(path)?
+        assert identity.campaign == first.campaign && identity.epoch == first.epoch
+        assert first.format == 2 && first.baseline == 1 && first.head == 1 && first.cutoff == 1
+        assert first.journal.is_empty() && first.offers.is_empty() && first.rows.contains("session:the-bell-below")
+        assert first.rows.contains("npc:mara-vale") && first.rows.contains("npc:orin-pike")
+        assert first.rows.contains("map:bellwater-ford") && first.rows.contains("token:mara")
+        assert first.rows.contains("token:orin") && first.rows.contains("encounter:bellwater-watch")
+        assert first.rows.contains("note:first-night") && first.rows.contains("puzzlesetup:lantern-sequence")
+        assert first.rows.contains("linksnpc:mara-vale") && first.rows.contains("linksmap:bellwater-ford")
+
+        let session = std.json.decode<model.Prep>(demo_body(first, "session:the-bell-below")?) catch {
+            _ => fail corrupt()
+        }
+        assert session.name == "Start here: The Bell Below"
+        assert session.links == ["npc:mara-vale", "npc:orin-pike", "map:bellwater-ford", "encounter:bellwater-watch"]
+        let note = std.json.decode<model.Note>(demo_body(first, "note:first-night")?) catch {
+            _ => fail corrupt()
+        }
+        assert note.session == "session:the-bell-below" && note.links.contains("map:bellwater-ford")
+        assert note.visibility == "private"
+        let encounter = std.json.decode<model.Encounter>(demo_body(first, "encounter:bellwater-watch")?) catch {
+            _ => fail corrupt()
+        }
+        assert encounter.map == "map:bellwater-ford" && encounter.participants.len() == 2
+        assert encounter.visibility == "private"
+        assert encounter.participants[0].actor == "npc:orin-pike" && encounter.participants[0].token == "token:orin"
+        let sequence = std.json.decode<model.PuzzleSetup>(demo_body(first, "puzzlesetup:lantern-sequence")?) catch {
+            _ => fail corrupt()
+        }
+        assert sequence.packageId == "nine-lanterns" && sequence.packageVersion == 1 && sequence.setting == 1
+        assert sequence.digest == demo_definition("nine-lanterns")?.digest && sequence.clue.contains("each touch changes")
+        let lock = std.json.decode<model.PuzzleSetup>(demo_body(first, "puzzlesetup:tollhouse-lock")?) catch {
+            _ => fail corrupt()
+        }
+        assert lock.packageId == "toll-lock" && lock.packageVersion == 1 && lock.setting == 0
+        let game = puzzle.open_setup(puzzle.Launch { digest: lock.digest, setting: lock.setting }, lock.answer)?
+        assert lock.answer == "3214" && !lock.clue.contains(lock.answer)
+        assert puzzle.status(game, "demo").lights == 0 && !puzzle.status(game, "demo").solved
+
+        let map = std.json.decode<maps.MapRecord>(demo_body(first, "map:bellwater-ford")?) catch {
+            _ => fail corrupt()
+        }
+        assert !map.image.is_empty() && !map.publicImage && map.visibility == "private"
+        assert map.publicLabel.is_empty() && map.publicDescription.is_empty()
+        let art = vault.read(path, map.image)?
+        let source = artwork.inspect(art)?
+        assert source.width == BELLWATER_WIDTH && source.height == BELLWATER_HEIGHT && source.channels == 4
+        let maraToken = std.json.decode<maps.Token>(demo_body(first, "token:mara")?) catch {
+            _ => fail corrupt()
+        }
+        assert maraToken.map == "map:bellwater-ford" && maraToken.target == "npc:mara-vale" && maraToken.hidden
+        assert maraToken.visibility == "private"
+        assert maraToken.x < map.width && maraToken.y < map.height
+        let orinToken = std.json.decode<maps.Token>(demo_body(first, "token:orin")?) catch {
+            _ => fail corrupt()
+        }
+        assert orinToken.map == "map:bellwater-ford" && orinToken.target == "npc:orin-pike" && orinToken.hidden
+        assert orinToken.visibility == "private" && orinToken.x < map.width && orinToken.y < map.height
+        for row in first.rows.values_view() {
+            if row.id.starts_with("npc:") || row.id.starts_with("session:") {
+                let prep = std.json.decode<model.Prep>(row.body) catch {
+                    _ => fail corrupt()
+                }
+                assert prep.visibility == "private" && prep.publicLabel.is_empty() && prep.publicDescription.is_empty()
+            }
+        }
+
+        assert (try create_demo(path)).is_err()
+        assert inspect(path)? == first
+        let _ = create_demo(freshPath)?
+        let fresh = inspect(freshPath)?
+        assert fresh.campaign != first.campaign && fresh.epoch != first.epoch
+        assert fresh.rows == first.rows && fresh.journal.is_empty() && fresh.offers.is_empty()
     }
 }
