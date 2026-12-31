@@ -67,7 +67,7 @@ priv fn overflow_walk() -> WalkPhase {
     let strip = root.child("heading").index(2).child("tabs")
     let menu = root.child("choices")
     let list = menu.child("list")
-    let steps: Vec<Interaction> = [.Resize(940,660)]
+    let steps: Vec<Interaction> = [.Resize(940,660), .Delay(500)]
     for _ in 0..15 {
         steps.push(.Key('t',1))
         steps.push(.Click(list.child("Records")))
@@ -92,8 +92,9 @@ priv fn overflow_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contra
     let target = strip.child("tab-3")
     if name == "space-over-hidden" {
         let more = strip.child("more").child("action")
-        if scene.control(more).is_none() || !scene.a11y.speak(more).contains("All 16 tabs") ||
-            scene.control(target).is_some() || scene.rect_of(target).is_some() { fail issue("probe.over-hidden") }
+        if scene.control(more).is_none() { fail issue("probe.over-menu") }
+        if !scene.a11y.speak(more).contains("All 16 tabs") { fail issue("probe.over-count-${s.layout.tree.panes[0].tabs.len()}") }
+        if scene.control(target).is_some() || scene.rect_of(target).is_some() { fail issue("probe.over-hidden") }
     } else if name == "space-over-return" {
         if layout_pending(s) || s.active != 4 || scene.rect_of(picker).is_some() ||
             !scene.a11y.speak(target).contains("The Midnight Crossing") || scene.control(target).is_none() ||

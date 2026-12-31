@@ -40,7 +40,7 @@ priv fn private_walk() -> Vec<WalkPhase> {
     let show = group.child("show")
     [
         WalkPhase { name: "seed-activity", actions: [
-            .Until(1), .Key('k',1), .Type("Settings"), .Key(13,0),
+            .Until(1), .Resize(1180,760), .Key('k',1), .Type("Settings"), .Key(13,0),
             .PlanButton("Clear Activity"), .PlanButton("Confirm Clear Activity"), .Capture("seed-cleared"),
             .Key('k',1), .Type("Records"), .Key(13,0),
         ] },
@@ -56,8 +56,9 @@ priv fn private_walk() -> Vec<WalkPhase> {
             .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve").child("action")),
             .Click(query_id()), .Type("Agent Activity"), .Capture("search"), .Click(cue_id()), .Capture("activity"),
             .Key('k',1), .Type("Agent Activity"), .Key(13,0), .Capture("again"),
-            .Click(panel.child("feedback").child("follow")), .Click(gmactivity.focus_id(activity_parent(1))),
-            .Press(panel.child("actors").child("Agent")), .Click(note), .Type("Meet Mara before dawn."),
+            .Click(activity_parent(1).child("actors").child("options").child("action")),
+            .Click(activity_parent(1).child("feedback").child("follow")), .Click(gmactivity.focus_id(activity_parent(1))),
+            .Press(activity_parent(1).child("actors").child("Agent")), .Click(note), .Type("Meet Mara before dawn."),
             .Capture("notes"), .Resize(960,660), .Capture("narrow"), .Resize(1180,760),
             .Scale(1250), .Capture("scaled"), .Scale(1000), .Capture("restored"),
         ] },
@@ -66,10 +67,10 @@ priv fn private_walk() -> Vec<WalkPhase> {
             .Hover(note), .Delay(1000), .Capture("released"), .Delay(1250), .Capture("expired"),
         ] },
         WalkPhase { name: "replay", actions: [
-            .Until(4), .Capture("filtered"), .Press(panel.child("feedback").child("motion")), .Capture("reduced"),
-            .Press(panel.child("actors").child("All")), .Capture("three"),
-            .Press(panel.child("actors").child("Human")), .Capture("human"),
-            .Press(panel.child("actors").child("Agent")),
+            .Until(4), .Capture("filtered"), .Press(activity_parent(1).child("feedback").child("motion")), .Capture("reduced"),
+            .Press(activity_parent(1).child("actors").child("All")), .Capture("three"),
+            .Press(activity_parent(1).child("actors").child("Human")), .Capture("human"),
+            .Press(activity_parent(1).child("actors").child("Agent")),
             .Click(group.child("inspect")), .Capture("movement"),
             .Click(group.child("dismiss")), .Capture("dismissed"),
             .Click(group.child("inspect")), .Click(show), .Capture("replay-first"),
@@ -217,11 +218,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
         .RestoreViewport => fail issue("probe.missing-viewport")
         .Resize(width,height) => {
             w.sh.set_logical_size(width,height)
-            // A headless shell resizes its backing surface without an OS notification.
-            // EV_RESIZE uses 1/16 pt.
-            if w.sh.mode is .Headless {
-                post(w.sh,ui.engine.EV_RESIZE,0,width.to_i32()*16,height.to_i32()*16)?
-            }
+            post(w.sh,ui.engine.EV_RESIZE,0,width.to_i32()*16,height.to_i32()*16)?
             "Resize $width × $height"
         }
         .Scale(milli) => {
@@ -698,7 +695,9 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 else if action is .ReconnectCard(_) { "record-rejoined" } else { "" }
             advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
             let sample = observe(mut r, s, input, name, directory)?
-            if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
+            if !name.is_empty() && !check_frame(s, sample) {
+                fail issue("probe.state-$name-${sample.width}x${sample.height}")
+            }
             if name == "history-draft" || name == "plan-draft" || name == "group-note" || name == "max-split" {
                 drafts = s.c.drafts.clone()
                 saved = .Some(client.input(s.c,s.active))

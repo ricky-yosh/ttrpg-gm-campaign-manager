@@ -13,6 +13,7 @@ pub struct Browser {
     pub failed: bool = false,
     priv home: str,
     priv images: bool,
+    priv foldersOnly: bool = false,
     priv entries: Vec<Entry> = [],
     priv offset: u64 = 0,
 }
@@ -29,6 +30,13 @@ pub enum Msg {
 pub fn open(home: str, images: bool) -> Browser {
     let folder = if home.starts_with("/") { std.path.normalize(home) } else { "/" }
     Browser { folder: folder.clone(), home: folder, images }
+}
+
+pub fn campaigns(home: str, folder: str, foldersOnly: bool) -> Browser {
+    let browser = open(home, false)
+    browser.folder = folder.clone()
+    browser.foldersOnly = foldersOnly
+    browser
 }
 
 priv fn image(name: str) -> bool {
@@ -49,7 +57,10 @@ pub fn inside_package(folder: str) -> bool {
     false
 }
 
-priv fn list(folder: str, images: bool) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn check_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !folder.starts_with("/") || folder != std.path.normalize(folder) || folder != ui.field_single_line(folder) {
+        fail std.sys.io(.Invalid, folder)
+    }
     let parent = "/"
     for part in folder.split("/") {
         if part.is_empty() { continue }
@@ -58,13 +69,27 @@ priv fn list(folder: str, images: bool) -> Vec<Entry> needs { std.sys.Fs } fails
             fail std.sys.io(.Invalid, folder)
         }
     }
+}
+
+pub fn prepare_campaigns(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_folder(home)?
+    let folder = std.path.join(home, "Campaigns")
+    match try std.sys.Fs.lstat(folder) {
+        .Ok(info) => if info.kind != .Dir { fail std.sys.io(.Invalid, folder) }
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => std.sys.Fs.create_dir_mode(folder, 448)?
+        .Err(error) => fail error
+    }
+}
+
+priv fn list(folder: str, images: bool, foldersOnly: bool) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    check_folder(folder)?
     let entries: Vec<Entry> = []
     for item in std.sys.Fs.list(folder)? {
         if item.hidden || item.name.starts_with(".") || item.name != ui.field_single_line(item.name) { continue }
         let package = item.name.ends_with(".campaign")
         if item.kind == .Dir && !boundary(item.name) {
             entries.push(Entry { name: item.name.clone(), selectable: false })
-        } else if (!images && item.kind == .Dir && package) ||
+        } else if (!images && !foldersOnly && item.kind == .Dir && package) ||
                   (images && item.kind == .File && image(item.name)) {
             entries.push(Entry { name: item.name.clone(), selectable: true })
         }
@@ -77,7 +102,7 @@ pub fn load(mut s: Browser) needs { std.sys.Fs } {
     s.pending = false
     s.failed = false
     s.offset = 0
-    s.entries = list(s.folder, s.images) catch {
+    s.entries = list(s.folder, s.images, s.foldersOnly) catch {
         std.sys.IoError { .. } => {
             s.failed = true
             []
@@ -161,7 +186,7 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
     let panel = gmstyle.style(mut v, t, .Panel)
     let page = "files-${s.folder}-${s.offset}"
     let key = if status.error.is_empty() { page } else { "$page-recovery" }
-    let pad = if s.images { ui.Insets.unset() } else { ui.Insets { bottom: 2.0 } }
+    let pad = if s.images { ui.Insets.unset() } else { ui.Insets { bottom: gmstyle.space(.Tight) } }
     let files = v.open_scroll(key, ui.Box { h: .Fill, gap: t.gap, pad, style: panel })
     defer v.end(move files)
     if status.opening {
@@ -188,7 +213,7 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
     if s.pending || s.failed || s.entries.is_empty() {
         let label = if s.pending { "Reading folder…" } else if s.failed {
             "Can’t read this folder. Choose Home or go up one folder."
-        } else if s.images { "No folders or supported images here." } else { "No folders or campaigns here." }
+        } else if s.images { "No folders or supported images here." } else if s.foldersOnly { "No subfolders here." } else { "No folders or campaigns here." }
         gmstyle.text(mut v, t, "empty", label, if s.failed { .Error } else { .Status })
         return
     }

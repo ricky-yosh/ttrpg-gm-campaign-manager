@@ -19,7 +19,7 @@ pub struct ActionRadius {
 
 @derive(Copy, std.Eq)
 pub struct Metrics {
-    pub radius: u8 = 6,
+    pub radius: u8 = 8,
     pub spacing: u8 = 8,
     pub local: Option<ActionRadius> = .None,
 }
@@ -35,7 +35,7 @@ pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "DejaVu
 @derive(Copy, std.Eq)
 pub enum Role {
     Chrome, Panel, Active, Splitter, Inset, Rule, Header,
-    Brand, Title, Document, Section, Reading, Entry, Text, Difference, Caption, Status, Error, Conflict, Pending,
+    Brand, Title, PanelTitle, RowTitle, Document, Section, Reading, Entry, Text, Difference, Caption, Status, Error, Conflict, Pending,
     Field, Button, Tab, Command, Confirm, Danger, List, Disabled, Tool, Selected, Link,
 }
 
@@ -104,9 +104,9 @@ pub fn sync(mut current: Theme, source: Theme) {
 
 priv fn face(role: Role) -> u8 {
     match role {
-        .Title | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
+        .Title | .PanelTitle | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
         .Document | .Section => ui.FACE_USER
-        .Entry | .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
+        .RowTitle | .Entry | .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
         _ => ui.FACE_REGULAR
     }
 }
@@ -131,7 +131,7 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
         .Field => p.raised
         .Confirm | .Active => p.primary
         .Splitter => p.base.border
-        .Panel | .Brand | .Title | .Document | .Section | .Reading | .Entry | .Text | .Difference | .Caption | .Status
+        .Panel | .Brand | .Title | .PanelTitle | .RowTitle | .Document | .Section | .Reading | .Entry | .Text | .Difference | .Caption | .Status
         | .Error | .Conflict | .Pending | .Button | .Command | .Danger | .List | .Link => p.base.surface
     }
 }
@@ -170,11 +170,12 @@ pub fn typeface(t: Theme, role: Role) -> ui.Font {
         .Document => 28.0 + 16.0 * t.page
         .Section => 20.0 + 10.0 * t.page
         .Title => 20.0
+        .PanelTitle => 16.0
         .Brand => 17.0
         .Reading | .Entry => 16.0 + 4.0 * t.page
         .Link | .Disabled => 13.0 + 5.0 * t.page
         .Caption => 13.0 + 2.0 * t.page
-        .Text | .Difference | .Field => 14.0
+        .RowTitle | .Text | .Difference | .Field => 14.0
         _ => ui.kit.ButtonSize.Md.metrics().font_pt
     }
     ui.Font.sized(point * t.scale, face(role))
@@ -186,7 +187,7 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
         color: .Some(foreground(t.colors, role)), font,
         transition: if t.prefs.reduced { .Snap } else { .Inherit }, snap_children: t.prefs.reduced,
     }
-    if role is .Brand | .Title | .Document | .Section | .Reading | .Entry | .Caption | .Text | .Difference | .Status | .Error | .Conflict | .Pending {
+    if role is .Brand | .Title | .PanelTitle | .RowTitle | .Document | .Section | .Reading | .Entry | .Caption | .Text | .Difference | .Status | .Error | .Conflict | .Pending {
         return base
     }
     let bg = background(t.colors, role)

@@ -80,6 +80,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
     s.saveIssue = ""
     let group = msg is .SaveGroup
     match move msg {
+        .ViewActivity => fail contract.Problem { kind: "access.denied" }
         .Follow(link) => { activate_link(mut s, c, ctx, link, .None); return .None }
         .ReturnLink => { return_link(mut s, mut c, ctx)?; return .None }
         .ResumeLink(editor) => {
@@ -87,7 +88,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .CancelLink => { let _ = dismiss_preview(mut s); return .None }
-        .Open(record) => { select(mut s, c, record)?; return .None }
+        .Open(record) => { select(mut s, c, record)?; s.saved = .None; return .None }
         .Directory => { s.directory = !s.directory; return .None }
         .DirectoryKind(k) => {
             if k != "" && k != "npc" && k != "note" { fail invalid() }
@@ -95,8 +96,11 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             s.directory = true
             return .None
         }
-        .Menu => { browse(mut s); s.newMenu = true; return .None }
-        .Browse => { browse(mut s); return .None }
+        .Menu => { s.newMenu = true; return .None }
+        .Browse => {
+            if s.newMenu { s.newMenu = false } else { browse(mut s) }
+            return .None
+        }
         .Filter(change) => {
             let _ = s.search.apply_change(change)
             s.typing = true
@@ -113,7 +117,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             let form = load(contract.Row { id: next.clone() }, "null")?
             client.edit_for(mut c, s.editor, next, encode(form))?
             s.started.insert(next.clone(), c.cache.cursor)
+            let search = s.search.clone()
             select(mut s, c, next)?
+            s.search = search
+            s.saved = .None
             if s.form.fields.contains("name") { s.focus = .Some(field_id(s, next, "name", 0)) }
             else if marker(s.form) { s.focus = .Some(field_id(s, next, "label", 0)) }
             return .None
@@ -248,6 +255,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .Save | .SaveGroup => {
+            s.saved = .None
             let ids: Vec<str> = if group { s.group.clone() } else { [id] }
             match try save(s, c, ctx, ids) {
                 .Ok(effect) => return effect

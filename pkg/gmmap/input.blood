@@ -71,6 +71,11 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         if e.kind is .Key { key: .Escape, .. } | .Cancel { cancel(mut s) }
         return .None
     }
+    if !s.gesture.active && s.tool == .Move && e.kind is .Move | .Leave {
+        s.hoveredMarker = hover_target(s, c, e)
+        if !s.hoveredMarker.is_empty() { s.missedMarker = false }
+        return .None
+    }
     if over_control(s, c, e) {
         if !s.gesture.keyboard { release_capture(mut s) }
         return .None
@@ -104,6 +109,8 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
             return release(mut s, c, ctx, p)?
         }
         .Wheel { dx, dy, .. } if !s.gesture.active => {
+            s.hoveredMarker = ""
+            s.missedMarker = false
             leave_brush(mut s)
             pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
         }

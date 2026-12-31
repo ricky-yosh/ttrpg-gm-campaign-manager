@@ -13,7 +13,7 @@ test "J2-U.7 wide Map reserves the painted rail including its gaps and keeps Mor
     let tools = root.child("dock").child("tools")
     let more = tools.child("more")
     let .Some(bar) = scene.rect_of(tools) else { fail invalid() }
-    assert bar == ui.Rect.new(588.0, 792.0, 324.0, 44.0)
+    assert bar == ui.Rect.new(588.0, 790.0, 324.0, 44.0)
     assert bar == tool_rect(f.s) && zoom_rect(f.s).right() < bar.x
     let .Some(first) = scene.rect_of(tools.child("Move").child("action")) else { fail invalid() }
     let .Some(last) = scene.rect_of(more) else { fail invalid() }

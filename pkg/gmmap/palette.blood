@@ -13,7 +13,7 @@ priv fn popup(s: State) -> bool { s.more && s.layers.pane == .Closed && s.import
 
 priv fn sheet_width(s: State) -> f32 {
     let scale = s.theme.scale
-    let reserve = if s.vertical { 92.0 } else { 28.0 }
+    let reserve = if s.vertical { 3.0 * INSET + TOOL_SIZE + 2.0 * PAD } else { 2.0 * INSET }
     let width = if popup(s) { 250.0 }
         else if wide_layers(s) { 368.0 }
         else if wide_inspector(s) && s.layers.pane == .Brush { 398.0 }
@@ -22,7 +22,7 @@ priv fn sheet_width(s: State) -> f32 {
 }
 
 priv fn inspector_width(s: State) -> f32 {
-    if over_map(s) { return sheet_width(s) - 28.0 * s.theme.scale }
+    if over_map(s) { return sheet_width(s) - 2.0 * INSET * s.theme.scale }
     if s.vertical { s.width - s.camera.w } else { s.width }
 }
 

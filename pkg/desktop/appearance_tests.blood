@@ -132,7 +132,7 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let original = shown_style(scene, compare)?
-    assert baseline.radius == 6.0 && beforeMap.radius == 6.0
+    assert baseline.radius == 8.0 && beforeMap.radius == 8.0
     assert original == ui.Style { radius: 10.0, ..baseline }
     assert shown_style(scene, more)? == ui.Style { radius: 10.0, ..beforeMap }
     assert scene.focused() == field && scene.rect_of(field) == rect

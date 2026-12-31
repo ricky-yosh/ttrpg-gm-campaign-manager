@@ -34,3 +34,15 @@ test "Sea Glass reading measure follows local room, type scale and state indepen
     sync(mut middle,t)
     assert appearance(middle,.Document).font == appearance(t,.Document).font
 }
+
+test "Private panel and row headings scale with the interface independently of document typography" {
+    for scale in [1.0f32, 1.5, 2.0] {
+        let t = page_theme(sea_glass(Preferences { scale }), 1440.0, 850.0)
+        let heading = appearance(t, .PanelTitle)
+        let row = appearance(t, .RowTitle)
+        assert heading.font == ui.Font.sized(16.0 * scale, ui.FACE_SEMIBOLD)
+        assert row.font == ui.Font.sized(14.0 * scale, ui.FACE_MEDIUM)
+        assert heading.bg.is_none() && row.bg.is_none()
+        assert heading.color == appearance(t, .Title).color && row.color == appearance(t, .Text).color
+    }
+}

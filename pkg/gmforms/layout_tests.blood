@@ -4,6 +4,92 @@ priv fn records_root() -> ui.Id {
     ui.key("root").child("workspace").child("forms").child("records")
 }
 
+test "Narrow Records pairs each name with its kind and keeps focus through other commits" {
+    let a = fixture()?
+    local(mut a, .New("session"))?
+    local(mut a, type_text("name", "River Crossing"))?
+    let session = selected(a.s)
+    local(mut a, .New("npc"))?
+    local(mut a, type_text("name", "Ferryman"))?
+    let npc = selected(a.s)
+    local(mut a, .Directory)?
+    let scene = ui.Scene.open<Msg>(768, 320.0, 800.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 320.0, 800.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    let ferry = scene.a11y.speak(index.child(npc).child("action"))
+    let crossing = scene.a11y.speak(index.child(session).child("action"))
+    assert ferry.contains("Ferryman") && ferry.contains("NPC") && ferry.contains("Draft")
+    assert crossing.contains("River Crossing") && crossing.contains("Session") && crossing.contains("Draft")
+    assert scene.a11y.speak(browser.child("footer").child("activity")).contains("View activity")
+    let filter = browser.child("filter")
+    scene.input_with(mut a, .Focus(filter), scene_draw, scene_update)
+    scene.input_with(mut a, .Commit { text: "will", composed: false }, scene_draw, scene_update)
+    let drafts = a.c.drafts.clone()
+    let input = client.input(a.c, editor(a.s))
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Willow" }))?
+    scene.invalidate()
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.focused() == filter && a.s.search.value == "will" && selected(a.s) == npc
+    assert client.input(a.c, editor(a.s)) == input && a.c.drafts == drafts
+    assert scene.a11y.speak(index.child("npc:ash").child("action")).contains("Willow")
+    assert scene.rect_of(browser.child("saved")).is_none()
+}
+
+test "Only a confirmed current save can reveal a filtered record, on request" {
+    let a = fixture()?
+    local(mut a, .Filter(ui.FieldChange { operation: .Paste, selection: ui.doc.Selection {}, text: "Ash" }))?
+    local(mut a, .Menu)?
+    local(mut a, .New("npc"))?
+    local(mut a, type_text("name", "Ferryman"))?
+    let id = selected(a.s)
+    let first = command(mut a, .Save)?
+    client.submit(mut a.c, first)?
+    assert entry_mark(a.s, a.c, id) == "Saving…"
+    client.rejected(mut a.c, binding(), first.key)?
+    reply(mut a.s, gmview.Reply { method: "campaign.edit", error: "storage.write_failed" })?
+    assert entry_mark(a.s, a.c, id) == "Draft" && a.s.saved.is_none()
+    assert a.s.saveIssue.contains("Save failed") && a.s.search.value == "Ash"
+    let retry = command(mut a, .Save)?
+    client.submit(mut a.c, retry)?
+    local(mut a, .Directory)?
+    let versions: Map<str, str> = Map.new()
+    versions.insert(id.clone(), "2")
+    let receipt = contract.Receipt { key: retry.key, revision: "2", versions, undoable: true }
+    client.received(mut a.c, binding(), receipt)?
+    let result = gmview.Reply { method: "campaign.edit", value: std.json.encode(receipt) }
+    reply(mut a.s, result)?
+    assert a.s.saved is .Some(saved) && saved.id == id && saved.version == "2"
+    let scene = ui.Scene.open<Msg>(768, 320.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 320.0, 640.0)
+    let browser = records_root().child("browser")
+    let notice = browser.child("saved")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(notice).is_none()
+    feed(mut a, id, retry.rows[0].body)?
+    assert client.ready(a.c) && client.draft(a.c, editor(a.s), id).is_none()
+    assert a.s.catalog.cursor == 2 && endpoint_title(a.s.catalog, id) == "Ferryman"
+    assert a.s.directory && a.s.search.value == "Ash"
+    scene.invalidate()
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(notice).is_some()
+    let confirmation = scene.a11y.speak(notice.child("name"))
+    assert confirmation.contains("Saved") && confirmation.contains("Ferryman")
+    assert a.s.search.value == "Ash" && scene.rect_of(browser.child("index").child(id)).is_none()
+    let show = notice.child("show")
+    assert scene.a11y.speak(show).contains("Show record")
+    scene.input_with(mut a, .Activate(show), scene_draw, scene_update)
+    assert selected(a.s) == id && !a.s.directory && a.s.search.value.is_empty()
+    assert a.s.saved.is_none() && !a.sent && a.c.drafts.is_empty()
+}
+
 test "Records type shortcuts scope ordinary rows and create the matching record" {
     let a = fixture()?
     local(mut a, .DirectoryKind("npc"))?
@@ -42,7 +128,7 @@ test "Sea Glass Records filters named rows and keeps one accessible selection ac
     let row = index.child("npc:ash")
     let ash = row.child("action")
     let filter = browser.child("filter")
-    assert scene.a11y.speak(title).contains("Records") && scene.a11y.speak(browser.child("count")).contains("4 records")
+    assert scene.a11y.speak(title).contains("Records") && scene.a11y.speak(browser.child("footer").child("count")).contains("4 records")
     assert scene.rect_of(browser.child("find")).is_none() && scene.a11y.speak(filter).contains("Find by name or ID")
     let .Some(node) = scene.a11y.node(ash) else { fail invalid() }
     assert node.role is .Button && node.label_len > 0 && (node.flags & ui.SELECTED) != 0
@@ -52,12 +138,12 @@ test "Sea Glass Records filters named rows and keeps one accessible selection ac
     assert scene.a11y.node(copy.child("info")).is_none()
     let .Some(name) = scene.slab.shown.find(copy.child("name")) else { fail invalid() }
     let .Some(info) = scene.slab.shown.find(copy.child("info")) else { fail invalid() }
-    assert scene.slab.shown.style[name].font == gmstyle.appearance(t, .Reading).font
+    assert scene.slab.shown.style[name].font == gmstyle.appearance(t, .RowTitle).font
     assert scene.slab.shown.style[info].font == gmstyle.appearance(t, .Caption).font
     let .Some(i) = scene.slab.shown.find(ash) else { fail invalid() }
     let .Some(j) = scene.slab.shown.find(title) else { fail invalid() }
     assert scene.slab.shown.style[i].bg == gmstyle.appearance(t, .Selected).bg
-    assert scene.slab.shown.style[j].font.face == ui.FACE_USER
+    assert scene.slab.shown.style[j].font == gmstyle.appearance(t, .PanelTitle).font
     let rule = index.child("separator/npc:ash")
     assert scene.a11y.node(rule).is_none() && scene.rect_of(rule) is .Some(line) && line.h == 1.0
     scene.input_with(mut a, .Focus(filter), scene_draw, scene_update)
@@ -67,7 +153,7 @@ test "Sea Glass Records filters named rows and keeps one accessible selection ac
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     let session = index.child("session:s").child("action")
     assert scene.focused() == filter && scene.rect_of(ash).is_none() && scene.control(session).is_some()
-    assert scene.a11y.speak(browser.child("count")).contains("1 record")
+    assert scene.a11y.speak(browser.child("footer").child("count")).contains("1 record")
     scene.input_with(mut a, .Focus(session), scene_draw, scene_update)
     scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
@@ -100,7 +186,7 @@ test "Sea Glass distinguishes duplicate Unicode names under one named action per
         let .Some(node) = scene.a11y.node(action) else { fail invalid() }
         let start = node.label_at.to_u64()
         let end = start + node.label_len.to_u64()
-        assert std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..end])? == "$label\n$id"
+        assert std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..end])? == "$label\nNPC · $id"
         assert scene.a11y.speak(action).contains(id) && scene.control(action).is_some()
         bottom = box.bottom()
     }

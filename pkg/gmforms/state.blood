@@ -13,6 +13,7 @@ pub enum Target {
 }
 
 pub enum Msg {
+    ViewActivity
     Open(str)
     Follow(Link)
     ReturnLink
@@ -63,6 +64,11 @@ pub enum Msg {
     Rebase(u64)
 }
 
+priv struct SavedRecord {
+    id: str,
+    version: str,
+}
+
 pub struct State {
     pub directoryKind: str = "",
     priv form: Form = Form {},
@@ -76,6 +82,7 @@ pub struct State {
     priv started: Map<str, u64> = Map.new(),
     priv group: Vec<str> = [],
     priv saveIssue: str = "",
+    priv saved: Option<SavedRecord> = .None,
     priv search: ui.TextField = ui.TextField {},
     priv newMenu: bool = false,
     priv directory: bool = false,
@@ -217,6 +224,23 @@ pub fn view(s: State, c: client.State) -> client.View {
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     if result.method == "image.thumbnail" { receive_thumbnail(mut s, result)?; return }
     if result.method != "campaign.edit" { fail invalid() }
+    s.saved = .None
+    if !result.error.is_empty() {
+        if result.error == "storage.write_failed" || result.error == "write.absent" {
+            s.saveIssue = "Save failed. Your draft is still here."
+        }
+        return
+    }
+    let receipt = decode<contract.Receipt>(result.value)?
+    let ids = receipt.versions.keys_view().to_vec()
+    ids.sort()
+    let supported = kinds()
+    for id in ids {
+        if !supported.contains(kind(id)) || receipt.versions.get_view(id) != .Some(receipt.revision) { continue }
+        if s.saved.is_none() || id == s.form.base.id {
+            s.saved = .Some(SavedRecord { id: id.clone(), version: receipt.revision.clone() })
+        }
+    }
 }
 
 priv fn remember(mut s: State, mut c: client.State) fails { contract.Problem } {

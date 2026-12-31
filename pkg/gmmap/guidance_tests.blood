@@ -1,0 +1,115 @@
+namespace gmmap;
+
+test "Move identifies the private drag target without selecting it and explains misses" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let canvas = ui.key("panel").child("canvas")
+    let before = bookmark(f.s)
+    assert scene.a11y.speak(canvas).contains("Drag a marker")
+    event(mut scene, mut f, .Move { x: 182.5, y: 152.5 })
+    assert f.s.hoveredMarker == "token:t" && bookmark(f.s) == before
+    assert hint(f.s, f.c).contains("Drag Hero") && live_token(f.s).is_empty()
+    event(mut scene, mut f, .Move { x: 182.5, y: 119.0 })
+    assert f.s.hoveredMarker.is_empty()
+    event(mut scene, mut f, .Down { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Up { x: 247.5, y: 217.5 })
+    assert !f.s.gesture.active && scene.a11y.speak(canvas).contains("No marker here")
+    assert bookmark(f.s) == before
+    event(mut scene, mut f, .Move { x: 182.5, y: 152.5 })
+    assert !f.s.missedMarker && f.s.hoveredMarker == "token:t"
+    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
+    assert f.s.hoveredMarker.is_empty() && f.s.gesture.active
+    assert hint(f.s, f.c).contains("Private preview")
+    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Up { x: 247.5, y: 400.0 })
+    assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
+    assert f.c.cache.cursor == 1 && f.c.drafts.is_empty()
+}
+
+test "Map guidance distinguishes empty Move, camera and unavailable fog before a drag" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:empty", maps.MapRecord { name: "Empty", width: 8, height: 8 })
+    select(mut f.s, f.c, "map:empty")?
+    assert hint(f.s, f.c).contains("No markers") && tool_instruction(f.s).contains("Records")
+    let _ = key(mut f.s, f.c, f.ctx, .Right)?
+    assert !f.s.gesture.active
+    choose(mut f.s, .Pan)
+    assert tool_instruction(f.s).contains("camera")
+    for tool in [Tool.Reveal, .Conceal] {
+        choose(mut f.s, tool)
+        assert hint(f.s, f.c).contains("Add concealed fog")
+        let _ = key(mut f.s, f.c, f.ctx, .Space)?
+        assert !f.s.gesture.active && f.s.status.contains("Add concealed fog")
+    }
+    choose(mut f.s, .Reveal)
+    f.s.fog.failed = true
+    assert hint(f.s, f.c).contains("unavailable") && f.c.cache.cursor == 1
+}
+
+test "Fog previews cancel outside the canvas, on blur or Escape and keyboard release sends one edit" {
+    let f = fixture()?
+    for tool in [Tool.Reveal, .Conceal] {
+        choose(mut f.s, tool)
+        for stop in [live_event(.Up { button: .Left }, 561.0, 65.0), live_event(.Blur, 0.0, 0.0),
+            live_event(.Key { key: .Escape, repeat: false }, 0.0, 0.0)] {
+            let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 97.5)
+            assert pointer(mut f.s, f.c, f.ctx, down)? is .None
+            assert f.s.gesture.active && hint(f.s, f.c).contains("Release to apply")
+            assert pointer(mut f.s, f.c, f.ctx, stop)? is .None
+            assert !f.s.gesture.active && f.s.gesture.preview.is_empty() && f.s.board.cells.cells == "0800"
+        }
+    }
+    choose(mut f.s, .Reveal)
+    assert key(mut f.s, f.c, f.ctx, .Space)? is .None && f.s.gesture.keyboard
+    assert key(mut f.s, f.c, f.ctx, .Right)? is .None
+    assert key(mut f.s, f.c, f.ctx, .Escape)? is .None && !f.s.gesture.active
+    assert key(mut f.s, f.c, f.ctx, .Space)? is .None && f.s.gesture.keyboard
+    let .Call { method, .. } = key(mut f.s, f.c, f.ctx, .Enter)? else { fail invalid() }
+    assert method == "fog.edit" && !f.s.gesture.active && f.c.cache.cursor == 1
+}
+
+test "Map instruction sits clear of the tools and leaves underlying fog targets interactive" {
+    for scale in [1.0f32, 1.5, 2.0] {
+        let f = fixture()?
+        let w = 800.0f32 * scale
+        let h = 600.0f32 * scale
+        configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { scale, contrast: true }), w, h)
+        let scene = ui.Scene.open<Msg>(1024, w, h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        choose(mut f.s, .Reveal)
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let id = ui.key("panel").child("canvas").child("guidance").child("label")
+        let .Some(label) = scene.rect_of(id) else { fail invalid() }
+        assert label.bottom() < tool_rect(f.s).y && !covers(label, zoom_rect(f.s))
+        let x = label.x + label.w * 0.5
+        let y = label.y + label.h * 0.5
+        event(mut scene, mut f, .Down { x, y })
+        assert f.s.gesture.active && f.s.gesture.brush.is_some()
+        event(mut scene, mut f, .Cancel)
+        assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
+    }
+}
+
+test "A reviewed Live conceal stroke identifies concealment and never displays a private release prompt" {
+    let f = fixture()?
+    authorize(mut f.s, "conceal")
+    let down = live_event(.Down { button: .Left, clicks: 1 }, 377.5, 162.5)
+    assert contact(mut f.s, f.c, f.ctx, "", [[2, 3, 4]], down)? is .Begin { .. }
+    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let canvas = ui.key("panel").child("canvas")
+    let label = canvas.child("figures").child("brush-mode").child("label")
+    assert scene.a11y.speak(label).contains("Live conceal")
+    assert scene.rect_of(canvas.child("guidance")).is_none()
+    assert contact(mut f.s, f.c, f.ctx, "", [], live_event(.Cancel, 0.0, 0.0))? is .Cancel
+    cancel(mut f.s)
+    assert f.calls.is_empty() && f.c.cache.cursor == 1
+}

@@ -79,7 +79,7 @@ test "J2-L.9 a scrolled panel keeps a visible keyboard target and its own worksp
     activity_search(mut s, mut scene, mut host)
     assert scene.focused() == pin
     scene.input_with(mut s, .Key { key:.Space }, command_view, command_input)
-    scene.input_with(mut s, .Activate(list.child("actors").child("Agent")), command_view, command_input)
+    scene.input_with(mut s, .Activate(activity_parent(s.space).child("actors").child("Agent")), command_view, command_input)
     scene.input_with(mut s, .Activate(list.child("group").index(19).child("inspect")), command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.panel.selected == 19
@@ -170,8 +170,10 @@ test "J2-L.9 a pinned filter updates beside a scrolled composition without movin
             let list = activity_parent(s.space).child("activity")
             assert scene.focused() == pin
             activity_click(mut s, mut scene, pin)?
-            activity_click(mut s, mut scene, list.child("actors").child("Agent"))?
-            activity_click(mut s, mut scene, list.child("feedback").child("follow"))?
+            activity_click(mut s, mut scene, activity_parent(s.space).child("actors").child("Agent"))?
+            activity_click(mut s, mut scene, activity_parent(s.space).child("actors").child("options").child("action"))?
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            activity_click(mut s, mut scene, activity_parent(s.space).child("feedback").child("follow"))?
             assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.follow
             let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
             let editor = s.active

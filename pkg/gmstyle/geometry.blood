@@ -39,17 +39,21 @@ pub fn surface(t: Theme, level: Elevation) -> ui.Style {
     let panel = appearance(t, .Panel)
     let edge = appearance(t, .Button)
     let float = level != .Card
-    let strong = level == .Dialog
     let hint = level == .Tooltip
-    let depth: f32 = if !float { 0.0 } else if strong { 16.0 } else if hint { 8.0 } else { 12.0 }
+    let (blur, alpha): (f32, f32) = match level {
+        .Card => (0.0, 0.0)
+        .Tooltip => (space(.Related), 0.12)
+        .Inspector | .Menu => (space(.Group), 0.16)
+        .Dialog => (space(.Inset), 0.20)
+    }
     ui.Style {
         overlay: float, blocks_input: float && !hint, snap_children: float || t.prefs.reduced,
         transition: if float { .Snap } else { panel.transition },
         border: if t.prefs.contrast { edge.border } else { appearance(t, .Rule).bg },
         border_w: if float || t.prefs.contrast { edge.border_w } else { 0.0 },
         radius: if hint || !float { edge.radius } else { std.f32.min(ui.tokens.RADIUS_XL, 2.0 * edge.radius) },
-        shadow_blur: depth, shadow_dy: if float { 2.0 } else { 0.0 },
-        shadow_alpha: if !float || t.prefs.contrast { 0.0 } else if strong { 0.22 } else { 0.16 },
+        shadow_blur: blur, shadow_dy: if float { space(.Tight) } else { 0.0 },
+        shadow_alpha: if t.prefs.contrast { 0.0 } else { alpha },
         ..panel
     }
 }

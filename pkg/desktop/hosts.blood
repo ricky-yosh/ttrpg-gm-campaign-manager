@@ -317,6 +317,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if action is .Layout(.CloseTab(shown)) &&
                 (t.host != 1 || t.editor != 0 || !tab_close_ready(s, shown)) { return }
             if action is .Proposal(m) && !proposal_origin(s, t, m) { return }
+            if t.editor != s.active && action is .Board(.Input(e)) && e.kind is .Move | .Leave | .Blur | .Cancel { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
                 !(action is .Show(_) || action is .Stop || action is .Host(_) ||
                     action is .KeepEditing(_) || action is .Leave { .. } || action is .CancelClose(_)) {

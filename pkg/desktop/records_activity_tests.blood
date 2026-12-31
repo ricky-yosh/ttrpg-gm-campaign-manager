@@ -1,0 +1,56 @@
+namespace desktop;
+
+test "Records opens the one authorized CLI change without disturbing an unrelated draft" {
+    let s = activity_desk(1380.0)?
+    s.c.cache.rows.insert("npc:ferry", contract.Row {
+        id:"npc:ferry", version:"1", body:std.json.encode(model.Prep { name:"Boatman" }),
+    })
+    let held = hold_display(mut s)?
+    let editor = s.active
+    let records = layout_parent(editor).child("workspace").child("forms").child("records")
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let field = activity_type(mut s, mut scene, mut host, records.child("session:s").child("body"))?
+    let point = client.input(s.c, editor)
+    let drafts = s.c.drafts.clone()
+    activity_change(mut s, "agent", "campaign.edit", "npc:ferry", std.json.encode(model.Prep { name:"Ferryman" }), "")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == field && client.input(s.c, editor) == point
+    assert !s.c.panel.open && s.c.drafts == drafts && s.active == editor
+    assert gmforms.committed_title(s.forms, s.c, "npc:ferry") == "Ferryman"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Form(.DirectoryKind("")), mut cmds)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let browser = records.child("browser")
+    let row = browser.child("index").child("npc:ferry").child("action")
+    assert scene.a11y.speak(row).contains("Ferryman") && scene.a11y.speak(row).contains("NPC")
+    let link = browser.child("footer").child("activity")
+    let panelRoot = activity_parent(s.space)
+    for pass in 0..2 {
+        activity_click(mut s, mut scene, link)?
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.c.panel.open && scene.focused() == gmactivity.focus_id(panelRoot)
+        let entries = client.entries(s.c)
+        assert entries.len() == 1 && entries[0].actor == "agent" && entries[0].origin == "cli"
+        assert entries[0].targets == ["npc:ferry"]
+        let inspect = panelRoot.child("activity").child("group").index(entries[0].revision).child("inspect")
+        assert scene.control(inspect).is_some()
+        let description = scene.a11y.speak(inspect)
+        assert description.contains("Ferryman") && description.contains("Agent") && description.contains("CLI")
+        if pass == 0 {
+            activity_click(mut s, mut scene, inspect)?
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            assert s.c.panel.target == "npc:ferry"
+        }
+        activity_click(mut s, mut scene, panelRoot.child("header").child("actions").child("close"))?
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert !s.c.panel.open && gmforms.selected(s.forms) == "session:s"
+        assert s.active == editor && s.c.drafts == drafts
+        assert_held(s, mut held)
+    }
+}

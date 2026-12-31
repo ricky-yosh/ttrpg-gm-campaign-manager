@@ -8,7 +8,7 @@ priv fn layout_frame(s: State) -> gmlayout.Rect {
     }
 }
 
-priv fn layout_header(t: gmstyle.Theme) -> f32 { t.control + 4.0 }
+priv fn layout_header(t: gmstyle.Theme) -> f32 { t.control + gmstyle.space(.Tight) }
 
 priv fn layout_regions(s: State, t: gmstyle.Theme) -> (gmlayout.Rect, gmlayout.Rect) {
     workspace_regions(s, t, panel(s))
@@ -110,19 +110,38 @@ priv fn workspace_height(s: State, t: gmstyle.Theme) -> f32 {
     if s.layout.tree.spaces.len() > 1 { t.control + 8.0 } else { 0.0 }
 }
 
+priv fn overflow_button(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, width: f32, label: str, name: str, menu: LayoutPanel) {
+    if width <= t.control {
+        gmstyle.icon(mut v, t, key, "chevron.down", name, false, t.control, .Layout(.Menu(menu)))
+        return
+    }
+    let chip = v.open_stack(key, ui.Box.fixed(width, t.control))
+    defer v.end(move chip)
+    gmstyle.action(mut v, t, "action", label, gmstyle.Control {
+        role: .Tool, w: .Fill, h: .Fill, name: name.clone(),
+    }, .Layout(.Menu(menu)))
+}
+
 priv fn workspace_tabs(s: State, t: gmstyle.Theme, r: gmlayout.Rect, mut v: ui.View<Msg>) {
     if r.h == 0.0 { return }
     let wrap = v.open_col("workspaces", layout_place(r))
     defer v.end(move wrap)
     let bg = layout_surface(mut v, t, .Chrome)
-    let row = v.open_row("navigation", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(4.0), style: bg })
+    let gap = gmstyle.space(.Tight)
+    let row = v.open_row("navigation", ui.Box { h: .Fill, gap, pad: ui.Insets.all(gap), style: bg })
     defer v.end(move row)
     let count = s.layout.tree.spaces.len()
-    let room = std.num.max(0.0, r.w - 8.0 - t.control)
-    let overflow = room < count.to_f32() * (128.0 * t.scale + 4.0)
-    let available = std.num.max(0.0, room - (if overflow { t.control + 4.0 } else { 0.0 }))
-    let capacity = std.num.min(count, std.num.max(1.0, available / (128.0 * t.scale + 4.0)).to_u64())
-    let width = std.f32.clamp(available / capacity.to_f32() - 4.0, 0.0, 192.0 * t.scale)
+    let room = std.num.max(0.0, r.w - 2.0 * gap - t.control)
+    let slot = 128.0 * t.scale + gap
+    let overflow = room < count.to_f32() * slot
+    let available = std.num.max(0.0, room - (if overflow { t.control + gap } else { 0.0 }))
+    let capacity = std.num.min(count, std.num.max(1.0, available / slot).to_u64())
+    let label = "${count - capacity} more"
+    let caption = v.measure_text(label, gmstyle.appearance(t, .Tool).font) + 2.0 * t.gap
+    let extra = std.num.max(0.0, caption - t.control)
+    let showCount = overflow && available - extra >= capacity.to_f32() * slot
+    let space = if showCount { available - extra } else { available }
+    let width = std.f32.clamp(space / capacity.to_f32() - gap, 0.0, 192.0 * t.scale)
     let first = layout_first_space(s, capacity)
     for i in first..first + capacity {
         let ws = s.layout.tree.spaces[i]
@@ -131,7 +150,7 @@ priv fn workspace_tabs(s: State, t: gmstyle.Theme, r: gmlayout.Rect, mut v: ui.V
         let frame = v.open_row("space-${ws.id}", ui.Box.fixed(width, t.control))
         let icon = v.open_stack("icon", ui.Box.fill())
         named_item(mut v, t, LayoutItem {
-            name, meaning: "$name · ${layout_symbol_name(ws.icon)}", symbol: layout_mark(ws.icon), width,
+            name, meaning: "Workspace · $name · ${layout_symbol_name(ws.icon)}", symbol: layout_mark(ws.icon), width,
             selected: chosen, underline: chosen,
         }, .Layout(.Switch(ws.id)))
         v.end(move icon)
@@ -139,7 +158,8 @@ priv fn workspace_tabs(s: State, t: gmstyle.Theme, r: gmlayout.Rect, mut v: ui.V
     }
     gmstyle.icon(mut v, t, "create", "plus", "New workspace", false, t.control, .Layout(.Menu(.Create)))
     if overflow {
-        gmstyle.icon(mut v, t, "options", "ellipsis", "More workspaces", false, t.control, .Layout(.Menu(.Navigation)))
+        overflow_button(mut v, t, "options", if showCount { caption } else { t.control },
+            label, "$label · All $count workspaces", .Navigation)
     }
 }
 
@@ -153,30 +173,34 @@ priv fn layout_first_space(s: State, capacity: u64) -> u64 {
 @derive(Copy)
 priv struct TabStrip {
     first: u64,
+    selected: u64,
     count: u64,
     width: f32,
     overflow: f32,
 }
 
 priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
-    let room = std.num.max(1.0, w - 4.0 - 3.0 * (t.control + 2.0))
-    let count = std.num.min(p.tabs.len(), std.num.max(1.0, room / (122.0 * t.scale)).to_u64())
-    let first: u64 = 0
+    let gap = gmstyle.space(.Tight)
+    let room = std.num.max(1.0, w - 2.0 * gap - 3.0 * (t.control + gap))
+    let count = std.num.min(p.tabs.len(), std.num.max(1.0, room / (128.0 * t.scale + gap)).to_u64())
+    let selected: u64 = 0
     for i in 0..p.tabs.len() {
-        if p.tabs[i].editor == p.active { first = (i + 1).saturating_sub(count) }
+        if p.tabs[i].editor == p.active { selected = i; break }
     }
     let slots = std.num.max(1.0, count.to_f32())
     let extra = std.num.max(0.0, 78.0 * t.scale - t.control)
-    let full = count < p.tabs.len() && room - extra >= slots * 128.0 * t.scale
+    let full = count < p.tabs.len() && room - extra >= slots * (128.0 * t.scale + gap)
     let allowed = if full { room - extra } else { room }
     TabStrip {
-        first, count, width: std.num.min(148.0 * t.scale, allowed / slots),
+        first: (selected + 1).saturating_sub(std.num.max(count, 1)), selected, count,
+        width: std.num.min(160.0 * t.scale + gap, allowed / slots),
         overflow: if full { t.control + extra } else { t.control },
     }
 }
 
 priv fn layout_compact(t: gmstyle.Theme, r: gmlayout.Rect) -> bool {
-    r.w < 3.0 * (t.control + 2.0) + 62.0 * t.scale || r.h < layout_header(t)
+    let gap = gmstyle.space(.Tight)
+    r.w < 3.0 * (t.control + gap) + 3.0 * gap + 64.0 * t.scale || r.h < layout_header(t)
 }
 
 priv fn layout_before(s: State, t: gmstyle.Theme, id: u64, r: gmlayout.Rect, x: f32) -> u64 {
@@ -185,7 +209,7 @@ priv fn layout_before(s: State, t: gmstyle.Theme, id: u64, r: gmlayout.Rect, x: 
         if p.id != id { continue }
         let strip = layout_strip(p, t, r.w)
         for i in strip.first..strip.first + strip.count {
-            if x < r.x + 2.0 + (0.5 + (i - strip.first).to_f32()) * strip.width {
+            if x < r.x + gmstyle.space(.Tight) + (0.5 + (i - strip.first).to_f32()) * strip.width {
                 return p.tabs[i].editor
             }
         }
@@ -212,9 +236,8 @@ priv fn pane_tools(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, active: u64,
 priv fn tab_entry(s: State, t: gmstyle.Theme, tab: gmlayout.Tab, width: f32, chosen: bool, current: bool,
                   mut v: ui.View<Msg>) -> LayoutItem {
     let editor = tab.editor
-    let close = chosen && current && width >= 126.0 * t.scale
-    let size = t.control - 6.0
-    let room = if close { width - size - 2.0 } else { width }
+    let close = chosen && current && width >= 128.0 * t.scale
+    let room = if close { width - t.control - gmstyle.space(.Tight) } else { width }
     let entry = tab_item(s, editor, room, chosen, chosen && current)
     item_button(mut v, t, "tab-${tab.id}", entry, .Layout(.Select(editor)))
     v.on_drag { event => .Some(.Layout(.TabDrag { editor, whole: false, event })) }
@@ -223,16 +246,31 @@ priv fn tab_entry(s: State, t: gmstyle.Theme, tab: gmlayout.Tab, width: f32, cho
         let disabled = !tab_close_enabled(s, shown.choice.origin)
         let label = "Close tab · ${entry.name}"
         gmstyle.tool(mut v, t, "close-${tab.id}", "xmark", label, gmstyle.Instrument { disabled },
-            size, .Layout(.CloseTab(shown)))
+            t.control, .Layout(.CloseTab(shown)))
     }
     entry
+}
+
+priv fn tab_surface(mut v: ui.View<Msg>, t: gmstyle.Theme, strip: TabStrip) {
+    let gap = gmstyle.space(.Tight)
+    let face = gmstyle.appearance(t, .Selected)
+    let left = gap + (strip.selected - strip.first).to_f32() * strip.width
+    let width = strip.width - gap
+    let fill = face.bg ?? ui.Color.clear()
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(left, gap, width, t.control), radius: face.radius, fill,
+    })
+    let _ = v.paint_rect(ui.PaintRect {
+        pin_y: .End, at: ui.Rect.new(left, 0.0, width, face.radius), fill,
+    })
 }
 
 priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Rect, mut v: ui.View<Msg>) {
     let height = std.num.min(r.h, layout_header(t))
     let frame = v.open_stack_at("heading", p.id, layout_place(gmlayout.Rect { h: height, ..r }))
     defer v.end(move frame)
-    let base = ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets.all(2.0), align: .Center }
+    let gap = gmstyle.space(.Tight)
+    let base = ui.Box { h: .Fill, gap, pad: ui.Insets { top: gap, left: gap, right: gap }, align: .Center }
     let row = v.open_row("tabs", base.with_style(layout_surface(mut v, t, .Header)))
     let current = p.id == gmlayout.current_pane(s.layout)
     let active = p.active
@@ -255,39 +293,26 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         return
     }
     let strip = layout_strip(p, t, r.w)
+    if active != 0 && strip.count > 0 { tab_surface(mut v, t, strip) }
     let entries: Vec<LayoutItem> = []
     for i in strip.first..strip.first + strip.count {
         let tab = p.tabs[i]
-        entries.push(tab_entry(s, t, tab, strip.width - 2.0, tab.editor == active, current, mut v))
+        entries.push(tab_entry(s, t, tab, strip.width - gap, tab.editor == active, current, mut v))
     }
     gmstyle.icon(mut v, t, "new", "plus", "New tab", false, t.control, .Layout(.Menu(.NewTab(p.id))))
     v.space()
     if strip.count < p.tabs.len() {
         let label = "${p.tabs.len() - strip.count} more"
-        let name = "$label · All ${p.tabs.len()} tabs"
-        let menu = Msg.Layout(.Menu(.Tabs(p.id)))
-        if strip.overflow > t.control {
-            let chip = v.open_stack("more", ui.Box.fixed(strip.overflow, t.control))
-            gmstyle.action(mut v, t, "action", label, gmstyle.Control {
-                role: .Tool, w: .Fill, h: .Fill, name,
-            }, move menu)
-            v.end(move chip)
-        } else {
-            gmstyle.icon(mut v, t, "more", "chevron.down", name, false, t.control, move menu)
-        }
+        overflow_button(mut v, t, "more", strip.overflow, label, "$label · All ${p.tabs.len()} tabs", .Tabs(p.id))
         pane_tools(mut v, t, "tools", active, current)
     } else if current {
         pane_tools(mut v, t, "tools", active, current)
         let max = s.layout.maximized != 0
         let symbol = if max { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }
         let title = if max { "Restore Layout" } else { "Maximize" }
-        let room = r.w - 4.0 - strip.width * strip.count.to_f32() - 2.0 * (t.control + 2.0)
-        let caption = v.measure_text(title, gmstyle.appearance(t,.Link).font) + 2.0 * t.gap + 2.0
-        let split = false
-        for space in s.layout.tree.spaces {
-            if space.id == s.layout.tree.current { split = space.root != p.id }
-        }
-        if (max || split) && room >= caption {
+        let room = r.w - 2.0 * gap - strip.width * strip.count.to_f32() - 2.0 * t.control - 3.0 * gap
+        let caption = v.measure_text(title, gmstyle.appearance(t,.Link).font) + 2.0 * t.gap + gap
+        if room >= caption {
             let box = v.open_stack("max",ui.Box.fixed(caption,t.control))
             gmstyle.action(mut v,t,"action",title,gmstyle.Control {
                 role:.Link, w:.Fill, h:.Fixed { pt:t.control }, name:title.clone(),
@@ -307,8 +332,8 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         let entry = entries[i]
         let tab = p.tabs[strip.first + i]
         item_face(mut v, t, "tab-${tab.id}", entry)
-        if entry.width < strip.width - 2.0 {
-            v.spacer("close-${tab.id}", .Fixed { pt: t.control - 6.0 }, .Fixed { pt: 1.0 })
+        if entry.width < strip.width - gap {
+            v.spacer("close-${tab.id}", .Fixed { pt: t.control }, .Fixed { pt: 1.0 })
         }
     }
 }

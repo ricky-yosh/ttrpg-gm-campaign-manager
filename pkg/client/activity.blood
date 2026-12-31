@@ -14,6 +14,7 @@ pub struct Entry {
     pub actor: str,
     pub origin: str,
     pub action: str = "",
+    pub title: str = "",
     pub targets: Vec<str> = [],
     pub removed: Vec<str> = [],
 }
@@ -29,6 +30,10 @@ priv struct Activity {
     bytes: u64 = 0,
     floor: u64 = 0,
     limits: history.Limits = history.Limits {},
+}
+
+pub fn activity_limits(state: State) -> (u64, u64) {
+    (state.activity.limits.activityCount, state.activity.limits.activityBytes)
 }
 
 pub fn command(mut state: State, name: str) -> bool {
@@ -131,6 +136,15 @@ pub fn refresh(mut state: State, binding: sync.Binding, groups: Vec<contract.Gro
     prune(mut state)
 }
 
+priv fn change_title(d: Detail) -> str {
+    for field in d.fields {
+        if field.name != "name" && field.name != "label" { continue }
+        let value = if d.removed { field.before.clone() } else { field.after.clone() }
+        if value is .Some(.Str(name)) && !name.contains("\n") { return name.clone() }
+    }
+    ""
+}
+
 priv fn entry(state: State, item: Item) -> Option<Entry> {
     let row = Entry {
         revision: item.revision, actor: item.group.actor.clone(), origin: item.group.origin.clone(),
@@ -138,6 +152,7 @@ priv fn entry(state: State, item: Item) -> Option<Entry> {
     for change in item.group.changes {
         if detail(state, change, item.revision) is .Some(d) {
             if row.targets.is_empty() {
+                row.title = change_title(d)
                 row.action = if d.removed { "Removed" } else if change.before.body == "null" { "Added" }
                     else if d.movement.is_some() { "Moved" } else { "Updated" }
             }

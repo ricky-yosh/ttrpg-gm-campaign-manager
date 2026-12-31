@@ -33,10 +33,7 @@ priv fn run_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if name == "Agent Activity" {
         open_activity(mut s, mut cmds)
     } else if name == "Review map proposals" {
-        s.authoring = true
-        s.offersAt = 0
-        navigate(mut s, .Map)
-        s.notice = "Open Plans to inspect a proposal."
+        open_map_plans(mut s, mut cmds)
     } else {
         let page: Pane = match name {
             "Records" => .Records
@@ -148,6 +145,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .Proposal(m) => proposal_action(mut s, move m, mut cmds)
         .VisitLink => route_link(mut s, mut cmds)?
         .Form(m) => {
+            if m is .ViewActivity { open_activity(mut s, mut cmds); resize(mut s); return }
             if m is .PickPortrait && s.tab != .Records { fail issue("access.denied") }
             if m is .Portrait { id, focus } {
                 if gmlayout.host(s.layout, s.active) != 1 || s.tab != .Records || id != gmforms.selected(s.forms) { fail issue("access.denied") }

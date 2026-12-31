@@ -21,10 +21,10 @@ priv fn item_button(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: Layou
 
 priv fn item_face(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutItem) {
     let st = gmstyle.appearance(t, if item.selected { .Selected } else { .Tab })
-    let inset = std.num.min(t.gap, item.width * 0.10)
+    let inset = if item.width < 2.0 * t.gap { 0.0 } else { t.gap }
     let icon = gmstyle.icon_size(t.control)
     let gap = gmstyle.space(.Related)
-    let dot = if item.dirty { 5.0 + 2.0 * t.scale } else { 0.0 }
+    let dot = if item.dirty { gmstyle.space(.Related) * t.scale } else { 0.0 }
     let edge = gmstyle.appearance(t, .Active).bg ?? ui.Color.clear()
     let room = item.width - inset * 2.0 - (if item.dirty { dot + gap } else { 0.0 })
     let drawIcon = room >= icon + gap + 30.0 * t.scale
@@ -96,5 +96,5 @@ priv fn tab_item(s: State, editor: u64, width: f32, selected: bool, current: boo
     let meaning = if name == kind { kind.clone() } else { "$name · $kind" }
     if current { meaning.push(" · Active pane") }
     if dirty { meaning.push(" · Unsaved changes") }
-    LayoutItem { name, meaning, symbol: tab_symbol(binding.kind), width, selected, underline: current, dirty }
+    LayoutItem { name, meaning, symbol: tab_symbol(binding.kind), width, selected, marker: current, dirty }
 }

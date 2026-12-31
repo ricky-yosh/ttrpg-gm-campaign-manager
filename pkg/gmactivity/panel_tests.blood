@@ -20,17 +20,23 @@ test "J2-L.9 the compact history header fits beside its switches and replay has 
     let .Some(c) = scene.rect_of(close) else { fail stale() }
     let .Some(scroll) = scene.rect_of(list) else { fail stale() }
     assert a.right() <= b.x && b.right() <= c.x && c.right() < 346.0
-    assert a.y < b.bottom() && b.y < a.bottom() && scroll.y <= 58.0
+    assert a.y < b.bottom() && b.y < a.bottom() && scroll.y <= b.bottom() + gmstyle.space(.Group) + w.state.theme.control
     let .Some(title) = scene.slab.shown.find(heading) else { fail stale() }
-    assert scene.slab.shown.style[title].font == gmstyle.appearance(w.state.theme, .Section).font
+    assert scene.slab.shown.style[title].font == gmstyle.appearance(w.state.theme, .PanelTitle).font
     scene.input_with(mut w, .Focus(pin), view, input)
     scene.input_with(mut w, .Key { key: .Space }, view, input)
     let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
     assert w.c.panel.pinned && scene.focused() == pin && scene.rect_of(pin) == .Some(b)
     let .Some(checked) = scene.a11y.node(pin) else { fail stale() }
     assert checked.role is .Switch && (checked.flags & ui.CHECKED) != 0
+    let options = root.child("actors").child("options").child("action")
+    assert scene.a11y.node(root.child("feedback").child("follow")).is_none()
+    scene.input_with(mut w, .Focus(options), view, input)
+    scene.input_with(mut w, .Key { key: .Space }, view, input)
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    assert w.state.options && scene.focused() == options
     for name in ["follow", "motion"] {
-        let switchID = list.child("feedback").child(name)
+        let switchID = root.child("feedback").child(name)
         let .Some(toggle) = scene.a11y.node(switchID) else { fail stale() }
         let .Some(i) = scene.slab.shown.find(switchID) else { fail stale() }
         assert toggle.role is .Switch && scene.slab.shown.style[i].border_w == 0.0
@@ -130,4 +136,44 @@ test "J2-L.9 a keyboard user can inspect the same Activity row after a second co
     assert w.c.panel.selected == 2 && w.c.editor == editor && w.shown.is_empty() && !w.rejected
     assert scene.a11y.speak(row.child("show")).contains("Show on Map")
     assert scene.a11y.speak(row.child("coordinates")).contains("After (5, 5)")
+}
+
+test "Activity keeps filters visible, explains empty results and shows the configured history limits" {
+    for width in [160.0f32, 346.0] {
+        let w = Window { state: open(), c: fixture()?, ctx: context() }
+        configure(mut w.state, gmstyle.sea_glass(gmstyle.Preferences {}), width, 720.0)
+        let scene = ui.Scene.open<Msg>(512, width, 720.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("history")
+        let bar = root.child("actors")
+        let list = root.child("activity")
+        let first = list.child("group").index(2).child("inspect")
+        let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+        let spoken = scene.a11y.speak(first)
+        assert spoken.contains("Agent") && spoken.contains("CLI") && spoken.contains("Revision 2")
+        assert scene.a11y.speak(list.child("limits")).contains("500 changes or 16 MiB")
+        let .Some(controls) = scene.rect_of(bar) else { fail stale() }
+        let .Some(row) = scene.rect_of(first) else { fail stale() }
+        assert controls.bottom() <= row.y
+        if width == 160.0 {
+            assert scene.a11y.speak(bar.child("options")).contains("All")
+            scene.input_with(mut w, .Activate(bar.child("options")), view, input)
+            let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+        }
+        scene.input_with(mut w, .Activate(bar.child("Human")), view, input)
+        let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+        assert w.c.panel.actor == "human" && scene.a11y.node(first).is_none()
+        assert scene.a11y.speak(list.child("empty")).contains("match this filter")
+        scene.input_with(mut w, .Activate(list.child("clear-filter")), view, input)
+        let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+        assert w.c.panel.actor.is_empty() && scene.a11y.node(first).is_some()
+        client.refresh(mut w.c, binding(), [], "2")?
+        scene.invalidate()
+        let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+        assert scene.a11y.speak(list.child("empty")).contains("No retained changes.")
+        assert scene.a11y.node(list.child("clear-filter")).is_none()
+        assert !w.c.follow && !w.rejected
+    }
 }
