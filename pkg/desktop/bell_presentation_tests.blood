@@ -1,0 +1,55 @@
+namespace desktop;
+
+test "a played puzzle turn can be staged in the private Presenter before explicit approval" {
+    let s = puzzle_split()?
+    navigate(mut s, .Puzzle)
+    s.table.current = stopped()
+    s.table.current.mode = "blank"
+    s.table.current.generation = "presenter-generation"
+
+    let cmds = ui.Cmds.new<Msg>()
+    let puzzleHost = ticket(s, 1, s.active)
+    let bellwaterDigest = "f9f5fa156c5545b62ff35bf30954db1e65796a3e91f2ab52c530cda7b747620f"
+    let library = ui.View.empty<Msg>(640.0, 680.0)
+    draw(1, s, mut library)
+    for msg in library.msgs {
+        if msg is .Native(host, .Puzzle(.Launch(choice))) && host == puzzleHost && choice.digest == bellwaterDigest {
+            on(mut s, msg.clone(), mut cmds)
+            break
+        }
+    }
+    let .Some(start) = s.privateCall.take() else { assert false; return }
+    assert start.port == .Puzzle && start.method == "puzzle.start" && start.params.contains(bellwaterDigest)
+    editor_reply(mut s, start.editor, start.space, start.port, gmview.Reply {
+        method: start.method, value: r#"{"session":"lock-game","turn":0,"lights":0,"solved":false}"#,
+    })
+
+    let puzzleView = ui.View.empty<Msg>(640.0, 680.0)
+    draw(1, s, mut puzzleView)
+    for msg in puzzleView.msgs {
+        if msg is .Native(host, .Puzzle(.Press(action))) && host == puzzleHost && action.cell == 0 {
+            on(mut s, msg.clone(), mut cmds)
+            break
+        }
+    }
+    let .Some(turn) = s.privateCall.take() else { assert false; return }
+    assert turn.port == .Puzzle && turn.method == "puzzle.press" && turn.params.contains("\"cell\":0")
+    editor_reply(mut s, turn.editor, turn.space, turn.port, gmview.Reply {
+        method: turn.method, value: r#"{"session":"lock-game","turn":1,"lights":1,"solved":false}"#,
+    })
+
+    let source = "puzzle:lock-game_1"
+    assert gmpuzzle.selected(s.puzzle) == source && allowed_source(s, source)
+    s.hosts.dispatch = puzzleHost
+    let stage = Press { action: .Stage(source.clone()), seen: s.table.current.clone() }
+    present(mut s, stage, mut cmds)?
+    let .Some(queued) = s.press else { assert false; return }
+    assert s.tab == .Table && queued.action is .Stage(source) && s.table.stagedSource == source
+    let request = command(s.table, queued, 20)?
+    let params = std.json.decode<presenter.Stage>(request.params)?
+    assert request.method == "presenter.stage" && params.source == source
+    assert s.table.current.mode == "blank" && s.table.current.frame == 0
+    assert !s.table.current.reviewed && s.table.next.id.is_none()
+    assert (try command(s.table, Press { action: .Review, seen: s.table.current.clone() }, 21)).is_err()
+    assert (try command(s.table, Press { action: .Publish, seen: s.table.current.clone() }, 22)).is_err()
+}
