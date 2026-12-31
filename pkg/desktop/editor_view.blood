@@ -55,7 +55,7 @@ priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
     gmmap.accessible(mut board, mount.access)
     let fw = if body.notes && !body.below { body.side } else { body.w }
     let side = if body.below { body.side } else { body.h }
-    let fh = if !body.notes { std.num.max(1.0, body.h - t.control - 4.0) }
+    let fh = if !body.notes { std.num.max(1.0, body.h - proposal_bar_height(t)) }
         else if body.plans { std.num.max(1.0, (side - body.gap) * 0.5) }
         else { side }
     gmforms.configure(mut forms, t, fw, fh)
