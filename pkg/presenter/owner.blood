@@ -405,7 +405,7 @@ pub fn handle(
     } else if method == "presenter.start" {
         if armed(p) { fail contract.Problem { kind: "presenter.state" } }
         let start = read<Start>(params)?
-        if !hex(freshGeneration, 32) || freshGeneration == p.previous || start.route.len() > 4096 ||
+        if !hex(freshGeneration, 32) || freshGeneration == p.previous ||
             start.deadline <= p.lastStart || !valid_deadline(nowMs, start.deadline) {
             fail contract.Problem { kind: "invalid.params" }
         }
@@ -415,7 +415,7 @@ pub fn handle(
         p.pendingUntil = std.num.min(start.deadline, nowMs.saturating_add(ACK_MS))
         p.fence = "ready"
         p.queued = true
-        renew(mut p, nowMs, Lease { generation: freshGeneration.clone(), deadline: start.deadline, route: start.route })?
+        renew(mut p, nowMs, Lease { generation: freshGeneration.clone(), deadline: start.deadline })?
     } else if method == "presenter.inspect" {
         stage(mut p, stage_request(params)?, candidate, rows, digest, true)?
         return std.json.encode(describe(p, p.inspection, rows))
@@ -432,13 +432,15 @@ pub fn handle(
         p.inspection = Next {}
     } else if !armed(p) {
         fail contract.Problem { kind: "presenter.state" }
+    } else if method == "presenter.show" {
+        same(p, read<Control>(params)?.generation)?
+        p.output.push(line(ShowWindow { show: p.generation.clone() }))
     } else if method == "presenter.stop" {
         same(p, read<Control>(params)?.generation)?
         player_lost(mut p)
     } else if method == "presenter.renew" {
         let lease = read<Lease>(params)?
         same(p, lease.generation)?
-        if !lease.route.is_empty() { fail contract.Problem { kind: "invalid.params" } }
         renew(mut p, nowMs, lease)?
     } else {
         let sequence = decision(p, method, params)?

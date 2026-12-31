@@ -48,14 +48,14 @@ test "black readiness before Stage has a bounded deadline and never authorizes a
     for lose in [false, true] {
         let h = fixture()
         attach(mut h.owner, 7)?
-        let start = std.json.encode(Start { deadline: 5100, route: "bound" })
+        let start = std.json.encode(Start { deadline: 5100 })
         let _ = handle(mut h.owner, 7, 100, "presenter.start", start, G1, Candidate {}, h.rows, sha)?
         assert rejection(mut h, "start", start) == "presenter.state"
         assert (try stage_candidate(mut h, candidate(A))).is_err()
         let output = take_output(mut h.owner)
         assert output.len() == 1
         let result = receive(mut h.receiver, output[0], 100, sha)?
-        assert result.effect == "ready" && !result.redraw && route(h.receiver) == "bound"
+        assert result.effect == "ready" && !result.redraw
         assert deadline(h.receiver) == 2100 && !tick(mut h.owner, 2099)
         if lose {
             assert tick(mut h.owner, 2100)
@@ -363,4 +363,22 @@ test "Continue confirms the exact held map and cannot reinstate its Live grant" 
     assert continued.mode == "running" && continued.stage.is_empty() && continued.liveScope.is_empty()
     assert (try begin(mut h.owner, G1, continued.sequence+1, hold.frame, hold.live, h.rows, 100)).is_err()
     assert image(h.receiver).pixels == A && take_output(mut h.owner).is_empty()
+}
+
+test "showing a blank, live or paused window preserves the session and approved frame" {
+    for state in ["blank", "running", "paused"] {
+        let h = if state == "blank" { running()? } else { published()? }
+        if state == "paused" { pause(mut h)? }
+        let before = status(h.owner, h.rows)
+        let pixels = image(h.receiver).pixels
+        assert before.mode == state
+        assert rejection(mut h, "show", std.json.encode(Control { generation: G2 })) == "conflict.version"
+        let result = call(mut h, "show", std.json.encode(Control { generation: G1 }))?
+        assert read<Status>(result)? == before
+        let output = take_output(mut h.owner)
+        assert output.len() == 1
+        let display = receive(mut h.receiver, output[0], 110, sha)?
+        assert display.effect == "show" && !display.redraw && display.ack.is_empty()
+        assert image(h.receiver).pixels == pixels && status(h.owner, h.rows) == before
+    }
 }

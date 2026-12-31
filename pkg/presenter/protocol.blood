@@ -36,9 +36,14 @@ pub struct Stage {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
+priv struct ShowWindow {
+    show: str,
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
 pub struct Start {
     pub deadline: u64,
-    @std.Json(omit_empty: true) pub route: str = "",
 }
 
 @derive(std.Json)
@@ -122,7 +127,6 @@ pub struct Status {
 pub struct Lease {
     pub generation: str,
     pub deadline: u64,
-    @std.Json(omit_empty: true) pub route: str = "",
 }
 
 @derive(std.Json)

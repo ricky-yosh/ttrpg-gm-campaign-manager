@@ -20,7 +20,6 @@ priv fn Incoming.digits(i: Incoming) -> u64 { i.encoded.len() - i.header }
 pub struct Receiver {
     priv revoked: bool = false,
     priv generation: str = "",
-    priv route: str = "",
     priv lease: u64 = 0,
     priv ready: bool = false,
     priv number: u64 = 0,
@@ -52,8 +51,6 @@ pub struct Display {
 }
 
 pub fn Receiver.new() -> Receiver { Receiver {} }
-
-pub fn route(r: Receiver) -> view str { r.route }
 
 pub fn pending(r: Receiver) -> Display { r.pending.clone() }
 
@@ -116,14 +113,13 @@ priv fn command(mut r: Receiver, effect: str) -> Display {
 
 priv fn receive_lease(mut r: Receiver, lease: Lease, now: u64) -> Display fails { contract.Problem } {
     let first = r.lease == 0
-    if !hex(lease.generation, 32) || (!first && (r.generation != lease.generation || !lease.route.is_empty())) ||
-        lease.route.len() > 4096 || !valid_deadline(now, lease.deadline) || lease.deadline <= r.lease {
+    if !hex(lease.generation, 32) || (!first && r.generation != lease.generation) ||
+        !valid_deadline(now, lease.deadline) || lease.deadline <= r.lease {
         fail delivery()
     }
     r.lease = lease.deadline
     if !first { return Display {} }
     r.generation = lease.generation.clone()
-    r.route = lease.route.clone()
     r.deadline = std.num.min(r.lease, now.saturating_add(ACK_MS))
     command(mut r, "ready")
 }
@@ -251,6 +247,10 @@ pub fn receive(
     errdefer { blank(mut r) }
     if frame.len() < 16384 {
         if (try packet<Lease>(frame)) is .Ok(lease) { return receive_lease(mut r, lease, nowMs)? }
+        if (try packet<ShowWindow>(frame)) is .Ok(window) {
+            if !r.ready || window.show != r.generation { fail delivery() }
+            return Display { effect: "show" }
+        }
         if (try packet<Fence>(frame)) is .Ok(fence) { return receive_fence(mut r, fence, nowMs)? }
     }
     receive_chunk(mut r, packet<Chunk>(frame)?, nowMs, digest)?
