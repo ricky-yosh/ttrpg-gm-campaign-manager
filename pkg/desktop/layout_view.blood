@@ -8,7 +8,7 @@ priv fn layout_frame(s: State) -> gmlayout.Rect {
     }
 }
 
-priv fn layout_header(t: gmstyle.Theme) -> f32 { t.control + gmstyle.space(.Tight) }
+priv fn layout_header(t: gmstyle.Theme) -> f32 { t.control + 2.0 * gmstyle.space(.Tight) }
 
 priv fn layout_regions(s: State, t: gmstyle.Theme) -> (gmlayout.Rect, gmlayout.Rect) {
     workspace_regions(s, t, panel(s))
@@ -270,7 +270,7 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
     let frame = v.open_stack_at("heading", p.id, layout_place(gmlayout.Rect { h: height, ..r }))
     defer v.end(move frame)
     let gap = gmstyle.space(.Tight)
-    let base = ui.Box { h: .Fill, gap, pad: ui.Insets { top: gap, left: gap, right: gap }, align: .Center }
+    let base = ui.Box { h: .Fill, gap, pad: ui.Insets.all(gap), align: .Center }
     let row = v.open_row("tabs", base.with_style(layout_surface(mut v, t, .Header)))
     let current = p.id == gmlayout.current_pane(s.layout)
     let active = p.active
