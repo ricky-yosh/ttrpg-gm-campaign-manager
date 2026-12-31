@@ -43,6 +43,44 @@ test "headless chooser routes only deliberate open and create requests" {
     }
 }
 
+test "launcher layout clips controls at tiny window bounds and recovers after resizing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Briar Glen.campaign")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        s.name.set("River")
+        launchpad.load(mut s.browser)
+        let host = ui.FakeShell {}
+        let body = ui.key("launcher").child("content")
+        let field = body.child("new").child("name")
+        let create = body.child("new").child("create")
+        let open = body.child("files-/GM-0").child("file-0")
+        let scene = ui.Scene.open<Msg>(256, 620.0, 540.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        scene.input_with(mut s, .Focus(field), chooser, handle)
+        assert scene.focused() == field
+        assert !restore_focus(mut s, mut scene)
+        for size in [ui.Size.new(1.0, 1.0), ui.Size.new(1.0, 180.0), ui.Size.new(180.0, 1.0)] {
+            scene.input_with(mut s, .Resize { width: size.w, height: size.h }, chooser, handle)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+            assert scene.control(create).is_none() && scene.control(open).is_none()
+            assert !restore_focus(mut s, mut scene)
+            assert scene.pick(.Control, size.w * 0.5, size.h * 0.5).is_none()
+            scene.input_with(mut s, .Key { key: .PageDown }, chooser, handle)
+            scene.input_with(mut s, .Key { key: .Tab }, chooser, handle)
+            assert s.page.is_none() && s.visit.is_none() && s.pending.is_none()
+        }
+        scene.input_with(mut s, .Resize { width: 620.0, height: 540.0 }, chooser, handle)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.control(create).is_some() && scene.control(open).is_some()
+        assert restore_focus(mut s, mut scene)
+        assert s.name.value == "River" && s.pending.is_none() && scene.focused() == field
+    }
+}
+
 test "opening failures identify quarantine, uncertain writes and launch errors without raw detail" {
     let recovery = open_failure("storage.corrupt", false)
     assert recovery.contains("quarantined") && recovery.contains("verified backup")

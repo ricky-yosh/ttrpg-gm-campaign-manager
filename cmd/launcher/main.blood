@@ -1,5 +1,8 @@
 namespace launcher;
 
+priv const MINIMUM_INTERACTIVE_WIDTH: f32 = 240.0
+priv const MINIMUM_INTERACTIVE_HEIGHT: f32 = 160.0
+
 priv extern service Finder {
     priv fn start() = "cgm_finder_start"
     priv fn take(mut out: [u8]) -> i32 = "cgm_finder_take"
@@ -26,6 +29,8 @@ priv struct State {
     composing: bool = false,
     message: str = "",
     pending: Option<Request> = .None,
+    focus: Option<ui.Id> = .None,
+    tiny: bool = false,
     visible: bool = false,
 }
 
@@ -77,7 +82,6 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.window_with(1, "Campaign GM", ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size.new(620.0, 540.0),
-            min: .Some(ui.Size.new(500.0, 360.0)),
             visible: s.visible, close: .Ask,
         },
         theme: gmstyle.window_theme(),
@@ -153,6 +157,7 @@ priv fn capture_chooser(mut s: State, mut runner: ui.app.Runner<u64, Msg>) {
     let .Some(window) = move slot else { return }
     defer runner.restore_slot(ix, move window)
     if capture_name(mut s, window.session.scene) { window.session.invalidate() }
+    if restore_focus(mut s, mut window.session.scene) { window.session.dirty = true }
     if std.mem.take(mut s.page) is .Some(down) {
         if gmstyle.page(mut window.session.scene, down) { window.session.dirty = true }
     } else if traverse(mut s, mut window.session.scene) {
@@ -160,8 +165,32 @@ priv fn capture_chooser(mut s: State, mut runner: ui.app.Runner<u64, Msg>) {
     }
 }
 
+priv fn restore_focus(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
+    if !s.visible {
+        s.tiny = false
+        return false
+    }
+    if scene.rect_of(ui.key("launcher")).is_none() {
+        s.tiny = true
+        return false
+    }
+    let current = scene.focused()
+    if !current.is_none() && scene.control(current).is_some() {
+        s.focus = .Some(current)
+        s.tiny = false
+        return false
+    }
+    if !s.tiny { return false }
+    s.tiny = false
+    let .Some(previous) = s.focus else { return false }
+    if scene.control(previous).is_none() { return false }
+    scene.input_with(mut s, .Focus(previous), chooser, handle)
+    true
+}
+
 priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     if !s.visible { return }
+    if v.width() < MINIMUM_INTERACTIVE_WIDTH || v.height() < MINIMUM_INTERACTIVE_HEIGHT { return }
     let t = s.theme
     let panel = gmstyle.style(mut v, t, .Panel)
     let chrome = gmstyle.style(mut v, t, .Chrome)
