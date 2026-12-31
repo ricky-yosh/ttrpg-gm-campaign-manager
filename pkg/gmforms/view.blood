@@ -27,13 +27,14 @@ priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |mov
     let box = ui.Box { gap: if page { t.gap } else { gmstyle.space(.Tight) } }
     if notes && !page {
         box.style = gmstyle.style(mut v, s.theme, .Inset)
-        box.pad = ui.Insets.all(gmstyle.space(.Group))
+        box.pad = ui.Insets.all(gmstyle.space(.Related))
     }
     let root = if multiple {
         v.open_grid(key, box, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fixed { pt: 36.0 * s.theme.scale }])
     } else { v.open_col(key, box) }
     defer v.end(move root)
-    gmstyle.text(mut v, t, "caption", caption, if notes && !page { .Section } else { .Caption })
+    let captionRole = if notes && !page { gmstyle.Role.RowTitle } else { gmstyle.Role.Caption }
+    gmstyle.text(mut v, t, "caption", caption, captionRole)
     if multiple { v.spacer("corner", .Fill, .Hug) }
     for i in 0..items.len() {
         let gap = page && multiple && items[i].value.trim().is_empty()
