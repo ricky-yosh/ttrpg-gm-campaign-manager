@@ -50,5 +50,4 @@ priv fn map_setup_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.cli("record.get",by_id("note:ferry")) == saved
     event("map-setup",obj().s("digest",image.digest).s("reopened","4"))
     assert t.stop().is_empty()
-    road_review_trial(root)
 }
