@@ -1,0 +1,67 @@
+namespace trial;
+
+priv fn observed_work(events: Vec<J>) -> Vec<J> {
+    let result: Vec<J> = []
+    for notice in events {
+        if notice.text("method") == "agent.work" { result.push(notice.get("params")) }
+    }
+    result
+}
+
+priv fn observed_states(events: Vec<J>) -> Vec<str> {
+    let result: Vec<str> = []
+    for notice in observed_work(events) { result.push(notice.text("state")) }
+    result
+}
+
+priv fn drain_notifications(mut peer: Peer) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = peer.get("state.head")
+    std.mem.take(mut peer.events)
+}
+
+pub fn agent_work_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let map = obj().s("name","Moor").n("width",8).n("height",8)
+    let pin = obj().s("map","map:a").n("x",1).n("y",0)
+    let rows = obj().put("map:a",map).put("pin:a",pin)
+    assert t.gm_data("campaign.edit",seed_edit(t.binding,"seed",rows)).text("revision") == "1"
+    let _ = t.editor.call("state.watch",anchor(t,1))
+    let peer = t.subscriber()
+    let _ = peer.call("state.watch",anchor(t,1))
+    let movePin = mutation(t.binding,"private-key",guards(["map:a","pin:a"],"1"))
+        .s("id","pin:a").s("map","map:a").n("x",0).n("y",0).s("actor","agent")
+    assert t.data.call("pin.move",movePin).text("revision") == "2"
+    let gmEvents = drain_notifications(mut t.editor)
+    let work = observed_work(gmEvents)
+    assert observed_states(gmEvents) == ["Receiving","Saved"]
+    assert work[0].text("agent") == work[1].text("agent") && work[0].text("id") == work[1].text("id")
+    assert work[1].text("revision") == "2"
+    for notice in work {
+        assert !notice.raw().contains("pin.move") && !notice.raw().contains("private-key") && !notice.raw().contains("pin:a")
+    }
+    let peerEvents = drain_notifications(mut peer)
+    assert peerEvents.len() == 1 && peerEvents[0].text("method") == "state.changed"
+    assert peerEvents[0].get("params").text("revision") == "2"
+    peer.close()
+    t.data.close()
+    assert t.control.call("access.restrict",obj().put("restricted",flag(true))).yes("restricted")
+    let _ = drain_notifications(mut t.editor)
+    let grant = t.control.call("access.grant",pin_grant())
+    let delegated = t.ordinary()
+    let _ = delegated.call("hello",grant.get("binding"))
+    let stale = mutation(grant.get("binding"),"stale",guards(["map:a","pin:a"],"1"))
+        .s("id","pin:a").s("map","map:a").n("x",1).n("y",1).s("actor","agent")
+    delegated.deny("pin.move",stale,"conflict.version")
+    let failedEvents = drain_notifications(mut t.editor)
+    let failed = observed_work(failedEvents)
+    assert observed_states(failedEvents) == ["Receiving","Rejected"]
+    assert failed[0].text("agent") == failed[1].text("agent") && failed[0].text("agent") != work[0].text("agent")
+    assert failed[0].text("id") == failed[1].text("id")
+    assert !failed[0].raw().contains("stale") && !failed[1].raw().contains("stale")
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(delegated,"\n")
+    delegated.close()
+    let cleared = observed_work(drain_notifications(mut t.editor))
+    assert cleared.len() == 1 && cleared[0].text("state") == "Cleared"
+    assert cleared[0].text("agent") == failed[0].text("agent") && cleared[0].text("id").is_empty()
+    assert t.editor.get("state.head").text("revision") == "2"
+}

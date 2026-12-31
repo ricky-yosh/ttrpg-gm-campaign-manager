@@ -40,7 +40,7 @@ priv fn retain(mut clients: Sessions, mut server: ipc.Server, work: contract.Age
             }
         }
         if !updated {
-            if clients.work.len() >= WORK_LIMIT { let _ = clients.work.remove(0) }
+            if clients.work.len() >= WORK_LIMIT { clients.work = clients.work.slice(1, clients.work.len()) }
             clients.work.push(work.clone())
         }
     } else if work.agent.is_empty() {
