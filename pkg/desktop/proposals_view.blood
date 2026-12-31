@@ -150,7 +150,9 @@ priv fn proposal_bar(s: State, t: gmstyle.Theme, editor: u64, target: str, w: f3
     let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
     let active = proposal_host(s, owner) && list.connection == s.ctx.generation &&
         !list.scope.is_empty() && !list.storeBlocked
-    if !active && target.is_empty() && !list.storeBlocked { return false }
+    let empty = s.c.cache.rows.is_empty() && list.offers.is_empty() && list.panel.is_none() &&
+        list.pending.is_none() && !list.unavailable
+    if target.is_empty() && !list.storeBlocked && (!active || empty) { return false }
     let bar = v.open_row("proposal-bar", ui.Box { h: .Fixed { pt: layout_header(t) }, gap: t.gap, align: .Center })
     let scope = v.scope_id()
     if active && list.panel is .Some(p) && p.ticket == owner {

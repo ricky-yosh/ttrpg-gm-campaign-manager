@@ -62,6 +62,36 @@ test "an ordinary blank campaign opens on actionable Records and exposes Maps in
     assert s.c.drafts.is_empty() && s.c.cache.cursor == 2 && s.press.is_none() && s.ordinary.is_none()
 }
 
+test "a connected empty campaign keeps first steps in place and surfaces new proposals and recovery" {
+    let s = empty_campaign(1120.0, 760.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let bar = proposal_controls(s.active)
+    let start = start_records(s).child("empty-actions").child("empty-session")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(initial) = scene.rect_of(start) else { fail mismatch() }
+    s.proposals.scope = "start"
+    proposal_data(mut s, false)
+    let _ = offer_next(mut s, "proposal.inbox")
+    offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage {}), "")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.rect_of(bar).is_none() && scene.rect_of(start) is .Some(action) && action.y == initial.y
+    proposal_data(mut s, true)
+    let _ = offer_next(mut s, "proposal.inbox")
+    offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage { offers: [offer_item()] }), "")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(bar.child("inbox")).is_some() && scene.a11y.speak(bar.child("inbox")).contains("Proposals")
+    proposal_store_error(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(bar.child("unavailable")).contains("unavailable")
+    assert s.press.is_none() && s.ordinary.is_none() && s.c.drafts.is_empty() && s.table.current == stopped()
+}
+
 test "the start screen opens Maps directly by keyboard without creating data or starting presentation" {
     let s = empty_campaign(1120.0, 760.0)?
     let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
