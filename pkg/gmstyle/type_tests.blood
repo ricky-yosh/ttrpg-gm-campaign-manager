@@ -40,9 +40,25 @@ test "Private panel and row headings scale with the interface independently of d
         let t = page_theme(sea_glass(Preferences { scale }), 1440.0, 850.0)
         let heading = appearance(t, .PanelTitle)
         let row = appearance(t, .RowTitle)
-        assert heading.font == ui.Font.sized(16.0 * scale, ui.FACE_SEMIBOLD)
-        assert row.font == ui.Font.sized(14.0 * scale, ui.FACE_MEDIUM)
+        assert heading.font == ui.Font { line_height: 20.0 * scale, ..ui.Font.sized(16.0 * scale, ui.FACE_SEMIBOLD) }
+        assert row.font == ui.Font { line_height: 20.0 * scale, ..ui.Font.sized(14.0 * scale, ui.FACE_MEDIUM) }
         assert heading.bg.is_none() && row.bg.is_none()
         assert heading.color == appearance(t, .Title).color && row.color == appearance(t, .Text).color
+    }
+}
+
+test "Chrome, reading text and symbols keep a common rhythm at enlarged sizes" {
+    assert [space(.Tight), space(.Related), space(.Group), space(.Inset), space(.Section), space(.Margin), space(.Spread)] ==
+        [4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0]
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        let t = sea_glass(Preferences { scale })
+        assert t.control == 32.0 + (scale - 1.0) * 16.0
+        assert icon_size(t.control) == t.control * 0.5
+        assert typeface(t, .Brand) == typeface(t, .PanelTitle)
+        for (role, size, pitch) in [(Role.Button, 13.0f32, 16.0f32), (.Text, 14.0, 20.0),
+            (.Reading, 16.0, 24.0), (.Title, 20.0, 28.0), (.Document, 28.0, 36.0)] {
+            let font = typeface(t, role)
+            assert font.size_pt == size * scale && font.line_height == pitch * scale
+        }
     }
 }

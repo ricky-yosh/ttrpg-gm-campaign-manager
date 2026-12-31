@@ -93,7 +93,8 @@ pub fn sea_glass(prefs: Preferences) -> Theme { themed(prefs, Metrics {}) }
 pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
     let scale = if std.f32.is_finite(prefs.scale) { std.f32.clamp(prefs.scale, 1.0, 2.0) } else { 1.0 }
     let gap = rhythm(metrics.spacing)
-    Theme { prefs, metrics, scale, gap, control: 10.0 + 20.0 * scale, colors: palette(prefs.contrast) }
+    let control = ui.kit.ButtonSize.Md.metrics().h + space(.Inset) * (scale - 1.0)
+    Theme { prefs, metrics, scale, gap, control, colors: palette(prefs.contrast) }
 }
 
 pub fn sync(mut current: Theme, source: Theme) {
@@ -170,15 +171,22 @@ pub fn typeface(t: Theme, role: Role) -> ui.Font {
         .Document => 28.0 + 16.0 * t.page
         .Section => 20.0 + 10.0 * t.page
         .Title => 20.0
-        .PanelTitle => 16.0
-        .Brand => 17.0
+        .PanelTitle | .Brand => 16.0
         .Reading | .Entry => 16.0 + 4.0 * t.page
         .Link | .Disabled => 13.0 + 5.0 * t.page
         .Caption => 13.0 + 2.0 * t.page
         .RowTitle | .Text | .Difference | .Field => 14.0
         _ => ui.kit.ButtonSize.Md.metrics().font_pt
     }
-    ui.Font.sized(point * t.scale, face(role))
+    let pitch: f32 = match role {
+        .Document | .Section | .Reading | .Entry => point + 8.0
+        .Title => 28.0
+        .PanelTitle | .Brand | .RowTitle | .Text | .Difference | .Field => 20.0
+        .Link | .Disabled => 16.0 + 8.0 * t.page
+        .Caption => 16.0 + 4.0 * t.page
+        _ => 16.0
+    }
+    ui.Font { line_height: pitch * t.scale, ..ui.Font.sized(point * t.scale, face(role)) }
 }
 
 pub fn appearance(t: Theme, role: Role) -> ui.Style {
