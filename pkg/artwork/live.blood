@@ -6,6 +6,7 @@ pub struct Basis {
     pub fogId: str,
     pub fog: maps.Fog,
     pub bounds: maps.Fog,
+    pub style: FogStyle = FogStyle {},
     pub reveal: bool,
     pub token: str,
     pub x: u64 = 0,
@@ -19,6 +20,7 @@ pub struct LiveSelection {
     pub bounds: Vec<Vec<u64>> = [],
     pub art: Vec<str> = [],
     pub omitImage: bool = false,
+    pub style: FogStyle = FogStyle {},
 }
 
 pub struct LiveMap {
@@ -51,6 +53,8 @@ pub fn live_map(
     let .Some(map) = rows.get_view(id) else { fail denied() }
     maps.validate(rows)?
     let m = parse<maps.MapRecord>(map.body)?
+    if selection.style.opacity > 100 || selection.style.color > 0xffffff { fail invalid() }
+    if selection.style.includeBase { m.publicImage = true }
     dimensions(m.width, m.height)?
     let layer = structure.public_parts(rows, id)?
     guard(rows, id, mut layer.dependencies, false)?
@@ -60,7 +64,8 @@ pub fn live_map(
             name: "", width: m.width, height: m.height, originX: m.originX, originY: m.originY,
             gridSize: m.gridSize, snap: m.snap, fogWidth: m.fogWidth, fogHeight: m.fogHeight,
         },
-        fogId, fog, bounds: maps.bounds(m, id, selection.bounds)?, reveal, token: token.clone(),
+        fogId, fog, bounds: maps.bounds(m, id, selection.bounds)?, style: selection.style,
+        reveal, token: token.clone(),
     }
     if !token.is_empty() {
         if !token.starts_with("token:") { fail denied() }
@@ -77,9 +82,10 @@ pub fn live_map(
         mut layer.dependencies, read)?
     for y in 0..m.height {
         for x in 0..m.width {
-            if (!b.bounds.cells.is_empty() && !open_pixel(m, b.bounds, x, y)) ||
-                (!reveal && !open_pixel(m, b.fog, x, y)) {
-                color(mut image.rgb, m.width, x, y, COVER)
+            if !b.bounds.cells.is_empty() && !open_pixel(m, b.bounds, x, y) {
+                color(mut image.rgb, m.width, x, y, selection.style.color)
+            } else if !reveal && !open_pixel(m, b.fog, x, y) {
+                blend_fog(mut image.rgb, m.width, x, y, selection.style)?
             }
         }
     }
@@ -87,7 +93,7 @@ pub fn live_map(
     LiveMap { basis: b, exposed: std.text.to_hex(image.rgb), pixels, dependencies: layer.dependencies }
 }
 
-priv const COVER: u64 = 0x112c2d
+priv const COVER: u64 = 0x24282c
 priv const INK: u64 = 0x00665e
 priv const LIGHT: u64 = 0xffffff
 
@@ -114,11 +120,13 @@ priv fn allowed(b: Basis, x: u64, y: u64, w: u64, h: u64) -> bool {
     true
 }
 
-priv fn footprint(b: Basis, p: maps.Point) fails { contract.Problem } {
+priv fn visible_footprint(b: Basis, p: maps.Point) -> bool {
     let r = b.radius
-    if p.x < r || p.y < r || !allowed(b, p.x - r, p.y - r, r * 2 + 1, r * 2 + 1) {
-        fail denied()
-    }
+    p.x >= r && p.y >= r && allowed(b, p.x - r, p.y - r, r * 2 + 1, r * 2 + 1)
+}
+
+priv fn footprint(b: Basis, p: maps.Point) fails { contract.Problem } {
+    if !visible_footprint(b, p) { fail denied() }
 }
 
 priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
@@ -210,7 +218,11 @@ priv fn cover(b: Basis, mut rgb: Vec<u8>) fails { contract.Problem } {
     if rgb.len() != m.width * m.height * 3 { fail invalid() }
     for y in 0..m.height {
         for x in 0..m.width {
-            if !open_pixel(m, b.fog, x, y) { color(mut rgb, m.width, x, y, COVER) }
+            if !b.bounds.cells.is_empty() && !open_pixel(m, b.bounds, x, y) {
+                color(mut rgb, m.width, x, y, b.style.color)
+            } else if b.reveal && !open_pixel(m, b.fog, x, y) {
+                blend_fog(mut rgb, m.width, x, y, b.style)?
+            }
         }
     }
 }
@@ -238,6 +250,8 @@ priv fn finish_frame(b: Basis, move rgb: Vec<u8>, origin: Option<maps.Point>) ->
 priv fn live_frame(b: Basis, exposed: Vec<u8>, origin: Option<maps.Point>) -> str fails { contract.Problem } {
     let rgb = exposed.clone()
     cover(b, mut rgb)?
+    if b.reveal && origin.is_none() && !b.token.is_empty() &&
+        !visible_footprint(b, maps.Point { x: b.x, y: b.y }) { return std.text.to_hex(rgb) }
     finish_frame(b, move rgb, origin)?
 }
 

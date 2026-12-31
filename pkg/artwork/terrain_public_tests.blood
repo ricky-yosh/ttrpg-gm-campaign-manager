@@ -75,7 +75,7 @@ test "public terrain excludes private pixels and checks retained permissions bef
         let edge: u64 = 6 * (256 * 8 + 126)
         let core: u64 = 6 * (256 * 9 + 126)
         assert a.pixels[edge..edge + 6] == "bc00bc"
-        assert a.pixels[core..core + 24] == "ff000000ff000000ff0000ff"
+        assert a.pixels[core..core + 24] == "ff000000ff0024282c24282c"
         for id in ["layer:meadow", "tile:meadow_0_0", "tile:meadow_1_0", "source:colors", "fog:f"] {
             assert a.dependencies.contains(id)
         }
@@ -85,6 +85,6 @@ test "public terrain excludes private pixels and checks retained permissions bef
         let alpha = painted_view(0, true, true, true, false)?
         assert alpha.pixels[core..core + 18] == "0000ffbc00bb080604"
         let concealed = painted_view(255, true, true, true, true)?
-        assert concealed.pixels[core..core + 18] == "0000ffbc00bb0000ff"
+        assert concealed.pixels[core..core + 18] == "0000ffbc00bb24282c"
     }
 }

@@ -7,6 +7,13 @@ pub struct Candidate {
     pub dependencies: Map<str, str>,
 }
 
+@derive(Copy, std.Json)
+pub struct FogStyle {
+    pub opacity: u64 = 100,
+    pub color: u64 = 0x24282c,
+    pub includeBase: bool = false,
+}
+
 priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
 
 priv fn parse<T: std.Json>(body: str) -> T fails { contract.Problem } {
@@ -110,9 +117,17 @@ priv fn dot(mut image: Raster, mark: Marker, visible: [u8]) {
     }
 }
 
+priv fn blend_fog(mut rgb: Vec<u8>, width: u64, x: u64, y: u64, style: FogStyle) fails { contract.Problem } {
+    if style.opacity > 100 || style.color > 0xffffff { fail invalid() }
+    let i = 3 * (y * width + x)
+    rgb[i] = ((rgb[i].to_u64() * (100 - style.opacity) + ((style.color >> 16) & 255) * style.opacity + 50) / 100).to_u8()
+    rgb[i + 1] = ((rgb[i + 1].to_u64() * (100 - style.opacity) + ((style.color >> 8) & 255) * style.opacity + 50) / 100).to_u8()
+    rgb[i + 2] = ((rgb[i + 2].to_u64() * (100 - style.opacity) + (style.color & 255) * style.opacity + 50) / 100).to_u8()
+}
+
 priv fn overlays(
     rows: Map<str, contract.Row>, id: str, m: maps.MapRecord, tracing: bool,
-    mut image: Raster, mut deps: Map<str, str>,
+    mut image: Raster, style: FogStyle, mut deps: Map<str, str>,
 ) fails { contract.Problem } {
     guard(rows, "links$id", mut deps, true)?
     let fog = maps.Fog { map: id.clone() }
@@ -147,10 +162,7 @@ priv fn overlays(
                 visible[y * m.width + x] = 1
                 continue
             }
-            let i = 3 * (y * m.width + x)
-            image.rgb[i] = 0
-            image.rgb[i + 1] = 0
-            image.rgb[i + 2] = 255
+            blend_fog(mut image.rgb, m.width, x, y, style)?
         }
     }
     for token in [false, true] {
@@ -185,6 +197,7 @@ priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Pr
 
 priv fn map_candidate(
     rows: Map<str, contract.Row>, row: contract.Row, art: Vec<str>, omitImage: bool,
+    style: FogStyle,
     read: str -> Result<Vec<u8>, contract.Problem>,
 ) -> Candidate fails { contract.Problem } {
     maps.validate(rows)?
@@ -193,11 +206,12 @@ priv fn map_candidate(
     let .Some(map) = rows.get_view(id) else { fail invalid() }
     if map.id != id || contract.version(map.version)? == 0 { fail invalid() }
     let m = parse<maps.MapRecord>(map.body)?
+    if style.includeBase { m.publicImage = true }
     if tracing && (!art.is_empty() || omitImage) { fail denied() }
     let layer = structure.public_parts(rows, id)?
     if tracing && layer.parts.is_empty() { fail denied() }
     let image = layered_base(rows, id, m, tracing || omitImage, art, layer.parts, mut layer.dependencies, read)?
-    overlays(rows, id, m, tracing, mut image, mut layer.dependencies)?
+    overlays(rows, id, m, tracing, mut image, style, mut layer.dependencies)?
     finish(image, move layer.dependencies)
 }
 
@@ -211,9 +225,17 @@ pub fn stage(
     rows: Map<str, contract.Row>, source: str, art: Vec<str>, omitImage: bool,
     read: str -> Result<Vec<u8>, contract.Problem>,
 ) -> Candidate needs { Native } fails { contract.Problem } {
+    stage_styled(rows, source, art, omitImage, FogStyle {}, read)?
+}
+
+pub fn stage_styled(
+    rows: Map<str, contract.Row>, source: str, art: Vec<str>, omitImage: bool,
+    style: FogStyle, read: str -> Result<Vec<u8>, contract.Problem>,
+) -> Candidate needs { Native } fails { contract.Problem } {
+    if style.opacity > 100 || style.color > 0xffffff { fail invalid() }
     let .Some(row) = rows.get_view(source) else { fail denied() }
     if row.id != source || row.body == "null" || contract.version(row.version)? == 0 { fail denied() }
-    if source.starts_with("map:") || source.starts_with("scene:") { return map_candidate(rows, row, art, omitImage, read)? }
+    if source.starts_with("map:") || source.starts_with("scene:") { return map_candidate(rows, row, art, omitImage, style, read)? }
     if !card_source(source) || !art.is_empty() || omitImage { fail denied() }
     let deps: Map<str, str> = Map.new()
     reference(rows, source, mut deps)?
