@@ -79,6 +79,11 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
     }
+    let offer = !s.tour.active && tour_available(s)
+    if offer {
+        draw_tour(s.tour, s.ctx.campaign, s.ctx.epoch, false, false, s.width, t, mut v,
+            { move action => .Tour(move action) })
+    }
     let commandMessage = command_feedback(s)
     if has_notice(s) {
         gmstyle.text(mut v, t, "message", notice_label(s), .Status)
@@ -97,6 +102,7 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         else { state_label(s) }
     let occupied = v.measure_text(line, gmstyle.appearance(t, .Status).font) +
         (if s.tab == .Map { 144.0 * t.scale } else { 0.0 }) +
+        (if offer { 112.0 * t.scale } else { 0.0 }) +
         (if dismissible(s) { 96.0 * t.scale } else { 0.0 }) + gmstyle.space(.Spread)
     let available = s.width - occupied
     if available < 96.0 * t.scale { return }

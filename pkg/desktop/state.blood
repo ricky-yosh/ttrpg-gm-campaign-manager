@@ -31,6 +31,7 @@ priv enum Msg {
     Escape(LayoutVisit)
     Changed(ui.WindowInfo)
     Find
+    Tour(TourAction)
     PaletteClose
     PaletteMove(bool)
     PalettePick(str)
@@ -98,6 +99,7 @@ priv struct State {
     layoutVisit: u64 = 0,
     layoutIdentity: str = "",
     layoutScope: str = "",
+    tour: DemoTour = DemoTour {},
     mapDisplayMap: str = "",
     mapDisplayIdentity: str = "",
     mapDisplayCampaign: str = "",

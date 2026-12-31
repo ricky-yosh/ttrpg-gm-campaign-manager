@@ -1,0 +1,255 @@
+namespace desktop;
+
+priv struct TourSample {
+    tour: DemoTour,
+    campaign: str,
+    epoch: str,
+    hidden: bool = false,
+    anchorVisible: bool = true,
+    width: f32 = 720.0,
+    theme: gmstyle.Theme,
+    hits: Vec<TourAction> = [],
+}
+
+priv fn tour_sample() -> TourSample {
+    TourSample { tour: begin_tour("demo", "epoch-1"), campaign: "demo", epoch: "epoch-1",
+        theme: gmstyle.sea_glass(gmstyle.Preferences {}) }
+}
+
+priv fn draw_tour_sample(s: TourSample, mut v: ui.View<TourAction>) {
+    draw_tour(s.tour, s.campaign, s.epoch, s.hidden, s.anchorVisible, s.width, s.theme, mut v,
+        { move action => move action })
+}
+
+priv fn record_tour_hit(mut s: TourSample, move hit: TourAction, move cmds: ui.Cmds<TourAction>) -> ui.Cmds<TourAction> {
+    s.hits.push(hit)
+    cmds
+}
+
+test "optional demo tour stays scoped and recovers when hidden or on another campaign" {
+    let s = tour_sample()
+    assert tour_matches(s.tour, "demo", "epoch-1", false)
+    assert !tour_matches(s.tour, "other", "epoch-1", false)
+    assert !tour_matches(s.tour, "demo", "epoch-2", false)
+    assert !tour_matches(s.tour, "demo", "epoch-1", true)
+    tour_action(mut s.tour, .Start, "demo", "epoch-1", false)
+    assert s.tour.active && s.tour.step == .Session
+    tour_action(mut s.tour, .Next, "other", "epoch-1", false)
+    assert s.tour.step == .Session
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", true)
+    assert s.tour.step == .Session
+    tour_action(mut s.tour, .Skip, "demo", "epoch-1", false)
+    assert !s.tour.active && !s.tour.finished
+    tour_action(mut s.tour, .Start, "demo", "epoch-1", false)
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    assert !s.tour.active && s.tour.finished
+    tour_action(mut s.tour, .Restart, "demo", "epoch-1", false)
+    assert s.tour.active && !s.tour.finished && s.tour.step == .Session
+}
+
+test "tour anchors follow the session actions and Back returns through each step" {
+    let s = tour_sample()
+    assert tour_anchor(s.tour) == .Records
+    tour_action(mut s.tour, .Start, "demo", "epoch-1", false)
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    assert s.tour.step == .Npc && tour_anchor(s.tour) == .SessionLink
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    assert s.tour.step == .Map && tour_anchor(s.tour) == .MapMove
+    tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
+    assert s.tour.step == .Npc
+    tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
+    tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
+    assert s.tour.step == .Session
+}
+
+test "tour placement stays in the viewport and clears the anchor when room allows" {
+    let viewport = ui.Rect.new(40.0, 28.0, 900.0, 680.0)
+    let anchor = ui.Rect.new(400.0, 220.0, 120.0, 40.0)
+    let targets: [Option<ui.Rect>] = [.Some(anchor), .None]
+    for target in targets {
+        let card = tour_placement(target, viewport, 1.0)
+        assert card.x >= viewport.x && card.y >= viewport.y
+        assert card.right() <= viewport.right() && card.bottom() <= viewport.bottom()
+        if target is .Some(r) {
+            assert card.right() <= r.x || card.x >= r.right() || card.bottom() <= r.y || card.y >= r.bottom()
+        }
+    }
+    let narrow = ui.Rect.new(0.0, 0.0, 280.0, 180.0)
+    let small = tour_placement(.Some(ui.Rect.new(120.0, 76.0, 32.0, 28.0)), narrow, 1.0)
+    assert small.x >= narrow.x && small.y >= narrow.y
+    assert small.right() <= narrow.right() && small.bottom() <= narrow.bottom()
+}
+
+test "native tour controls support keyboard activation and disclose navigation recovery" {
+    let s = tour_sample()
+    let scene = ui.Scene.open<TourAction>(512, 540.0, 420.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw_tour_sample)
+    let start = ui.key("tour-start")
+    assert scene.control(start).is_some() && scene.a11y.speak(start).contains("Start tour")
+    scene.input_with(mut s, .Activate(start), draw_tour_sample, record_tour_hit)
+    assert s.hits == [.Start]
+    tour_action(mut s.tour, s.hits[0], s.campaign, s.epoch, s.hidden)
+    s.anchorVisible = false
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw_tour_sample)
+    let next = ui.key("card").child("actions").child("next")
+    let skip = ui.key("card").child("actions").child("skip")
+    let recovery = ui.key("card").child("location")
+    assert scene.control(next).is_some() && scene.control(skip).is_some()
+    assert scene.a11y.speak(next).contains("Next") && scene.a11y.speak(skip).contains("Skip tour")
+    assert scene.rect_of(recovery).is_some() && scene.a11y.speak(recovery).contains("Return to Records")
+    scene.input_with(mut s, .Focus(next), draw_tour_sample, record_tour_hit)
+    scene.input_with(mut s, .Key { key: .Space }, draw_tour_sample, record_tour_hit)
+    assert s.hits == [.Start, .Next]
+}
+
+test "narrow reduced-motion tour keeps stacked controls reachable and hidden tours expose nothing" {
+    let s = tour_sample()
+    s.width = 280.0
+    s.theme = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    tour_action(mut s.tour, .Start, s.campaign, s.epoch, s.hidden)
+    let scene = ui.Scene.open<TourAction>(512, 280.0, 400.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw_tour_sample)
+    for (key, label) in [("back", "Back"), ("next", "Next"), ("skip", "Skip tour")] {
+        let id = ui.key("card").child("stacked-actions").child(key)
+        let .Some(rect) = scene.rect_of(id) else { assert false; continue }
+        assert rect.x >= 0.0 && rect.right() <= 280.0
+        assert scene.a11y.speak(id).contains(label)
+    }
+    s.hidden = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw_tour_sample)
+    assert scene.rect_of(ui.key("card").child("stacked-actions").child("next")).is_none()
+}
+
+priv fn demo_desk() -> State fails { contract.Problem } {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    s.ctrl.trusted = true
+    s.c.cache.rows.insert(GUIDE_SESSION.clone(), contract.Row { id: GUIDE_SESSION.clone(), version: "1",
+        body: r#"{"name":"The Bell Below","links":["npc:mara-vale","map:bellwater-ford"]}"# })
+    s.c.cache.rows.insert(GUIDE_NPC.clone(), contract.Row { id: GUIDE_NPC.clone(), version: "1", body: r#"{"name":"Mara Vale"}"# })
+    s.c.cache.rows.insert(GUIDE_MAP.clone(), contract.Row { id: GUIDE_MAP.clone(), version: "1",
+        body: r#"{"name":"Bellwater Ford","width":640,"height":480}"# })
+    refresh(mut s)
+    s
+}
+
+test "only an exact local demo marker opens the starting session on a fresh layout" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let temp = std.r#test.TempDir.new_in(if std.os.linux() { "/tmp" } else { "/private/tmp" }, "tour")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let s = demo_desk()?
+        gmforms.select(mut s.forms, s.c, "session:s")?
+        profile.remember_demo(root, s.ctx.campaign, "different-epoch")?
+        identify_demo(mut s, root)
+        open_demo_session(mut s)
+        assert !tour_available(s) && gmforms.selected(s.forms) == "session:s"
+        profile.remember_demo(root, s.ctx.campaign, s.ctx.epoch)?
+        identify_demo(mut s, root)
+        assert tour_available(s) && !s.tour.active && gmforms.selected(s.forms) == "session:s"
+        open_demo_session(mut s)
+        assert gmforms.selected(s.forms) == GUIDE_SESSION && s.c.drafts.is_empty()
+        assert s.press.is_none() && s.table.current == stopped()
+    }
+}
+
+test "the mounted walkthrough tracks usable controls and keyboard focus without changing the campaign or publishing" {
+    let s = demo_desk()?
+    s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+    open_demo_session(mut s)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let start = ui.key("root").child("status").child("tour-start")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(start).is_some() && scene.rect_of(tour_card()).is_none()
+    let drafts = s.c.drafts.clone()
+    let rev = s.c.cache.cursor
+    scene.input_with(mut s, .Activate(start), command_view, command_input)
+    for step in [TourStep.Session, .Npc, .Map, .Presenter] {
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.tour.active && s.tour.step == step
+        assert track_tour(mut s, mut scene) && s.tour.target.is_some()
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(control) = scene.rect_of(tour_control(s, scene)) else { fail mismatch() }
+        let .Some(card) = scene.rect_of(tour_card()) else { fail mismatch() }
+        assert clipped(card, control).w == 0.0 && card.bottom() <= s.height
+        let next = tour_step_id(s, "next")
+        assert scene.control(next).is_some() && scene.focused() == next
+        scene.input_with(mut s, .Key { key:.Space }, command_view, command_input)
+        assert s.c.drafts == drafts && s.c.cache.cursor == rev && s.press.is_none() && s.table.current == stopped()
+    }
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !s.tour.active && s.tour.finished && scene.focused() == start && scene.a11y.speak(start).contains("Restart")
+    scene.input_with(mut s, .Activate(start), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.tour.active && s.tour.step == .Session
+    let skip = tour_step_id(s, "skip")
+    scene.input_with(mut s, .Activate(skip), command_view, command_input)
+    assert !s.tour.active
+    s.c.shielded = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(start).is_none() && scene.rect_of(tour_card()).is_none()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Tour(.Start), mut cmds)
+    assert !s.tour.active && s.press.is_none()
+}
+
+test "the walkthrough leaves the real Mara link usable and follows a private return to the session" {
+    let s = demo_desk()?
+    s.links.binding = "demo-fixture"
+    s.hosts.entries[0].info.focused = true
+    s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+    open_demo_session(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    advance_tour(mut s, .Start, mut cmds)
+    advance_tour(mut s, .Next, mut cmds)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let link = tour_control(s, scene)
+    assert scene.control(link).is_some() && track_tour(mut s, mut scene)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(r) = scene.rect_of(link) else { fail mismatch() }
+    let x = r.x + 0.5 * r.w
+    let y = r.y + 0.5 * r.h
+    scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+    let generation = s.hosts.entries[0].generation
+    provide { routing.Native } {
+        preview_feedback(mut s, scene, 100, 1, generation, 10)
+        let .Some(read) = gmforms.pending_preview(s.forms, s.c) else { fail mismatch() }
+        gmforms.preview_sent(mut s.forms)
+        let valid = contract.PreviewValidity { revision:"1", token:std.text.repeat("a",64) }
+        let response = contract.Preview { summary:"Mara Vale", validity:.Some(valid) }
+        assert gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, s.links.stamp, read.ticket, read.request, response)?
+        refresh(mut s)
+        bind_editor(mut s)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        preview_feedback(mut s, scene, 100, 1, generation, 20)
+    }
+    assert gmforms.selected(s.forms) == GUIDE_NPC && tour_available(s)
+    assert track_tour(mut s, mut scene) && s.tour.arrived
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let back = tour_control(s, scene)
+    assert scene.control(back).is_some() && scene.a11y.speak(back).contains("Back")
+    scene.input_with(mut s, .Activate(back), command_view, command_input)
+    assert gmforms.selected(s.forms) == GUIDE_SESSION && s.tour.active
+    assert s.c.drafts.is_empty() && s.c.cache.cursor == 1 && s.press.is_none() && s.table.current == stopped()
+}

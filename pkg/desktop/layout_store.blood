@@ -159,10 +159,11 @@ priv fn layout_service(mut s: State) needs { std.sys.Env, vault.Native, std.os.L
     let root = diagnostics.state_root()
     if s.layoutScope.is_empty() {
         s.layoutScope = key.clone()
+        identify_demo(mut s, root)
         if s.layout.generation == 1 && !dirty(s) {
             let saved = layout_read(root, key) catch {
                 std.os.Errno { code } => {
-                    if code != std.os.ENOENT {
+                    if code == std.os.ENOENT { open_demo_session(mut s) } else {
                         s.notice = "Private layout unavailable. Opened one safe pane."
                         s.changed = true
                     }

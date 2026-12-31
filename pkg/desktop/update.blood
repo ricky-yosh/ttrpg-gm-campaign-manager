@@ -95,6 +95,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             navigate(mut s, pane)
         }
         .Layout(m) => layout_update(mut s, move m, mut cmds)
+        .Tour(action) => advance_tour(mut s, action, mut cmds)
         .Find => {
             if layout_pending(s) || s.closeAsked || s.askEditor != 0 || s.c.shielded || s.c.isolated { return }
             palette_open(mut s, mut cmds)
