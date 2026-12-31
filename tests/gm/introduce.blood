@@ -197,7 +197,7 @@ priv fn introduce_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>,
     let bar = ui.key("root").child("player")
     let display = layout_parent(s.active).child("workspace").child("display")
     mounted_step(mut r,mut s,mut channel,mut link,2,display.child("start"),true)?
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,ui.key("root").child("toolbar").child("end-show"),false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("intro.arm") }
     let generation = s.table.current.generation.clone()
     held_stage(mut r,mut s,mut channel,mut link,2,"map:a",map,"")?
@@ -228,7 +228,7 @@ priv fn introduce_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>,
     if caption && !(s.press is .Some(p) && p.inspected == inspected) { fail issue("intro.proof") }
     let second = introduction_review(mut r,mut s,mut channel,mut link,map,digest,choice,false,firstStage)?
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("pause"),true)?
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,ui.key("root").child("toolbar").child("end-show"),false)?
     if !r.send(mut s,1,.Open(.Records),on) { fail issue("intro.navigate") }
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("return"),false)?
     let hold = s.table.current.clone()
@@ -239,7 +239,7 @@ priv fn introduce_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>,
     if !(s.press is .Some(p) && p.action is .Return) { fail issue("intro.return") }
     let third = introduction_review(mut r,mut s,mut channel,mut link,map,digest,choice,true,firstStage)?
     if s.table.current.generation != generation { fail issue("intro.generation") }
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),true)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,ui.key("root").child("toolbar").child("end-show"),true)?
     let start = layout_parent(s.active).child("workspace").child("display").child("start")
     mounted_step(mut r,mut s,mut channel,mut link,2,start,false)?
     if s.table.current != stopped() { fail issue("intro.stopped") }

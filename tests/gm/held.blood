@@ -67,10 +67,9 @@ priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s:
     held_map(mut r,mut s,"map:ford")?
     if !r.send(mut s,1,.Activity(.Follow(true)),on) || !r.send(mut s,1,.Notes,on) ||
         !r.send(mut s,1,.Form(.Open("session:one")),on) { fail issue("held.open") }
-    let bar = ui.key("root").child("player")
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,ui.key("root").child("toolbar").child("end-show"),false)?
     type_note(mut r,mut s)?
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,ui.key("root").child("toolbar").child("end-show"),false)?
     let editor = s.active
     let drafts = s.c.drafts.clone()
     let input = client.input(s.c,editor)
@@ -82,7 +81,7 @@ priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s:
         !held_pixels(s.table.next,s.table.current.digest,next) || s.table.current != held { fail issue("held.draft") }
     ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
     let finish = checkpoint(mut driver,"window.republish")?
-    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,3,ui.key("root").child("toolbar").child("end-show"),false)?
     let .Some(pin) = s.c.cache.rows.get_view("pin:mill") else { fail issue("held.pin") }
     if pin.version != "3" || s.c.drafts != drafts || !s.typing || s.active != editor || s.focus != focus ||
         client.input(s.c,editor) != input || !s.ctx.frame.quiet || !s.ctx.frame.highlights.is_empty() ||
@@ -101,7 +100,7 @@ priv fn held_close(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
     let drafts = s.c.drafts.clone()
     let card = ui.key("root").child("arrangement").child("decision").child("confirm")
     let cancel = card.child("actions").child("cancel")
-    let stop = ui.key("root").child("player").child("stop")
+    let stop = ui.key("root").child("toolbar").child("end-show")
     if !editor_dirty(s,editor) || !r.send(mut s,1,.Layout(.Close(editor)),on) { fail issue("held.close") }
     mounted_step(mut r,mut s,mut channel,mut link,revision,cancel,false)?
     if !close_visible(s) || s.askEditor != editor || stopping(s) ||
@@ -132,13 +131,13 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     let start = layout_parent(s.active).child("workspace").child("display").child("start")
     let bar = ui.key("root").child("player")
     mounted_step(mut r,mut s,mut channel,mut link,base,start,true)?
-    mounted_step(mut r,mut s,mut channel,mut link,base,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,base,ui.key("root").child("toolbar").child("end-show"),false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("held.start") }
     let generation = s.table.current.generation.clone()
     held_stage(mut r,mut s,mut channel,mut link,base,"map:a",a,"")?
     let first = held_publish(mut r,mut s,mut channel,mut link,base,a,1)?
     mounted_step(mut r,mut s,mut channel,mut link,base,bar.child("pause"),true)?
-    mounted_step(mut r,mut s,mut channel,mut link,base,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,base,ui.key("root").child("toolbar").child("end-show"),false)?
     if s.table.current.mode != "paused" || s.table.current.frame != 1 || !held_pixels(s.table.live,s.table.current.live,a) {
         fail issue("held.pause")
     }
@@ -154,11 +153,13 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
         held_edit(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
     }
     start = layout_parent(s.active).child("workspace").child("display").child("start")
-    mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("blank"),true)?
+    if !r.send(mut s,1,.Open(.Table),on) { fail issue("held.presenter") }
+    let display = layout_parent(s.active).child("workspace").child("display")
+    mounted_step(mut r,mut s,mut channel,mut link,end,display.child("clear-display"),true)?
     if s.table.current != reviewed || !held_pixels(s.table.live,s.table.current.live,a) || !held_pixels(s.table.next,s.table.current.digest,b) ||
         !(s.press is .Some(p) && p.action is .Blank) { fail issue("held.boundary") }
     let second = held_lease(s)
-    mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,end,ui.key("root").child("toolbar").child("end-show"),false)?
     let hidden = s.table.current.clone()
     if hidden.mode != "blank" || hidden.frame != 0 || !hidden.stage.is_empty() || !hidden.live.is_empty() ||
         hidden.generation != generation || hidden.reviewed || hidden.canContinue ||
