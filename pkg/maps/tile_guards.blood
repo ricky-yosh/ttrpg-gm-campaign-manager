@@ -9,9 +9,6 @@ pub fn tile_links(row: contract.Row) -> Map<str, Vec<str>> fails { contract.Prob
     links
 }
 
-/// Row identity is the uniqueness constraint on (leaf, x, y). Require
-/// canonical clipped dimensions and an ordered set of immutable source IDs.
-/// The model checks all links for existence before validating this relation.
 pub fn validate_tiles(rows: Map<str, contract.Row>) fails { contract.Problem } {
     for row in rows.values_view() {
         if !row.id.starts_with("tile:") || row.body == "null" { continue }

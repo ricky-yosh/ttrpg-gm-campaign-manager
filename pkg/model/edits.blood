@@ -33,7 +33,6 @@ priv fn member_guard(faction: str) -> str {
     "members:${faction[8..faction.len()]}"
 }
 
-/// Guard each touched faction once. Role-only edits preserve the same relation.
 priv fn membership(old: Record, next: Record) -> Vec<str> {
     let changed: Vec<str> = []
     if old.edge is .Some(a) {
@@ -86,15 +85,11 @@ priv fn prepare(
     required
 }
 
-/// Capture these versions from the original draft snapshot, never from a
-/// refreshed cache when resolving a conflict.
 pub fn guards(rows: Vec<contract.Put>, cache: Map<str, contract.Row>) -> Map<str, str> fails { contract.Problem } {
     let puts = rows.clone()
     prepare(mut puts, cache)?
 }
 
-/// Caller supplies duplicate-free parameters and checks campaign/epoch and the
-/// durable receipt first. Validate the prospective cache before committing.
 pub fn edit(params: str, cache: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
     let request = decode<contract.Edit>(params)?
     check_request(cache, request)?
@@ -106,8 +101,6 @@ pub fn edit(params: str, cache: Map<str, contract.Row>) -> contract.Edit fails {
     request
 }
 
-/// The owner writes these protected rows at the same revision as the changed
-/// references. An incoming-link guard tracks the set of sources, not their text.
 pub fn collections(cache: Map<str, contract.Row>, edit: contract.Edit) -> Vec<contract.Put> fails { contract.Problem } {
     let guards: Set<str> = Set.new()
     for put in edit.rows {
@@ -146,7 +139,6 @@ priv struct Rename {
     patch: Patch,
 }
 
-/// An NPC rename reads and writes only the NPC. Keep text, links and access unchanged.
 pub fn rename(params: str, cache: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
     let request = decode<Rename>(params)?
     let id = request.patch.id

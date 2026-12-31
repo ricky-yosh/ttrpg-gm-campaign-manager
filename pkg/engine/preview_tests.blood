@@ -275,8 +275,6 @@ test "J2-C.1 two GM connections cannot carry a saved link across lost reads or r
             let narrow = saved_card(mut owner, scoped, query)?
             assert narrow.summary == "GM only · NPC\nMara"
             assert narrow.validity is .Some(stamp) && stamp.revision.is_empty() && narrow.validity != card.validity
-            // Remove one right at a time. An earlier session with the same id
-            // must not authorize the read after the binding has changed.
             for deniedRule in scoped.scope.rules {
                 let less = scoped.clone()
                 less.scope.rules.retain { rule => rule != deniedRule }

@@ -14,8 +14,6 @@ priv fn valid(classification: str) -> bool {
     classification == "shared" || classification == "private"
 }
 
-/// Call with the validated, normalized row and links from the same side of the transaction.
-/// An empty list positively identifies a field with no references. Missing lists fail closed.
 pub fn classify(row: contract.Row, links: Map<str, Vec<str>>, rows: Map<str, contract.Row>) -> contract.Access fails { contract.Problem } {
     if row.body == "null" { return contract.Access {} }
     let policy = decode<Policy>(row.body)?
@@ -71,7 +69,6 @@ priv fn permitted(access: contract.Access, name: str, editor: bool) -> bool {
         permits(access.fields.lookup(name) ?? "", editor)
 }
 
-/// Check the historical containing field and every recorded reference against current authority.
 pub fn readable(access: contract.Access, id: str, name: str, current: Map<str, contract.Access>, editor: bool) -> bool {
     let .Some(latest) = current.get_view(id) else { return false }
     if !permitted(access, name, editor) || !permitted(latest, name, editor) { return false }
@@ -108,7 +105,6 @@ priv fn project(change: contract.Change, current: Map<str, contract.Access>, edi
         let new = after.lookup(name)
         let left = visible(old, change.oldAccess, change.before.id, name, current, editor)
         let right = visible(new, change.newAccess, change.after.id, name, current, editor)
-        // Comparing raw values would expose whether a private predecessor matched.
         if left != right {
             result.fields.push(Field { name: name.clone(), before: left, after: right })
         }

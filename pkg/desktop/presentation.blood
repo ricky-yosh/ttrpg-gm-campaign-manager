@@ -52,8 +52,6 @@ priv fn stopping(s: State) -> bool {
     s.table.stop || s.ctrl.stopQueued || s.ctrl.cancelStart || s.ctrl.method == "presenter.stop"
 }
 
-// The last owner status can still say running between a press, transport
-// dispatch and the first pending reply. Blank takes priority throughout.
 priv fn blank_waiting(s: State) -> bool {
     s.ctrl.method == "presenter.blank" || s.table.current.action == "blank" ||
         (s.press is .Some(p) && p.action is .Blank)
@@ -125,8 +123,6 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
         return
     }
     if intent.action is .Inspect(source) {
-        // The pending caption stays focusable. Repeated activation must
-        // not cancel or replace the in-flight private preview.
         if s.table.inspect is .Some(i) && !i.source.portrait.is_empty() && awaiting_pixels(i) { return }
         if !inspection_ready(s) { fail blocked() }
         if s.table.current.nextKind == "portrait" && s.table.stagedSource == source.source {
@@ -189,8 +185,6 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
     s.press = .Some(move intent)
 }
 
-/// A data reconnect never adopts an outstanding publication. Pause,
-/// Blank, Stop and discarding a private Next stay reachable.
 priv fn current_press(s: State, p: Press) -> bool {
     if p.action is .Pause | .Blank | .Start | .Discard { return true }
     p.connection != 0 && p.connection == s.ctx.generation && client.ready(s.c)

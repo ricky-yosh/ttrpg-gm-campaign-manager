@@ -1,7 +1,5 @@
 namespace desktop;
 
-/// Exercise the real Plans selection, comparison and receipt path. The
-/// selected map change is intentionally not the most recent eligible key.
 priv fn with_plan() -> State fails { contract.Problem } {
     let s = connected()?
     s.safe = true

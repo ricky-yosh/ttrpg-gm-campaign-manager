@@ -2,7 +2,6 @@ namespace remote;
 
 priv const TIMEOUT_MS: u64 = 30000
 
-/// One outstanding request. Hints are wakeups, never data or cursor advances.
 pub linear struct Session {
     pub client: ipc.Client,
     pub hello: wire.Hello,
@@ -17,8 +16,6 @@ pub fn attach(path: str, ownerExe: str) -> Session needs { ipc.Native } fails { 
 
 pub fn attach_scoped(path: str, ownerExe: str, capabilities: Vec<str>, proof: str) -> Session
     needs { ipc.Native } fails { contract.Problem } {
-    // A final disconnect may have already started owner shutdown. Retry
-    // discovery once only before a data request has been submitted.
     handshake(path, ownerExe, capabilities, proof) catch {
         e => {
             if e.kind != "ipc.closed" { fail e }
@@ -37,8 +34,6 @@ priv fn handshake(path: str, ownerExe: str, capabilities: Vec<str>, proof: str) 
     negotiate(move client, offer)?
 }
 
-/// A GM proof belongs only to the owner that issued it. Never serialize or
-/// write it until discovery has independently authenticated that same peer.
 priv fn bound_offer(expected: wire.Hello, packageId: str, nonce: str) -> wire.Hello fails { contract.Problem } {
     if expected.packageId != packageId || expected.campaign.is_empty() || expected.epoch.is_empty() {
         fail contract.Problem { kind: "binding.mismatch" }
@@ -104,7 +99,6 @@ priv fn hint(frame: str, hello: wire.Hello) -> str fails { contract.Problem } {
     event.params
 }
 
-/// Return pending state.changed params, or an empty string on timeout.
 pub fn poll(mut session: Session, timeoutMs: u64) -> str needs { ipc.Native } fails { contract.Problem } {
     if !session.usable { fail contract.Problem { kind: "ipc.closed" } }
     if !session.pending.is_empty() { return std.mem.take(mut session.pending) }
@@ -118,8 +112,6 @@ pub fn poll(mut session: Session, timeoutMs: u64) -> str needs { ipc.Native } fa
     hint(frame, session.hello)?
 }
 
-// An accepted write can outlive the connection. Only an explicit owner error
-// settles it here. A missing or uncorrelated answer requires receipt lookup.
 priv fn lost(method: str, problem: contract.Problem) -> contract.Problem {
     if catalog.capability(method) == "state.write" || method == "map.replaceImage" || catalog.proposal_write(method) {
         return contract.Problem { kind: "write.uncertain" }
@@ -250,8 +242,6 @@ priv fn partial(value: str) -> bool {
     try { std.json.Cursor.new(value).get_field("transfer")?.is_some() } catch { std.json.Bad { .. } => false }
 }
 
-/// The regular CLI and GM worker consume a single complete logical read. A
-/// stdio caller drives the identical sequence of bounded RPCs explicitly.
 priv fn read_parts(mut session: Session, move value: str) -> str
     needs { ipc.Native } fails { contract.Problem } {
     let assembly = sync.assembly()
@@ -288,8 +278,6 @@ pub fn request(mut session: Session, method: str, params: str) -> str
     value
 }
 
-/// Verify the elected socket and owner instance before sending a delegated
-/// proof. Never retry this hello on a replacement owner.
 pub fn resume(path: str, ownerExe: str, binding: wire.Hello) -> Session
     needs { ipc.Native } fails { contract.Problem } {
     if binding.proof.is_empty() || binding.campaign.is_empty() || binding.epoch.is_empty() ||

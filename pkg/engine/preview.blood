@@ -36,8 +36,6 @@ priv fn saved_edge(rows: Map<str, contract.Row>, session: wire.Session, req: con
     match req.relation {
         "links" => contains_link(session, source, req.target, false)
         "session" | "participants" => {
-            // These are typed inline labels. A participant can also name
-            // a map token, which is never a previewable actor.
             if req.relation == "session" {
                 if !req.source.starts_with("note:") || !req.target.starts_with("session:") { return false }
             } else if !req.source.starts_with("encounter:") || !req.target.starts_with("npc:") { return false }
@@ -61,8 +59,6 @@ priv struct Related {
     label: str,
 }
 
-// Derived relationships use stable endpoint order. Retain only the first
-// two visible names regardless of the number of hidden edges or members.
 priv fn retain_name(mut visible: Vec<Related>, id: str, label: str) {
     if label.is_empty() { return }
     let next = Related { id: id.clone(), label: label.clone() }
@@ -104,8 +100,6 @@ priv fn prep_context(rows: Map<str, contract.Row>, session: wire.Session, target
             if npc || names.len() == 2 { break }
         }
     }
-    // The ferry fixture stores a direct link from Mara to the mill. Keep
-    // explicit location order first, then authorized incoming NPC links.
     if location && names.len() < 2 {
         let incoming: Vec<Related> = []
         for person in rows.values_view() {
@@ -165,9 +159,6 @@ priv fn saved_summary(rows: Map<str, contract.Row>, session: wire.Session, row: 
     contract.excerpt(summary, 512)
 }
 
-// The sole owner resolves at one queue barrier. The committed revision
-// covers every row and collection guard, including absent relationships.
-// Any change invalidates the handle. A handle never serves as read authority.
 priv fn resolve_preview(rows: Map<str, contract.Row>, head: u64, session: wire.Session,
                         req: contract.PreviewRequest) -> contract.Preview needs { vault.Native } {
     let .Some(target) = rows.get_view(req.target) else { return contract.Preview {} }

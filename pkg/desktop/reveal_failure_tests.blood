@@ -33,7 +33,6 @@ test "J3-V.2 a failed GM mask upload fences Live and discards even a queued rele
             }
         }
         let original = s.table.current.clone()
-        // No device on this Window. The first real tile upload will fail.
         let w = ui.Window.headless(.Dark)
         provide { ui.WindowHost } { editor_resource(mut s,editor,mut w,.Upload) }
         assert !gmmap.can_reveal(s.board) && !gmmap.capturing(s.board)

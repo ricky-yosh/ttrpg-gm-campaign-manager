@@ -1,8 +1,6 @@
 namespace artwork
 
 test "all sRGB transfer entries match independent 60-digit reference calculations" {
-    // Direct CSS Color 4 EOTF and inverse in Decimal with ROUND_HALF_UP.
-    // Hash the 256 big-endian linear words and all 65536 encoded bytes.
     let forward = std.bytes.Bytes.new()
     let reverse = std.bytes.Bytes.new()
     for i in 0..256 {

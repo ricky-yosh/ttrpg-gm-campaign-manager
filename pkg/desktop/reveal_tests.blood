@@ -36,7 +36,6 @@ priv fn outside_review(cells: str, step: str) fails { contract.Problem } {
     let down = reveal_event(.Down { button:.Left, clicks:1 }, 280.0, 130.0)
     let up = reveal_event(.Up { button:.Left }, 377.5, 162.5)
     if step == "radius" || step == "up" {
-        // A later status cannot widen the arm-time grant, even before Down.
         s.table.current.liveScope = std.json.encode(presenter.LiveScope { map:"map:m", reveal:true })
     }
     assert live_input(mut s,if keys { reveal_key(.Space) } else { down })?
@@ -52,8 +51,6 @@ priv fn outside_review(cells: str, step: str) fails { contract.Problem } {
     if keys {
         assert live_input(mut s,reveal_key(.Right))?
     } else {
-        // Deliver one valid sample. Leave the next ready behind it so
-        // the out-of-bounds event must also discard queued work.
         assert live_input(mut s,reveal_event(.Move,312.5,162.5))?
         assert stream(mut s) is .Some(r) && r.method == "presenter.live.sample"
         assert live_input(mut s,reveal_event(.Move,313.0,163.0))?

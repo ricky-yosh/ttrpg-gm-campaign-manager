@@ -21,8 +21,6 @@ priv fn duplicate(mut s: State, mut c: client.State, id: str) fails { contract.P
         s.form.page = .Fields
         s.form.anchor = .None
     }
-    // A new record keeps its private source, never the original record's
-    // eligibility for player previews. Clear both the form and its draft.
     if s.form.publicImage || !s.form.publicPortrait.is_empty() {
         s.form.publicImage = false
         s.form.publicPortrait = ""
@@ -33,8 +31,6 @@ priv fn duplicate(mut s: State, mut c: client.State, id: str) fails { contract.P
     browse(mut s)
 }
 
-/// The button names the snapshot the GM inspected. A second edit while the
-/// comparison is visible invalidates that exact request.
 priv fn rebase(mut s: State, mut c: client.State, id: str, cursor: u64) fails { contract.Problem } {
     if !client.ready(c) || c.cache.cursor != cursor || !s.comparing { fail conflict() }
     let .Some(d) = client.draft(c, s.editor, id) else { fail invalid() }
@@ -47,8 +43,6 @@ priv fn rebase(mut s: State, mut c: client.State, id: str, cursor: u64) fails { 
             s.form = next
         } else {
             client.rebase_for(mut c, s.editor, id, incoming.version, draft.local)?
-            // Keep editing the compared draft, but section-level Cancel
-            // must now return to the reviewed incoming statistics.
             accept_stats(mut s.form, incoming)
         }
         s.form.base = incoming
@@ -79,7 +73,6 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         fail contract.Problem { kind: "access.denied" }
     }
     let id = selected(s)
-    // When shrinking to one column, keep the editor the GM was typing in.
     if msg is .Filter(_) { s.directory = true }
     if msg is .Edit { .. } | .Split { .. } | .Join { .. } { s.directory = false }
     s.typing = false
@@ -132,7 +125,6 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             browse(mut s)
         }
         .ShowMap(map) => return .ShowMap(map)
-        // Only the desktop can open a private Presenter preview.
         .Portrait { .. } => fail contract.Problem { kind: "access.denied" }
         .Stats(action) => { change_stats(mut s, mut c, move action)?; return .None }
         .ExpandPortrait => {

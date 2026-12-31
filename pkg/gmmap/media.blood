@@ -38,19 +38,14 @@ priv fn reset_art(mut a: Art, digest: str) {
     a.error = ""
 }
 
-/// The data connection has one read cursor. A Records thumbnail borrows it
-/// while idle. Resume a partial map from byte zero on returning to that pane.
 pub fn interrupt_reader(mut s: State) {
     if !s.art.bytes.is_empty() { reset_reader(mut s.art) }
     interrupt_layers(mut s)
 }
 
-/// One outstanding ordinary call, polled only while the parent channel is idle.
 pub fn media(mut s: State, c: client.State) -> gmview.Effect {
     if s.access != .Ready || c.shielded || !client.ready(c) || !s.art.reading.is_empty() || s.sheet.request.sent { return .None }
     if !s.sheet.request.bytes.is_empty() { return layer_media(mut s) }
-    // Releasing an imported digest also releases a reader of those bytes.
-    // Never interrupt the reader between chunks or drop a pending import.
     if !s.art.upload.is_empty() && (s.art.upload != s.art.digest || s.art.bytes.is_empty()) {
         let digest = std.mem.replace(mut s.art.upload, "")
         if s.art.release == digest { s.art.release = "" }
@@ -118,8 +113,6 @@ priv struct Shade {
     runs: Vec<Vec<u64>> = [],
 }
 
-/// Choose the drawing path by fragmentation, not by raster area.
-/// Each row fits in one run even on a fully shaded 4096-square board.
 priv fn shade_runs(b: Board) -> Vec<Vec<u64>> {
     let out: Vec<Vec<u64>> = []
     let m = b.map

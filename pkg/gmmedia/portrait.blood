@@ -1,7 +1,5 @@
 namespace gmmedia
 
-/// This reply stays inside the GM process. The worker verifies every part and
-/// the complete digest. Keep the upload pin until Save or a later replacement.
 pub fn thumbnail(mut session: remote.Session, digest: str) -> str needs { ipc.Native } fails { contract.Problem } {
     let image = artwork.thumbnail(remote.download(mut session, digest)?)?
     std.json.encode(gmview.Thumbnail {

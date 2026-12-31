@@ -33,8 +33,6 @@ priv fn change(words: Vec<str>) -> Change fails { contract.Problem } {
     }
 }
 
-/// Derive every dependency once. The user-selected target version may never
-/// be replaced by a newer one from the snapshot.
 priv fn prepared(intent: Change, cache: sync.Cache) -> contract.Edit fails { contract.Problem } {
     let id = intent.put.id
     let current = if cache.rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
@@ -51,10 +49,6 @@ priv fn prepared(intent: Change, cache: sync.Cache) -> contract.Edit fails { con
     }
 }
 
-// A standalone create with no other guards has exactly one possible
-// original basis. Send that same canonical command so the owner checks
-// its scoped receipt before the stale zero. Never invent old versions of
-// related rows or turn a stale preparation into an actionable request.
 priv fn submission(intent: Change, cache: sync.Cache) -> contract.Edit fails { contract.Problem } {
     if !intent.prepare && intent.version == "0" && intent.put.body != "null" && cache.rows.contains(intent.put.id) {
         let original = prepared(intent, sync.cache())?

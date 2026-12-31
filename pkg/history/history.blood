@@ -23,8 +23,6 @@ pub struct Request {
     pub reviewedHead: str = "",
 }
 
-/// Never recovered from the journal. A single chronological list lets both
-/// directions share one eviction order without invalidating unrelated redo.
 @derive(std.Json)
 priv struct Reversal {
     priv group: contract.Group,
@@ -67,8 +65,6 @@ priv fn revision(session: Session, group: contract.Group) -> u64 fails { contrac
     n
 }
 
-/// Rebuild byte accounting only. The owner supplies the validated contiguous
-/// journal suffix, which can be empty after pruning or an epoch change.
 pub fn open(journal: Vec<contract.Group>, limits: Limits) -> Session fails { contract.Problem } {
     let session = Session { limits }
     for group in journal {
@@ -92,13 +88,11 @@ priv fn suffix(sizes: Vec<u64>, count: u64, bytes: u64) -> u64 {
     kept
 }
 
-/// Inclusive lower boundary. A clear never removes journal rows from sync.
 pub fn floor(session: Session, cutoff: u64, head: u64) -> u64 {
     let count = suffix(session.sizes, session.limits.activityCount, session.limits.activityBytes)
     std.num.max(cutoff, head - std.num.min(head, count))
 }
 
-/// Full-access GM only. Apply actor filters after the retention window.
 pub fn activity(session: Session, journal: Vec<contract.Group>, cutoff: u64) -> Vec<contract.Group> {
     let hidden = floor(session, cutoff, session.head)
     if hidden >= session.head { return [] }
@@ -120,8 +114,6 @@ pub fn keys(session: Session, redo: bool) -> Vec<str> {
     result
 }
 
-/// Read-only hint for GM confirmation. The owner still checks these exact
-/// guards and all other invariants when it receives the selected key.
 pub fn eligible(session: Session, current: Map<str, contract.Row>, redo: bool) -> Vec<str> {
     let result: Vec<str> = []
     for entry in session.entries {
@@ -145,8 +137,6 @@ priv fn conflicts(expected: Map<str, str>, current: Map<str, contract.Row>) -> c
     conflict
 }
 
-/// A redo targets an undo. Preserve the original operation through every
-/// reversal so both directions can check the underlying permissions.
 pub fn operation(session: Session, target: str) -> str {
     for entry in session.entries {
         if entry.data.group.key == target {
@@ -168,8 +158,6 @@ pub fn affected(session: Session, target: str) -> Vec<str> {
     result
 }
 
-/// Check both retained images before an inverse. No historical payload
-/// leaves the stack, including on refusal of a mixed group.
 pub fn permitted(session: Session, target: str, allow: contract.Row -> bool) -> bool {
     for entry in session.entries {
         if entry.data.group.key != target { continue }
@@ -188,7 +176,6 @@ pub fn structural(session: Session, target: str) -> bool {
     false
 }
 
-/// These are only the session's claims. Activity has no media claim.
 pub fn pins(session: Session) -> Map<str, u64> {
     let result: Map<str, u64> = Map.new()
     for entry in session.entries {
@@ -205,8 +192,6 @@ priv fn index(session: Session, target: str, redo: bool) -> u64 fails { contract
     fail contract.Problem { kind: "history.expired" }
 }
 
-/// Called after authority, binding and receipt checks. Revalidate the returned
-/// edit against domain rules and occupancy in the same owner transaction.
 pub fn reverse(
     session: Session, current: Map<str, contract.Row>, request: Request, method: str, trusted: bool,
 ) -> contract.Edit fails { contract.Problem } {
@@ -222,9 +207,6 @@ pub fn reverse(
     if request.key.is_empty() || request.key == request.target {
         fail contract.Problem { kind: "invalid.params" }
     }
-    // The GM confirmed this exact session head. Unrelated work arriving
-    // before its hint reaches the window must invalidate that decision too.
-    // Ordinary callers retain targeted, dependency-guarded reversals.
     if trusted && request.reviewedHead != "${session.head}" {
         fail contract.Problem { kind: "conflict.version" }
     }
@@ -236,7 +218,6 @@ pub fn reverse(
     let rows: Vec<contract.Put> = []
     for change in data.group.changes {
         let id = change.before.id
-        // The owner regenerates collection rows from these writes. Keep their guards.
         if id.starts_with("links") || id.starts_with("members:") { continue }
         rows.push(contract.Put { id: id.clone(), body: change.before.body.clone() })
     }
@@ -246,8 +227,6 @@ pub fn reverse(
     }
 }
 
-/// Spend a separate budget on distinct immutable assets, including those
-/// shared by a retained undo and redo. Stop at the first whole group over cap.
 priv fn retained(session: Session, next: Entry, target: str) -> u64 {
     let bytes = session.limits.reversalBytes
     let media = session.limits.mediaBytes
@@ -272,8 +251,6 @@ priv fn retained(session: Session, next: Entry, target: str) -> u64 {
     kept
 }
 
-/// Stage only. Call once per new operation after validation, then commit the
-/// receipt and inclusive prune threshold in the transaction with the group.
 pub fn prepare(
     session: Session, group: contract.Group, expected: Map<str, str>,
     media: Map<str, u64>, target: str, structural: bool,
@@ -281,8 +258,6 @@ pub fn prepare(
     prepare_variant(session, group, expected, media, target, structural, "")?
 }
 
-/// A shared envelope such as fog.edit records the selected operation
-/// before pricing the entry, so retention includes its complete payload.
 pub fn prepare_variant(
     session: Session, group: contract.Group, expected: Map<str, str>,
     media: Map<str, u64>, target: str, structural: bool, variant: str,
@@ -297,7 +272,6 @@ pub fn prepare_variant(
     let assets = if target.is_empty() {
         media.clone()
     } else {
-        // An exact reversal needs the same two sets of immutable bytes.
         let i = index(session, target, redo)?
         requiresGm = session.entries[i].data.structural
         session.entries[i].data.media.clone()
@@ -310,8 +284,6 @@ pub fn prepare_variant(
     let data = Reversal { group: group.clone(), expected: guards, media: assets, structural: requiresGm, operation: original }
     let bytes = std.json.encode(data).len()
     let entry = Entry { data, bytes }
-    // Approval cannot be resurrected by an inverse or an unrelated row
-    // in the same trusted Save. Do not advertise a forbidden reversal.
     let approval = group.method == "record.eligibility" || group.method == "art.eligibility"
     let keep: u64 = if approval { 0 } else { retained(session, entry, target) }
     if keep == 0 && (requiresGm || undo || redo || group.method == "token.move" || group.method.starts_with("fog.") || group.method == "pin.move") {
@@ -323,7 +295,6 @@ pub fn prepare_variant(
     Pending { pruneThrough: head - count, undoable: keep > 0, head, sizes, entry, target: target.clone(), keep }
 }
 
-/// Move the suffix in place without deep-copying any historical values.
 priv fn keep_last<T>(mut items: Vec<T>, count: u64) {
     let skip = items.len() - count
     if skip == 0 { return }
@@ -331,7 +302,6 @@ priv fn keep_last<T>(mut items: Vec<T>, count: u64) {
     items.truncate(count)
 }
 
-/// Install only after a successful durable commit. Discard Pending on rollback.
 pub fn accept(
     mut session: Session, mut journal: Vec<contract.Group>, move group: contract.Group, move pending: Pending,
 ) {

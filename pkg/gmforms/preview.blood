@@ -1,7 +1,5 @@
 namespace gmforms;
 
-/// A rendered control names both endpoints. It can never be resolved
-/// from the label, the record currently under the pointer or a list index.
 @derive(std.Eq)
 pub struct Link {
     pub source: str,
@@ -112,8 +110,6 @@ priv fn committed_link(row: contract.Row, relation: str, target: str) -> bool {
     fields.get_view(relation) is .Some(ids) && ids.contains(target)
 }
 
-// Recheck at issue, display and activation. A removed saved edge must
-// never become a target-only request just because a dirty widget survived.
 priv fn link_request(s: State, c: client.State, link: Link) -> Option<contract.PreviewRequest> {
     if selected(s) != link.source || !preview_links(s).contains(link) ||
         !link_kind(kind(link.target)) || !s.catalog.names.contains(link.target) { return .None }
@@ -156,8 +152,6 @@ priv fn start_link(mut s: State, c: client.State, link: Link, due: u64, explicit
     })
 }
 
-/// A click can activate an editor in another visible split before its
-/// first feedback turn. Bind only to the already verified callback ticket.
 pub fn bind_link_host(mut s: State, host: str) {
     if s.inspect.host == host { return }
     let _ = dismiss_preview(mut s)
@@ -165,8 +159,6 @@ pub fn bind_link_host(mut s: State, host: str) {
 }
 
 priv fn activate_link(mut s: State, c: client.State, ctx: gmview.Context, link: Link, destination: Option<u64>) {
-    // A callback queued before the unavailable result can still arrive
-    // after Rune has disabled the trigger. Match the current render guard.
     if s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(link.node) { return }
     let initiating: Option<ReturnPoint> = if destination.is_some() { s.inspect.initiating.take() } else { .Some(origin(s, c, ctx)) }
     let _ = dismiss_preview(mut s)
@@ -176,8 +168,6 @@ priv fn activate_link(mut s: State, c: client.State, ctx: gmview.Context, link: 
     start_link(mut s, c, link, ctx.nowMs, false, true, destination)
 }
 
-/// Only the active private host can originate a read. Preserve edge state
-/// on cancellation so Escape, IME completion or a reconnect cannot reopen it.
 pub struct PreviewInput {
     pub host: str,
     pub now: u64,
@@ -213,8 +203,6 @@ pub fn inspect_links(mut s: State, c: client.State, input: PreviewInput) -> bool
         return changed
     }
     let explicit = !input.explicit.is_none()
-    // Rune may report a new Notes caret and a pointer entry together.
-    // Only focus on a link takes priority over that entry or skips dwell.
     let focusedLink = false
     if freshFocus {
         for link in input.visible {

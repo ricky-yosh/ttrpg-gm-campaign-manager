@@ -1,7 +1,5 @@
 namespace engine
 
-/// One linear handle spans database admission through shutdown. The runtime
-/// holds the package and election locks throughout this lifetime.
 pub linear struct Owner {
     priv path: str,
     priv identity: str,
@@ -98,8 +96,6 @@ pub fn disconnect(mut owner: Owner, session: wire.Session) needs { puzzlerun.Nat
     }
 }
 
-// A dropped data link or a committed edit can invalidate an active
-// gesture. A non-gesture Live or held publication survives data reconnect.
 priv fn reconcile_motion(mut owner: Owner, nowMs: u64) {
     let gesture = presenter.active(owner.display)
     if gesture != 0 && (!owner.gmData.contains(owner.motion.data) ||

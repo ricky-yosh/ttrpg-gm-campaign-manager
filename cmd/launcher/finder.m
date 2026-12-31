@@ -1,8 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
-// Blood's window host owns NSApp.delegate. Receive only the Finder open
-// document event, without replacing the UI event loop or retaining Blood data.
 @interface CampaignDocuments : NSObject
 @property(nonatomic, copy) NSData *pending;
 @end

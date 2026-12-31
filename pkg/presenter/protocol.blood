@@ -3,10 +3,8 @@ namespace presenter;
 pub const LEASE_MS: u64 = 5000
 pub const RENEW_MS: u64 = 1000
 pub const ACK_MS: u64 = 2000
-/// Number of lowercase RGB8 hex digits in one chunk. Always ends on a pixel.
 pub const CHUNK: u64 = 196608
 
-/// Constructed by the owner from approved public sources. Never an RPC input.
 pub struct Candidate {
     pub width: u64 = 0,
     pub height: u64 = 0,
@@ -119,7 +117,6 @@ pub struct Status {
     pub exposedDigest: str = "",
 }
 
-// Only routing, lease, display ordering and approved RGB cross this channel.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Lease {
@@ -202,8 +199,6 @@ priv fn line<T: std.Json>(value: T) -> str {
     frame
 }
 
-/// Exact encoding rejects unrecognized fields, duplicate or escaped keys,
-/// alternate number spellings and extra data on the dedicated player pipe.
 priv fn packet<T: std.Json>(frame: str) -> T fails { contract.Problem } {
     if frame.len() > CHUNK + 512 || !frame.ends_with("\n") {
         fail contract.Problem { kind: "presenter.delivery" }
@@ -215,8 +210,6 @@ priv fn packet<T: std.Json>(frame: str) -> T fails { contract.Problem } {
 
 priv fn hex(s: str, size: u64) -> bool {
     if s.len() != size { return false }
-    // Check the same closed alphabet in blocks. The receiver may have
-    // up to 256 full chunks to validate inside one absolute delivery deadline.
     let bytes: [u8] = s
     let i: u64 = 0
     while i + 32 <= size {

@@ -39,8 +39,6 @@ priv struct PartialImage {
     updated: u64,
 }
 
-/// One upload, one last installed image and one reader per connection.
-/// Only installed images are eligible for vault pins.
 priv struct Transfers {
     uploads: Map<u64, PartialImage> = Map.new(),
     installed: Map<u64, str> = Map.new(),
@@ -83,7 +81,6 @@ priv fn put_part(mut transfers: Transfers, path: str, id: u64, part: MediaPart, 
     let bytes = std.enc.hex_decode_vec(part.hex) catch { _ => fail contract.Problem { kind: "invalid.params" } }
     sweep_transfers(mut transfers, nowMs)
     if part.offset == 0 {
-        // Reserve at most two maximum-sized images across the owner, including restarts.
         let reserved = part.size
         for upload in transfers.uploads.values_view() { reserved += upload.size }
         if transfers.uploads.get_view(id) is .Some(old) { reserved -= old.size }

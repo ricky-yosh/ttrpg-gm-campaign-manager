@@ -1,7 +1,5 @@
 namespace desktop;
 
-/// Preserve edits made while waiting. Only submissions touching the unresolved
-/// result or one of its guards must wait for the receipt and private feed.
 priv fn proposal_blocks(s: State, effect: gmview.Effect) -> bool {
     let .Some(d) = s.proposals.pending else { return false }
     if !d.accepted { return false }
@@ -55,8 +53,6 @@ priv fn proposal_versions(c: client.State, dependencies: Vec<str>) -> Vec<str> {
     versions
 }
 
-/// Same-head hints and successful periodic head checks refresh this inbox
-/// without becoming editor refreshes, Activity events or Follow cues.
 priv fn proposal_data(mut s: State, hint: bool) {
     let connection = if proposal_online(s) { s.ctx.generation } else { 0 }
     if s.proposals.connection != connection {
@@ -92,8 +88,6 @@ priv fn proposal_data(mut s: State, hint: bool) {
         if p.detail is .Some(detail) {
             if p.versions == proposal_versions(s.c, detail.dependencies) { return }
         }
-        // Recompare the same version, including its original base. The owner
-        // returns stale guards even after an identical rewrite.
         let p = p.clone()
         p.detail = .None
         p.compare = true
@@ -109,8 +103,6 @@ priv fn proposal_call(method: str, move params: str) -> Option<Request> {
     .Some(Request { port: .Proposals, method: method.clone(), params })
 }
 
-/// Called on an idle control link, after Stop, renewals and explicit player
-/// input. Revalidate the live host and every draft immediately before send.
 priv fn proposal_request(mut s: State) -> Option<Request> {
     if !proposal_online(s) || s.proposals.connection != s.ctx.generation || s.proposals.scope.is_empty() ||
         s.proposals.storeBlocked { return .None }

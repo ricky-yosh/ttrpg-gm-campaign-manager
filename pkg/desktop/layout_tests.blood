@@ -107,7 +107,6 @@ test "closing an inactive tab and refusing a move issue no new editor focus" {
 test "search toggles independent Focus and Maximize with unchanged saved layout and player" {
     let s = arranged()?
     let cmds = ui.Cmds.new<Msg>()
-    // The paused window already has its safety strip when the GM maximizes.
     s.table.current.mode = "paused"
     s.table.current.frame = 7
     s.table.current.stage = "private-next"

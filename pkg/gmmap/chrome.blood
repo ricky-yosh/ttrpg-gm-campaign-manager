@@ -1,6 +1,5 @@
 namespace gmmap;
 
-/// Focus can hide idle instructions, never an inspector or a pending operation.
 pub fn focus_ready(s: State) -> bool {
     !has_inspector(s) && s.status.is_empty() && !waiting_for_map(s) && s.author.is_none() &&
         s.layers.form.method.is_empty() && (s.tool is .Move | .Pan)
@@ -8,9 +7,6 @@ pub fn focus_ready(s: State) -> bool {
 
 pub fn focus_idle(s: State) -> bool { !s.gesture.active && !s.gesture.keyboard }
 
-// A session strip can arrive in a desktop controller reply with no window
-// resize or map navigation. Keep the old map point at the center of the
-// measured canvas. Ordinary resizes continue to use screen-point offsets.
 priv fn keep_center(mut s: State, old: Camera) {
     if s.board.id.is_empty() || (old.w == s.camera.w && old.h == s.camera.h) { return }
     let m = s.board.map
@@ -18,12 +14,9 @@ priv fn keep_center(mut s: State, old: Camera) {
     let scale = transform(s.camera, m).scale
     s.camera.dx = (m.width.to_f64() * 0.5 - anchor.x) * scale
     s.camera.dy = (m.height.to_f64() * 0.5 - anchor.y) * scale
-    // A larger field of view may no longer permit that exact center.
     pan(mut s.camera, m, 0.0, 0.0)
 }
 
-/// Each map measures its own primary shell. Hidden workspaces retain the
-/// last visible basis. Detached windows have independent geometry.
 pub fn configure_shell(mut s: State, theme: gmstyle.Theme, width: f32, height: f32, strip: Option<bool>, quiet: bool = false) {
     s.quietCanvas = quiet
     let previous = s.primaryStrip
@@ -33,8 +26,6 @@ pub fn configure_shell(mut s: State, theme: gmstyle.Theme, width: f32, height: f
     if previous.is_some() && strip.is_some() && previous != strip { keep_center(mut s, old) }
 }
 
-/// Back may cross a strip change while an entirely different board was
-/// visible. Reproject only after the original board passes revalidation.
 pub fn restore_shell(mut s: State, c: client.State, mark: Bookmark, strip: bool) -> bool {
     if !restore(mut s, c, mark) { return false }
     if s.primaryStrip is .Some(current) && current != strip { keep_center(mut s, mark.camera) }

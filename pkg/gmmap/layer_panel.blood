@@ -84,8 +84,6 @@ priv fn layer_row<M>(s: State, mut v: ui.View<M>, id: str, item: maps.Layer, sen
         }
     }
     let label = if compact { short(item.name, 14) } else { item.name.clone() }
-    // Use the same checked title and full path as other selectable lists.
-    // The background on the parent also covers the grip and both icons.
     let cell = gmstyle.chrome_list(t, wide_layers(s))
     gmstyle.action(mut v, cell, "row", label, gmstyle.Control {
         role: .List, selected, name: name.clone(), w: .Fill, h: .Fixed { pt: size },

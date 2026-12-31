@@ -1,7 +1,5 @@
 namespace gmforms;
 
-/// Keep a departed combatant's widget IDs reserved while this editor is
-/// mounted, even if a sibling later submits the same persisted instance.
 priv fn mount_person(mut f: Form, member: model.Participant, previous: Form) {
     let id = model.participant_key(member.actor, member.instance)
     let key = if f.usedKeys.contains(id) { "$id//${f.usedKeys.len()}" } else { id.clone() }
@@ -18,8 +16,6 @@ priv fn mount_person(mut f: Form, member: model.Participant, previous: Form) {
     f.fields.insert("stats/$key", lines(member.stats))
     f.fields.insert("hp/$key", lines(member.hp))
     f.fields.insert("initiative/$key", lines(member.initiative))
-    // A reordered row may retain its condition editor. Never attach a
-    // pending input event to a different combatant by list position.
     for text in member.conditions {
         let matchKey = ""
         for old in conditions {
@@ -34,11 +30,8 @@ priv fn mount_person(mut f: Form, member: model.Participant, previous: Form) {
     f.people.push(p)
 }
 
-/// Use the saved template once. An uncommitted NPC in a linked group
-/// can still participate, but contributes no private draft values.
 priv fn add_participant(mut f: Form, npc: contract.Row) fails { contract.Problem } {
     let member = model.Participant { actor: npc.id.clone() }
-    // A reopened encounter may contain #2 without the original entry.
     let repeated = f.usedKeys.contains(npc.id)
     for p in f.people {
         if p.actor == npc.id { repeated = true; break }

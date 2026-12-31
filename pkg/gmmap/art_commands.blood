@@ -128,8 +128,6 @@ priv fn preview_copy(mut s: State, ctx: gmview.Context) fails { contract.Problem
     s.layers.form.previewed = true
 }
 
-/// Isolate one saved input on a neutral background. This is a private
-/// eligibility decision. Presenter still requires separate selection and review.
 priv fn clearance(mut s: State, id: str) fails { contract.Problem } {
     let f = Form { method: "art.eligibility", id: id.clone() }
     if id.starts_with("source:") {

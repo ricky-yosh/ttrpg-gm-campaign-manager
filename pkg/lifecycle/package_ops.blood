@@ -17,8 +17,6 @@ pub fn create(path: str) needs { std.sys.Fs, std.sys.Random, vault.Native } fail
     vault.install(stage, path)?
 }
 
-/// The caller holds both exclusive locks. Even a read-only engine open may
-/// inspect sidecars, so establish the effective schema on a disposable copy.
 pub fn preflight(lock: ipc.Server) -> storage.State
     needs { ipc.Native, std.sys.Fs, std.sys.Random, vault.Native } fails { contract.Problem } {
     ipc.verify(lock)?

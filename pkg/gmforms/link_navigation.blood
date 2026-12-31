@@ -1,7 +1,5 @@
 namespace gmforms;
 
-/// An explicit choice can resume an already open copy. The desktop locates
-/// that editor by identity and consumes the visit in the same UI turn.
 pub struct LinkVisit {
     pub editor: u64,
     pub target: str,
@@ -49,7 +47,6 @@ priv fn return_link(mut s: State, mut c: client.State, ctx: gmview.Context) fail
     }
     let missing = row(c, point.source).body == "null"
     if missing && (!point.draftOnly || client.draft(c, s.editor, point.source).is_none()) {
-        // Preserve both the parked conflict and any current target widgets.
         let previous = std.mem.replace(mut s.form, Form {})
         if !previous.base.id.is_empty() { s.parked.insert(previous.base.id.clone(), previous) }
         browse(mut s)
@@ -79,8 +76,6 @@ priv fn open_link(mut s: State, mut c: client.State, ctx: gmview.Context, card: 
         })
         return
     }
-    // Removing a keyboard trigger would otherwise leave the whole
-    // window unfocused. Move to the start of this record's actions.
     let keyboard = point.keyboard && s.inspect.keyboard && point.focus == card.link.node &&
         s.inspect.focus == card.link.node
     select(mut s, c, card.link.target)?

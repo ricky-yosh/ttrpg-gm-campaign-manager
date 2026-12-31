@@ -1,8 +1,5 @@
 namespace gmdata;
 
-/// Keep previews separate from Save receipts and panel destination routing.
-/// The worker handles just one request. A superseded read can only produce
-/// its original ticket. Detaching drops both the request and its reply.
 pub struct PreviewRead {
     pub ticket: str,
     pub request: contract.PreviewRequest,
@@ -22,13 +19,9 @@ priv fn finish_preview(mut link: Link, mut c: client.State, event: Event) -> boo
     if event.error == "access.denied" { fail problem("access.denied") }
     if event.error.is_empty() && client.ready(c) && !c.isolated {
         let value = decode<contract.Preview>(event.value)?
-        // Scoped summaries have no global revision. A full GM editor must
-        // never mix them into its raw watch, or tear down a healthy session
-        // just because a scoped reply cannot be correlated.
         if value.validity is .Some(v) && !v.revision.is_empty() {
             let revision = contract.version(v.revision)?
             if revision > c.cache.cursor {
-                // Do not install future bytes, or mistake a feed gap for a denial.
                 c.cache.latest = std.num.max(c.cache.latest, revision)
                 link.state.needHead = true
             }

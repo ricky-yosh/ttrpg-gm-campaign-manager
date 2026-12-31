@@ -1,7 +1,5 @@
 namespace gmmap;
 
-// The dimensions are the mounted editor body, excluding the tab bar.
-// A private split carries its title in the tab even without a Live strip.
 test "J2-U.7 short Map panes keep the tools without stacking rows over the artwork" {
     for scale in [1.0f32, 1.25, 2.0] {
         let f = fixture()?
@@ -114,7 +112,6 @@ priv fn short_contacts(scale: f32) fails { contract.Problem } {
             let block = live_event(.Down { button:.Left, clicks:1 },x,y)
             block.rect = ui.Rect.new(0.0,0.0,w,h)
             assert contact(mut f.s,f.c,f.ctx,"",[],block)? is .Cancel && !capturing(f.s)
-            // Inside the square board, clear of both the rail and the inspector.
             let start = live_event(.Down { button:.Left, clicks:1 },(if vertical { 340.0f32 } else { 150.0f32 }) * scale,108.0 * scale)
             start.rect = block.rect
             assert contact(mut f.s,f.c,f.ctx,"",[],start)? is .Begin { .. }

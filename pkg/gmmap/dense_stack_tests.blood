@@ -17,7 +17,6 @@ test "J2-M.9 nested terrain at stack capacity reads only visible inputs and reus
         digest: std.enc.hex_32(std.crypto.sha256(tile)), sources: ["source:blue"],
     })
     put(mut f.c.cache.rows, "layer:paint", maps.Layer { map: "map:m", name: "Field", kind: "terrain" })
-    // Seven groups and 121 leaves. All copies cover the same 16 by 16 patch.
     let children: Vec<str> = ["layer:paint"]
     for i in 0..120 {
         let id = "layer:art$i"

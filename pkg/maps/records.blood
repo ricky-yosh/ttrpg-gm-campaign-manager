@@ -1,6 +1,5 @@
 namespace maps;
 
-/// The map row version guards positions, raster dimensions and the map-to-raster transform.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct MapRecord {
@@ -56,7 +55,6 @@ pub struct Token {
 @std.Json(deny_unknown_fields: true)
 pub struct Fog {
     pub map: str,
-    /// Row-major reveal bits, high bit first in lowercase hex. Empty means fully concealed.
     pub cells: str = "",
     pub visibility: str = "private",
     pub shared: Vec<str> = [],
@@ -140,7 +138,6 @@ priv fn pin_target(id: str) -> bool {
 priv fn access<T: std.Json>(body: T, visibility: str, shared: Vec<str>) fails { contract.Problem } {
     if visibility != "private" && visibility != "shared" { fail invalid() }
     if shared.is_empty() { return }
-    // Check names against the typed schema, including optional fields with defaults.
     let encoded = std.json.encode(body)
     let fields = std.json.Cursor.new(encoded)
     let seen: Set<str> = Set.new()
@@ -150,7 +147,6 @@ priv fn access<T: std.Json>(body: T, visibility: str, shared: Vec<str>) fails { 
     }
 }
 
-/// The model checks ID syntax and dangling references before this pass.
 pub fn validate(cache: Map<str, contract.Row>) fails { contract.Problem } {
     validate_art(cache)?
     let layers: Set<str> = Set.new()

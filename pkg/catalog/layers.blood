@@ -84,8 +84,6 @@ priv fn art(method: str) -> Spec {
     let fresh = method == "placement.place" || method == "placement.duplicate"
     let named = method == "layer.create" || method == "layer.group" || method == "layer.rename"
     let source = method == "source.reimport" || method == "placement.place" || method == "placement.adopt"
-    // The typed client emits empty defaults for unused fields. A non-default
-    // argument belongs to its own operation and must never be ignored.
     fields.push(if admission { optional("map", empty) } else { field("map", typed_id("map")) })
     fields.push(if inserting { optional("parent", TEXT) }
         else if fresh || method == "placement.transfer" { field("parent", typed_id("layer")) }

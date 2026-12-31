@@ -2,7 +2,6 @@ namespace player;
 
 priv fn stopped() -> contract.Problem { contract.Problem { kind: "presenter.delivery" } }
 
-/// One inherited channel, one bounded lease and one fresh receiver per Start.
 priv fn arm(mut channel: ipc.Client) -> presenter.Receiver needs { ipc.Native, vault.Native } fails { contract.Problem } {
     let receiver = presenter.Receiver.new()
     let first = ipc.read(mut channel, presenter.LEASE_MS)?
@@ -41,7 +40,6 @@ priv fn events(window: ui.Window, wait: u64) -> bool needs { ui.WindowHost } {
 
 priv fn ready(output: Output, visible: bool, channel: ipc.Client, mut receiver: presenter.Receiver)
     -> bool needs { ui.WindowHost, routing.Native, ipc.Native } {
-    // Dispatch native callbacks queued during decoding or Metal submission.
     events(output.window, 0) && valid(output, visible) && ipc.connected(channel) &&
         !presenter.expired(mut receiver, ipc.now_ms())
 }
@@ -63,8 +61,6 @@ priv fn deliver(mut receiver: presenter.Receiver, mut channel: ipc.Client, mut o
                 if image.is_none() { fail stopped() }
             }
         }
-        // A fence already waiting after upload supersedes this texture
-        // before submission. Only a completed synchronous swap may win.
         let replaced = false
         while true {
             if !ready(output, true, channel, mut receiver) { fail stopped() }
@@ -128,8 +124,6 @@ priv fn serve(mut channel: ipc.Client, mut output: Output, move initial: present
             e => {
                 if e.kind == "ipc.closed" { return }
                 if e.kind != "ipc.timeout" { fail e }
-                // Wake for the socket, a native display event or the earliest
-                // safety deadline. A healthy idle needs no frame timer.
                 let limit = presenter.deadline(receiver)
                 let now = ipc.now_ms()
                 if now >= limit || !wake.rearm() || !events(output.window, limit - now) { fail stopped() }

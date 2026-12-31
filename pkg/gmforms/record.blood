@@ -21,8 +21,6 @@ priv fn row(c: client.State, id: str) -> contract.Row {
     c.cache.rows.lookup(id) ?? contract.Row { id: id.clone() }
 }
 
-/// Identifiers, never names or list offsets, are the editable relationships.
-/// Condition keys are local to the editor. Only their text reaches the owner.
 priv struct Person {
     key: str,
     actor: str,
@@ -32,8 +30,6 @@ priv struct Person {
     conditions: Vec<str> = [],
 }
 
-// Session and note editors keep the page after the first Read.
-// Encounter initiative returns to the ordinary form.
 @derive(Copy, std.Eq)
 priv enum PageMode { Fields, Read, Edit }
 

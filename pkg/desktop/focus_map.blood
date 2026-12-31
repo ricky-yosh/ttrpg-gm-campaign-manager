@@ -1,8 +1,5 @@
 namespace desktop;
 
-// Only a quiet Map in a single primary pane can replace the normal
-// header with an overlay. Never cover a safety strip,
-// recovery choice, editor, private review, pending write or return path.
 priv fn canvas_focus(s: State) -> bool {
     if !s.layout.focus || s.layout.maximized != 0 || s.tab != .Map || notes(s) || plans(s) ||
         s.active == 0 || s.active != gmlayout.active(s.layout) || panel(s) || layout_pending(s) ||
@@ -27,9 +24,6 @@ priv fn focus_search(s: State) -> bool {
 
 priv fn focus_exit_width(t: gmstyle.Theme) -> f32 { 212.0 * t.scale }
 
-// Use the same point bounds to block a captured drop over a private
-// command and to draw that command. Neither an expired cue nor a hidden
-// tool rail should take space on the map.
 priv fn focus_bounds(s: State, t: gmstyle.Theme) -> ui.Rect {
     let pad = header_pad()
     let edge = pad.right + t.gap

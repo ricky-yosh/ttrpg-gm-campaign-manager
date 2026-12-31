@@ -1,7 +1,5 @@
 namespace desktop;
 
-// The active tab in a pane, the current pane and keyboard focus are three
-// different facts. Reserve an edge and a dot without changing focus order.
 priv struct LayoutItem {
     name: str,
     meaning: str,
@@ -14,8 +12,6 @@ priv struct LayoutItem {
     selectable: bool = true,
 }
 
-// Use a real, fully named button as the only actionable node. The
-// decorative face may shorten a long visible caption independently.
 priv fn item_button(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutItem, move action: Msg) {
     gmstyle.target(mut v, t, key, item.meaning, gmstyle.Control {
         role: if item.selectable { .Tab } else { .Tool }, selected: item.selected,
@@ -76,10 +72,7 @@ priv fn tab_symbol(kind: gmlayout.Kind) -> str {
     }
 }
 
-// Resolve captions from a current committed catalog, never a text field,
-// note body, pending revision, stale host binding or unavailable editor.
 priv fn saved_caption(s: State, editor: u64, b: gmlayout.Binding) -> str {
-    // An affiliation's synthetic label includes identifiers for both endpoints.
     if b.target.is_empty() || b.target.starts_with("affiliation:") ||
         !(b.kind is .Records | .Map) || !layout_access(s, editor) { return "" }
     if editor == s.active {

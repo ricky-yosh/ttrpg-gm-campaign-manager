@@ -23,8 +23,6 @@ pub fn ready(state: State) -> bool {
         !sync.receiving(state.cache) && state.pending.is_none() && state.cache.cursor >= state.cache.latest
 }
 
-/// Only Ready enables editor operations. Syncing distinguishes temporary
-/// loss of a current cache from an actual loss of GM authority.
 @derive(Copy, std.Eq)
 pub enum EditorAccess { Unavailable, Syncing, Ready }
 
@@ -55,9 +53,6 @@ priv fn submitted(state: State, editor: u64, id: str) -> bool {
     false
 }
 
-/// A draft stores the exact unsent body, including intermediate typing.
-/// An IME composition can begin on a clean field before a remote commit.
-/// Retain its actual observed base even on the first committed keystroke.
 pub fn edit_from(mut state: State, editor: u64, base: contract.Row, local: str) fails { contract.Problem } {
     let key = draft_key(editor, base.id)
     if state.isolated || state.shielded || !state.installed || base.id.is_empty() || key.is_empty() { fail denied() }
@@ -123,8 +118,6 @@ pub fn eligibility(state: State, command: contract.Edit) -> bool fails { contrac
     maps.eligibility(state.cache.rows, command)? || model.portrait_eligibility(state.cache.rows, command)?
 }
 
-/// Register only the intended rows. The adapter supplies normalized typed
-/// bodies and all guards observed while editing. The owner validates them.
 priv fn submission(state: State, editor: u64, command: contract.Edit) -> Pending fails { contract.Problem } {
     if !ready(state) || command.campaign != state.binding.campaign ||
         command.epoch != state.binding.epoch { fail denied() }
@@ -137,8 +130,6 @@ priv fn submission(state: State, editor: u64, command: contract.Edit) -> Pending
     Pending { editor, key: command.key.clone(), cursor: state.cache.cursor, guards, submitted: Map.new() }
 }
 
-/// Add concealed fog has no user-entered body. Track its receipt and feed
-/// like a save without inventing a draft the Records browser cannot display.
 pub fn submit_fog(mut state: State, command: contract.Edit) fails { contract.Problem } {
     submit_fog_for(mut state, 0, command)?
 }
@@ -238,8 +229,6 @@ priv fn conflicts(mut state: State) {
     }
 }
 
-/// A matching receipt settles the submitted text only after its commit is
-/// installed. A later remote overwrite stays distinct from the saved base.
 pub fn received(mut state: State, binding: sync.Binding, receipt: contract.Receipt) fails { contract.Problem } {
     check(state, binding)?
     let version = contract.version(receipt.revision)?
@@ -254,8 +243,6 @@ pub fn received(mut state: State, binding: sync.Binding, receipt: contract.Recei
     reconcile(mut state)?
 }
 
-/// Only after definitive rejection or confirmed absence. Never call this on
-/// ambiguous I/O or an unauthorized receipt lookup.
 pub fn rejected(mut state: State, binding: sync.Binding, key: str) fails { contract.Problem } {
     check(state, binding)?
     if state.cache.stale || key.is_empty() || key != pending_key(state) { fail invalid() }

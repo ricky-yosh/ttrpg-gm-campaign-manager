@@ -16,8 +16,6 @@ priv fn touches(net: Network, id: str, node: str) -> bool {
     false
 }
 
-/// Keep outside legs byte-for-byte. Replacing the middle of an approach
-/// cannot strand an existing branch, door or sign without a reviewed break.
 priv fn reroute(net: Network, op: Op, replacement: Vec<Leg>) -> Run fails { contract.Problem } {
     let run = net.runs.get(op.id) ?? fail invalid()
     let first = op.line[0]
@@ -36,8 +34,6 @@ priv fn reroute(net: Network, op: Op, replacement: Vec<Leg>) -> Run fails { cont
     }
     let legs = run.legs.slice(0, begin)
     for leg in replacement { legs.push(leg.clone()) }
-    // Blend the new end pieces into neighboring palettes. Keep both outer
-    // stretches untouched, including any previously agreed seam colors.
     if begin > 0 {
         let .Some(left) = net.brushes.get_view(run.legs[begin - 1].brush) else { fail invalid() }
         if left.blend { legs[begin].entry = left.stones.get(0) ?? fail invalid() }
@@ -115,15 +111,12 @@ priv fn change_node(mut net: Network, op: Op) fails { contract.Problem } {
         net.runs = move runs
     } else {
         n.blocked = true
-        // The former door's private step location is now an independent site.
         if !n.door.is_empty() { n.visible = false }
         n.door = ""
     }
     net.nodes.insert(op.id.clone(), move n)
 }
 
-/// Each operation changes authored inputs only. Validate the complete result
-/// before returning it to the structural proposal.
 pub fn edit(network: Network, op: Op, width: u64, height: u64, doors: Map<str, Point>) -> Network fails { contract.Problem } {
     if !slug(op.id) { fail invalid() }
     let net = network.clone()

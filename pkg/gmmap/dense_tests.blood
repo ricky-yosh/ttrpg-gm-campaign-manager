@@ -1,7 +1,5 @@
 namespace gmmap;
 
-// Distinguish every digest so a cache hit cannot mask an offscreen fetch.
-// The engine full-leaf test independently checks the fill texture and bytes.
 priv fn dense_tile(base: Vec<u8>, x: u64, y: u64) -> Vec<u8> {
     let tile = base.clone()
     tile[maps.TILE_HEADER] = x.to_u8()
@@ -55,8 +53,6 @@ test "J2-M.9 full resync bounds cold and warm terrain reads and Escape drops onl
     input_value(mut f.s.layers, "Diameter", "4")
     input_value(mut f.s.layers, "Softness", "0")
 
-    // Native scale at the center exposes columns 15–16 and rows 7–8.
-    // Pan one column right, then return to the now-warm original view.
     f.s.camera = Camera { w: 256.0, h: 256.0, zoom: 16.0 }
     for pass in 0..3 {
         if pass == 1 { pan(mut f.s.camera, f.s.board.map, -128.0, 0.0) }

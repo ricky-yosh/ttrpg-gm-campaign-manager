@@ -1,7 +1,5 @@
 namespace wire;
 
-/// The owner constructs this context after peer and capability checks.
-/// It must never be deserialized from an RPC parameter.
 pub struct Session {
     pub id: u64,
     pub role: str,
@@ -28,8 +26,6 @@ pub struct Hello {
     pub proof: str = "",
 }
 
-// Version defaults ease construction, but peers must send both numbers.
-// Only results permit additional fields within this protocol major.
 priv fn decode_hello(raw: str, strict: bool) -> Hello fails { contract.Problem } {
     let src = canonical(raw)?
     let cursor = std.json.Cursor.new(src)
@@ -86,12 +82,10 @@ priv fn negotiate(client: Hello, owner: Hello, trusted: bool) -> Hello fails { c
     selected
 }
 
-/// Supply only the peer's authorized capabilities and the owner-assigned proof.
 pub fn hello(params: str, owner: Hello) -> Hello fails { contract.Problem } {
     negotiate(parse_hello(params)?, owner, false)?
 }
 
-/// Initial binding without an advertisement is exclusive to inherited channels.
 pub fn trusted_hello(params: str, owner: Hello) -> Hello fails { contract.Problem } {
     negotiate(parse_hello(params)?, owner, true)?
 }

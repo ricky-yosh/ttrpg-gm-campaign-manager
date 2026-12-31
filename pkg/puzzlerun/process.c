@@ -1,5 +1,3 @@
-// macOS process boundary for one precompiled sibling. No paths, environment,
-// caller descriptors or code are accepted from the puzzle RPC.
 #define _DARWIN_C_SOURCE
 #include <stdint.h>
 #include <stddef.h>
@@ -22,7 +20,6 @@
 #include <time.h>
 #include <unistd.h>
 
-// sandbox-exec applies the policy before execvp. No fallback to unconfined play.
 static const char profile[] =
     "(version 1)(deny default)(deny dynamic-code-generation)"
     "(import \"dyld-support.sb\")"
@@ -84,13 +81,10 @@ done:
     return child;
 }
 
-// Queue the pinned definition and preset without blocking the owner on startup.
 int cgm_puzzle_init(int channel, const uint8_t *data, size_t len) {
     return send(channel, data, len, MSG_DONTWAIT) == (ssize_t)len;
 }
 
-// Sample the confined sibling’s resident memory on every
-// turn, throughout an outstanding call and on owner ticks. Fail closed if lost.
 static int within_budget(pid_t child) {
     struct proc_taskinfo info;
     return child > 0 &&
@@ -139,7 +133,6 @@ static void reap(void *pid) {
 void cgm_puzzle_stop(int child, int channel) {
     close(channel);
     if (child <= 0) return;
-    // The child cannot fork. Reap just this PID without waiting on the owner queue.
     int rc;
     do { rc = waitpid(child, NULL, WNOHANG); } while (rc < 0 && errno == EINTR);
     if (rc == 0) {

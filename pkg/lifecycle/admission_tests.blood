@@ -19,8 +19,6 @@ priv fn result(row: contract.Row) -> contract.Receipt {
     contract.Receipt { key: "seed", revision: "1", versions, undoable: true }
 }
 
-// Exact native predecessor, built independently of the current schema writer.
-// The only file opened directly here is an uninstalled synthetic fixture.
 priv fn predecessor(path: str, bytes: [u8]) needs { vault.Native, std.sys.Fs, std.sys.Random }
     fails { contract.Problem, std.sys.IoError, bsqlite.Error } {
     let stage = vault.create(path, "native")?
@@ -310,8 +308,6 @@ test "copy restore preserves artwork order and locks and rejects missing journal
         art_row(mut state, "stack:mill", root)
         assert (try validate(restored, state)).is_err()
 
-        // Simulate a historical clear in the storage adapter. No live row or
-        // session history now needs the old tile. Its journal reference does.
         {
             let lock = ipc.acquire(restored)?
             defer ipc.release(move lock)

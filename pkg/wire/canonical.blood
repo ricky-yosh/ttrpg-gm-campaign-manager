@@ -1,6 +1,5 @@
 namespace wire;
 
-/// Limits apply to the full document, including the RPC envelope, excluding LF.
 pub const MAX_FRAME: u64 = 1048576;
 priv const MAX_DEPTH: u64 = 32;
 priv const MAX_ITEMS: u64 = 8192;
@@ -11,8 +10,6 @@ priv struct Field {
     priv value: std.bytes.Bytes,
 }
 
-/// Compact JSON with decoded UTF-8 key ordering. Keep number tokens exact so
-/// fractions and exponents cannot become valid integer guards via rounding.
 pub fn canonical(json: str) -> str fails { contract.Problem } {
     canonical_bytes(json)?
 }
@@ -22,8 +19,6 @@ priv fn canonical_bytes(src: [u8]) -> str fails { contract.Problem } {
     document(src, MAX_VALUES)?
 }
 
-/// A joined read is one JSON document, not another wire frame. Keep strict
-/// duplicate, depth and token checks with a larger bounded value budget.
 pub fn joined_read(json: str) -> str fails { contract.Problem } {
     if json.len() > 32 * MAX_FRAME { fail contract.Problem { kind: "limit.exceeded" } }
     document(json, 32 * MAX_VALUES)?
@@ -61,7 +56,6 @@ priv fn write_value(mut p: std.json.Pull, mut out: std.bytes.Bytes, depth: u64, 
                 write_value(mut p, mut value, depth + 1, mut left)?
                 fields.push(Field { name, value })
             }
-            // Sorting also detects duplicate decoded names without hashing hostile keys.
             fields.sort_by { a, b => std.text.cmp(a.name, b.name) }
             out.push_byte('{')
             for i in 0..fields.len() {

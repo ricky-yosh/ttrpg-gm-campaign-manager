@@ -55,7 +55,6 @@ test "J2-U.4 canceled Prep Dock returns a conflicting draft to World after a CLI
         picker.session.scene.input_with(mut s, .Activate(ui.key("root").child("cancel")), replay_side, command_input)
         runner.restore_slot(index, move picker)
         assert !layout_pending(s) && accepts(s, side) && s.layout.tree == tree
-        // Reopening with the same target and tree must not revive the old confirmation.
         on(mut s, .Native(side, .Layout(.Menu(.Dock(copy)))), mut cmds)
         on(mut s, move late, mut cmds)
         assert s.arrange.panel is .Dock(id) && id == copy && accepts(s, side)

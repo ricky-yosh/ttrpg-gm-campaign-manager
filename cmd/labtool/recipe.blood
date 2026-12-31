@@ -1,7 +1,5 @@
 namespace labtool;
 
-/// large-v1 extends clue-v1. One faction per atomic group. Every referenced
-/// record is either created in the group or guarded by its observed version.
 priv fn add(mut edit: contract.Edit, id: str, body: str) {
     edit.expected.insert(id.clone(), "0")
     edit.rows.push(contract.Put { id: id.clone(), body: body.clone() })

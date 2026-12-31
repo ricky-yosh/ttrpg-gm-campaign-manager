@@ -1,7 +1,5 @@
 namespace ipc;
 
-/// A FIFO holds one newline-delimited binding only in kernel memory.
-/// Its name is a fresh, non-secret identifier, unrelated to the proof.
 pub fn offer_binding(mut server: Server, caller: str, binding: str) -> str
     needs { Native } fails { contract.Problem } {
     verify(server)?

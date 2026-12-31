@@ -1,7 +1,5 @@
 namespace gmmap;
 
-/// The camera and the terrain store use the same 128-pixel boundaries. Only
-/// visible cells allocate textures. A preview cannot mutate the saved pixels.
 priv struct Region {
     sources: Vec<str> = [],
     signature: Vec<str> = [],
@@ -210,8 +208,6 @@ priv fn region_ready(b: ArtBoard, mut sheet: Sheet, index: u64) -> bool fails { 
     true
 }
 
-/// Retain the complete original through cancellation. Coalesce redraw work,
-/// never input samples. A new saved revision replaces dirty textures only.
 priv fn render_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } fails { contract.Problem } {
     if s.sheet.rebuild || s.camera != s.sheet.camera { plan_regions(mut s)? }
     flush_images(mut s.sheet, mut w)

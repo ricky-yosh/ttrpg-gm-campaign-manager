@@ -208,8 +208,6 @@ test "enlarged Rune Pairs pages through the legend to keyboard Finish without ch
     assert scene.control(finish).is_none()
     let .Some(tile) = scene.rect_of(first) else { assert false; return }
     let .Some(anchor) = scene.slab.shown.find(first) else { assert false; return }
-    // Center-pinned paint offsets are relative to the center of each mark.
-    // Keep the entire gem above the enlarged label's line, inside its card.
     let caption = (tile.h + scene.slab.shown.style[anchor].pad.top) * 0.5
     assert scene.slab.v.decl.paints.len() == 12
     for paint in scene.slab.v.decl.paints {
@@ -306,7 +304,6 @@ priv fn draft_fixture(note: bool) -> Fixture fails { contract.Problem } {
     move f
 }
 
-// Capture the actual mounted control's message without applying it yet.
 priv fn delay_action(mut f: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     f.delayed.push(move msg)
     move cmds
@@ -347,7 +344,6 @@ priv fn queued_draft_actions(note: bool) fails { contract.Problem } {
         else { assert f.s.pages[0].setup.name.value.contains(" B") }
     }
     if !note {
-        // Keep as new setup also discards the original version binding.
         install(mut f.c, gate()?, "2")
         scene.invalidate()
         let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
@@ -359,7 +355,6 @@ priv fn queued_draft_actions(note: bool) fails { contract.Problem } {
         assert update(mut f.s, mut f.c, context(), copy[0].clone())? is .None
         assert f.s.pages[0].setup.base.id == "puzzlesetup:g" && f.s.pages[0].setup.name.value.contains(" C")
     }
-    // A new decision still applies after an unrelated editor changes.
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     scene.input_with(mut f, .Activate(discard), render, delay_action)
     assert f.delayed.len() == 1

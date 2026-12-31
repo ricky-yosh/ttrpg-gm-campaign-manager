@@ -1,6 +1,5 @@
 namespace model;
 
-/// This part survives the proposal text. It is owner metadata, never an RPC result.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct ProposalAccess {
@@ -54,8 +53,6 @@ pub fn proposal_fields(units: Vec<str>) -> Vec<str> {
     units.clone()
 }
 
-// The proposal catalog permits only ordinary record IDs in a links
-// replacement. Never clear an existing map reference as a side effect.
 priv fn has_map_link(value: std.json.Value) -> bool fails { contract.Problem } {
     for id in decode<Vec<str>>(std.json.encode(value))? {
         if id.starts_with("map:") { return true }
@@ -63,8 +60,6 @@ priv fn has_map_link(value: std.json.Value) -> bool fails { contract.Problem } {
     false
 }
 
-/// Only the named, typed fields can change. Preserve omitted values, including
-/// publication and history settings. The affiliation is a single indivisible unit.
 pub fn candidate(base: contract.Row, changes: Map<str, std.json.Value>, excluded: Vec<str>)
     -> contract.Put fails { contract.Problem } {
     let units = proposal_units(base.id, changes)?
@@ -104,8 +99,6 @@ priv fn guard_link_changes(old: Vec<str>, next: Vec<str>, cache: Map<str, contra
     }
 }
 
-/// A note may refer to the same session in two fields. Guard both potential
-/// inverse changes, including those exposed only by a partial selection.
 pub fn proposal_guards(base: contract.Row, proposed: contract.Put, cache: Map<str, contract.Row>)
     -> Map<str, str> fails { contract.Problem } {
     let required = guards([proposed.clone()], cache)?
@@ -181,8 +174,6 @@ pub fn validate_proposal_access(access: str, target: str) fails { contract.Probl
     }
 }
 
-/// Recompute dependencies from the retained base, never from newer campaign rows.
-/// All stored record and collection versions must belong to the original guard set.
 pub fn validate_offer(payload: str, author: str, target: str, digest: str, campaign: str, epoch: str,
     hash: str -> str) fails { contract.Problem } {
     let offer = decode<Proposal>(payload)?

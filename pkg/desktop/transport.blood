@@ -1,7 +1,5 @@
 namespace desktop;
 
-/// If a command is outstanding we cannot know whether it committed. Forget
-/// the grant, notify its originating panel and never replay that operation.
 priv fn lose(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client) needs { ipc.Native } {
     if !s.ctrl.trusted { return }
     ipc.abort(mut channel)
@@ -35,8 +33,6 @@ priv fn routed(t: Table) -> bool needs { routing.Native } {
     routing.unchanged(route)
 }
 
-/// Stop is the only operation allowed to follow an outstanding request.
-/// Consume both responses in order, ignoring any obsolete presentation.
 priv fn disarm(mut s: State, mut channel: ipc.Client) needs { ipc.Native } fails { contract.Problem } {
     s.press = .None
     if s.ctrl.method == "presenter.start" { s.ctrl.cancelStart = true }
@@ -91,8 +87,6 @@ priv fn transmit(mut s: State, mut channel: ipc.Client, move request: Request, n
             disarm(mut s, mut channel)?
             return
         }
-        // The marker flush can take time. Fail closed if the approved
-        // route or original lease no longer holds. Nothing was sent.
         if !routed(s.table) || ipc.now_ms() >= s.table.renewAt + presenter.LEASE_MS - presenter.RENEW_MS {
             s.release.awaiting = false
             s.notice = explain("display.unsafe")
@@ -131,13 +125,9 @@ priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.
             s.table.dismiss = false
         } else if method == "presenter.live" || method == "presenter.preview" ||
             method == "presenter.pause" || method == "presenter.blank" {
-            // A refused fence or loss of private access cannot leave a
-            // motion or delivery running on an unverified basis.
             s.table.stop = true
         } else if method.starts_with("presenter.live.") {
             clear_motion(mut s)
-            // The owner may already have cancelled after a dependency
-            // change or data disconnect. Never replay an old gesture.
             s.table.pollAt = 0
             s.table.recheck = true
         }
@@ -154,8 +144,6 @@ priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.
     }
     if moving && s.table.current.mode == "stopped" { gmmap.cancel(mut s.board) }
     if s.table.motion.sent && s.table.current.gesture == 0 { clear_motion(mut s) }
-    // Cancellation already explained the reason at input time. A
-    // successful fence must not replace that notice or a newer warning.
     if method != "presenter.live.cancel" && s.table.current.mode == "paused" && !s.table.current.canContinue {
         s.notice = "A saved move may differ from the held frame. Review a new scene before resuming."
     }
@@ -176,8 +164,6 @@ priv fn eligibility_method(method: str) -> bool {
     method == "record.eligibility" || method == "art.eligibility"
 }
 
-/// Native Close enters Returning before the editor moves. A busy control
-/// channel may also defer this request past the actual remount.
 priv fn puzzle_moved(s: State, origin: Ticket, req: Request) -> bool {
     if req.port != .Puzzle || origin.host == 0 || origin.editor == 0 || origin.editor != req.editor ||
         !s.safe || !s.ctrl.trusted || s.ctx.generation == 0 || s.c.shielded || s.c.isolated ||
@@ -204,8 +190,6 @@ priv fn take_private(mut s: State, available: bool) -> Option<Request> fails { c
         return .None
     }
     if !privileged(req.port, req.method) { fail issue("access.denied") }
-    // A startup poll or campaign refresh can retire the action on a
-    // still valid mount. Clear only an unsent action the page still owns.
     if req.port == .Puzzle && !gmpuzzle.dispatchable(s.puzzle, req.editor, req.method) {
         let _ = gmpuzzle.cancel_unsent(mut s.puzzle, req.editor, req.method)
         s.changed = true
@@ -253,8 +237,6 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
     if s.press.take() is .Some(intent) {
         let origin = std.mem.replace(mut s.hosts.intent, Ticket {})
         if origin.host != 0 && !origin_available(s, origin) { return }
-        // A safety press can race the reply for an already submitted
-        // publication or sample. Only carry it within that same generation.
         if intent.action is .Pause | .Blank && intent.seen.generation == s.table.current.generation {
             intent.seen = s.table.current.clone()
         }
@@ -382,9 +364,6 @@ priv fn data(mut s: State, mut link: gmdata.Link, now: u64)
     }
     release_data(mut s, mut link, binding, incoming.release)
     preview_data(mut s, mut link, std.json.encode(binding))
-    // A reconnecting subscription already has a live status. Do not
-    // leave an interruption notice over the restored view or clear
-    // another operation's warning when the subscription comes back.
     let retrying = s.c.cache.stale && s.ctrl.trusted &&
         (incoming.error == "ipc.closed" || incoming.error == "ipc.timeout")
     if !incoming.error.is_empty() && !retrying { s.notice = explain(incoming.error); s.changed = true }

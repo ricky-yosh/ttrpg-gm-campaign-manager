@@ -1,6 +1,5 @@
 namespace client;
 
-/// Private foreground controls measured in the same map coordinates as the view.
 pub struct Cover {
     pub left: f64,
     pub top: f64,
@@ -8,14 +7,10 @@ pub struct Cover {
     pub bottom: f64,
 }
 
-/// Map bounds are half-open map units in the current GM framing. Only pass
-/// fully visible fields and rows with reserved read-only comparison space.
 pub struct View {
     pub editor: u64 = 0,
     pub map: str = "",
     pub geometry: str = "",
-    // Keep fractional bounds and the actual visual center of each marker.
-    // Rounding to cells loses a clipped edge or hides a fitting badge.
     pub left: f64 = 0.0,
     pub top: f64 = 0.0,
     pub right: f64 = 0.0,
@@ -49,8 +44,6 @@ priv fn visible(state: State, view: View, id: str, path: Movement) -> bool {
     let offset = if id.starts_with("token:") { view.tokenOffset } else { view.pinOffset }
     if !inside(view, path.before, offset, view.beforeRadius) ||
         !inside(view, path.after, offset, view.afterRadius) { return false }
-    // Keep authorized history as text after removal or reassignment. Only
-    // the current marker on this board can anchor historical comparison paint.
     let .Some(row) = state.cache.rows.get_view(id) else { return false }
     if row.body == "null" { return false }
     let marker = std.json.decode<maps.Pin>(row.body) catch { std.json.Bad { .. } => return false }
@@ -78,7 +71,6 @@ pub struct Frame {
     pub animated: bool,
     pub quiet: bool = false,
     pub fading: bool = false,
-    /// Opacity of the shared command cue while quiet. Each highlight fades independently.
     pub opacity: f32 = 1.0,
     pub highlights: Vec<Highlight> = [],
     pub inlineRows: Vec<u64> = [],
@@ -111,7 +103,6 @@ priv fn active(state: State, cue: Cue, nowMs: u64) -> bool {
     state.held || elapsed(cue.updated, nowMs) < (if state.reduced { CUE_MS } else { CUE_MS + FADE_MS })
 }
 
-/// The command cue remains held while either hovered or keyboard-focused.
 pub fn hold(mut state: State, held: bool, nowMs: u64) {
     if state.held == held { return }
     for key in state.cues.keys_view().to_vec() {
@@ -189,8 +180,6 @@ priv fn retained(detail: Detail, field: str) -> bool {
     false
 }
 
-/// Private, noninteractive feedback only. A cue first shown quietly remains
-/// quiet even if focus or framing changes before the next frame.
 pub fn frame(mut state: State, view: View, nowMs: u64) -> Frame {
     let result = Frame { animated: !state.reduced }
     if !state.follow || state.isolated || state.cache.stale || state.shielded { return result }

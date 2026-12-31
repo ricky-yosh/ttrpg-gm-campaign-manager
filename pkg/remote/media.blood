@@ -22,7 +22,6 @@ priv fn check_digest(digest: str) fails { contract.Problem } {
     if digest.len() != 64 || !std.enc.is_lower_hex(digest) { fail contract.Problem { kind: "invalid.params" } }
 }
 
-/// Keep the completed upload pinned on this session for a subsequent edit.
 pub fn upload(mut session: Session, digest: str, bytes: [u8]) needs { ipc.Native } fails { contract.Problem } {
     upload_for(mut session, digest, bytes, "", "")?
 }
@@ -36,14 +35,11 @@ pub fn upload_for(mut session: Session, digest: str, bytes: [u8], id: str, versi
     while offset < bytes.len() {
         let end = std.num.min(offset + catalog.PART_BYTES, bytes.len())
         let part = Part { id: id.clone(), version: version.clone(), digest: digest.clone(), offset, size: bytes.len(), hex: std.enc.hex_str(bytes[offset..end]) }
-        // request checks the digest, next byte offset and completion flag.
         let _ = request(mut session, "media.putPart", std.json.encode(part))?
         offset = end
     }
 }
 
-/// Verify the fully assembled bytes before exposing them to a local file or view.
-/// The reader stays pinned until the next read starts, release or disconnect.
 pub fn download(mut session: Session, digest: str) -> Vec<u8> needs { ipc.Native } fails { contract.Problem } {
     download_for(mut session, digest, "", "", false)?
 }

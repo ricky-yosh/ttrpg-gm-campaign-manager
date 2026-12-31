@@ -19,7 +19,6 @@ test "J2.5 Escape resumes the same selection and Leave quits without submitting 
         let cmds = ui.Cmds.new<Msg>()
         on(mut s, .Close, mut cmds)
         assert s.closeAsked && cmds.is_empty()
-        // update counts accepted UI messages, independently of campaign revisions.
         assert s.serial == serial + 1
         assert s.c.cache.cursor == 1
         scene.invalidate()
@@ -29,7 +28,6 @@ test "J2.5 Escape resumes the same selection and Leave quits without submitting 
         assert scene.control(close).is_some() && scene.control(status.child("keep")).is_some()
         assert_held(s, mut held)
         if leave {
-            // Inspect the command before Rune consumes it at teardown.
             let saved: Option<Msg> = .None
             scene.input_with(mut saved, .Activate(close), { _, mut v => command_view(s, mut v) }, hold_prompt)
             let .Some(reply) = saved.take() else { fail mismatch() }

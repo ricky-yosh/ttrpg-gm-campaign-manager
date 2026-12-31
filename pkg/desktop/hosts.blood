@@ -79,8 +79,6 @@ priv fn ticket(s: State, host: u64, editor: u64) -> Ticket {
     Ticket { host, generation: item.generation, editor, mount:s.hosts.mounts.get(editor) ?? 0 }
 }
 
-// A return to the same primary host is a new mount. A pending callback
-// from before the editor moved may never become valid again.
 priv fn remount(mut h: Hosts, editor: u64) {
     h.serial += 1
     h.mounts.insert(editor, h.serial)
@@ -107,8 +105,6 @@ priv fn accepts(s: State, t: Ticket) -> bool {
     false
 }
 
-// Rune stores ordinary button/key messages and delivers dynamic field or
-// drag callbacks through a separate reply. Stamp both without changing IDs.
 priv fn wrap(t: Ticket, move msg: Msg) -> Msg {
     if msg is .Native(_, _) { return move msg }
     .Native(t, move msg)
@@ -125,7 +121,6 @@ priv fn from_view(s: State, t: Ticket, move msg: Msg) -> Msg {
     }
 }
 
-// A detached window owns its Dock controls, never the primary picker.
 priv fn side_placement(s: State, editor: u64, m: LayoutMsg) -> bool {
     if m is .Menu(.Dock(id)) { return id == editor && !layout_pending(s) }
     if !(s.arrange.panel is .Dock(id) && id == editor) { return false }
@@ -201,8 +196,6 @@ priv fn private_count(h: Hosts) -> u64 {
     count
 }
 
-// Recovery is reachable from every primary workspace, including while
-// a presenter is running. Never resolve a delayed dock in a different pane.
 priv fn recovery_host(s: State) -> Option<Host> {
     if s.closeAsked || !s.ctrl.trusted { return .None }
     for h in s.hosts.entries {
@@ -277,8 +270,6 @@ priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
         .Close(t) => {
             if !mounted(s, t) { return }
             if t.host == 1 {
-                // Rune fans macOS Quit out to every host. Collect returns
-                // through the end of the turn before deciding what to close.
                 s.hosts.quit = true
                 return
             }
@@ -329,8 +320,6 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let asking = s.askEditor
     let visible = close_visible(s)
     update(mut s, move msg, mut cmds) catch { e => s.notice = explain(e.kind) }
-    // These buttons belong to the primary window. A tab change, Maximize
-    // or Quit can hide and reveal the same draft without remounting it.
     if asking != 0 && s.askEditor == asking && visible != close_visible(s) { s.closeSerial += 1 }
     if press && s.press.is_some() { s.hosts.intent = s.hosts.dispatch }
     if control && s.privateCall.is_some() { s.hosts.control = s.hosts.dispatch }
@@ -351,11 +340,8 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Native(t, event) => {
             if !accepts(s, t) || (event is .Native(_, _)) { return }
-            // Validate the visible origin before an action can claim focus.
             let action = match move event {
                 .Escape(shown) => {
-                    // A native Escape can follow the trigger before Rune
-                    // paints the new menu. Only allow that one transition.
                     if t.host != 1 || s.closeAsked { return }
                     let current = layout_visit(s)
                     let opening = LayoutVisit { visit: shown.visit + 1, pending: shown.generation, ..shown }
@@ -369,17 +355,11 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
                 other => move other
             }
-            // Escape outside a picker cannot dismiss a later picker on
-            // another host. Its own Cancel and Escape carry the visit.
             if action is .Cancel && layout_pending(s) &&
                 (t.host > 1 || s.arrange.panel is .Dock(_)) { return }
-            // The popup leaves the canvas mounted. An old editor action
-            // must not activate it or write while the picker is on top.
             if t.host == 1 && layout_picker(s).is_some() &&
                 (action is .Panel(_, _) || (t.editor != 0 && !(action is .Layout(.Dismiss)))) { return }
             if action is .Layout(m) && t.host > 1 && !side_placement(s, t.editor, m) { return }
-            // A detached safety control belongs to the host. Never switch
-            // editors or disturb another window's composition to use it.
             let safety = t.host > 1 && (action is .Stop ||
                 (action is .Show(intent) && (intent.action is .Pause || intent.action is .Blank)))
             if t.host > 1 && (s.c.shielded || s.c.isolated) && !safety { return }
@@ -394,13 +374,10 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 (!replay_ready(s) || s.c.panel.selected != revision || s.c.panel.target != id) { return }
             if action is .Panel(_, .Back) && (!replay_ready(s) || gmactivity.replay_editor(s.activity).is_none()) { return }
             if action is .Back && (!replay_ready(s) || !map_return(s, t.host, t.editor)) { return }
-            // Reject a delayed tab close before it can reclaim a detached
-            // editor's keyboard focus, even if the home pane is unchanged.
             if action is .Layout(.CloseTab(shown)) &&
                 (t.host != 1 || t.editor != 0 || !tab_close_ready(s, shown)) { return }
             if action is .Proposal(m) && !proposal_origin(s, t, m) { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
-                // The primary prompt must work during composition in a detached field.
                 !(action is .Show(_) || action is .Stop || action is .Host(_) ||
                     action is .KeepEditing(_) || action is .Leave { .. } || action is .CancelClose(_)) {
                 if !editor_activate(mut s, gmlayout.active(s.layout)) { return }
@@ -453,12 +430,8 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     }
     let editor = h.editor
     if gmlayout.host(s.layout, editor) != id { return }
-    // Detached windows have their own Rune surface. Paint its chrome even
-    // when shielding the editor, so notices and safety buttons keep contrast.
     let t = layout_theme(s)
     let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: gmstyle.style(mut v, t, .Chrome) }
-    // The Dock destination, notices and link card can carry private
-    // content outside the editor. Protect the entire detached window.
     if s.c.shielded || s.c.isolated {
         v.col("root", root) { mut body =>
             gmstyle.text(mut body, layout_theme(s), "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
@@ -484,8 +457,6 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
         if !commands || (s.arrange.panel is .Dock(target) && target == editor) {
             layout_dock_bar(s, editor, mut body)
         }
-        // Match layout_parent(editor) on both hosts. A field keeps its
-        // editor-local identity across a detach, dock or native Close.
         body.stack("arrangement", ui.Box.fill()) { mut layer =>
             let box = ui.Box.fill().with_pad(ui.Insets { right:side.history + side.gap })
             layer.col_at("place", editor, box) { mut place =>

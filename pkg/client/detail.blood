@@ -26,7 +26,6 @@ priv fn current(mut grants: Map<str, contract.Access>, state: State, id: str) {
         grants.insert(id.clone(), access)
         return
     }
-    // A retained deletion carries the last known grant for a tombstone.
     for item in state.activity.items {
         if item.group.revision != row.version { continue }
         for change in item.group.changes {
@@ -50,7 +49,6 @@ priv fn movement(change: contract.Change, grants: Map<str, contract.Access>) -> 
     for field in ["map", "x", "y"] {
         if !allowed(change, field, grants) { return .None }
     }
-    // Pin is a strict superset of the token position fields.
     let old = std.json.decode<maps.Pin>(change.before.body) catch { std.json.Bad { .. } => return .None }
     let next = std.json.decode<maps.Pin>(change.after.body) catch { std.json.Bad { .. } => return .None }
     if old.map != next.map || (old.x == next.x && old.y == next.y) ||
@@ -67,8 +65,6 @@ priv fn properties(body: str) -> Map<str, std.json.Value> {
     std.json.decode<Map<str, std.json.Value>>(body) catch { std.json.Bad { .. } => Map.new() }
 }
 
-/// Only the full GM feed can reach this path. Unknown historical or current
-/// policy withholds the entire comparison, including any derived motion.
 priv fn detail(state: State, change: contract.Change, revision: u64) -> Option<Detail> {
     let id = change.after.id
     if state.isolated || state.cache.stale || state.shielded || revision <= state.activity.floor ||
@@ -107,7 +103,6 @@ priv fn find(state: State, revision: u64, id: str, filtered: bool) -> Option<Det
     .None
 }
 
-/// Reproject on every draw without changing the current selection.
 pub fn detail_for(state: State, revision: u64, id: str, view: View) -> Option<Detail> {
     let .Some(result) = find(state, revision, id, true) else { return .None }
     if result.movement is .Some(path) { result.overlay = visible(state, view, id, path) }
@@ -124,8 +119,6 @@ pub fn inspect(mut state: State, revision: u64, id: str, view: View) -> Detail f
     result
 }
 
-/// Only an explicit Show on Map navigates. Reusing the single tab preserves
-/// its framing. Uncertain geometry leaves just the textual comparison.
 pub fn show_on_map(mut state: State, revision: u64, id: str, view: View) -> Detail fails { contract.Problem } {
     let result = inspect(mut state, revision, id, view)?
     if result.movement.is_none() { fail invalid() }

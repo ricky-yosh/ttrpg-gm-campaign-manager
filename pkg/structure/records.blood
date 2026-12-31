@@ -75,8 +75,6 @@ priv fn scene_for(cache: Map<str, contract.Row>, map: str) -> Scene fails { cont
 
 pub fn kind(k: str) -> bool { k == "scene" || k == "asset" }
 
-/// Local IDs never leave the scene. Only references to other rows belong in the
-/// campaign's incoming-link collections and historical access classifications.
 pub fn links(row: contract.Row) -> Map<str, Vec<str>> fails { contract.Problem } {
     let refs: Map<str, Vec<str>> = Map.new()
     if row.body == "null" || row.id.starts_with("asset:") { return refs }

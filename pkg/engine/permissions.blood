@@ -5,8 +5,6 @@ priv fn version_of(rows: Map<str, contract.Row>, id: str) -> str {
     "0"
 }
 
-/// Link and membership rows are internal guards of the corresponding
-/// endpoint. They cannot grant access to that endpoint in reverse.
 priv fn endpoint(id: str) -> str {
     if id.starts_with("links") { return id[5..id.len()].clone() }
     if id.starts_with("members:") { return "faction:${id[8..id.len()]}" }
@@ -43,7 +41,6 @@ priv fn require_guards(session: wire.Session, rows: Map<str, contract.Row>, guar
 priv struct Guards { expected: Map<str, str> }
 
 priv fn retained_access(owner: Owner, session: wire.Session, key: str, method: str) -> bool {
-    // Full object scope does not supply a missing history capability.
     if !session.capabilities.contains(method) { return false }
     let operation = history.operation(owner.stack, key)
     if operation == "record.eligibility" || operation == "art.eligibility" { return false }
@@ -69,8 +66,6 @@ priv fn retained_access(owner: Owner, session: wire.Session, key: str, method: s
     }
 }
 
-/// Resolve the complete set of hidden guards before disclosing a conflict.
-/// Narrow callers receive no names or versions from an unauthorized group.
 priv fn preflight_write(owner: Owner, session: wire.Session, method: str, raw: str)
     fails { contract.Problem } {
     if method == "history.undo" || method == "history.redo" {
@@ -145,8 +140,6 @@ priv fn field_operation(kind: str, field: str) -> str {
     "$kind.update"
 }
 
-// Position is relative to references present in both versions. Adding or
-// removing a sibling does not itself move every map that follows it.
 priv fn map_changes(before: Vec<str>, after: Vec<str>) -> Vec<str> {
     let known: Set<str> = Set.new()
     let has_map = false
@@ -280,8 +273,6 @@ priv fn authorize_edit(owner: Owner, session: wire.Session, method: str, raw: st
         let next = contract.Row { id: put.id.clone(), body: put.body.clone() }
         check_links(session, owner.state.rows, old, "")?
         check_links(session, owner.state.rows, next, "")?
-        // These operations authorize their own structured records and
-        // retained sources after the shared read and dependency checks.
         if original.starts_with("layer.") || original.starts_with("placement.") ||
             original.starts_with("source.") || original == "art.eligibility" || original.starts_with("terrain.") {
             continue

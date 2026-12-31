@@ -376,8 +376,6 @@ test "UX-29 a scrolled session keeps its reading position across reflow without 
     for width in [328.0f32,600.0] {
         configure(mut a.s,t,width,560.0)
         scene.input_with(mut a,.Resize { width, height: 560.0 },scene_draw,scene_update)
-        // Match Runner's on_change draw after the host updates pane metrics.
-        // No viewport read in the document may disable native live resize.
         assert !scene.reads_viewport()
         scene.invalidate()
         let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
@@ -393,8 +391,6 @@ test "UX-29 a scrolled session keeps its reading position across reflow without 
         assert scene.focused() == focus && a.c.drafts == draft && !a.sent
     }
     assert std.f32.abs(scene.scroll_of(body) - initial) < 1.0
-    // Two host sizes can arrive on consecutive frames. Feedback runs
-    // before the corrected scroll target has been presented.
     for width in [328.0f32,600.0] {
         configure(mut a.s,t,width,560.0)
         scene.input_with(mut a,.Resize { width, height: 560.0 },scene_draw,scene_update)

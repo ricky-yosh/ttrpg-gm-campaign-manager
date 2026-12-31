@@ -32,8 +32,6 @@ test "J2-L.8 a snapped historical marker must fit its entire badge before showin
             replay_view(mut s, mut scene, mut host, mut runner)
             activity_click(mut s, mut scene, group.child("show"))?
             replay_view(mut s, mut scene, mut host, mut runner)
-            // Snapping puts the center exactly one map unit from the
-            // top edge. The destination badge extends 13 pt either side.
             let visible = scale == 14.0
             assert s.ctx.detail is .Some(detail) && detail.overlay == visible && detail.movement.is_some()
             assert gmmap.bookmark(s.board) == camera && replay_count(s) == 1
@@ -45,8 +43,6 @@ test "J2-L.8 a snapped historical marker must fit its entire badge before showin
             assert scene.control(ghost).is_none() && scene.rect_of(board.child("figures").child("token:t")).is_some()
             assert_held(s, mut h)
 
-            // Reverse the clipped move. The smaller 10 pt origin now
-            // fits at y=1. Also check the symmetric bottom edge at y=63.
             activity_click(mut s, mut scene, group.child("back"))?
             let y: u64 = if visible { 63 } else { 9 }
             activity_change(mut s, "agent", "token.move", "token:t",
@@ -70,8 +66,6 @@ test "J2-L.8 a snapped historical marker must fit its entire badge before showin
 test "J2-L.8 only the current Mill at F6 is selectable through the mounted replay" {
     provide { ui.WindowHost } {
         let s = replay_fixture()?
-        // Another pin starts selected, so a change of selection is visible
-        // even without committing a move.
         s.c.cache.rows.insert("pin:other", contract.Row { id:"pin:other", version:"1",
             body:std.json.encode(maps.Pin { map:"map:m", label:"Bridge", x:33, y:17 }) })
         let h = hold_display(mut s)?
@@ -111,8 +105,6 @@ test "J2-L.8 only the current Mill at F6 is selectable through the mounted repla
             assert s.ctx.detail is .Some(detail) && detail.overlay && s.c.cache.cursor == 4
             assert_held(s, mut h)
         }
-        // A later deletion can keep the retained coordinates readable, but
-        // there is no longer a real Mill at which to anchor a comparison.
         activity_change(mut s, "human", "campaign.edit", "pin:p", "null", "")?
         replay_view(mut s, mut scene, mut host, mut runner)
         assert scene.rect_of(board.child("figures").child("pin:p")).is_none()

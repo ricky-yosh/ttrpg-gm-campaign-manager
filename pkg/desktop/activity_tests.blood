@@ -22,7 +22,6 @@ priv fn activity_document(width: f32, count: u64) -> State fails { contract.Prob
     s
 }
 
-/// A committed CLI edit, delivered via the ordinary incremental data path.
 priv fn activity_move(mut s: State, actor: str, x: u64, y: u64) fails { contract.Problem } {
     let pin = maps.Pin { map:"map:m", label:"Mill", x, y }
     activity_change(mut s, actor, "pin.move", "pin:p", std.json.encode(pin), "1")?
@@ -123,8 +122,6 @@ priv fn activity_click(mut s: State, mut scene: ui.Scene<Msg>, id: ui.Id) fails 
     scene.input_with(mut s, .Up { x, y }, command_view, command_input)
 }
 
-/// Use the real scroll view and native field route. Never seed a model
-/// selection or scroll offset to stand in for the mounted controls.
 priv fn activity_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, body: ui.Id)
     -> ui.Id fails { contract.Problem } {
     activity_record_type(mut s, mut scene, mut host, body, "session:s")?
@@ -188,8 +185,6 @@ test "J2-L.9 a pinned filter updates beside a scrolled composition without movin
             let fieldBox = scene.rect_of(field)
             let view = scene.rect_of(body)
             assert point.composition == "はる"
-            // First compare an ordinary no-edit redraw at the same
-            // focus and bounds, then both kinds of committed change.
             for actor in ["", "human", "agent"] {
                 if !actor.is_empty() { activity_move(mut s, actor, s.c.cache.cursor + 4, 5)? }
                 redraw(mut s, mut runner, s.c.cache.cursor + 100)

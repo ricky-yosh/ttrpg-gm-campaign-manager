@@ -1,7 +1,5 @@
 namespace desktop;
 
-/// An owner reply settles the original submission even if focus moved.
-/// Do not activate, navigate or raise a host to deliver its completion.
 priv fn editor_reply(mut s: State, editor: u64, space: u64, port: Port, result: gmview.Reply) {
     if port == .Proposals {
         proposal_reply(mut s, result)
@@ -52,8 +50,6 @@ priv fn restricted_edit(c: client.State, item: Outgoing) -> bool fails { contrac
     false
 }
 
-/// Reserve the real data worker only when the trusted control channel can
-/// send immediately. Transport failure after reservation is uncertain.
 priv fn issue_control(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, item: Outgoing)
     needs { ipc.Native, routing.Native } fails { contract.Problem } {
     if !s.safe || !s.ctrl.trusted || item.generation != s.ctx.generation || !client.ready(s.c) ||
@@ -83,8 +79,6 @@ priv fn issue_control(mut s: State, mut link: gmdata.Link, mut channel: ipc.Clie
     send(mut s.ctrl, mut channel, move request)?
 }
 
-/// A single reader owns the remote transfer cursor until it finishes.
-/// An interrupted host never lends its partial byte sequence to a sibling.
 priv fn pause_reader(mut s: State) {
     let reader = std.mem.replace(mut s.reader, 0)
     if reader == 0 { return }

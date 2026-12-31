@@ -112,7 +112,6 @@ test "overflow opens a saved tab with its draft intact and Escape returns to the
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.active == original && s.c.drafts == drafts && gmlayout.editors(s.layout) == editors && !layout_pending(s)
-    // Model restore_input after the first layout of the selected tab.
     let .Some(request) = s.hosts.focus.remove(original) else { fail mismatch() }
     assert request.field == field && request.editor == original && request.text.is_empty()
     scene.input_with(mut s, .Focus(request.field), command_view, command_input)
@@ -425,7 +424,6 @@ test "only the detached Dock visit can cancel itself and cannot dismiss a later 
 test "a contextual sheet leaves the pane in place without sending keys, queued Save or clicks through it" {
     provide { routing.Native } {
         contextual_sheet(600.0)?
-        // Mac already reserves 26 more points for the native title bar.
         if !std.os.macos() { contextual_sheet(574.0)? }
     }
 }
@@ -527,8 +525,6 @@ test "large text tools scroll to Close and the player safety controls stay above
         assert scene.scroll_of(list) > 0.0 && scene.control(close).is_some()
         assert b.y >= box.y && b.bottom() <= box.bottom() && b.bottom() <= before.y
         assert scene.rect_of(chooser.child("cancel")) == .Some(before)
-        // This isolated scene has no physical route. As in the
-        // detached shield trial, Stop must cancel the queued Blank.
         let issued = s.serial
         if action == "stop" {
             assert s.table.route.is_none()
@@ -665,7 +661,6 @@ test "tab search filters saved captions, protects preedit and cannot activate a 
     let late = delayed_control(s, hit)?
     let sameTurn = delayed_control(s, hit)?
     scene.input_with(mut s, .Preedit { text: "ん", cursor_start: 0, cursor_end: 3 }, command_view, command_input)
-    // The runner can route a queued activation before its next input sample.
     on(mut s, move sameTurn, mut cmds)
     assert s.arrange.submit.is_some()
     assert s.layout.tree == original && s.active == previous && s.c.drafts == drafts

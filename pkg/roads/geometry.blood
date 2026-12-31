@@ -28,7 +28,6 @@ priv fn distance(a: u64, b: u64) -> u64 {
     if a < b { b - a } else { a - b }
 }
 
-/// Round to the nearest map unit using integer arithmetic on both supported hosts.
 priv fn length(dx: u64, dy: u64) -> u64 {
     let squared = dx * dx + dy * dy
     let low = std.num.max(dx, dy)
@@ -59,8 +58,6 @@ priv fn strip(p: Piece, first: Point, last: Point) -> Part fails { contract.Prob
     }
 }
 
-/// Use the same occupied pixels for placement checks and rendering. Straight
-/// stretches are a single rectangle. Sloped strips advance on the dominant axis.
 priv fn footprint(piece: Piece, mut budget: u64) -> Vec<Part> fails { contract.Problem } {
     if piece.width == 0 || piece.width > 96 || !inside(piece.start, MAX_AXIS, MAX_AXIS) || !inside(piece.last, MAX_AXIS, MAX_AXIS) {
         fail invalid()

@@ -7,8 +7,6 @@ priv fn sheet_bounds(s: State, t: gmstyle.Theme, width: f32, height: f32) -> gml
     gmlayout.Rect { x: (area.w - w) * 0.5, y: (area.h - h) * 0.5, w, h }
 }
 
-// Keep the actual panes, editor identities and scroll positions underneath
-// the sheet. Each covered root leaves both the input and accessibility tree.
 priv fn cover_menu_background(mut v: ui.View<Msg>) {
     v.describe(ui.DISABLED, "")
     v.decorative()
@@ -47,8 +45,6 @@ priv fn sheet_insets(area: gmlayout.Rect, card: gmlayout.Rect, inset: f32) -> ui
     }
 }
 
-// The sheet and its content are parallel layers. Keep the stable command
-// IDs under choices while sharing the same border and shadow as Map.
 priv fn open_sheet(s: State, mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, card: gmlayout.Rect, dim: bool) -> ui.Group {
     let area = layout_frame(s)
     let ink = gmstyle.appearance(t, .Text).color ?? ui.Color.clear()
@@ -67,8 +63,6 @@ priv fn open_sheet(s: State, mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, ca
 }
 
 priv fn menu_gap(s: State, t: gmstyle.Theme) -> f32 {
-    // Tools has extra separators. Keep full button heights without
-    // doubling the surrounding space between action groups.
     match s.arrange.panel {
         .Navigation | .Create => t.gap
         .Tools(_) => t.gap * 0.25
@@ -76,8 +70,6 @@ priv fn menu_gap(s: State, t: gmstyle.Theme) -> f32 {
     }
 }
 
-// Reserve a title and stationary Cancel, four inset gaps and the
-// footer gap. Each action and one-point rule follows a list gap.
 priv fn tools_height(s: State, t: gmstyle.Theme, editor: u64, row: f32) -> f32 {
     let split = s.layout.maximized == 0
     let actions: f32 = if editor == 0 { 3.0 } else if split { 11.0 } else { 7.0 }
@@ -99,7 +91,6 @@ priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
         .Divider(_) => 2
         .Closed | .Dock(_) => 0
     }
-    // Reserve a stationary Cancel outside the scrolling list.
     38.0 * t.scale + t.control + t.gap * 6.0 + rows.to_f32() * (t.control + menu_gap(s, t))
 }
 

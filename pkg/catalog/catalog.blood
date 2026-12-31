@@ -1,6 +1,5 @@
 namespace catalog;
 
-/// Ordinary requests only. Authentication is a separate handshake.
 priv fn registry() -> Map<str, str> {
     let entries: Map<str, str> = Map.new()
     entries.insert("catalog.methods", "catalog")
@@ -199,7 +198,6 @@ priv fn specification(method: str) -> Spec fails { contract.Problem } {
     }
 }
 
-/// A static CLI reference carries no claim about the caller's authority.
 pub fn reference(method: str) -> str fails { contract.Problem } {
     if method == "record.preview" || method == "terrain.tile" { fail contract.Problem { kind: "method.not_found" } }
     description(method, "local")?

@@ -1,7 +1,5 @@
 namespace campaign;
 
-/// Only the ordinary campaign.edit record families belong in this browser.
-/// Exclude collection guards, structural storage rows and deletion tombstones.
 priv fn record_types() -> Vec<str> {
     [
         "affiliation", "encounter", "faction", "fog", "item", "location",

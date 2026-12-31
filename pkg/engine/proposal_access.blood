@@ -29,8 +29,6 @@ priv fn current_version(owner: Owner, id: str) -> str {
     "0"
 }
 
-/// A retained reference needs coverage for both the original and current
-/// version. Protected collection guards are covered by their endpoint grants.
 priv fn proposal_rights(owner: Owner, data: wire.Session, target: str, scope: model.ProposalAccess)
     fails { contract.Problem } {
     let gm = data.role == "gm-data"
@@ -59,8 +57,6 @@ priv fn proposal_rights(owner: Owner, data: wire.Session, target: str, scope: mo
     }
 }
 
-// Preserve the scope of the actual grant without retaining unrelated target
-// IDs, version restrictions, or the proof used to resume it.
 priv fn proposal_grant(session: wire.Session) -> str {
     if wire.full(session) { return "" }
     std.enc.hex_32(std.crypto.sha256(std.json.encode(session.scope.rules)))
@@ -90,8 +86,6 @@ priv fn proposal_summary(owner: Owner, data: wire.Session, event: storage.Event)
     }
 }
 
-/// Acceptance is a trusted Save. Its receipt must never match a regular
-/// record edit or an ordinary receipt lookup, even on the same account.
 priv fn decision_authority(data: wire.Session) -> str needs { vault.Native } {
     vault.digest(std.json.encode<Vec<str>>([
         "proposal", data.role.clone(), wire.principal(data), data.scope.policy.clone(), proposal_grant(data),
@@ -112,8 +106,6 @@ priv struct ProposalReceipt {
     accepted: bool = false,
 }
 
-/// Receipt checks precede validation against the live offer or review. Old
-/// statuses are immutable. Only a new proposal.get reports the latest status.
 priv fn proposal_receipt(mut owner: Owner, data: wire.Session, request: ProposalReceipt, digest: str)
     -> Option<str> needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
     if request.key.is_empty() || request.key.len() > 128 { fail invalid_offer() }
@@ -122,8 +114,6 @@ priv fn proposal_receipt(mut owner: Owner, data: wire.Session, request: Proposal
     }
     if request.accepted && data.role != "gm-data" { fail proposal_denied() }
     let .Some(event) = storage.event(mut owner.db, request.key, request.accepted)? else {
-        // A restricted lookup cannot establish ownership of an absent key.
-        // Match receipt.get and keep hidden and missing results indistinguishable.
         if digest.is_empty() && !wire.full(data) { fail proposal_denied() }
         if request.accepted && storage.lookup(mut owner.db, request.key)?.is_some() {
             fail contract.Problem { kind: "conflict.key" }

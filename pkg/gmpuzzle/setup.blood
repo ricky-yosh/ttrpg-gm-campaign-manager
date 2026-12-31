@@ -3,8 +3,6 @@ namespace gmpuzzle
 @derive(Copy)
 pub enum Field { Name, Clue, Answer }
 
-/// The original row stays fixed through refresh. Only an explicit Save
-/// creates a client draft, independent of the optional result note.
 priv struct Setup {
     editing: bool = false,
     base: contract.Row = contract.Row { id: "" },
@@ -29,7 +27,6 @@ priv fn matches(d: puzzle.Definition, setup: model.PuzzleSetup) -> bool {
 }
 
 priv fn field(value: str) -> ui.TextField {
-    // Preserve the exact committed text, including line breaks from CLI edits.
     ui.TextField { value: value.clone(), selection: ui.doc.Selection { anchor: value.len(), caret: value.len() } }
 }
 

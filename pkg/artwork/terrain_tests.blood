@@ -1,8 +1,5 @@
 namespace artwork;
 
-// A separate unbounded reference. It visits every map pixel, projects in
-// map-space floats, takes one minimum distance, then evaluates the ramp.
-// The production raster uses clipped fixed point boxes and wide products.
 priv fn reference_level(path: maps.PaintStroke, x: u64, y: u64) -> u64 {
     let px = x.to_f64() + 0.5
     let py = y.to_f64() + 0.5
@@ -105,8 +102,6 @@ priv fn compare_batches(simple: maps.PaintStroke, tile: maps.Tile) fails { contr
     assert blend_tile(brush, tile, clear, strip(), mask)? == first
     assert preview_tile(brush, tile, clear, strip(), mask)? == first
     let second = blend_tile(brush, tile, first, strip(), mask)?
-    // Rebuild a fresh mask for a different input cadence. The second
-    // release must blend once against the result of the first.
     let other: Vec<u16> = []
     partial.points = [start, middle]
     trace(mut other, partial, tile, 0)?
@@ -128,8 +123,6 @@ priv fn compare_batches(simple: maps.PaintStroke, tile: maps.Tile) fails { contr
 test "terrain resolves half coverage and the nearest representable paths on either side" {
     let brush = shore()
     let tile = maps.footprint(256, 128, brush)?.tiles[0]
-    // Distances of 383, 384 and 385 units yield exactly 257, 256
-    // and 255 parts of 512. The middle sample is a half-step tie.
     let expected: Vec<u16> = [32895, 32768, 32640]
     for i in 0..3 {
         for point in mut brush.points { point.y = 2559 + i }

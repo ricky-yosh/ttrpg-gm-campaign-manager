@@ -184,8 +184,6 @@ priv fn review_offer(mut owner: Owner, gm: wire.Session, data: wire.Session, raw
     std.json.encode(result)
 }
 
-/// The owner queue is the serialization barrier. Re-derive the exact candidate
-/// against both current grants and all original guards just before planning Save.
 priv fn accept_offer(mut owner: Owner, gm: wire.Session, data: wire.Session, raw: str, digest: str,
     beforeCommit: str -> Option<contract.Problem>) -> str
     needs { std.sys.Fs, vault.Native } fails { contract.Problem, ConfirmedRollback } {

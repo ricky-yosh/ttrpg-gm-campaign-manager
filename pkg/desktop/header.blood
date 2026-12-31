@@ -1,7 +1,5 @@
 namespace desktop;
 
-// A title is display text, never an authority or package locator. Only
-// retain the final, sanitized component in the private window model.
 priv fn single_title(value: str) -> str {
     if value.len() > 255 { return "" }
     for c in value.chars() {
@@ -36,8 +34,6 @@ priv fn trusted_title(s: State) -> str {
 priv fn chrome_bar(t: gmstyle.Theme) -> f32 { gmstyle.field_height(t) }
 
 priv fn header_pad() -> ui.Insets {
-    // Rune uses a transparent full-size title bar on Mac. Its native
-    // window controls must not cover private commands.
     let y = gmstyle.space(.Tight)
     let x = gmstyle.space(.Inset)
     ui.Insets { left: x, right: x, top: if std.os.macos() { gmstyle.space(.Margin) } else { y }, bottom: y }
@@ -48,8 +44,6 @@ priv fn header_height(t: gmstyle.Theme) -> f32 {
     pad.top + chrome_bar(t) + pad.bottom
 }
 
-// Primary safety controls keep visible text at every supported scale.
-// Use the same bounds for rendering, pointer targets and Map reflow.
 priv fn session_height(t: gmstyle.Theme) -> f32 { std.num.max(36.0, chrome_bar(t)) }
 
 priv fn session_bar(s: State) -> bool {
@@ -63,8 +57,6 @@ priv fn status_height(s: State, t: gmstyle.Theme) -> f32 {
     t.control + 2.0
 }
 
-// The two rules frame the whole workspace. Navigation, Activity and tab
-// targets must share this same origin even during a large-text session.
 priv fn workspace_insets(s: State) -> ui.Insets {
     if canvas_focus(s) { return ui.Insets.zero() }
     let t = layout_theme(s)
@@ -188,8 +180,6 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     }
     let center = std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
     let side = (s.width - center - pad.left - pad.right - 2.0 * gmstyle.space(.Tight)) * 0.5
-    // The shared search surface is decorative. Its two real controls keep
-    // their field owners, focus rings and keyboard routes during reflow.
     let base = gmstyle.appearance(t, .Field)
     let _ = v.paint_rect(ui.PaintRect {
         pin_x: .Center, at: ui.Rect.new(0.0, pad.top, center, chrome_bar(t)),

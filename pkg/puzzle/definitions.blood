@@ -1,6 +1,5 @@
 namespace puzzle;
 
-/// Only reviewed display data is linked into the owner and GM. Rules run in puzzlehost.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Definition {
@@ -34,7 +33,6 @@ pub struct Setting {
     pub goal: u64,
 }
 
-/// A saved setup reference is resolved by the owner. It never crosses the helper channel.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Saved {
@@ -53,7 +51,6 @@ pub fn definitions() -> Vec<Definition> {
     std.json.decode<Vec<Definition>>(CATALOG) ?? []
 }
 
-/// The pinned catalog always keeps Nine Lanterns v1 first for puzzle.start {}.
 pub fn classic() -> Definition { definitions()[0].clone() }
 
 pub fn find(digest: str) -> Option<Definition> {
@@ -63,7 +60,6 @@ pub fn find(digest: str) -> Option<Definition> {
     .None
 }
 
-/// The checked manifest limits the grid to 16 cells and the palette to 8 entries.
 pub fn valid_board(definition: Definition, board: u64) -> bool {
     let rest = board
     for _ in 0..definition.columns * definition.rows { rest /= definition.tiles.len() }

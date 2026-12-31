@@ -1,7 +1,5 @@
 namespace gmpuzzle
 
-/// One controller per GM. Pages belong to stable editor identities. Only
-/// the page that launched a game may play it, stage it or receive its result.
 pub struct State {
     priv pages: Vec<Page>,
     priv active: u64 = 0,
@@ -70,8 +68,6 @@ pub fn composing_for(s: State, editor: u64) -> bool {
     p.input.composing || composing(p.setup) || !p.text.marked_line.is_empty()
 }
 
-/// After the caller has obtained Save or Discard and checked client work.
-/// Native detach and return preserve the same editor and never call this.
 pub fn retire(mut s: State, editor: u64) {
     let .Some(i) = index_of(s, editor) else { return }
     if busy_for(s, editor) || composing_for(s, editor) { return }
@@ -164,8 +160,6 @@ priv fn close_fields(s: State, editor: u64) -> str {
     ""
 }
 
-/// Local field readiness. The desktop also checks the latest campaign
-/// rows through close_hint before submitting the guarded edit.
 pub fn can_save_close(s: State, editor: u64) -> bool {
     close_fields(s, editor).is_empty()
 }
@@ -175,9 +169,6 @@ priv fn destination_changed(p: Page, c: client.State) -> bool {
         row.body != "null" && row.version == p.version)
 }
 
-/// A refused submission can leave a client draft for this same puzzle.
-/// The close bar must count it only once. Keep the destination guard for
-/// delayed actions without copying draft text into the button messages.
 @derive(std.Eq)
 pub struct CloseDraft {
     pub result: bool,
@@ -197,8 +188,6 @@ pub fn close_draft(s: State, c: client.State, editor: u64) -> Option<CloseDraft>
     })
 }
 
-/// The desktop close bar also serves other editor types. Give it a reason
-/// only when this editor has a puzzle draft that cannot currently be saved.
 pub fn close_hint(s: State, c: client.State, editor: u64) -> str {
     let .Some(i) = index_of(s, editor) else { return "" }
     let p = s.pages[i]
@@ -212,8 +201,6 @@ pub fn close_hint(s: State, c: client.State, editor: u64) -> str {
     ""
 }
 
-/// A close prompt authorizes the same guarded write as Save. It never
-/// chooses a session for an optional result, or saves the active game.
 pub fn save_close(mut s: State, mut c: client.State, ctx: gmview.Context)
     -> gmview.Effect fails { contract.Problem } {
     if !can_save_close(s, bound_editor(s)) { fail contract.Problem { kind: "invalid.params" } }
@@ -231,19 +218,14 @@ priv fn queued_action(s: State, editor: u64, method: str) -> Option<u64> {
     .Some(i)
 }
 
-/// A pending method can still need an in-flight reply after its setup
-/// changed. Only a current, connected page can send a new user action.
 pub fn dispatchable(s: State, editor: u64, method: str) -> bool {
     queued_action(s, editor, method) is .Some(i) && s.pages[i].online && !s.pages[i].invalidated
 }
 
-/// A private host or campaign changed before transmission. The owner
-/// still holds the last confirmed turn. Only a fresh action may change it.
 pub fn cancel_unsent(mut s: State, editor: u64, method: str) -> bool {
     let .Some(i) = queued_action(s, editor, method) else { return false }
     s.pages[i].pending = ""
     if s.pages[i].invalidated {
-        // refresh already ended this game and explained the setup conflict.
         s.pages[i].invalidated = false
         return true
     }
@@ -255,8 +237,6 @@ pub fn cancel_unsent(mut s: State, editor: u64, method: str) -> bool {
 
 pub fn reply_for(mut s: State, editor: u64, result: gmview.Reply) fails { contract.Problem } {
     let .Some(i) = index_of(s, editor) else { return }
-    // Cancel can supersede an in-flight startup poll. Ignore its old board,
-    // but a denial from that poll still revokes the game and private fields.
     let superseded = result.method == "puzzle.status" && s.pages[i].pending == "puzzle.finish"
     if result.method != s.pages[i].pending && !superseded { return }
     if result.method.starts_with("puzzle.") && (result.error == "access.denied" || result.error == "write.uncertain") {
@@ -266,8 +246,6 @@ pub fn reply_for(mut s: State, editor: u64, result: gmview.Reply) fails { contra
     receive(mut s.pages[i], result)?
 }
 
-/// The desktop serializes the private game and the campaign write channels.
-/// A late status for a cancelled game cannot retarget a different page.
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     if result.method.is_empty() { return }
     for i in 0..s.pages.len() {

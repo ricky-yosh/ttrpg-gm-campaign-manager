@@ -1,7 +1,5 @@
 namespace desktop;
 
-// Each visible pane owns its own field and marked text. Identify the owner
-// before the host's generic field fallback can copy input into a sibling.
 priv fn capture_editors(mut s: State, host: Host, scene: ui.Scene<Msg>) -> (bool, u64) {
     let refreshNeeded = false
     let focused: u64 = 0
@@ -27,8 +25,6 @@ priv fn capture_editors(mut s: State, host: Host, scene: ui.Scene<Msg>) -> (bool
     (refreshNeeded, focused)
 }
 
-// Rune stores preedit on the scene, not the declared TextField. A
-// workspace name or tab search must never mark a record draft.
 priv fn capture_picker_input(mut s: State, scene: ui.Scene<Msg>) -> bool {
     let sheet = ui.key("root").child("arrangement").child("choices")
     let name = if s.arrange.panel is .Create { sheet.child("list").child("name") } else { sheet.child("filter") }
@@ -53,8 +49,6 @@ priv fn capture_picker_input(mut s: State, scene: ui.Scene<Msg>) -> bool {
             let item = tab_item(s, editor, 0.0, false, false)
             if !caption_matches(item.name, std.text.lower(s.arrange.filter.value.trim())) { return true }
             dispatch(mut s, .Layout(.Select(editor)), mut cmds)
-            // The delayed dispatch has no runner command sink. Restore focus
-            // only once the chosen editor has actually mounted.
             if !layout_pending(s) && s.active == editor && !s.hosts.focus.contains(editor) {
                 let field = editor_focus(s, editor)
                 if !field.is_none() { s.hosts.focus.insert(editor, Input { editor, field }) }
@@ -143,8 +137,6 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
 }
 
 priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
-    // Owner responses may start or stop a session outside a UI event.
-    // Reflow before publishing the next set of private pointer targets.
     if s.safe && (s.measuredChrome != workspace_insets(s) || s.measuredPortrait != inspecting_editor(s)) {
         resize(mut s)
         s.changed = true
@@ -301,8 +293,6 @@ priv fn window(mut channel: ipc.Client, mut link: gmdata.Link, title: str)
     }
 }
 
-/// Authenticate the inherited private stream before paying for native UI
-/// startup. The foreground owns it until it is aborted before the worker joins.
 pub fn run(path: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log,
         std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks }

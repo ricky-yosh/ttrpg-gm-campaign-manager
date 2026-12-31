@@ -53,7 +53,6 @@ test "malformed, noncanonical and oversized maps cannot be imported" {
 }
 
 test "zlib level, metadata and invisible colors do not affect identity but coverage, visible color and shape do" {
-    // Independently encoded zlib stored block, tEXt metadata and hidden RGB abcdef.
     let bytes = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000030000000108060000001be014b40000000e744558747072697661746500534543524554be0b84b400000018494441547801010d00f2ff00abcdef00ff000080080604ff25e704f822d050160000000049454e44ae426082")?
     let expected = "33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1"
     assert convert(bytes.clone())?.digest == expected

@@ -5,7 +5,6 @@ pub struct Export {
     pub bytes: Vec<u8>,
 }
 
-/// Choose the lossless encoding from the validated content, never the filename.
 pub fn encode(move bytes: Vec<u8>) -> Export fails { contract.Problem } {
     let source = artwork.inspect(bytes)?
     if source.channels == 3 { return Export { png: false, bytes: move bytes } }

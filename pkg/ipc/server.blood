@@ -63,7 +63,6 @@ pub fn count(server: Server) -> u64 {
     total
 }
 
-/// A positive result is a point-in-time observation, never a lease.
 pub fn alive(server: Server, id: u64) -> bool needs { Native } {
     for peer in server.peers {
         if peer.id == id { return Native.alive(peer.fd) != 0 }
@@ -71,7 +70,6 @@ pub fn alive(server: Server, id: u64) -> bool needs { Native } {
     false
 }
 
-/// Queued bytes still in the owner, excluding the kernel send buffer.
 pub fn pending(server: Server, id: u64) -> u64 {
     for peer in server.peers {
         if peer.id == id { return queue_pending(peer.output) }
@@ -113,8 +111,6 @@ priv fn Peer.immediate(mut peer: Peer) -> bool {
     peer.opening || peer.fd < 0 || queue_ready(mut peer.input) || (peer.eof && queue_pending(peer.output) == 0)
 }
 
-/// A trusted channel stops immediately on loss. A data client may half-close
-/// its request stream and continue reading the queued replies.
 priv fn Peer.service(mut peer: Peer, flags: u8) -> Option<Event> needs { Native } {
     let trusted = peer.role != "data"
     if trusted && flags & 4 != 0 { peer.disconnect() }
@@ -152,8 +148,6 @@ priv fn service(mut server: Server, index: u64, flags: u8) -> Option<Event> need
     event
 }
 
-/// Return one event at a time. Buffered input never blocks another client or
-/// delays a safety disconnect behind ordinary work.
 pub fn next(mut server: Server, timeoutMs: u64) -> Event needs { Native } fails { contract.Problem } {
     let deadline = now_ms().saturating_add(timeoutMs)
     while true {
@@ -169,7 +163,6 @@ pub fn next(mut server: Server, timeoutMs: u64) -> Event needs { Native } fails 
             flags.push(if queue_pending(peer.output) > 0 { interest | 2 } else { interest })
         }
         let n = fds.len()
-        // Reserve four slots for trusted children even under ordinary load.
         fds.push(if n < MAX_PEERS - 4 { server.listener } else { -1 })
         flags.push(1)
         if Native.poll(fds, mut flags.items.slice_mut(0, n + 1), delay) < 0 {

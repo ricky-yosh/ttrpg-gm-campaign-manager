@@ -3,7 +3,6 @@ namespace maps;
 @derive(std.Json, std.Eq, Copy)
 @std.Json(deny_unknown_fields: true)
 pub struct PaintPoint {
-    /// Unsigned coordinates in 1/256 map pixels, measured from top left.
     pub x: u64,
     pub y: u64,
 }
@@ -35,16 +34,12 @@ pub struct Span {
     pub end: u64,
 }
 
-/// Map camera inversion happens before this call. Reject NaN, infinite
-/// coordinates and off-map release before converting any value to an integer.
 pub fn paint_point(width: u64, height: u64, p: Sample) -> PaintPoint fails { contract.Problem } {
     if width > 4096 || height > 4096 || width * height > 8388608 { fail limit() }
     if !(p.x >= 0.0 && p.y >= 0.0 && p.x < width.to_f64() && p.y < height.to_f64()) { fail invalid() }
     PaintPoint { x: (p.x * 256.0).to_u64(), y: (p.y * 256.0).to_u64() }
 }
 
-/// Centers in the inclusive expanded segment box. The extra half-pixel
-/// radius cancels the center offset on the right and adds one on the left.
 pub fn paint_span(a: u64, b: u64, diameter: u64, size: u64) -> Span {
     let radius = diameter * 128
     Span {
@@ -73,8 +68,6 @@ priv fn charge(mut work: Footprint, mut seen: Set<u64>, width: u64, height: u64,
     }
 }
 
-/// Charge repeated visits but never consecutive duplicate samples. A path
-/// reduced to one point receives exactly one round dab.
 pub fn footprint(width: u64, height: u64, brush: PaintStroke) -> Footprint fails { contract.Problem } {
     if width > 4096 || height > 4096 || width * height > 8388608 || brush.points.len() > 4096 ||
         brush.diameter > 512 || brush.softness > 100 {

@@ -1,8 +1,5 @@
 namespace desktop;
 
-/// The active editor lives in State so the event handlers borrow it directly.
-/// Parked editors retain their controls, undo drafts, camera and focus. Never
-/// park a transport, presenter capability or player frame with a tab.
 priv struct Editor {
     ctx: gmview.Context = gmview.Context {},
     forms: gmforms.State,
@@ -76,8 +73,6 @@ priv fn make_editor(s: State, id: u64) -> Editor {
     e
 }
 
-/// Exchange whole control states by move. A reply for a parked editor may
-/// use this twice without activating a tab, changing focus or running actions.
 priv fn exchange(mut s: State, id: u64) -> bool {
     if id == s.active { gmpuzzle.bind(mut s.puzzle, id); return true }
     let .Some(e) = s.editors.remove(id) else { return false }
@@ -107,8 +102,6 @@ priv fn editor_activate(mut s: State, editor: u64) -> bool {
     if editor == s.active { return true }
     if !s.editors.contains(editor) || client.composing(s.c, s.active) { return false }
     remember_map(mut s)
-    // Keep live Follow effects with the active editor. A visible Map
-    // in another pane rechecks any comparison during its own draw.
     s.ctx.detail = .None
     s.ctx.frame = client.Frame { animated:false }
     cancel_motion(mut s)
@@ -129,7 +122,6 @@ priv fn editor_activate(mut s: State, editor: u64) -> bool {
 priv fn bind_editor(mut s: State) {
     if s.active == 0 || s.unavailable || s.tab == .Import || !client.ready(s.c) || s.c.isolated { return }
     let id = selected(s)
-    // A private draft does not identify an existing, authorized record.
     let committed = !id.is_empty() && s.c.cache.rows.get_view(id) is .Some(row) && row.body != "null"
     gmlayout.bind(mut s.layout, s.active, editor_kind(s.tab), if committed { id } else { "" })
 }
@@ -188,8 +180,6 @@ priv fn layout_title(s: State, editor: u64) -> str {
     name
 }
 
-/// Use the same semantic source for measurements, editor configuration
-/// and painting. Bake the private token bank only when its inputs change.
 priv fn layout_theme(s: State) -> view gmstyle.Theme { s.hosts.theme }
 
 priv fn resolve_theme(mut hosts: Hosts, reduced: bool) {
@@ -246,8 +236,6 @@ priv fn materialize(mut s: State) {
 }
 
 priv fn layout_loaded(mut s: State) {
-    // Called only on first authorized load, before rendering saved targets.
-    // A saved tab may reuse the bootstrap ID, so build every editor afresh.
     s.active = 0
     s.editors = Map.new()
     s.panels = Map.new()
@@ -305,8 +293,6 @@ priv fn editor_dirty(s: State, id: u64) -> bool {
     plan_dirty(s, id)
 }
 
-/// A docked editor can hold both a puzzle and ordinary record drafts.
-/// A delayed button must still address the same mount and set of drafts.
 @derive(std.Eq)
 priv struct CloseChoice {
     origin: Ticket,
@@ -353,17 +339,12 @@ priv fn finish_close(mut s: State, editor: u64, discard: bool) {
     } else { let _ = try client.close_editor(mut s.c, editor) }
     gmpuzzle.retire(mut s.puzzle, editor)
     remount(mut s.hosts, editor)
-    // A sibling can close while a save is pending or ask for its own
-    // decision before that save’s receipt arrives.
     if s.askEditor == editor { s.askEditor = 0 }
     if s.saveEditor == editor { s.saveEditor = 0 }
     materialize(mut s)
     if s.editors.remove(editor) is .Some(e) { retire_editor(mut s, 1, move e.board, move e.forms) }
 }
 
-// Relocating the same editor or closing it synchronously can leave
-// layout_changed seeing an already-active tab. Restore only its own
-// mounted field, never a picker, a detached host or an inactive close.
 priv fn refocus_layout_field(s: State, mut cmds: ui.Cmds<Msg>) {
     let id = s.active
     if id == 0 || s.hosts.dispatch.host != 1 || id != gmlayout.active(s.layout) ||
@@ -397,7 +378,6 @@ priv fn layout_close(mut s: State, editor: u64, mut cmds: ui.Cmds<Msg>) {
 priv fn save_close(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     if id == 0 || id != s.askEditor || s.saveEditor != 0 || close_busy(s, id) || !layout_access(s, id) ||
         s.ordinary.is_some() { fail blocked() }
-    // A saved setup or selected session may change while the prompt is open.
     if !gmpuzzle.close_hint(s.puzzle, s.c, id).is_empty() { return }
     if !gmlayout.activate(mut s.layout, id) { fail blocked() }
     layout_changed(mut s, mut cmds)

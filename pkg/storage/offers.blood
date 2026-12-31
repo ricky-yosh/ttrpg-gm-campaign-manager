@@ -1,7 +1,5 @@
 namespace storage
 
-/// Minimal lifecycle record retained for retries after a replacement or close.
-/// Never include proposal text in access or the selected unit names.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Event {
@@ -80,7 +78,6 @@ priv fn find_event(mut db: Db, by_offer: bool, value: str) -> Option<Event> need
     .Some(move item)
 }
 
-/// The owner must authorize the caller before returning any receipt or status.
 pub fn event(mut db: Db, key: str, accepted: bool) -> Option<Event> needs { std.sys.Fs } fails { contract.Problem } {
     if db.phase != .Idle && db.phase != .Started { fail contract.Problem { kind: "storage.unknown" } }
     find_event(mut db, false, operation(key, accepted))?
@@ -118,9 +115,6 @@ priv fn check_payload(item: Event, payload: str) fails { contract.Problem } {
     validate_body(payload)?
 }
 
-// Reconstruct lifecycle order separately from content revisions. Only live
-// payloads survive. Each accepted event must link to exactly one GM Save even
-// after that content group has been pruned.
 priv fn read_events(mut db: Db, mut state: State, verify: Event -> bool)
     needs { std.sys.Fs } fails { contract.Problem } {
     let count = contract.version(scalar(mut db, "SELECT events FROM campaign")?)?
@@ -219,7 +213,6 @@ priv fn append_event(mut db: Db, item: Event, payload: str) needs { std.sys.Fs }
     }
 }
 
-/// Begin before staging. Every failure leaves this transaction rollback-only.
 pub fn transition(mut db: Db, item: Event, payload: str) needs { std.sys.Fs } fails { contract.Problem } {
     writing(mut db, .Started)?
     valid(item.outcome != "accepted")?
@@ -227,7 +220,6 @@ pub fn transition(mut db: Db, item: Event, payload: str) needs { std.sys.Fs } fa
     db.phase = .Ready
 }
 
-/// A proposal.accept Save cannot commit until the decision and receipt agree.
 pub fn accept(mut db: Db, item: Event) needs { std.sys.Fs } fails { contract.Problem } {
     writing(mut db, .Accepting)?
     valid(item.outcome == "accepted")?

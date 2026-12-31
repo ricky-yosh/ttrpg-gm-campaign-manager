@@ -197,7 +197,6 @@ test "J2-U.5 a reordered or replaced monitor never restores a private editor on 
     assert valid(t) && confirmed(t,p) == start.three.id
     t.two.id = 57
     assert valid(t) && confirmed(t,p) == 57
-    // The same saved screen is now the audience. Current role wins.
     t.two.role = 2
     t.one.role = 0
     assert valid(t) && confirmed(t,p) == start.one.id

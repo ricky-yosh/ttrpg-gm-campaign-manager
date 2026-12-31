@@ -71,8 +71,6 @@ priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, s
     let width: ui.Sizing = if vertical { .Fill } else { .Hug }
     let item = gmstyle.Control { w: width }
     let ready = s.access == .Ready && client.ready(c) && !c.isolated
-    // Reserve a slot for changing orientation and one for More. Each tool
-    // keeps space for the selection mark even when a different tool is active.
     let count = if s.vertical { 5 } else { std.f32.clamp((s.width / t.scale - 160.0) / 86.0, 0.0, 5.0).to_u64() }
     let choices = [Tool.Move, .Pan, .Reveal, .Conceal, .Author]
     if !overflow {
@@ -116,7 +114,6 @@ priv fn option<M>(s: State, mut v: ui.View<M>, key: str, label: str, move msg: M
     }, move msg)
 }
 
-// Only the visible actions compete for space with the wrapping name.
 priv fn picker_width<M>(mut v: ui.View<M>, st: ui.Style, label: str) -> f32 {
     v.measure_text(label, st.font) + st.pad.left + st.pad.right + gmstyle.space(.Tight)
 }
@@ -141,8 +138,6 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
     let t = s.theme
     let stacked = picker_stacked(s, mut v)
     let box = ui.Box { gap: gmstyle.space(.Tight), align: if over_map(s) { .Start } else { .Center } }
-    // In a short split the inline inspector has room for two rows. Keep
-    // the same reading order and IDs when it folds, including at 2×.
     let inline = stacked && !s.vertical && !over_map(s) && !s.board.id.is_empty()
     let two = (s.width - box.gap) * 0.5
     let three = (s.width - box.gap * 2.0) / 3.0
@@ -217,8 +212,6 @@ priv fn selection<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| 
     }
 }
 
-/// VoiceOver and pointer users can operate the same guarded preview as
-/// keyboard users. No call reaches the owner until Apply or pointer release.
 priv fn adjust<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let label = if s.gesture.keyboard { "Preview · ${s.gesture.cursor.x}, ${s.gesture.cursor.y}" }
         else { "Adjust ${tool_name(s.tool)}" }
@@ -267,8 +260,6 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     let compact = !s.vertical && !over_map(s) && s.layers.pane == .Closed &&
         s.imported.is_none() && !s.board.id.is_empty()
     let short = compact && options_height(s) < s.theme.control * 2.0
-    // Keep the private review above the picker. In More the marker
-    // instruction ends the scroll, so revealing it keeps Layers in reach.
     let review = short && !pending && !error && s.author.is_some() && s.tool == .Move &&
         s.marker.is_empty() && !s.gesture.active && !s.gesture.keyboard
     if review {

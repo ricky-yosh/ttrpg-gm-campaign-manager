@@ -1,7 +1,5 @@
 namespace storage
 
-/// No acknowledgement is safe after a failed commit or rollback. The owner must
-/// stop, recover under its locks and reconcile the operation key on a fresh Db.
 pub fn begin(mut db: Db) needs { std.sys.Fs } fails { contract.Problem } {
     if db.phase != .Idle { fail contract.Problem { kind: "storage.unknown" } }
     execute(mut db, "BEGIN IMMEDIATE", []) catch { _ => fail contract.Problem { kind: "storage.write_failed" } }
@@ -34,8 +32,6 @@ priv fn initialize(mut db: Db, campaign: str, epoch: str) needs { std.sys.Fs } f
         [campaign.clone(), epoch.clone(), policy_check(campaign, epoch, false, "1")])?
 }
 
-/// Provision only a fresh database in the vault's private staging directory.
-/// The caller discards failed staging and installs the closed package atomically.
 pub fn create(path: str, campaign: str, epoch: str) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
     if campaign.is_empty() || epoch.is_empty() { fail contract.Problem { kind: "package.invalid" } }
     reserve(path)?
@@ -59,8 +55,6 @@ priv fn baseline(mut db: Db, source: State, epoch: str) needs { std.sys.Fs } fai
     }
 }
 
-/// Restore an independently admitted snapshot into an unused staging path.
-/// Start with an empty database so deleted private pages cannot be inherited.
 pub fn restore(path: str, source: State, epoch: str) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
     if source.epoch.is_empty() || epoch.is_empty() || epoch == source.epoch || (source.format != 1 && source.format != 2) {
         fail contract.Problem { kind: "package.invalid" }
@@ -76,7 +70,6 @@ pub fn restore(path: str, source: State, epoch: str) needs { std.sys.Fs, std.sys
     valid(state.epoch == epoch && state.baseline == source.head && state.rows == source.rows)?
 }
 
-/// Reissuing a policy also invalidates old grants, even with the same mode.
 pub fn set_restricted(mut db: Db, restricted: bool) -> str needs { std.sys.Fs } fails { contract.Problem } {
     if db.phase != .Idle { fail contract.Problem { kind: "storage.unknown" } }
     let state = metadata(mut db)?
@@ -136,7 +129,6 @@ priv fn stage(mut db: Db, group: contract.Group, digest: str, receipt: contract.
     }
     append_receipt(mut db, digest, receipt, authority, group.method == "proposal.accept")?
     if prune_through > pruned {
-        // Compare decimal revisions by digit count and then lexicographically.
         execute(mut db, "DELETE FROM journal WHERE length(revision)<length(?1) OR (length(revision)=length(?1) AND revision<=?1)", ["$prune_through"])?
     }
     if prune_through <= state.head {
@@ -145,8 +137,6 @@ priv fn stage(mut db: Db, group: contract.Group, digest: str, receipt: contract.
     execute(mut db, "UPDATE campaign SET head=?, pruned=?", [group.revision.clone(), "$prune_through"])?
 }
 
-// An invalid second staging attempt must invalidate the first, even when
-// the caller subsequently asks to commit. An uncertain handle stays fenced.
 priv fn writing(mut db: Db, expected: Phase) fails { contract.Problem } {
     if db.phase == .Uncertain { fail contract.Problem { kind: "storage.unknown" } }
     if db.phase == .Idle { fail contract.Problem { kind: "storage.write_failed" } }
@@ -155,7 +145,6 @@ priv fn writing(mut db: Db, expected: Phase) fails { contract.Problem } {
     if !allowed { fail contract.Problem { kind: "storage.write_failed" } }
 }
 
-/// One validated owner edit per transaction. A failed stage can only roll back.
 pub fn write_authorized(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64, authority: str) needs { std.sys.Fs } fails { contract.Problem } {
     writing(mut db, .Started)?
     if receipt_for(mut db, group.key)?.is_some() { fail contract.Problem { kind: "storage.write_failed" } }

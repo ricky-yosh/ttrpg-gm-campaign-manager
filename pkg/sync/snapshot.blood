@@ -1,7 +1,5 @@
 namespace sync;
 
-/// Stable boundaries let the owner apply exactly the same budget before a
-/// commit and after reopening a package with a different row insertion order.
 priv struct Plan {
     ids: Vec<str> = [],
     ends: Vec<u64> = [],
@@ -16,7 +14,6 @@ priv fn layout(rows: Map<str, contract.Row>, limit: u64) -> Plan fails { contrac
     let bytes = empty
     for i in 0..plan.ids.len() {
         let .Some(row) = rows.get_view(plan.ids[i]) else { fail contract.Problem { kind: "invalid.params" } }
-        // body is raw JSON. Price its envelope without re-encoding a large mask.
         let shell = contract.Row { id: row.id.clone(), version: row.version.clone() }
         let overhead = std.json.encode(shell).len() - shell.body.len()
         if row.body.len() > limit - empty || overhead > limit - empty - row.body.len() {

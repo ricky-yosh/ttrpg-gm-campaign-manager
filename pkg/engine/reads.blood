@@ -51,8 +51,6 @@ priv fn activity(owner: Owner, raw: str) -> Activity fails { contract.Problem } 
         }
         bytes += std.json.encode(group).len() + 1
         if bytes > PAGE_BYTES {
-            // One retained transaction may span several frames. Never hide it
-            // or let it make the older pages unreachable.
             if start == end { start -= 1 }
             break
         }
@@ -68,8 +66,6 @@ priv fn access(state: storage.State) -> Map<str, contract.Access> fails { contra
             if row.body != "null" { current.insert(id.clone(), classify(row, state.rows)?) }
         }
     }
-    // Last visible policy before deletion is retained only as long as the
-    // corresponding journal entry. A later recreation has its own live policy.
     for group in state.journal {
         for change in group.changes {
             if change.after.body == "null" {
@@ -146,7 +142,6 @@ priv fn read_transfer(mut owner: Owner, session: wire.Session, method: str, raw:
     }
     if !value.is_empty() && value.len() + sync.ENVELOPE <= owner.streamLimits.frame &&
         (firstActivity == 0 || value.len() <= PAGE_BYTES) {
-        // A compact page can still exceed the wire decoder's item limit.
         let framed = try wire.canonical("{\"jsonrpc\":\"2.0\",\"id\":\"r\",\"result\":$value}")
         match framed {
             .Ok(_) => return value
@@ -155,8 +150,6 @@ priv fn read_transfer(mut owner: Owner, session: wire.Session, method: str, raw:
     }
     if !wire.full(session) { fail contract.Problem { kind: "limit.exceeded" } }
     let stream = owner.streams.remove(session.id) ?? sync.stream()
-    // Preserve the connection's serial even after a refused continuation.
-    // Reusing it could make an older token valid for a later transfer.
     defer owner.streams.insert(session.id, move stream)
     errdefer sync.cancel(mut stream)
     let part = if !value.is_empty() {

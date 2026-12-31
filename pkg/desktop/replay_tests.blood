@@ -36,8 +36,6 @@ priv fn replay_count(s: State) -> u64 {
     count
 }
 
-// Rune's ASCII speak() helper replaces every non-ASCII byte with '?'.
-// Check the full UTF-8 text that the mounted accessibility node owns.
 priv fn replay_label(scene: ui.Scene<Msg>, id: ui.Id) -> str {
     let .Some(label) = scene.a11y.node(id) else { return "" }
     let start = label.label_at.to_u64()
@@ -333,8 +331,6 @@ test "J2-L.8 Back restores measured scroll and directional selection after nativ
         let hidden = runner.take_slot(index)
         let .Some(window) = move hidden else { fail mismatch() }
         assert window.session.scene.rect_of(body).is_none()
-        // Fill the finite Rune scroll cache while the record is hidden.
-        // The app must recover from captured input, not a retained widget.
         for i in 0..window.session.scene.eph.scroll_cap {
             let key = ui.key("transient").index(i)
             let _ = window.session.scene.eph.scroll_by(key, 1.0, 1.0, runner.now_ns())
@@ -420,8 +416,6 @@ test "J2-L.8 a detached link and Back stay local while the primary Map and Activ
     materialize(mut s)
     update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
     assert s.active == main && s.ctx.map == "map:a"
-    // Detaching changes the available area. Compare against the camera at
-    // the start of the private link action, after the primary host resizes.
     let camera = gmmap.bookmark(s.board)
     let side = ticket(s, 2, origin)
     let serial = s.serial

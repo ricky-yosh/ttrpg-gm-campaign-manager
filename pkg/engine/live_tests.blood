@@ -12,8 +12,6 @@ priv fn control_call<T: std.Json>(mut owner: Owner, gm: wire.Session, action: st
     decode<presenter.Status>(result)?
 }
 
-/// The fixture fits one chunk. Check both the envelope and the actual
-/// applied plane before acknowledging through the owner entry point.
 priv fn apply_output(mut owner: Owner, mut table: Table) -> str needs { vault.Native } fails { contract.Problem } {
     let frames = take_output(mut owner)
     assert frames.len() == 1
@@ -430,7 +428,6 @@ test "J3-V.4 a new GM can settle the old Live receipt privately after the owner 
             let _ = control_call(mut owner, table.gm, "live.begin", req)?
             req.x = 2.5
             req.number = 1
-            // Neither the release reply nor the terminal frame reaches a client.
             let _ = control_call(mut owner, table.gm, "live.release", req)?
             assert revision(owner) == 2 && presenter.status(owner.display, owner.state.rows).pending
             table.data.clone()

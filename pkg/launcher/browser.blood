@@ -7,8 +7,6 @@ priv struct Entry {
     selectable: bool,
 }
 
-/// The parent draws this browser inside its guarded GM window. It owns
-/// cancellation and schedules load outside the pure UI callbacks.
 pub struct Browser {
     pub folder: str,
     pub pending: bool = true,
@@ -39,8 +37,6 @@ priv fn image(name: str) -> bool {
         lower.ends_with(".ppm") || lower.ends_with(".pnm")
 }
 
-/// Treat package contents and unfinished private stages as opaque. A Mac
-/// may resolve differently cased spellings to the same directory.
 priv fn boundary(part: str) -> bool {
     let lower = std.text.ascii_lower_str(part)
     lower.ends_with(".campaign") || lower.starts_with(".campaign-stage-")
@@ -65,8 +61,6 @@ priv fn list(folder: str, images: bool) -> Vec<Entry> needs { std.sys.Fs } fails
     let entries: Vec<Entry> = []
     for item in std.sys.Fs.list(folder)? {
         if item.hidden || item.name.starts_with(".") || item.name != ui.field_single_line(item.name) { continue }
-        // Match Finder and owner admission exactly. A different case is
-        // still an opaque boundary, never a way to browse package contents.
         let package = item.name.ends_with(".campaign")
         if item.kind == .Dir && !boundary(item.name) {
             entries.push(Entry { name: item.name.clone(), selectable: false })
@@ -163,13 +157,10 @@ priv fn item<M>(entry: Entry, images: bool, key: str, t: gmstyle.Theme, mut v: u
     v.describe(0, "$action  ${entry.name}")
 }
 
-/// Keep recovery guidance in the scroll view alongside its actions. A
-/// failed open must not leave the error above an old scroll position.
 pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View<M>, send: |move Msg| -> M) {
     let panel = gmstyle.style(mut v, t, .Panel)
     let page = "files-${s.folder}-${s.offset}"
     let key = if status.error.is_empty() { page } else { "$page-recovery" }
-    // Leave room for keyboard focus at the campaign list's scroll limit.
     let pad = if s.images { ui.Insets.unset() } else { ui.Insets { bottom: 2.0 } }
     let files = v.open_scroll(key, ui.Box { h: .Fill, gap: t.gap, pad, style: panel })
     defer v.end(move files)

@@ -16,8 +16,6 @@ test "Q61 Records owns its image picker and cancellation, Map cannot consume the
     update(mut s, .Cancel, mut cmds)?
     assert s.tab == .Records && !gmforms.picking(s.forms) && gmforms.selected(s.forms) == selectedId
     assert s.c.drafts == drafts && s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
-    // Cancellation returns to the editor. Recompute its current display
-    // access before a second chooser request, including a denied retry.
     s.safe = false
     resize(mut s)
     assert (try update(mut s, .Form(.PickPortrait), mut cmds)) is .Err(e) && e.kind == "access.denied"

@@ -108,10 +108,8 @@ test "terrain refuses invalid paths and failed media checks without consuming th
                 let .Some(job) = begin_paint(mut owner, peer, "terrain.paint", raw, false)? else { fail denied() }
                 let result = render_paint(move job)
                 if fault == "replaced" {
-                    // The worker captured valid bytes before the file changed.
                     std.sys.write_text(file, "P6\n3 1\n255\nabcdefghi")?
                 } else {
-                    // A different file already occupies the destination digest.
                     let .Ok(tiles) = result.changed.clone() else { fail denied() }
                     let tile = tiles.get("tile:ground_0_0")?
                     let hash = vault.digest(tile.view_of())
@@ -513,8 +511,6 @@ test "terrain rights require all contributing textures, tile revisions and opera
         }
         let edit = history.reverse(owner.stack, owner.state.rows, request, "history.undo", false)?
         assert edit.expected.contains("linkssource:grass")
-        // Synthetic link guards authorize through their real endpoint.
-        // Requiring a grant on the synthetic ID would make reversal impossible.
         for rule in mut peer.scope.rules { rule.version = owner.state.rows.get(rule.target)?.version }
         let inverse = Mutation { edit, target: "test" }
         terrain_access(owner, peer, "history.undo", inverse)?
@@ -575,8 +571,6 @@ test "terrain reversal keeps the full journal group or refuses before Undo and R
         let undoBytes: u64 = 0
         let undoKey = "undo-a-longer-operation-key-for-the-inverse"
         let redoKey = "redo-an-even-longer-operation-key-for-the-inverse-after-reversing"
-        // Measure a real Undo, then put the cap one byte below and exactly
-        // on its encoded size. The next Redo has a longer key again.
         for fixture in ["measure", "short", "exact"] {
             let path = tmp.join("$fixture.campaign")?
             lifecycle.create(path)?

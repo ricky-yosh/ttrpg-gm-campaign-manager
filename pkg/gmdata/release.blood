@@ -1,15 +1,10 @@
 namespace gmdata;
 
-/// A read-only answer for a terminal Live release. Zero means the owner
-/// explicitly returned a null receipt. This result has no editor destination
-/// and grants no display authority.
 pub struct ReleaseResult {
     pub key: str,
     pub revision: u64,
 }
 
-/// Only after the control reply, or on a fresh trusted control connection
-/// with its own completed watch. Never accept this through ordinary submit.
 pub fn check_release(mut link: Link, c: client.State, binding: sync.Binding, key: str) fails { contract.Problem } {
     if key.is_empty() || key.len() > 128 { fail problem("invalid.params") }
     if binding != link.state.binding { fail problem("binding.mismatch") }
@@ -18,8 +13,6 @@ pub fn check_release(mut link: Link, c: client.State, binding: sync.Binding, key
     link.state.releaseKey = key.clone()
 }
 
-// A release can predate the replacement watch, unlike a submitted draft.
-// If the hint lost the race, do not signal success until the feed catches up.
 priv fn finish_release(mut link: Link, mut c: client.State, event: Event) -> bool fails { contract.Problem } {
     if !event.error.is_empty() { fail problem(event.error) }
     let key = link.state.releaseKey

@@ -79,7 +79,6 @@ priv fn offer_text(s: State) -> str {
 priv fn offer_decide(mut s: State, accept: bool) fails { contract.Problem } {
     let stamp = s.proposals.stamp
     offer_action(mut s, .Decide(stamp, accept))?
-    // The independent storage test exercises marker creation and restart.
     if s.proposals.pending is .Some(d) { s.proposals.stored = d.command.key.clone() }
 }
 
@@ -539,8 +538,6 @@ test "decision marker recovers only through a fresh trusted receipt lookup in th
             restored.layoutScope = layout_scope("package", "c", "new-epoch")
             proposal_service(mut restored)
             assert restored.proposals.scope != first.proposals.scope && restored.proposals.pending.is_none()
-            // Keep the package, epoch, directory and old marker unchanged.
-            // Only the private installation identity differs after reinstall.
             let install = "$root/installation"
             let prior = std.sys.Fs.read_text(install)?
             let other = if prior == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
@@ -805,8 +802,6 @@ test "Keep restores only its own choice on one current comparison" {
     }
 }
 
-// Exercise the runner after admission. The process walk separately
-// crosses the private host guard and owner boundary.
 test "Tab during the comparison redraw wins over a pending choice return" {
     provide { ui.WindowHost } {
         for path in ["return","tab","expired"] {
@@ -835,13 +830,10 @@ test "Tab during the comparison redraw wins over a pending choice return" {
             values.selected = ["text"]
             values.fields[0].result = "Mara"
             offer_reply(mut s,"proposal.review",std.json.encode(values),"")?
-            // The response is valid, but the loading frame is still mounted.
             proposal_focus_window(mut s,mut r,move saved)
             let .Some(held) = s.proposals.restore.take() else { fail mismatch() }
             assert held.waited
             if path == "expired" {
-                // Still missing. A second attempt must not enqueue a
-                // deferred Runner focus that fires once the button appears.
                 proposal_focus_window(mut s,mut r,held.clone())
                 assert s.proposals.restore.is_none()
             }
@@ -860,7 +852,6 @@ test "Tab during the comparison redraw wins over a pending choice return" {
                     assert !expected.is_none() && expected != choice
                 }
             } else { fail mismatch() }
-            // Keep the sampled state behind the scene by one event.
             s.focus = ui.Id.none()
             if path != "expired" { proposal_focus_window(mut s,mut r,move held) }
             r.invalidate(1)
@@ -906,7 +897,6 @@ test "a single proposed change keeps the decision close to its result inside Rec
         let inspector = shown_style(scene, root)?
         assert inspector.overlay && inspector.blocks_input && inspector.clip_children
         let proposedStyle = shown_style(scene, field.child("Proposed"))?
-        // Rune projects descendants onto the same paint layer as their sheet.
         assert proposedStyle.overlay && !proposedStyle.blocks_input
         assert proposedStyle.bg == gmstyle.appearance(layout_theme(s), .Inset).bg
         let .Some(current) = scene.rect_of(field.child("Current")) else { assert false; return }
@@ -1025,7 +1015,6 @@ test "J2-R.2 tab and workspace return cannot revive a comparison or an unsent de
         }
         let stamp = s.proposals.stamp
         let cmds = ui.Cmds.new<Msg>()
-        // No transport tick between hiding the tab and returning to it.
         let leave = if workspace { LayoutMsg.Switch(away) } else { LayoutMsg.Select(other) }
         let outgoing = from_view(s, main, .Layout(move leave))
         on(mut s, move outgoing, mut cmds)
@@ -1136,7 +1125,6 @@ test "J2-R.2 mounted Accept waits for a late receipt and distinguishes a failed 
         assert command.review == "first" && command.digest == "whole"
         let body = r#"{"name":"Mara Venn","text":"Head miller"}"#
         if !failed {
-            // The data channel wins the race. Even the exact new row is not a receipt.
             offer_commit(mut s, command.key, body)?
             gmforms.refresh(mut s.forms, s.c, s.ctx)
             assert s.c.cache.cursor == 2 && s.c.cache.rows.get("npc:mara")?.body == body
@@ -1163,7 +1151,6 @@ test "J2-R.2 mounted Accept waits for a late receipt and distinguishes a failed 
         }
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        // Compare the full UTF-8 status, including the middle dot in the saved notice.
         assert replay_label(scene, message) == s.notice
         assert scene.rect_of(sheet).is_none()
         assert s.proposals.pending.is_none() && s.proposals.panel.is_none()
@@ -1200,7 +1187,6 @@ test "J2-R.2 hidden and detached drafts block a mounted Accept across a direct C
         let accept = sheet.child("decide").child("accept")
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert scene.control(accept).is_some()
-        // A parked editor changes after the button was drawn but before activation.
         let local = r#"{"name":"Mara","text":"Private local"}"#
         let incoming = r#"{"name":"Mara","text":"CLI correction"}"#
         client.edit_for(mut s.c, other, "npc:mara", local)?

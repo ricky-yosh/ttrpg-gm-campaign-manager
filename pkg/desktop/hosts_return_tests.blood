@@ -32,7 +32,6 @@ test "J2-U.6 a remounted Activity owner cannot trap the workspace before reconci
     on(mut s, .Native(old, .Panel(1, .Close)), mut cmds)
     on(mut s, .Native(old, .Run), mut cmds)
     assert s.serial == stamp && cmds.is_empty() && s.c.panel.pinned
-    // No intervening materialize or workspace switch may be needed.
     s.query.set("Agent Activity")
     on(mut s, .Native(primary, .Run), mut cmds)
     assert panel(s) && has_panel(s, primary) && !has_panel(s, ticket(s, 2, copy))
@@ -85,8 +84,6 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
                     let _ = w.session.scene.step_with(s, mut shellHost, ui.OutlineText {}, replay_side)
                     assert s.hosts.queries.get_view(copy) is .Some(q) && q.value == "Ag"
                 }
-                // Close can arrive in the same turn, while the marked
-                // bytes exist only in the native scene.
                 w.session.scene.input_with(mut s, .Preedit { text:"はる", cursor_start:0, cursor_end:6 },
                     replay_side, command_input)
                 assert w.session.scene.eph.preedit is .Some(mark) && mark.field == w.session.scene.focused()
@@ -131,8 +128,6 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
             assert s.hosts.entries[1].phase == .Returning && !accepts(s, other)
             let moved = attempt_return(mut s, mut runner, 1, false)
             if query {
-                // A command belongs to its original window. The primary
-                // search has its own text and cannot receive this preedit.
                 assert !moved && accepts(s, other) && has_panel(s, other) && !panel(s)
                 assert s.notice.contains("composing") && s.hosts.entries[1].dock == 0
                 if route == "dock-query" { assert s.notice.contains("Dock") }
@@ -151,8 +146,6 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
                 runner.restore_slot(index, move side)
                 assert runner.send(mut s, 2, .Host(.Close(other)), on)
                 moved = attempt_return(mut s, mut runner, 1, false)
-                // A blocked Dock is canceled. A subsequent native Close
-                // may only restore the surviving original pane.
                 assert gmlayout.pane(s.layout, copy) == original && original != target
                 assert s.query.value == "Map" && !s.hosts.queries.contains(copy)
             }
@@ -192,8 +185,6 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
             assert runner.next(mut s, shell, draw, on)
             let main = s.hosts.entries[0]
             if route == "survivor" {
-                // A new preedit can arrive between the move and the
-                // first settled layout in the surviving window.
                 let .Some(at) = runner.find_slot(1) else { fail mismatch() }
                 let visible = runner.take_slot(at)
                 let .Some(root) = move visible else { fail mismatch() }
@@ -225,7 +216,6 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
             assert returned.session.scene.control(pin).is_some() && returned.session.scene.focused() == field
             assert returned.session.scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
             if marked {
-                // A moved record keeps its exact field, marked bytes and selection.
                 assert returned.session.scene.eph.preedit is .Some(mark) && mark.field == field &&
                     mark.cursor_start == 0 && mark.cursor_end == 6
                 assert std.text.from_utf8_slice(returned.session.scene.eph.preedit_text())? == "はる"
@@ -272,8 +262,6 @@ test "J2-U.6 composing in the original search defers an already queued detach" {
         assert s.hosts.entries.len() == 2 && s.hosts.entries[1].phase == .Opening
         assert runner.next(mut s, shell, draw, on) && runner.is_open(2)
         s.hosts.entries[1].handle = runner.window_handle(2)
-        // The GM uses the primary toolbar while Rune opens the hidden
-        // destination. The request has passed the earlier layout guard.
         let slot = runner.take_slot(index)
         let .Some(w) = move slot else { fail mismatch() }
         w.session.scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },

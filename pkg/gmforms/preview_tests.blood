@@ -514,8 +514,6 @@ test "J2-C.2 leave the reading line visible when the whole card fits below a sav
     assert above
     let y = card_y(p,1.0,space,above,118.0)
     assert y > anchor.bottom() && y+118.0 <= area.bottom()
-    // Do not move an already clear card. An enlarged summary still
-    // fits above, so it need not truncate in the smaller space below.
     assert card_y(p,1.0,space,above,34.0)+34.0 == space.bottom()
     assert card_y(p,1.0,space,above,225.0)+225.0 == space.bottom()
     p.focus = ui.Rect.new(16.0,480.0,410.0,32.0)

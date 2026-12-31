@@ -11,8 +11,6 @@ priv fn fill<M>(mut v: ui.View<M>, at: ui.Rect, color: ui.Color) {
     let _ = v.paint_rect(ui.PaintRect { at, fill: color })
 }
 
-/// End alignment keeps negative offsets under zoom without modifying the
-/// source texture. The outer canvas clips both image and geometric layers.
 priv fn image<M>(mut v: ui.View<M>, id: str, at: ui.Rect, texture: ui.ImageId) {
     styled_image(mut v,id,at,texture,ui.StyleId.none())
 }
@@ -40,7 +38,6 @@ priv fn parts<M>(mut v: ui.View<M>, t: Transform, pieces: Vec<structure.Part>) {
 priv fn grid<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
     if !s.grid { return }
     let pitch = s.board.map.gridSize.to_f64() * t.scale
-    // Decimate only the drawing. Snap and fog sampling always use exact geometry.
     while pitch < 8.0 { pitch *= 2.0 }
     let left = std.f32.max(0.0, at.x)
     let top = std.f32.max(0.0, at.y)
@@ -103,8 +100,6 @@ priv fn marker_caption(a: Marker) -> str {
     if a.hidden { "GM only · ${a.name}" } else { a.name.clone() }
 }
 
-// Keep a GM label attached to its own marker. On a tight board, use
-// the longer side with ellipsis instead of covering the marker itself.
 priv fn caption_box(c: Camera, at: ui.Rect, w: f32, h: f32, stamp: ui.Rect) -> ui.Rect {
     if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h || h > c.h { return ui.Rect.zero() }
     let left = at.x - 12.0
@@ -115,8 +110,6 @@ priv fn caption_box(c: Camera, at: ui.Rect, w: f32, h: f32, stamp: ui.Rect) -> u
     let x = if right >= width { at.x + 12.0 } else { left - width }
     let normal = ui.Rect.new(x, y, width, h)
     if !covers(normal, stamp) { return normal }
-    // Avoid obscuring the reveal and its outline. Do not move the pin,
-    // change hit tests or pan to make room.
     for top in [y, at.y - h - 12.0, at.y + 12.0] {
         if top < 0.0 || top + h > c.h { continue }
         for side in [x, left - width] {
@@ -133,10 +126,6 @@ priv fn marker_position(b: Board, t: Transform, i: u64) -> ui.Rect {
     box(t, p.x, p.y, 0.0, 0.0)
 }
 
-// Rasterize badge and caption bounds conservatively in screen space.
-// Four-point cells normally suffice. Cap each axis at 2048 cells even
-// on an oversized canvas. Neither query cost nor storage grows with
-// the number of overlapping badges in a cell.
 priv struct CaptionGrid {
     pitch: f32,
     cols: u64,
@@ -192,7 +181,6 @@ priv fn marker_labels<M>(mut v: ui.View<M>, s: State, t: Transform, stamp: ui.Re
     for i in 0..n {
         let _ = occupy(mut g,badge_box(marker_position(s.board,t,i),12.0),true)
     }
-    // Give selection first choice while retaining board indices for history.
     let selected = find(s.board,s.marker) ?? 0
     let font = gmstyle.appearance(s.theme, .Caption).font
     for k in 0..n {
@@ -233,8 +221,6 @@ priv fn comparison_space(candidate: ui.Rect, c: Camera, avoid: [ui.Rect; 8]) -> 
     true
 }
 
-// Keep the origin below its badge and destination above it if clear.
-// Move only labels. Preserve placement of the marker and its hit area.
 priv fn comparison_box(at: ui.Rect, c: Camera, w: f32, h: f32, anchor: f32, avoid: [ui.Rect; 8]) -> ui.Rect {
     if w > c.w || h > c.h { return ui.Rect.zero() }
     let centered = ui.Rect.new(at.x-w*0.5,anchor,w,h)
@@ -249,8 +235,6 @@ priv fn comparison_box(at: ui.Rect, c: Camera, w: f32, h: f32, anchor: f32, avoi
             if comparison_space(candidate,c,avoid) { return candidate }
         }
     }
-    // Last resort for clustered endpoints near an edge. Keep the
-    // text alongside the pin rather than overlapping a map control.
     let x = std.f32.clamp(centered.x,0.0,c.w-w)
     for y in [anchor,at.y+16.0,at.y-16.0-h] {
         let candidate = ui.Rect.new(x,y,w,h)
@@ -283,14 +267,10 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, l
         start.y+BEFORE_RADIUS.to_f32()+gap,avoid)
     let after = comparison_box(end,s.camera,v.measure_text("After",font)+2.0*gap,h,
         end.y-AFTER_RADIUS.to_f32()-gap-h,avoid)
-    // Never paint an ambiguous single endpoint or hide a real marker.
-    // Activity retains the exact coordinates even on a crowded canvas.
     if avoid[4].w == 0.0 || after.w == 0.0 { return }
     let (dark,light) = gmstyle.map_outline(s.theme)
     let layer = v.style(ui.Style { opacity })
     let ghost = v.open_stack("comparison-$id", ui.Box.fill().with_style(layer))
-    // Draw both contours inside the radii used by Follow. Neither one
-    // adds a hit target. Keep the destination marker's center clear.
     badge(mut v,t,a,token,ui.Color.clear(),dark,BEFORE_RADIUS.to_f32())
     badge(mut v,t,a,token,dark.with_alpha(0.18),light,BEFORE_RADIUS.to_f32()-2.0)
     badge(mut v,t,b,token,ui.Color.clear(),dark,AFTER_RADIUS.to_f32())
@@ -347,11 +327,8 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
         if labels[i].w > 0.0 {
             caption(mut v,s.theme,labels[i],a.id,name,style,false)
         } else {
-            // Preserve the private accessible name without drawing over a badge.
             let at = marker_position(s.board,t,i)
             if at.x < 0.0 || at.y < 0.0 || at.x >= camera.w || at.y >= camera.h { continue }
-            // Rune retains a named spacer as a noninteractive Group.
-            // Give it the badge footprint without text padding or ink.
             let badge = badge_box(at,9.0)
             v.stack(a.id, anchored(badge)) { mut v =>
                 v.spacer("label",.Fixed { pt:badge.w },.Fixed { pt:badge.h })

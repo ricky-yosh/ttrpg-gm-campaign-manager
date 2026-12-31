@@ -1,7 +1,5 @@
 namespace desktop;
 
-// A command that replaces its own focused node can leave the next field
-// offscreen. Drive a real runner, including its slot lease and focus queue.
 priv fn step_stats(mut s: State, mut r: ui.app.Runner<u64,Msg>, event: ui.Input)
     needs { ui.WindowHost, routing.Native } fails { contract.Problem } {
     let index = r.find_slot(1) ?? fail mismatch()
@@ -79,8 +77,6 @@ test "keyboard Edit and Cancel cross long NPC notes in a mounted narrow GM windo
         let name = editor.child("feature/1/name").child("line/0")
         visible_stat(s, mut r, name)?
         step_stats(mut s, mut r, .Commit { text:"Lantern", composed:false })?
-        // The user has moved on. A delayed, otherwise valid reveal from
-        // another record, composition or an earlier version cannot move it.
         for guard in ["record", "mount", "host", "revision", "trust", "composition", "focus"] {
             let step = ControlVisit { origin:ticket(s,1,s.active), recordBody:page, source:name, target:cancel,
                 generation:s.ctx.generation, revision:client.draft_revision(s.c,s.active) }
@@ -98,7 +94,6 @@ test "keyboard Edit and Cancel cross long NPC notes in a mounted narrow GM windo
             sibling_frame(mut s, mut r)
             visible_stat(s, mut r, name)?
         }
-        // A later explicit focus clear before the revealed draw must win.
         control_focus(mut s, mut r, ControlVisit { origin:ticket(s,1,s.active), recordBody:page,
             source:name, target:cancel, generation:s.ctx.generation, revision:client.draft_revision(s.c,s.active) })
         assert s.controlVisit.is_none()

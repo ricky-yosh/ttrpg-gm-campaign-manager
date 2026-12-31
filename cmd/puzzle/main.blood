@@ -6,7 +6,6 @@ priv extern service Mac {
     fn memory() -> i32 = "cgm_puzzle_memory"
 }
 
-/// One request at a time on the dedicated socket. Empty means clean EOF.
 priv fn read_frame(limit: u64) -> Option<str> needs { std.sys.Stdio } {
     let frame = std.bytes.Bytes.new()
     loop {

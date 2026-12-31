@@ -2,8 +2,6 @@ namespace engine
 
 priv fn art_denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
 
-/// An incomplete guard list cannot be used to probe whether an
-/// unadvertised ancestor exists, is locked, or has reached a limit.
 priv fn prepare_art(session: wire.Session, method: str, raw: str, rows: Map<str, contract.Row>)
     -> contract.Edit fails { contract.Problem } {
     match try maps.art_edit(method, raw, rows) {
@@ -21,9 +19,6 @@ priv fn prepare_art(session: wire.Session, method: str, raw: str, rows: Map<str,
     }
 }
 
-/// Keep the original action as well as the permission for the exact
-/// change Undo will make. Redo repeats the original action, including
-/// after a prior Undo/Redo pair. Self-inverse actions need no second rule.
 priv fn undo_art_action(original: str) -> str {
     match original {
         "layer.create" => "layer.remove"
@@ -46,8 +41,6 @@ priv fn require_art_change(data: wire.Session, original: str, inverse: str, id: 
     if !inverse.is_empty() { wire.require_access(data, inverse, id, field, version)? }
 }
 
-/// Authorization follows both the retained and current change, including
-/// source versions no longer referenced by a moved or detached placement.
 priv fn authorize_art(owner: Owner, session: wire.Session, method: str, mutation: Mutation)
     fails { contract.Problem } {
     let original = if mutation.target.is_empty() { method.clone() } else { history.operation(owner.stack, mutation.target) }
@@ -112,8 +105,6 @@ priv fn authorize_art(owner: Owner, session: wire.Session, method: str, mutation
         }
     }
     if admission && mutation.target.is_empty() {
-        // An exact retry can recover its receipt without reopening a file
-        // or installing bytes. Only an authorized new request needs upload.
         let put = edit.rows[0]
         wire.require_access(data, "media.upload", put.id, "", "0")?
         let source = decode<maps.Source>(put.body)?

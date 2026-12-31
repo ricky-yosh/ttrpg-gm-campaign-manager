@@ -1,7 +1,5 @@
 namespace wire;
 
-/// These grants come only from an owner-held policy. The caller cannot
-/// supply or extend them in hello, an edit, a page token or a receipt.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Rule {
@@ -18,8 +16,6 @@ pub struct Scope {
     pub rules: Vec<Rule> = [],
 }
 
-/// A full account has unrestricted targets, still subject to negotiation.
-/// A field grant never suffices for a whole-row read.
 pub fn full(session: Session) -> bool { !session.scope.restricted }
 
 pub fn allows(session: Session, operation: str, target: str, field: str, version: str) -> bool {
@@ -41,9 +37,6 @@ pub fn require_access(session: Session, operation: str, target: str, field: str,
     if !allows(session, operation, target, field, version) { fail contract.Problem { kind: "access.denied" } }
 }
 
-/// Private provenance, never a credential. A restricted principal ceases
-/// to exist with the owner that issued its proof. GM data may reconcile
-/// its own trusted Save after reconnect, without granting control.
 pub fn principal(session: Session) -> str {
     let gm = session.role == "gm" || session.role == "gm-data"
     let account = if gm { "gm" } else { session.caller.clone() }

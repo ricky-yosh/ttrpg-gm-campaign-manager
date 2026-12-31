@@ -1,7 +1,5 @@
 namespace gmstyle;
 
-/// The parent control owns both the action and its accessible name. Keep SF
-/// Symbols on Mac and let Rune resolve any symbol outside the Linux subset.
 pub fn symbol<M>(mut v: ui.View<M>, key: str, name: str, side: f32, ink: ui.Color) {
     if std.os.linux() && linux_mark(name) is .Some(mark) {
         v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
@@ -74,8 +72,6 @@ priv fn linux_mark(name: str) -> Option<Mark> {
     }
 }
 
-// Coordinates are on a 24 pt grid. Encircled marks scale their center
-// drawing independently to keep the stroke legible inside the outer ring.
 priv struct Pen {
     unit: f32,
     inset: f32 = 0.0,

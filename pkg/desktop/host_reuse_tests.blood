@@ -12,8 +12,6 @@ test "J2-U.6 a reused Rune window rejects old restores and callbacks through a l
         let cmds = ui.Cmds.new<Msg>()
         assert runner.send(mut s, 2, .Host(.Close(old)), on)
         assert attempt_return(mut s, mut runner, 1, false)
-        // Omit only the platform route call. Let Rune tear down its slot
-        // before the allocator chooses the same ID for the same editor.
         s.hosts.entries[1].phase = .Retired
         assert runner.send(mut s, 2, .Host(.Retire(ui.key("root"))), on)
         sibling_frame(mut s, mut runner)

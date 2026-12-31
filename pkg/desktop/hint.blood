@@ -1,7 +1,5 @@
 namespace desktop;
 
-// Only fixed command names, keyed by their exact private control paths.
-// In particular, never take a label from workspace or document content.
 priv fn hint_target(s: State, id: ui.Id) -> bool {
     if id.is_none() || !s.safe || !s.ctrl.trusted || s.c.isolated || s.c.shielded ||
         layout_pending(s) || canvas_focus(s) || s.closeAsked || s.askEditor != 0 ||
@@ -42,8 +40,6 @@ priv fn hint_feedback(mut s: State, scene: ui.Scene<Msg>, focused: bool, now: u6
 
 priv fn draw_hint(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     if !hint_target(s, s.hint.target) { return }
-    // Use only the workspace stack. Even a toolbar trigger cannot cover
-    // Pause, Blank, Stop or the status bar.
     let bounds = layout_frame(s)
     let area = ui.Rect.new(0.0, workspace_insets(s).top, bounds.w, bounds.h)
     gmstyle.hint_overlay(mut v, t, s.hint, area)

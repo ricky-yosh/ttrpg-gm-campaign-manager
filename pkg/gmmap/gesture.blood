@@ -113,8 +113,6 @@ priv fn move_call(cmd: maps.Move) -> gmview.Effect {
     .Call { method, params: std.json.encode(cmd), key: cmd.key.clone() }
 }
 
-/// Take the local gesture before doing anything fallible. A second Up cannot
-/// resubmit it, even if the owner is still reconciling the first operation.
 priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample) -> gmview.Effect fails { contract.Problem } {
     if map_tool(s.tool) { return release_art(mut s, c, ctx, p)? }
     let valid = current(s, c, ctx) && inside(s.board.map, p)

@@ -8,8 +8,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-// Rune retains the actual NSWindow for the surrounding autorelease pool.
-// Pure routing tests do not link Rune and must never resolve an app window.
 __attribute__((weak, noinline)) void *blood_mac_nswindow(uint64_t handle) {
     (void)handle;
     return NULL;
@@ -47,9 +45,6 @@ static id inputFilter;
 static NSMutableArray *workspaceTokens, *windowTokens;
 static uint32_t boundSession;
 
-// Launcher and GM processes may share a private screen. No peer can take
-// that screen for a player, or open over an existing audience cover. Locks
-// carry no text or authority and close automatically on process exit.
 static bool claim(NSString *key, bool player) {
     if (!key || claims[key]) return false;
     char directory[PATH_MAX];
@@ -102,8 +97,6 @@ static bool current(uint64_t revision) {
         !atomic_load(&changing) && revision && revision == atomic_load(&epoch);
 }
 
-// Public output stays opaque black. A hidden private content view also
-// withdraws the view's accessibility subtree and blocks new input.
 static void conceal(CGMHost *host) {
     NSWindow *w = host.window;
     w.contentView.hidden = YES;
@@ -132,8 +125,6 @@ static void invalidate(void) {
 
 static void changed(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *context) {
     (void)context;
-    // Core Graphics may call off the UI thread. Remember disconnects even
-    // when replug completes before the next full AppKit enumeration.
     if (flags & kCGDisplayRemoveFlag) {
         @autoreleasepool {
             @synchronized (CGMHost.class) { [removedIDs addObject:@(display)]; }
@@ -148,8 +139,6 @@ static bool contained(NSWindow *w, NSScreen *s) {
         w.backingScaleFactor == s.backingScaleFactor;
 }
 
-// A setup hint may only identify the location of a neutral prompt. Record
-// it after an isolated GM host is actually shown, never in hidden probes.
 static void rememberIsolated(CGMHost *host) {
     if (host.player || !current(validated) || NSScreen.screens.count != 1 ||
         !host.window.visible || host.window.contentView.hidden || !host.window.isKeyWindow ||
@@ -175,8 +164,6 @@ static void windowChange(NSNotification *n) {
             [n.name isEqual:NSWindowWillExitFullScreenNotification]) host.switching = YES;
         if ([n.name isEqual:NSWindowDidEnterFullScreenNotification] ||
             [n.name isEqual:NSWindowDidExitFullScreenNotification]) host.switching = NO;
-        // Prevent even transient drag/resize exposure. Recheck after native
-        // tracking ends; never infer safety from the old screen or the title.
         bool transition = host.switching || ((host.moving || host.resizing) &&
             privateScreens.count != NSScreen.screens.count);
         if (transition || !current(validated) || !contained(w, w.screen) ||
@@ -212,8 +199,6 @@ static bool observe(void) {
             }]];
     }
     nc = NSNotificationCenter.defaultCenter;
-    // Cancel leaves work concealed. Returning to the app, or Command-R
-    // while it remains frontmost, explicitly retries without a cable change.
     [windowTokens addObject:[nc addObserverForName:NSApplicationDidBecomeActiveNotification
         object:NSApp queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
             (void)n;
@@ -281,8 +266,6 @@ void cgm_route_close(void) {
 static uint32_t session(void) {
     NSDictionary *d = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     NSNumber *user = d[(__bridge NSString *)kCGSessionUserIDKey];
-    // The optional console-set number is absent on modern desktops. Bind
-    // the inherited login session as well as the active, logged-in console.
     auditinfo_addr_t audit = {};
     if (!user || user.unsignedIntValue != getuid() ||
         ![d[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue] ||
@@ -314,7 +297,6 @@ uint64_t cgm_route_screens(Screen *out, uint64_t capacity) {
         NSArray<NSScreen *> *screens = NSScreen.screens;
         CGDirectDisplayID online[4], active[4];
         uint32_t count = 0, awake = 0;
-        // The fourth entry is a refusal sentinel. Never truncate to a supported setup.
         if (CGGetOnlineDisplayList(4, online, &count) || CGGetActiveDisplayList(4, active, &awake) ||
             count != screens.count || count != awake || !count || count > capacity ||
             screenID(screens[0]) != CGMainDisplayID()) return 0;
@@ -390,8 +372,6 @@ static bool place(NSWindow *win, NSScreen *screen, NSRect frame) {
     return contained(win, screen) && NSContainsRect(area, win.frame);
 }
 
-// A remembered hardware identity locates a neutral confirmation only. Never
-// infer a private role from the main screen, a window title, or a rectangle.
 int32_t cgm_route_setup(uint64_t revision, uint64_t handle) {
     @autoreleasepool {
         if (!current(revision) || privateScreens.count) return 0;
@@ -411,8 +391,6 @@ int32_t cgm_route_setup(uint64_t revision, uint64_t handle) {
         }
         NSString *key = identity(candidate);
         if (!key || !claim(key, false)) return 0;
-        // An isolated, built-in panel is the bootstrap surface. External
-        // screens and cold multimonitor starts always need explicit setup.
         if (recovery || screens.count != 1 || !CGDisplayIsBuiltin(screenID(candidate))) {
             NSAlert *alert = [[NSAlert alloc] init];
             alert.messageText = @"Use this display for private GM work?";
@@ -476,8 +454,6 @@ int32_t cgm_route_bind(uint64_t revision, uint64_t handle, uint64_t generation, 
     }
 }
 
-// The local layout is read only after the owner supplies campaign identity.
-// Apply its private placement while covered, then require a new full guard.
 int32_t cgm_route_restore(uint64_t revision, uint64_t handle, uint64_t generation, uint32_t display,
                           int32_t x, int32_t y, int32_t width, int32_t height) {
     @autoreleasepool {
@@ -506,8 +482,6 @@ int32_t cgm_route_assign(uint64_t revision, uint32_t display, int32_t role) {
         if (role == 1 && privateScreens.count >= 2) return 0;
         if (role != 0 && ([privateScreens containsObject:key] || [audience isEqual:key])) return 0;
         if (role == 2) {
-            // Check now for useful feedback. The player independently
-            // acquires an exclusive claim before it can reveal black.
             if (!claim(key, true)) return 0;
             unclaim(key);
             audience = key;
@@ -523,8 +497,6 @@ int32_t cgm_route_assign(uint64_t revision, uint32_t display, int32_t role) {
             }
             if ([audience isEqual:key]) audience = nil;
         }
-        // Do not consume a simultaneous native invalidation as if it had
-        // validated this role. Roll back new grants and leave removals safe.
         uint64_t expected = revision;
         if (!current(revision) || !atomic_compare_exchange_strong(&epoch, &expected, revision + 1)) {
             if (role == 2) audience = nil;
@@ -655,8 +627,6 @@ int32_t cgm_route_session_lost(void) {
     return NSThread.isMainThread && sessionLost;
 }
 
-// Validate the specific origin, not just the existence of another safe
-// private window. A hidden or minimized peer may not initiate new work.
 static NSWindow *verifiedPrivate(uint64_t handle, uint64_t generation) {
     if (!current(validated)) return nil;
     CGMHost *host = hosts[@(handle)];
@@ -672,7 +642,6 @@ int32_t cgm_route_available(uint64_t handle, uint64_t generation) {
     return verifiedPrivate(handle, generation) != nil;
 }
 
-// Accessibility actions additionally require the current key window.
 NSWindow *cgm_route_private_window(uint64_t handle, uint64_t generation) {
     NSWindow *w = verifiedPrivate(handle, generation);
     return w.isKeyWindow ? w : nil;

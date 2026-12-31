@@ -1,7 +1,5 @@
 namespace gmlayout;
 
-/// The private arrangement contains only identifiers and presentation choices.
-/// Input, authority and editor state live with the desktop's editor instances.
 @derive(Copy, std.Eq, std.Json)
 pub enum Kind { Records, Map, Puzzle, Table, Settings }
 
@@ -80,7 +78,6 @@ pub struct Detached {
     pub selected: u64,
 }
 
-/// Flat references keep a damaged on-disk tree from causing recursive decoding.
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Tree {

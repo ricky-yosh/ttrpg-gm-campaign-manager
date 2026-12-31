@@ -14,7 +14,6 @@ priv fn queue_inspect(mut f: InspectDesk, move msg: gmmap.Msg, move cmds: ui.Cmd
     cmds
 }
 
-// Obtain the opaque link from the saved token's actual keyboard action.
 priv fn inspect_desk() -> InspectDesk fails { contract.Problem } {
     let s = editor_pair()?
     s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1",

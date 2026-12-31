@@ -53,8 +53,6 @@ priv fn visit(t: Tree, node: u64, depth: u64, mut used: Set<u64>) -> bool {
     false
 }
 
-/// Validate all ownership, reachability and return paths before swapping trees.
-/// Detached origins may refer to retired nodes, but never confer access to them.
 pub fn valid(t: Tree) -> bool {
     if t.next > 1_000_000_000 || t.spaces.is_empty() || t.spaces.len() > 64 ||
         t.panes.len() > 256 || t.splits.len() > 255 || t.detached.len() > 64 ||

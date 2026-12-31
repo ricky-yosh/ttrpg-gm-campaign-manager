@@ -29,8 +29,6 @@ priv fn link_stamp(binding: str, t: Ticket) -> str {
     "$binding/${t.host}/${t.generation}/${t.editor}/${t.mount}"
 }
 
-// Escape and loss of authority must reach a card in a visible split even
-// when the caret and command dispatch still belong to another editor.
 priv fn dismiss_link(mut s: State) -> bool {
     let owner = s.links.owner
     s.links.owner = Ticket {}
@@ -65,8 +63,6 @@ priv fn clipped(a: ui.Rect, b: ui.Rect) -> ui.Rect {
     ui.Rect.new(x, y, w, h)
 }
 
-// Include only the short gap joining the actual link and card. A second
-// trigger underneath the card must not open as the pointer crosses it.
 priv fn over_link_card(scene: ui.Scene<Msg>, layer: ui.Id, anchor: ui.Rect) -> bool {
     if !(scene.eph.pointer is .Hovers) { return false }
     let .Some(card) = scene.rect_of(layer.child("link-layer").child("card")) else { return false }
@@ -87,8 +83,6 @@ priv struct LinkPane {
     input: gmforms.PreviewInput,
 }
 
-// Scope IDs include the editor, so all visible triggers on the key host
-// can share a single native action pass. Retain no record data in AppKit.
 priv fn link_pane(forms: gmforms.State, scene: ui.Scene<Msg>, origin: Ticket, area: ui.Rect,
                   stamp: str, now: u64, over: bool, mut ids: Vec<u64>) -> LinkPane {
     let body = scene.rect_of(gmforms.link_body(forms)) ?? ui.Rect.zero()
@@ -114,8 +108,6 @@ priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, lay
     let previous = s.active
     if !exchange(mut s, pane.origin.editor) { return }
     defer { let _ = exchange(mut s, previous) }
-    // capture_fields updates typing after this pass. Use the current
-    // scene's field for Back, even on the first frame after a focus change.
     if previous == s.active && gmforms.owns_focus(s.forms, s.c, scene.focused()) {
         pane.input.field = scene.focused()
     }
@@ -138,8 +130,6 @@ priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, lay
     let caretLine = clipped(scene.rect_of(field) ?? ui.Rect.zero(), bounds)
     let text = gmforms.reading_text(s.forms)
     let prose = if text.is_none() { ui.Rect.zero() } else { clipped(scene.rect_of(text) ?? ui.Rect.zero(),bounds) }
-    // Clip the trigger to its scrolled body but let the card use the
-    // editor's full height. The host can also contain unrelated panes.
     let tile = scene.rect_of(layout_parent(pane.origin.editor)) ?? bounds
     let place = gmforms.Placement { area, pane:clipped(area,tile), anchor, focus, caretLine, prose, center }
     if !node.is_none() && s.links.place != place { s.changed = true }
@@ -223,8 +213,6 @@ priv fn preview_data(mut s: State, mut link: gmdata.Link, binding: str) {
         if before != gmforms.selected(s.forms) {
             s.links.landing = gmforms.take_focus(mut s.forms)
             refresh(mut s)
-            // This Open completed outside dispatch. A pointer visit has
-            // no focus command to bind the new tab before the next save.
             bind_editor(mut s)
         }
     }
@@ -241,8 +229,6 @@ priv fn route_link(mut s: State, mut cmds: ui.Cmds<Msg>) fails { contract.Proble
     if !current_link_host(s) || !client.ready(s.c) || client.composing(s.c, visit.editor) ||
         (!visit.returning && client.draft(s.c, visit.editor, visit.target).is_none()) { fail issue("conflict.version") }
     let crossing = gmlayout.host(s.layout, visit.editor) != s.links.owner.host
-    // Focus effects target the window that dispatched the command. A
-    // different window must restore the final field in its own Rune scene.
     let activation = ui.Cmds.new<Msg>()
     if !link_destination(mut s, visit.editor, mut activation) { fail issue("conflict.version") }
     gmforms.visit_link(mut s.forms, mut s.c, s.ctx, visit)?
@@ -255,9 +241,6 @@ priv fn route_link(mut s: State, mut cmds: ui.Cmds<Msg>) fails { contract.Proble
 }
 
 priv fn dispatch_link(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
-    // A same-editor Open finishes in the data turn, outside a Rune
-    // command callback. Consume the focus request once, on its own
-    // still-authorized host. Never retry it on a later visit.
     if s.links.landing.take() is .Some(back) {
         let host = s.links.owner.host
         if current_link_host(s) { let _ = r.send(mut s, host, .Host(.Focus(back)), on) }

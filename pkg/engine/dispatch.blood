@@ -150,8 +150,6 @@ priv fn perform(mut owner: Owner, session: wire.Session, method: str, raw: str, 
     read(mut owner, session, method, raw, nowMs)?
 }
 
-/// Only closed error kinds reach the local diagnostic sink. Fencing the
-/// database precedes logging. Unknown outcomes require recovery by receipt.
 pub fn dispatch(mut owner: Owner, session: wire.Session, method: str, params: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
     needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log } fails { contract.Problem } {

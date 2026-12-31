@@ -28,8 +28,6 @@ priv fn child(parent: std.os.DirFd, name: str, create_dir: bool) -> std.os.DirFd
     parent.open_dir_at_nofollow(name)?
 }
 
-/// Follow no symlinks, even in an override's parent. Only the final state root and
-/// its diagnostics directory may be created on opt-in or capture.
 pub fn state_directory(root: str, writing: bool) -> std.os.DirFd
     needs { std.os.Libc } fails { std.os.Errno }
 {
@@ -64,8 +62,6 @@ priv fn directory(root: str, writing: bool) -> std.os.DirFd
     log
 }
 
-/// A wedged writer must not block an owner indefinitely. All users pin the same
-/// directory for the duration of a read, prune or append. Closing it drops the lock.
 priv fn lock(dir: std.os.DirFd, writing: bool) needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
     let flags = std.os.LOCK_NB | (if writing { std.os.LOCK_EX } else { std.os.LOCK_SH })
     let start = std.sys.Clock.now()
@@ -177,8 +173,6 @@ priv fn update(root: str, failure: Option<Failure>)
     discard_pending(dir)?
     defer discard_pending(dir)?
     write_pending(dir, json)?
-    // Slot zero is always newest, even for a burst within one coarse hour.
-    // A crash during the descending renames can leave a gap, never a partial record.
     for offset in 1..LIMIT {
         let index = LIMIT - offset
         dir.rename_at_bytes("${index - 1}.json", dir, "$index.json") catch {
@@ -203,7 +197,6 @@ priv layer Live: Log needs { std.os.Libc, std.sys.Clock, std.os.UnameSys, Produc
     }
 
     fn capture(failure: Option<Failure>) {
-        // No raw fallback and no change to the original save result.
         capture_if_enabled(failure) catch { std.os.Errno { .. } => return }
     }
 

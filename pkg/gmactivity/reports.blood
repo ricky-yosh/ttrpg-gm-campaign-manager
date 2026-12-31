@@ -30,8 +30,6 @@ priv fn perform(mut reports: Reports, move request: Request)
     }
 }
 
-/// Only explicit window actions do local I/O. A routing failure invalidates
-/// the entire inspector, including any queued action and any prior error.
 pub fn service(mut s: State, confirmed: bool) -> bool needs { diagnostics.Log } {
     if !confirmed {
         let changed = s.access.open || s.reports.open || s.confirm.is_some()

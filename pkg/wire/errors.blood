@@ -57,7 +57,6 @@ priv fn decode_error(raw: str) -> contract.Problem fails { contract.Problem } {
     contract.Problem { kind: body.data.kind, current: body.data.current, affected: body.data.affected }
 }
 
-/// Never reflect untrusted parse text, details, or malformed request IDs.
 pub fn error(id: str, problem: contract.Problem) -> str {
     let body = ErrorBody {
         code: code(problem.kind), message: message(problem.kind),

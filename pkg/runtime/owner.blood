@@ -9,7 +9,6 @@ pub fn start(path: str)
     run(mut server, mut host)?
 }
 
-/// Ownership locks enclose the whole database lifetime, including failures.
 pub fn run<H: Host>(mut server: ipc.Server, mut host: H)
     needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
     fails { contract.Problem } {
@@ -45,7 +44,6 @@ priv fn serve_loop<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut
     let deadline = ipc.now_ms().saturating_add(HELLO_MS)
     let attached = false
     while true {
-        // ipc.next rechecks both locks and gives trusted disconnects priority.
         let delay: u64 = if clients.output.is_empty() && queue.waiting.is_none() { 100 } else { 2 }
         let event = ipc.next(mut server, delay)?
         if event.kind == "stop" { return }
@@ -96,8 +94,6 @@ priv fn disconnected(mut clients: Sessions, mut server: ipc.Server, mut owner: e
     }
 }
 
-// IPC schedules inherited controls and ACKs ahead of ordinary sockets.
-// A queued release or ACK must not outrun loss of its paired GM data link.
 priv fn expire_data_links(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner)
     needs { ipc.Native, puzzlerun.Native } {
     let stale: Vec<u64> = []
@@ -120,7 +116,6 @@ priv fn player_event(mut clients: Sessions, mut server: ipc.Server, mut owner: e
     if event.kind == "frame" {
         let ack = try engine.ack(mut owner, event.frame, now)
         if ack.is_ok() { return }
-        // A delayed ACK for a different generation cannot end the current one.
         if ack is .Err(e) {
             if e.kind == "conflict.version" && engine.player_active(owner) { return }
         }
@@ -143,8 +138,6 @@ priv fn safety(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.
     }
 }
 
-// An ACK can unblock one pending sample. A rejected release or a detached
-// data connection can also enqueue a cancellation without a successful RPC.
 priv fn forward(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner) -> bool needs { ipc.Native } {
     if engine.supersedes(owner) { retire_images(mut clients) }
     let output = engine.take_output(mut owner)

@@ -37,7 +37,6 @@ test "UX-57 solo Map uses the private canvas and Esc restores the same layout" {
     assert scene.rect_of(ui.key("root").child("status")).is_none()
     scene.input_with(mut s,.Focus(canvas),command_view,command_input)
     let camera = gmmap.bookmark(s.board)
-    // An offscreen event can add the private cue, never restore chrome.
     s.ctx.frame.quiet = true
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
@@ -88,8 +87,6 @@ test "UX-57 cancel the command, a gesture and stale exit before leaving Focus" {
     assert s.layout.focus && !gmmap.focus_idle(s.board)
     scene.input_with(mut s,.Key {key:.Escape},command_view,command_input)
     assert s.layout.focus && gmmap.focus_idle(s.board)
-    // A current Escape should dismiss the open picker. A delayed
-    // Exit from its predecessor must not turn off Focus.
     layout_update(mut s,.Menu(.Navigation),mut cmds)
     assert layout_pending(s) && !canvas_focus(s)
     on(mut s,.Native(ticket,.Placement(original,.Focus)),mut cmds)

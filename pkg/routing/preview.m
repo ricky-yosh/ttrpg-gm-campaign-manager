@@ -1,8 +1,6 @@
 #import <AppKit/AppKit.h>
 
 // Rune declares nodeId on its internal UiA11yElement in ui/mac/a11y_mac.m.
-// Leave AXPress (Open) to Rune. Preview is an independent action on the
-// existing element, never another focus stop or a retained Blood callback.
 @protocol CGMLinkView <NSObject>
 @property(nonatomic, readonly) uint64_t shellHandle;
 @end
@@ -50,8 +48,6 @@ static uint64_t updateLinkActions(uint64_t handle, uint64_t generation, uint64_t
     }
     NSMutableDictionary *visible = [NSMutableDictionary dictionaryWithCapacity:count];
     for (uint64_t i = 0; i < count; i++) visible[@(ids[i])] = NSNull.null;
-    // Rune's Metal view owns the AX tree. The content view also contains
-    // sibling backdrop views whose accessibility hierarchy is unrelated.
     for (NSView<CGMLinkView> *view in window.contentView.subviews) {
         if ([view respondsToSelector:@selector(shellHandle)] && view.shellHandle == handle)
             expose(view.accessibilityChildren, visible);

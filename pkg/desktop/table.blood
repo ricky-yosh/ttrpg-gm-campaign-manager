@@ -109,8 +109,6 @@ priv fn settled(x: presenter.Status) -> bool {
     !x.pending && x.gesture == 0 && (x.mode == "blank" || x.mode == "running" || x.mode == "paused")
 }
 
-// A preflight route can be installed while the last owner reply still
-// says stopped. Inspect only from truly off or a settled presentation.
 priv fn player_off(x: presenter.Status, routed: bool) -> bool {
     x.mode == "stopped" && !routed && !x.pending && x.gesture == 0
 }
@@ -206,7 +204,6 @@ priv fn complete_picture(picture: Picture) -> bool {
 }
 
 priv fn read_part(s: presenter.Status, method: str, stage: str, picture: Picture, exposed: bool) -> Option<Request> {
-    // The last reply can arrive a turn before the window uploads the verified image.
     if complete_picture(picture) { return .None }
     let part = presenter.Read { generation: s.generation.clone(), stage: stage.clone(), offset: picture.pixels.len(), exposed }
     .Some(Request { method: method.clone(), params: std.json.encode(part) })
@@ -248,8 +245,6 @@ priv fn preview(mut t: Table, reply: gmview.Reply) fails { contract.Problem } {
     } else { fail mismatch() }
 }
 
-/// Keep the previous confirmed texture until the receiver identifies the
-/// actual publication. Pause can win either side of a pending swap.
 priv fn applied(mut t: Table, s: presenter.Status) {
     if s.frame != t.current.frame || s.live != t.current.live {
         retire(mut t.retired, mut t.live)

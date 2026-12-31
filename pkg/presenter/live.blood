@@ -1,7 +1,5 @@
 namespace presenter;
 
-/// Private Stage input and GM status only. Empty bounds mean the entire
-/// fog raster. Otherwise use sorted, maximal [row, first, end) spans.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct LiveScope {
@@ -11,10 +9,6 @@ pub struct LiveScope {
     pub bounds: Vec<Vec<u64>> = [],
 }
 
-/// Only the inherited GM control channel may send this envelope. Gesture
-/// is the Begin decision sequence. Host is the main editor ticket
-/// (host.generation.editor.mount). Keep the same ticket, key and
-/// settled frame throughout. Absolute map positions, no pixels or labels.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Gesture {

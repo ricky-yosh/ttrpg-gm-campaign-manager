@@ -20,7 +20,6 @@ priv fn os_major() -> u64 needs { std.os.UnameSys, ProductVersion } {
         let name = std.os.UtsName { bytes: [0; 1536] }
         let rc = std.os.UnameSys.uname(mut name)
         if rc != 0 { return 0 }
-        // Linux uname.release is the third 65-byte field. Discard all but kernel major.
         return major_number(name.bytes[130..195])
     }
     let buffer: [u8; 64] = [0; 64]

@@ -14,9 +14,6 @@ priv fn plans_content(s: State) -> ui.Id {
     gmauthor.content(s.author,layout_parent(s.active).child("workspace").child("forms"))
 }
 
-// Only follow an explicit plan Tab or statblock action. Scroll once,
-// then require a presented, admitted control in the same editor. Never
-// focus a changed host or invoke the action attached to the control.
 priv fn visit_control(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, routing.Native } {
     let .Some(step) = s.controlVisit.take() else { return }
     if !s.safe || !routing.guard() || !origin_available(s,step.origin) { return }
@@ -44,8 +41,6 @@ priv fn control_focus(mut s: State, mut r: ui.app.Runner<u64, Msg>, move step: C
             w.session.scene.eph.input_grip.is_some() { return }
         let focused = w.session.scene.focused()
         if record {
-            // Rune clears focus when a replacement is not yet visible. Any
-            // other control the GM has since entered takes precedence.
             if !focused.is_none() && focused != step.source && focused != step.target { return }
         } else if focused != step.source || !w.session.scene.focus_visible() { return }
         let panel = if record { step.recordBody } else { plans_content(s) }
@@ -56,8 +51,6 @@ priv fn control_focus(mut s: State, mut r: ui.app.Runner<u64, Msg>, move step: C
                 s.controlVisit = .Some(move step)
                 return
             }
-            // Rune defers this one focus request to the revealed draw. Do
-            // not queue a second visit that could undo a later focus clear.
         } else if w.session.scene.control(step.target).is_none() { return }
         if focused == step.target { return }
     } else { return }

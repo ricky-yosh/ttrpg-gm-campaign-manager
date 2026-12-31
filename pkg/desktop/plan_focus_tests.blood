@@ -27,8 +27,6 @@ priv fn key_frame(mut s: State, mut r: ui.app.Runner<u64,Msg>, event: ui.Input, 
     assert s.controlVisit.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
 }
 
-// Walk ordinary runs as well as the larger gaps at captions. Focus must
-// be on the exact field, never only somewhere within the inspector.
 priv fn walk_form(mut s: State, mut r: ui.app.Runner<u64,Msg>, page: str, tool: str, fields: Vec<str>)
     needs { ui.WindowHost,routing.Native } fails { contract.Problem } {
     let cmds = ui.Cmds.new<Msg>()
@@ -56,8 +54,6 @@ priv fn walk_form(mut s: State, mut r: ui.app.Runner<u64,Msg>, page: str, tool: 
     assert client.draft_serial(s.c) == serial && gmauthor.dirty(s.author)
 }
 
-// Use a focused Rune window. An unfocused host must never accept a deferred
-// keyboard request just because its editor and layout IDs still match.
 test "J2-U.7 a long Plans review and grouped map inputs keep keyboard stops visible in both directions" {
     provide { ui.WindowHost,routing.Native } {
         let s = arranged()?

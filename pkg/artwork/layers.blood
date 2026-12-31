@@ -1,7 +1,5 @@
 namespace artwork;
 
-/// An opaque destination needs only three linear channels. At the maximum
-/// canvas size this scratch plane is 48 MiB. Retain no decoded source cache.
 priv struct Plane {
     width: u64,
     height: u64,
@@ -45,9 +43,6 @@ priv fn intersection(plane: Plane, x: u64, y: u64, width: u64, height: u64) -> s
     structure.Rect { x: left, y: top, width: std.num.max(left, right) - left, height: std.num.max(top, bottom) - top }
 }
 
-/// Canonical cache installation validates the digest and every alpha
-/// sample. Recheck the exact layout here without rescanning a map-sized
-/// source for each viewport tile. Public construction always uses matching.
 priv fn cached_source(bytes: [u8], width: u64, height: u64) -> Source fails { contract.Problem } {
     if bytes.len() < 16 || !std.bytes.eq(bytes[0..8], contract.RGBA_TAG) { return matching(bytes, width, height)? }
     dimensions(width, height)?
@@ -150,8 +145,6 @@ priv fn include_layer(rows: Map<str, contract.Row>, stack: maps.Tree, id: str, p
     true
 }
 
-/// Reversing the front-first preorder finishes the entire back subtree
-/// before the next sibling. No grouping boundary rounds or flattens pixels.
 priv fn draw_stack(rows: Map<str, contract.Row>, stack: maps.Tree, selected: Vec<str>, public: bool,
     mut plane: Plane, mut deps: Map<str, str>, cache: Map<str, Vec<u8>>,
     read: str -> Result<Vec<u8>, contract.Problem>) fails { contract.Problem } {
@@ -199,7 +192,6 @@ priv fn draw_stack(rows: Map<str, contract.Row>, stack: maps.Tree, selected: Vec
     }
 }
 
-/// A private GM overlay never depends on eligibility or changes it.
 pub fn composite(rows: Map<str, contract.Row>, id: str, mut image: Raster,
     read: str -> Result<Vec<u8>, contract.Problem>) fails { contract.Problem } {
     let plane = art_plane(image)?
@@ -208,8 +200,6 @@ pub fn composite(rows: Map<str, contract.Row>, id: str, mut image: Raster,
     art_rgb(plane, mut image)
 }
 
-/// A private viewport reuses the tree and verified canonical bytes from
-/// one installed revision. Missing visible media leaves its old image intact.
 pub fn composite_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64, top: u64,
     mut image: Raster, assets: Map<str, Vec<u8>>) fails { contract.Problem } {
     private_region(rows, stack, left, top, mut image, assets, [], [])?
@@ -233,8 +223,6 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
     }
 }
 
-/// The GM may supply a neutral backing color, verified underlay and saved
-/// repairs for a native-pixel viewport. Convert back to sRGB only once.
 pub fn private_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64, top: u64,
     mut image: Raster, assets: Map<str, Vec<u8>>, underlay: [u8], parts: Vec<structure.Part>)
     fails { contract.Problem } {
@@ -257,8 +245,6 @@ pub fn private_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64,
     art_rgb(plane, mut image)
 }
 
-/// Preserve the underlay's linear precision beneath transparent uses.
-/// Structural repairs are opaque at native scale and remain below the tree.
 priv fn layered_base(rows: Map<str, contract.Row>, id: str, m: maps.MapRecord, omitImage: bool,
     selected: Vec<str>, parts: Vec<structure.Part>, mut deps: Map<str, str>,
     read: str -> Result<Vec<u8>, contract.Problem>) -> Raster fails { contract.Problem } {

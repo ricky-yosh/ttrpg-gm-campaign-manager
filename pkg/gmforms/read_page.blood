@@ -1,10 +1,6 @@
 namespace gmforms;
 
-// A reading spread is local to one form. Keep its child scopes and
-// single scroll owner stable when it folds into a narrow pane.
 priv fn session_page(s: State) -> bool {
-    // Delete suspends the fields, not the page. Cancel restores them
-    // without opening the directory or replacing the current form.
     let k = kind(s.form.base.id)
     s.form.page != .Fields && (k == "session" || k == "note")
 }

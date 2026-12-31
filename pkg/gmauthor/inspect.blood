@@ -1,7 +1,5 @@
 namespace gmauthor;
 
-/// This private inspection copy is never part of a proposal, Save or Stage.
-/// Lift all children of a roof with it so a mounted part cannot float.
 priv fn lift(s: State, id: str) -> Vec<structure.Part> fails { contract.Problem } {
     let .Some(row) = s.current else { fail invalid() }
     let .Some(scene) = s.scene.clone() else { fail invalid() }

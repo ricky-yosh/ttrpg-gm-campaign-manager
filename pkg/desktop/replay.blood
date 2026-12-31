@@ -1,7 +1,5 @@
 namespace desktop;
 
-// A Map replay is private navigation. It cannot span workspaces, hand an
-// editor to another native host or consume a pending text composition.
 priv fn replay_ready(s: State) -> bool {
     s.safe && s.ctrl.trusted && client.ready(s.c) && !s.c.shielded && !s.c.isolated &&
         !layout_composing(s) && s.table.motion.tool.is_empty()
@@ -27,8 +25,6 @@ priv fn remember_map(mut s: State) {
     if space != 0 { s.lastMap.insert(space, s.active) }
 }
 
-// 0 opens one new tab on request. More than one restored Map without
-// a known last choice is ambiguous. Let the GM pick a tab before retrying.
 priv fn map_destination(s: State, activity: bool) -> Option<u64> {
     if activity && gmactivity.replay_editor(s.activity) is .Some(id) &&
         has_return(s, 1, id) && local_map(s, id) { return .Some(id) }
@@ -57,8 +53,6 @@ priv fn show_map(mut s: State, port: Port, id: str) fails { contract.Problem } {
     defer { if activity && !completed { gmactivity.stop_replay(mut s.activity) } }
     if !replay_ready(s) || !accepts(s, origin) || !layout_access(s, s.active) ||
         s.unavailable || s.tab == .Import || (activity && host != activity_host(s)) { fail blocked() }
-    // A private detached Records window owns only its current editor.
-    // A local link there cannot raise or alter the primary GM workspace.
     let choice: Option<u64> = if host == 1 { map_destination(s, activity) } else { .Some(s.active) }
     let .Some(destination) = choice else {
         s.notice = "Select a Map tab in this workspace, then choose Show on Map again."
@@ -70,8 +64,6 @@ priv fn show_map(mut s: State, port: Port, id: str) fails { contract.Problem } {
     let target = gmlayout.binding(s.layout, s.active)
     let previous = if destination == 0 { 0 } else { replay_tab(s, destination) }
     if destination == 0 {
-        // Validate before adding a tab. A removed map must leave the
-        // source tab, its camera and the rest of the layout untouched.
         if !gmmap.available(s.c, id) || !gmlayout.add(mut s.layout, gmlayout.current_pane(s.layout),
             gmlayout.Binding { kind:.Map, target:id.clone() }) { fail blocked() }
         materialize(mut s)
@@ -102,8 +94,6 @@ priv fn map_return(s: State, host: u64, editor: u64) -> bool {
     accepts(s, ticket(s, host, editor)) && has_return(s, host, editor)
 }
 
-// Check the destination before activating a hidden tab. A delayed callback
-// must not reuse the editor ID after a detach, dock or native host change.
 priv fn has_return(s: State, host: u64, editor: u64) -> bool {
     let t = ticket(s, host, editor)
     if editor == 0 || !mounted(s, t) { return false }
@@ -167,9 +157,6 @@ priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     }
     if !restored { s.notice = "The original map changed or is unavailable." }
     if !previous.focus.is_none() {
-        // The original scene may have retired the field or evicted
-        // its scroll while the Map was visible. Restore measured offsets
-        // before the next input sample can replace them with zeroes.
         if gmforms.owns_focus(s.forms, s.c, previous.focus) {
             s.hosts.focus.insert(source, Input { editor:source, field:previous.focus })
         }

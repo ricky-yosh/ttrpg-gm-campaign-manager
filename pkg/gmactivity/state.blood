@@ -94,7 +94,6 @@ priv fn available(s: State, c: client.State, ctx: gmview.Context, which: Clear) 
         (which != .Activity || c.cache.cursor > c.cache.cutoff)
 }
 
-/// A queued Settings action may wait behind a control reply or lease renewal.
 pub fn settings_ready(s: State, c: client.State, ctx: gmview.Context, name: str) -> bool {
     let .Some(request) = s.active else { return false }
     controls(c, ctx) && !s.reports.open && method(request.which) == name && request == intent(request.which, c, ctx)
@@ -104,14 +103,10 @@ pub fn collection_ready(s: State, c: client.State, ctx: gmview.Context) -> bool 
     settings_ready(s, c, ctx, "media.collect")
 }
 
-/// Only the selected Map editor owns the temporary replay. The shell
-/// records its ID after it resolves an explicit Show on Map request.
 pub fn replay_editor(s: State) -> Option<u64> { s.replay }
 pub fn replayed(mut s: State, editor: u64) { s.replay = .Some(editor) }
 pub fn stop_replay(mut s: State) { s.replay = .None }
 
-/// Recheck authorization, current geometry and retention on each frame.
-/// Inspect alone never draws a replay overlay.
 pub fn detail(s: State, c: client.State, view: client.View) -> Option<client.Detail> {
     if !c.panel.open || c.panel.selected == 0 || waiting(s, c) { return .None }
     let value = client.detail_for(c, c.panel.selected, c.panel.target, view)?
@@ -128,17 +123,12 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     }
     if c.cache.stale || c.panel.selected == 0 { s.replay = .None }
     if s.active is .Some(request) {
-        // A sent Activity clear must hide rows through data reconnects,
-        // even before its control reply arrives. Unsent requests are
-        // still checked against the original generation by settings_ready.
         if request.which != .Artwork && (replaced(request, ctx) ||
             (request.which == .Undo && (c.cache.stale || request.generation != ctx.generation))) {
             s.active = .None
         }
     }
     if s.awaitingCutoff is .Some(request) {
-        // The request head is only a lower bound. The owner may have cleared
-        // additional edits. Wait for its new cutoff before drawing any rows.
         if replaced(request, ctx) || c.cache.cutoff >= request.head { s.awaitingCutoff = .None }
     }
 }
@@ -175,8 +165,6 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             if !c.panel.open || waiting(s, c) || c.panel.selected != revision || c.panel.target != id {
                 fail stale()
             }
-            // Validate both sides of the retained move again. Only the
-            // shell can know which editor should receive the new route.
             let .Some(result) = client.detail_for(c, revision, id, ctx.view) else { fail stale() }
             let .Some(path) = result.movement else { fail stale() }
             if s.replay.is_none() { s.replay = .Some(ctx.view.editor) }

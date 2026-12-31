@@ -526,8 +526,6 @@ test "UX-59 docked close centers one decision, shields pane tools and leaves Sto
         let stop = ui.key("root").child("player").child("stop")
         let .Some(r) = scene.rect_of(stop) else { fail mismatch() }
         assert r.bottom() <= area.y && scene.a11y.speak(stop).contains("Stop")
-        // hold_display has no native route. Check the exact primary Stop
-        // callback here and the actual stop with a route in gm-offscreen.
         let held: Option<Msg> = .None
         let hit = r.x + r.w * 0.5
         let middle = r.y + r.h * 0.5

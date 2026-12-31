@@ -55,8 +55,6 @@ priv fn media_put(mut owner: Owner, session: wire.Session, raw: str) -> str need
     std.json.encode(Asset { digest })
 }
 
-/// This narrow path cannot change a public, linked or structurally edited map.
-/// Install the new immutable bytes before the transaction can refer to them.
 priv fn replace_image(owner: Owner, raw: str) -> contract.Edit needs { vault.Native } fails { contract.Problem } {
     let req = decode<ImageEdit>(raw)?
     let id = req.id
@@ -105,8 +103,6 @@ priv fn keep_art(row: contract.Row, mut keep: Set<str>) fails { contract.Problem
     }
 }
 
-/// Offline backups own both locks and cannot overlap a live collection.
-/// A retained watch group can still require either side of a tile change.
 priv fn collect(owner: Owner) -> str needs { vault.Native } fails { contract.Problem } {
     let keep: Set<str> = Set.new()
     for row in owner.state.rows.values_view() {

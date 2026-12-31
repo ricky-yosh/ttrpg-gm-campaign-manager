@@ -76,8 +76,6 @@ test "mounted puzzle fields route composition to the pane with focus and protect
 
 priv fn puzzle_side(s: State, mut v: ui.View<Msg>) { draw(2, s, mut v) }
 
-/// On a blocked prompt, exercise both the mounted control and a queued
-/// callback from before the change, then cancel without giving up the draft.
 priv fn puzzle_close_prompt(mut s: State, editor: u64, reason: str) {
     let cmds = ui.Cmds.new<Msg>()
     let input = client.input(s.c, editor)
@@ -139,7 +137,6 @@ test "puzzle close explains a missing name and preserves the draft through Cance
     assert accepts(s, origin) && s.saveEditor == 0 && editor_dirty(s, editor) && !close_busy(s, editor)
     assert client.draft_ids(s.c, editor) == [edit.rows[0].id.clone()] && client.draft_ids(s.c, 4).is_empty()
     assert s.c.cache.cursor == 1 && s.ordinary.is_none() && s.privateCall.is_none() && s.table.current == held
-    // The rejected row belongs to the same setup. It is not another draft.
     layout_close(mut s, editor, mut cmds)
     let v = ui.View.empty<Msg>(s.width, s.height)
     draw(1, s, mut v)
@@ -198,7 +195,6 @@ test "Cancel returns the mounted puzzle focus and selection without taking over 
         assert scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 5 && sel.head == 1
         assert client.input(s.c, editor) == original && gmpuzzle.dirty_for(s.puzzle, editor)
     }
-    // New composition while the prompt is up takes precedence over a focus command.
     layout_close(mut s, editor, mut cmds)
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
@@ -215,7 +211,6 @@ test "Cancel returns the mounted puzzle focus and selection without taking over 
     let (ended, committed) = capture_editors(mut s, host, scene)
     assert ended && committed == editor && client.input(s.c, editor).caret == 4
 
-    // Escape in another focused editor cancels the prompt without stealing focus.
     layout_close(mut s, editor, mut cmds)
     assert gmlayout.activate(mut s.layout, 4) && editor_activate(mut s, 4)
     open_puzzle_setup(mut s)
@@ -263,7 +258,6 @@ test "Keep editing dismisses Quit before a covered puzzle close and protects its
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
         assert s.closeAsked && s.askEditor == editor && scene.rect_of(keep).is_some() && scene.rect_of(cancel).is_none()
         if escape {
-            // Stale clicks from the covered draft prompt cannot write or discard it.
             let choice = close_choice(s, editor)
             on(mut s, .Native(primary, .SaveClose(choice.clone())), mut cmds)
             on(mut s, .Native(primary, .DiscardClose(move choice)), mut cmds)
@@ -398,7 +392,6 @@ test "a still mounted puzzle drops an unsent Start on disconnect and never repla
         editor_reply(mut s, retry.editor, retry.space, retry.port, gmview.Reply {
             method: retry.method, value: r#"{"session":"retry","turn":0,"lights":0,"solved":false}"#,
         })
-        // Display cleanup has its own queue even offline.
         s.c.cache.stale = true
         s.safe = false
         refresh(mut s)
@@ -443,8 +436,6 @@ test "an outstanding startup poll can revoke a queued Cancel on a still mounted 
     }
 }
 
-/// Synthetic owner receipt and installed snapshot for a single private
-/// setup or result. The real client must keep its draft until both arrive.
 priv fn install_puzzle_edit(mut s: State, editor: u64, edit: contract.Edit, keep: Map<str, client.Draft>)
     -> contract.Receipt fails { contract.Problem } {
     let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
@@ -531,8 +522,6 @@ test "close decisions expire on a same-field edit and canceled IME but survive u
         assert !client.composing(s.c, editor)
         old_close_ignored(mut s, editor, prior)
 
-        // A new edit in a sibling, even to the same row, leaves this
-        // prompt valid and cannot join the user's selected write.
         scene.invalidate()
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
         let fresh = close_choice(s, editor)
@@ -638,8 +627,6 @@ test "sibling close controls cannot discard a hidden puzzle under a maximized ed
     on(mut s, .Native(sibling, .Open(.Puzzle)), mut cmds)
     open_puzzle_setup(mut s)
     assert accepts(s, original) && gmpuzzle.dirty_for(s.puzzle, 4)
-    // Hold both root-stamped actions until Restore. Neither the original
-    // editor's mount nor its text changes during the round trip.
     let revision = client.draft_revision(s.c, editor)
     on(mut s, .Native(sibling, .Layout(.Maximize(true))), mut cmds)
     assert mounted(s, original) && !accepts(s, original) && accepts(s, sibling)
@@ -790,7 +777,6 @@ test "sibling close during a puzzle save keeps its dirty prompt after confirmati
     close_sibling_during_save(true)?
 }
 
-// Capture a real Rune button without applying its callback until a later turn.
 priv fn hold_prompt(mut held: Option<Msg>, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     assert held.is_none()
     held = .Some(move msg)
@@ -1003,7 +989,6 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
         method: finish.method, value: r#"{"session":"","turn":0,"lights":0,"solved":false}"#,
     })
     assert s.active == 4 && !gmpuzzle.busy(s.puzzle) && gmpuzzle.dirty_for(s.puzzle, editor)
-    // The Finish reply added an unsaved result in a different window.
     on(mut s, move old, mut quit)
     assert s.closeAsked && quit.is_empty()
     let beforeEdit = delayed_prompt(s, "close")?
@@ -1035,7 +1020,6 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
     puzzle_close_prompt(mut s, editor, "Choose a session")
     on(mut s, .Native(returned, .Puzzle(.Destination { session: "session:s", version: "1" })), mut cmds)
     assert gmpuzzle.can_save_close(s.puzzle, editor) && s.ordinary.is_none()
-    // A concurrent edit invalidates the selected destination before Save.
     let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
     let stream = sync.stream()
     let rows = s.c.cache.rows.clone()
@@ -1126,9 +1110,6 @@ test "a selected answer saves through its mounted setup and only its confirmed v
     assert s.table.current == held && s.press.is_none() && s.ordinary.is_none() && !gmpuzzle.busy_for(s.puzzle, 4)
 }
 
-// Issue a private turn in the other pane. Hold its reply until the
-// detached setup has seen a close and a refused return. No process or
-// campaign write is simulated by these mounted-scene checks.
 priv fn pending_sibling_turn(mut s: State) -> Request fails { contract.Problem } {
     let origin = ticket(s, 1, 4)
     let cmds = ui.Cmds.new<Msg>()
@@ -1295,7 +1276,6 @@ priv fn puzzle_return(interrupted: bool) needs { ui.WindowHost } fails { contrac
         w.session.scene.input_with(mut s, .Commit { text: "雪", composed: true }, command_view, command_input)
         let (changed, owner) = capture_editors(mut s, main, w.session.scene)
         assert changed && owner == editor && !client.composing(s.c, editor)
-        // The IME replaces the selected “ea” in “Tea”.
         assert client.input(s.c, editor).anchor == 4 && client.input(s.c, editor).caret == 4
         let view = ui.View.empty<Msg>(s.width, s.height)
         draw(1, s, mut view)
@@ -1307,7 +1287,6 @@ priv fn puzzle_return(interrupted: bool) needs { ui.WindowHost } fails { contrac
         assert gmpuzzle.selected_for(s.puzzle,4) == "puzzle:board_1" && !allowed_source(s,"puzzle:board_1")
         assert s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none() && s.table.current == held
     }
-    // Permanent loss revokes the page even if its last scene is still mounted.
     s.hosts.focus.insert(editor, Input { editor, field, text: "private" })
     s.ctrl.trusted = false
     gmpuzzle.lost(mut s.puzzle)

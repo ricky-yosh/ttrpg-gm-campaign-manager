@@ -477,8 +477,6 @@ test "main safety bar stays in bounds alongside a map with every supported publi
         let .Some(rect) = scene.rect_of(row.child(key)) else { fail mismatch() }
         assert rect.w > 0.0 && rect.x >= 0.0 && rect.right() <= 908.0 && rect.bottom() <= s.height
     }
-    // A private layer form covers both Live gesture routes, including
-    // events queued just before the palette changed. Safety stays mounted.
     let held = s.table.current.clone()
     s.hosts.entries[0].phase = .Mounted
     s.hosts.entries[0].info.focused = true
@@ -548,8 +546,6 @@ test "a refused Cancel reconciles owner-side invalidation without replay or loss
     }
 }
 
-// controls() drains a response and may ask upkeep for another request
-// before resources() has validated the digest or created a texture.
 test "a complete preview waits for upload without reading past the final pixel" {
     for kind in ["next", "exposed", "live", "inspect"] {
         let t = Table { current: stopped(), renewAt: 2000 }
@@ -676,7 +672,6 @@ test "J2.5 data replay leaves Presenter offline and rejects a delayed Start" {
     let button = layout_parent(s.active).child("workspace").child("display").child("start")
     assert scene.control(button).is_some()
 
-    // Begin at the private UI boundary after transport has revoked control.
     s.ctrl.trusted = false
     blank(mut s.table)
     let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }

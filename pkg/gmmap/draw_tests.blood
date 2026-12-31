@@ -69,7 +69,6 @@ test "map captions paint a dark backing under each pin and token label" {
                 assert scene.rect_of(parent.child("label")) == .Some(paint.mark.at.offset(pos.x, pos.y))
                 let c = paint.mark.fill
                 let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-                // Pure white art gives the lowest contrast against white captions.
                 assert 1.05 / (0.05 + c.a * lum + (1.0 - c.a)) >= 4.5
                 backed = true
             }
@@ -209,8 +208,6 @@ test "return positions keep pan, zoom and marker but never restore obsolete rows
         assert restore(mut f.s, f.c, mark) && bookmark(f.s) == mark && !f.s.gesture.active
     }
     select(mut f.s, f.c, "map:b")?
-    // At 4x the square map is now 800px across. A 760px viewport permits
-    // only 20px of horizontal offset. The original vertical pan still fits.
     resize(mut f.s, 760.0, 320.0)
     let _ = f.c.cache.rows.remove("token:t")
     assert restore(mut f.s, f.c, mark)

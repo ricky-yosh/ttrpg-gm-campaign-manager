@@ -1,7 +1,5 @@
 namespace engine;
 
-/// Every expected tile is uniform. The constants are independently rounded
-/// sRGB values for codes 0..31, the only red and green codes in this image.
 priv fn field_tile(x: u64, y: u64) -> Vec<u8> {
     let channel: Vec<u16> = [
         0, 20, 40, 60, 80, 99, 119, 139, 159, 179, 199, 219, 241, 264, 288, 313,

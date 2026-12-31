@@ -65,8 +65,6 @@ priv fn choose(mut f: Form, c: client.State, editor: u64, target: Target, id: st
     }
 }
 
-/// Swapping or removing someone before the current turn must keep the
-/// active actor. Removing the active actor advances to the next survivor.
 priv fn move_actor(mut f: Form, actor: str, up: bool) fails { contract.Problem } {
     let i = person(f, actor)?
     if (up && i == 0) || (!up && i + 1 == f.people.len()) { fail invalid() }

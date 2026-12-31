@@ -50,8 +50,6 @@ priv fn layout_bounds(s: State, editor: u64) -> Option<gmlayout.Rect> {
     .None
 }
 
-/// Flat, editor-keyed layers keep Rune field IDs stable when a split, tab,
-/// navigation edge or the owning workspace changes.
 priv fn layout_parent(editor: u64) -> ui.Id {
     ui.key("root").child("arrangement").child("place").index(editor).child("editor")
 }
@@ -167,8 +165,6 @@ priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
     for i in 0..p.tabs.len() {
         if p.tabs[i].editor == p.active { first = (i + 1).saturating_sub(count) }
     }
-    // Keep the same visible tabs. Show the count when it fits without
-    // evicting a close control or desynchronizing drag hit testing.
     let slots = std.num.max(1.0, count.to_f32())
     let extra = std.num.max(0.0, 78.0 * t.scale - t.control)
     let full = count < p.tabs.len() && room - extra >= slots * 128.0 * t.scale
@@ -179,8 +175,6 @@ priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
     }
 }
 
-// A previously wide monitor may have held more panes. Keep every tab
-// reachable through the same pane menu until normal headers fit again.
 priv fn layout_compact(t: gmstyle.Theme, r: gmlayout.Rect) -> bool {
     r.w < 3.0 * (t.control + 2.0) + 62.0 * t.scale || r.h < layout_header(t)
 }
@@ -199,8 +193,6 @@ priv fn layout_before(s: State, t: gmstyle.Theme, id: u64, r: gmlayout.Rect, x: 
     0
 }
 
-// The menu handle doubles as a pane drag grip. A short click, keyboard
-// activation and accessibility action open the same pane's menu.
 priv fn pane_tools(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, active: u64, current: bool) {
     let stack = v.open_stack(key, ui.Box.fixed(t.control, t.control))
     defer v.end(move stack)
@@ -289,8 +281,6 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         let max = s.layout.maximized != 0
         let symbol = if max { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }
         let title = if max { "Restore Layout" } else { "Maximize" }
-        // Use the spare space after the measured tabs. Never shrink or
-        // hide a tab for the label. Both sizes keep a single action ID.
         let room = r.w - 4.0 - strip.width * strip.count.to_f32() - 2.0 * (t.control + 2.0)
         let caption = v.measure_text(title, gmstyle.appearance(t,.Link).font) + 2.0 * t.gap + 2.0
         let split = false
@@ -310,8 +300,6 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         pane_tools(mut v, t, "max", active, current)
     }
     v.end(move row)
-    // Keep the tab widget IDs stable. This top layer is entirely
-    // decorative and leaves input and VoiceOver to the buttons below.
     let faces = v.open_row("faces", base)
     defer v.end(move faces)
     v.decorative()
@@ -339,8 +327,6 @@ priv fn layout_splitter(t: gmstyle.Theme, tile: gmlayout.Tile, b: gmlayout.Split
         ui.Rect.new(r.x + (r.w - width) * 0.5, r.y, width, r.h)
     } else { ui.Rect.new(r.x, r.y + (r.h - width) * 0.5, r.w, width) }
     let _ = v.paint_rect(ui.PaintRect { at: line, fill: rule.bg ?? ui.Color.clear() })
-    // Only the paint is thin. The whole measured divider is an accessible
-    // drag handle and retains its keyboard focus ring while moving.
     style.bg = .Some(ui.Color.clear())
     style.hover_bg = gmstyle.appearance(t, .Inset).bg
     style.pressed_bg = if active { style.bg } else { style.hover_bg }
@@ -368,8 +354,6 @@ priv fn resize_label(t: gmstyle.Theme, area: gmlayout.Rect, handle: gmlayout.Rec
     v.decorative()
 }
 
-// A passive readout above the private canvas. It cannot receive keyboard
-// focus or own a pointer while Rune is tracking the original drag.
 priv fn layout_tag(mut v: ui.View<Msg>, key: str, name: str, style: ui.Style, rect: gmlayout.Rect, label: str) {
     let frame = v.open_col(key, layout_place(rect))
     let box = v.open_col(name, ui.Box { h: .Fill, justify: .Center, style: v.style(style) })
@@ -391,8 +375,6 @@ priv fn layout_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'm' }, mods, .Layout(.Move { editor: gmlayout.active(s.layout), whole: false }))
 }
 
-// The keyboard pickers replace the editor area. Pointer previews and
-// docking controls leave the panes and their close decisions visible.
 priv enum LayoutPicker {
     Menu
     Targets(Preview)
@@ -411,7 +393,6 @@ priv fn draw_picker(s: State, t: gmstyle.Theme, menu: Option<LayoutPicker>, mut 
             .Targets(p) => layout_targets(s, t, p, mut v)
         }
         if s.closeAsked {
-            // Keep the form mounted under Quit, with one active decision.
             cover_menu_background(mut v)
         }
     }
@@ -424,8 +405,6 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     defer v.end(move root)
     let menu = layout_picker(s)
     let covered = menu.is_some()
-    // Keep a private planning canvas in place under the sheet. A live
-    // session, a loss of trust or a pending close still conceals it.
     let workspace = s.arrange.panel is .Navigation | .Create
     if covered && (s.askEditor != 0 || (workspace &&
         (s.table.current.mode != "stopped" || !layout_access(s,s.active)))) {

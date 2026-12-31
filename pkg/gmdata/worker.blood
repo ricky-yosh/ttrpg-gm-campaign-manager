@@ -1,7 +1,5 @@
 namespace gmdata;
 
-/// One RPC at a time. A second slot lets the foreground retire the session
-/// even while the worker is taking a request. Neither queue is unbounded.
 priv struct Work {
     generation: u64,
     method: str,
@@ -39,7 +37,6 @@ priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Chan
             event.method = work.method.clone()
             event.value = try {
                 if work.method == "image.import" {
-                    // The selected path never crosses the owner socket.
                     gmmedia.upload(mut session, work.params)?
                 } else if work.method == "image.thumbnail" {
                     gmmedia.thumbnail(mut session, work.params)?
@@ -48,7 +45,6 @@ priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Chan
                 }
             } catch { e => { event.error = e.kind; "" } }
             if !transport(event.error) {
-                // Deliver a hint buffered by request before its potentially older result.
                 let hint = remote.poll(mut session, 0) catch {
                     e => {
                         let _ = output.send(move event)
@@ -99,8 +95,6 @@ priv fn close(move link: Link) {
     std.sync.Channel.release(move output)
 }
 
-/// Run on the native foreground thread under PoolTasks. The sole child owns
-/// the ordinary transport. Close both queues before joining on every exit.
 @inline
 pub fn run<R: ?Discard>(path: str, ownerExe: str, trusted: wire.Hello,
     body: |mut Link| -> R from { body } fails E) -> R needs { std.tasks.Tasks, ipc.Native, std.sys.Fs } fails E {
@@ -115,7 +109,6 @@ pub fn run<R: ?Discard>(path: str, ownerExe: str, trusted: wire.Hello,
     let foreground = std.perf.thread_id()
     scope {
         let task = fork {
-            // Pool exhaustion can run a fork inline. Never park the UI in recv.
             if std.perf.thread_id() == foreground { sender.close() }
             else { worker(path, ownerExe, input, sender) }
         }

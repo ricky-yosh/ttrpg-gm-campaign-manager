@@ -14,7 +14,6 @@ pub fn close(move client: Client) needs { Native } {
     let _ = Native.reap(child)
 }
 
-/// Revoke a live channel immediately. Its owner must still consume it with close.
 pub fn abort(mut client: Client) needs { Native } {
     Native.close(client.fd)
     client.fd = -1
@@ -26,7 +25,6 @@ pub fn channel(fd: i32) -> Client needs { Native } fails { contract.Problem } {
     Client { fd, identity: "", nonce: "" }
 }
 
-/// Check the socket even when a complete frame remains in the input queue.
 pub fn connected(client: Client) -> bool needs { Native } {
     Native.alive(client.fd) != 0
 }
@@ -40,8 +38,6 @@ priv fn valid_nonce(s: str) -> bool {
     true
 }
 
-/// The endpoint and the lock advertisement must identify the same current
-/// owner. No campaign bytes are sent until the UID, PID and paths agree.
 pub fn connect(path: str) -> Client needs { Native } fails { contract.Problem } {
     let anchor = opened(path, 0)?
     defer { unlock(anchor) }
@@ -58,9 +54,6 @@ pub fn connect(path: str) -> Client needs { Native } fails { contract.Problem } 
         parts.len() != 4 || !valid_nonce(parts[0]) ||
         info != advertisement(anchor, parts[0], socket, peer)? ||
         socket != endpoint(anchor.key)? {
-        // The old peer can die before unlink, or its successor may already
-        // be listening. Validate the paths, discard this fd and rediscover
-        // from scratch. Never submit a request on an unverified connection.
         if Native.alive(fd) == 0 {
             recheck(path, anchor)?
             let _ = endpoint(anchor.key, anchor.gate)?
@@ -71,8 +64,6 @@ pub fn connect(path: str) -> Client needs { Native } fails { contract.Problem } 
     Client { fd, identity: anchor.key.clone(), nonce: parts[0].clone() }
 }
 
-/// Before the owner listens it can return only this closed set of errors.
-/// Never forward stderr or file names from the child to another client.
 pub fn owner_exit(kind: str) -> u8 {
     match kind {
         "package.invalid" => 65
@@ -91,8 +82,6 @@ priv fn check_exit(status: i32) fails { contract.Problem } {
     }
 }
 
-/// Retry a lost election during shutdown. A concurrent losing process can exit
-/// before the winner finishes recovery, so retry discovery independently.
 pub fn attach(path: str, ownerExe: str) -> Client needs { Native } fails { contract.Problem } {
     let deadline = now_ms().saturating_add(5000)
     let child: i32 = 0
@@ -136,8 +125,6 @@ priv fn wait_for(fd: i32, interest: u8, deadline: u64) needs { Native } fails { 
     if rc == 0 && now_ms() >= deadline { fail issue("ipc.timeout") }
 }
 
-/// A partial write makes the connection unusable. Callers reconcile writes
-/// using their original operation key on a fresh authenticated session.
 pub fn write(mut client: Client, frame: str, timeoutMs: u64) needs { Native } fails { contract.Problem } {
     if !framed(frame) { fail issue("invalid.request") }
     let deadline = now_ms().saturating_add(timeoutMs)
@@ -164,8 +151,6 @@ pub fn read(mut client: Client, timeoutMs: u64) -> str needs { Native } fails { 
     frame
 }
 
-/// Pump both directions independently, including any bytes read ahead by
-/// hello. Bound memory and close only the request half at stdin EOF.
 pub fn bridge(mut client: Client) needs { Native } fails { contract.Problem } {
     if client.fd < 0 { fail issue("ipc.closed") }
     let requests = Queue {}
@@ -211,8 +196,6 @@ pub fn bridge(mut client: Client) needs { Native } fails { contract.Problem } {
     }
 }
 
-/// The stdio bridge may receive a delegated hello on its own first line.
-/// Do not consume any following RPC frame while reading that line.
 pub fn proof_line() -> str needs { Native } fails { contract.Problem } {
     let bytes = std.bytes.Bytes.new()
     let one: [u8; 1] = [0]

@@ -11,8 +11,6 @@ priv fn intersects(a: Rect, b: Rect) -> bool {
 priv fn blocking(cache: Map<str, contract.Row>, scene: Scene) -> Vec<Rect> fails { contract.Problem } {
     let art = layout(scene, dimensions(cache, scene.map)?, false)?
     let rects: Vec<Rect> = []
-    // A courtyard remains part of the selected ground footprint, independent
-    // of wall coverage and decorative eaves.
     for group in scene.groups.values_view() {
         rects.push(Rect { x: group.x, y: group.y, width: group.width, height: group.height })
     }
@@ -35,8 +33,6 @@ priv fn blocking(cache: Map<str, contract.Row>, scene: Scene) -> Vec<Rect> fails
     rects
 }
 
-/// Recheck the returning footprint, including tokens added after review. Tokens
-/// are free to move across unchanged scenery without invalidating other edits.
 pub fn guard(cache: Map<str, contract.Row>, edit: contract.Edit) fails { contract.Problem } {
     for put in edit.rows {
         if !put.id.starts_with("scene:") || put.body == "null" { continue }
@@ -45,8 +41,6 @@ pub fn guard(cache: Map<str, contract.Row>, edit: contract.Edit) fails { contrac
         let after = blocking(cache, next)?
         let changed = after.filter { rect => !before.contains(rect) }
         if changed.is_empty() { continue }
-        // A plot may already contain the well the GM wants to protect. Block
-        // new intrusions without requiring existing fixtures to move.
         for site in next.sites.values_view() {
             if site.exclude.is_empty() { continue }
             let plot = Rect { x: site.x, y: site.y, width: site.width, height: site.height }

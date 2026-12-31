@@ -1,6 +1,5 @@
 namespace gmmap;
 
-// Pointer tolerance stays independent of historical comparison paint.
 priv const HIT_RADIUS: f64 = 11.0
 priv const BEFORE_RADIUS: f64 = 10.0
 priv const AFTER_RADIUS: f64 = 13.0
@@ -35,8 +34,6 @@ pub fn accessible(mut s: State, access: client.EditorAccess) {
     s.access = access
 }
 
-/// Tools and hit testing use the same rectangle. Changing axis or scale
-/// cancels a captured preview before a pointer can land in a new basis.
 pub fn resize(mut s: State, w: f32, h: f32) {
     s.width = std.f32.max(1.0, w)
     s.height = std.f32.max(1.0, h)

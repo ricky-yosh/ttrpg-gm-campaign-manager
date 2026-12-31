@@ -22,8 +22,6 @@ pub struct Stored {
     pub receipt: contract.Receipt,
 }
 
-// Decimal TEXT preserves canonical unsigned revisions above the signed SQL range.
-// The only implicit indexes are the unique constraints from these statements.
 priv fn schema(format: u64) -> Vec<str> {
     if format == 1 {
         return [
@@ -57,8 +55,6 @@ priv fn check_schema(mut db: Db) -> u64 needs { std.sys.Fs } fails { contract.Pr
     format.to_u64()
 }
 
-// Detect a damaged or transplanted mode before enabling ordinary connections.
-// This is an integrity check, not authentication against a same-account writer.
 priv fn policy_check(campaign: str, epoch: str, restricted: bool, policy: str) -> str {
     let mode = if restricted { "1" } else { "0" }
     let fields: Vec<str> = [campaign.clone(), epoch.clone(), mode, policy.clone()]
@@ -95,7 +91,6 @@ priv fn metadata(mut db: Db) -> State needs { std.sys.Fs } fails { contract.Prob
     metadata_for(mut db, 2)?
 }
 
-// Domain schemas, cross-record links and media are checked by the owner.
 priv fn validate_body(body: str) fails { contract.Problem } {
     if body == "null" { return }
     valid(body.starts_with("{") && body.ends_with("}"))?
@@ -142,9 +137,6 @@ priv fn stored(stmt: bsqlite.Statement, format: u64) -> Stored fails { contract.
     Stored { digest, receipt, authority, accepted: marker == "1" }
 }
 
-/// The authorized owner calls this before checking any guards or history.
-/// Return a matching digest's original receipt and reject a changed digest.
-/// Only a confirmed absence permits a new write. Pending receipts stay private.
 pub fn lookup(mut db: Db, key: str) -> Option<Stored> needs { std.sys.Fs } fails { contract.Problem } {
     if db.phase != .Idle && db.phase != .Started { fail contract.Problem { kind: "storage.unknown" } }
     receipt_for(mut db, key)?
@@ -173,8 +165,6 @@ priv fn validate_group(group: contract.Group, receipt: contract.Receipt, state: 
     }
 }
 
-// Receipts survive pruning. Each revision above the baseline must have exactly
-// one. Reconstruct the last version of every touched record, including tombstones.
 priv fn read_history(mut db: Db, mut state: State) needs { std.sys.Fs } fails { contract.Problem } {
     let pruned = contract.version(scalar(mut db, "SELECT pruned FROM campaign")?)?
     valid(state.baseline <= pruned && pruned <= state.head)?

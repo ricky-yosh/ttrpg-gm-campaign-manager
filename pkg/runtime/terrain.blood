@@ -1,8 +1,5 @@
 namespace runtime;
 
-/// Single-owner queue, one admitted raster at a time. This bounds the
-/// worker's immutable input and completed tile buffers independently of
-/// the number of local connections.
 priv linear struct PaintQueue {
     input: std.sync.Sink<engine.PaintJob>,
     output: std.sync.Channel<engine.Painted>,

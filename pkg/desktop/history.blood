@@ -64,7 +64,6 @@ priv fn cancel_reversal(mut s: State) -> bool {
     let .Some(current) = s.reverse else { return false }
     if current.cancelled { return false }
     if !current.submitted.is_empty() {
-        // Never forget an in-flight write. An unsent one is safe to cancel.
         let .Some(queued) = s.privateCall else { return false }
         if queued.port != .History { return false }
         s.privateCall = .None
@@ -76,8 +75,6 @@ priv fn cancel_reversal(mut s: State) -> bool {
         s.reverse = .None
         return true
     }
-    // A delayed eligibility reply belongs only to this review. Keep its
-    // slot until it drains, so a new action cannot consume the old keys.
     if current.target.is_empty() {
         let action = current.clone()
         action.cancelled = true
@@ -131,7 +128,6 @@ priv fn reversal_params(action: Reversal) -> str {
     })
 }
 
-/// A lease renewal can delay a confirmed control request past a reconnect.
 priv fn history_ready(s: State, req: Request) -> bool {
     let .Some(action) = s.reverse else { return false }
     valid(s, action) && !action.submitted.is_empty() && req.method == reversal_method(action.direction) &&

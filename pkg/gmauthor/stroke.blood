@@ -60,8 +60,6 @@ priv fn part_pose(s: State, target: maps.Point) -> (i64, i64) fails { contract.P
     (x, y)
 }
 
-/// Author strokes never write. Fill editable coordinates or a path; the GM
-/// explicitly adds the result to a draft, then requests an owner comparison.
 pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) fails { contract.Problem } {
     if points.is_empty() { return }
     if points.len() > 32 { fail limit() }

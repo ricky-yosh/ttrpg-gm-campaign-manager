@@ -1,6 +1,5 @@
 namespace structure;
 
-/// Reusable local artwork and the GM-selected catalog at a plot.
 @derive(std.Json, std.Eq, Copy)
 @std.Json(deny_unknown_fields: true)
 pub struct Rect {
@@ -68,7 +67,6 @@ pub struct Patch {
     pub image: str,
 }
 
-/// Identity is group ID + local part ID. No link or publication flag is inherited.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Group {

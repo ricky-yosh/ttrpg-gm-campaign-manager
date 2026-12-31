@@ -56,8 +56,6 @@ priv fn staging(destination: str) -> str needs { Native } fails { contract.Probl
     defer Native.close(dir)
     let name = "$STAGE${nonce()}"
     check(Native.mkdir(dir, name), "storage.write_failed")?
-    // Until the assets directory succeeds the new stage is empty. Only remove
-    // the name we created, relative to the already validated parent.
     errdefer {
         let _ = Native.unlink(dir, name, 1)
         let _ = Native.sync(dir)
@@ -69,7 +67,6 @@ priv fn staging(destination: str) -> str needs { Native } fails { contract.Probl
     stage
 }
 
-/// Explicit creation only. Caller initializes and closes the new DB in staging.
 pub fn create(destination: str, campaign: str) -> str needs { Native } fails { contract.Problem } {
     if !valid_id(campaign) { fail problem("invalid.params") }
     let stage = staging(destination)?
@@ -103,7 +100,6 @@ priv fn parse(file: i32) -> Manifest needs { Native } fails { contract.Problem }
     manifest
 }
 
-/// Stream bounded bytes, and rehash each freshly written file independently.
 priv fn visit(file: i32, dst: i32, name: str, len: u64, flush: bool) -> str needs { Native } fails { contract.Problem } {
     if flush { check(Native.sync(file), "storage.write_failed")? }
     if dst < 0 { return stream(file, -1, len)? }
@@ -115,16 +111,11 @@ priv fn visit(file: i32, dst: i32, name: str, len: u64, flush: bool) -> str need
     hash
 }
 
-/// bsqlite's pager and snapshot guard use WAL, a shared index and a rollback
-/// journal. Keep every present sidecar, including an empty one. The database
-/// adapter checks whether their contents form a supported, coherent snapshot.
 priv fn database_file(name: str) -> bool {
     name == "campaign.db" || name == "campaign.db-wal" || name == "campaign.db-shm"
         || name == "campaign.db-journal"
 }
 
-/// bsqlite creates files under the default umask within the private directory.
-/// Only those engine files may have group or other read bits.
 priv fn open_file(dir: i32, name: str, create: i32) -> i32 needs { Native } {
     Native.file(dir, name, create, if database_file(name) { 1 } else { 0 })
 }
@@ -189,8 +180,6 @@ priv fn inventory(root: i32, dst: i32, flush: bool) -> Inventory needs { Native 
     Inventory { manifest, files: records, media }
 }
 
-/// Read-only, including on missing locks and unsupported formats. The owner
-/// separately checks the effective schema, campaign identity and required media.
 pub fn inspect(path: str) -> Manifest needs { Native } fails { contract.Problem } {
     let _ = campaign_name(path)?
     let root = package_dir(path)?
@@ -198,26 +187,19 @@ pub fn inspect(path: str) -> Manifest needs { Native } fails { contract.Problem 
     inventory(root, -1, false)?.manifest
 }
 
-/// Requires exclusive ownership and closed source DB handles. Use source as
-/// destination for a disposable preflight clone. No destination is installed.
 pub fn copy(source: str, destination: str) -> str needs { Native } fails { contract.Problem } {
     let _ = campaign_name(source)?
     let root = package_dir(source)?
     defer Native.close(root)
     let stage = staging(destination)?
-    // The caller can take responsibility only once we return the stage path.
     errdefer { let _ = try discard(stage) }
     let dst = package_dir(stage)?
     defer Native.close(dst)
     let copied = inventory(root, dst, false)?
-    // Catch changes to earlier files while later sidecars or media were copied.
     if copied != inventory(root, -1, false)? { fail problem("storage.corrupt") }
     stage
 }
 
-/// Only the private, fully verified restore clone can be re-provisioned.
-/// Discard its entire database set together. Never edit a selected source,
-/// checkpoint its sidecars or carry obsolete private pages to the new epoch.
 pub fn prepare_restore(stage: str, manifest: Manifest) needs { Native } fails { contract.Problem } {
     let name = std.path.file_name(stage) ?? ""
     if !stage_name(name) { fail problem("package.invalid") }
@@ -251,7 +233,6 @@ pub fn install(stage: str, destination: str) needs { Native } fails { contract.P
     check(Native.sync(dir), "storage.unknown")?
 }
 
-/// Explicit cleanup only. Never recurse or remove a selected campaign.
 pub fn discard(stage: str) needs { Native } fails { contract.Problem } {
     let name = std.path.file_name(stage) ?? ""
     if !stage_name(name) { fail problem("package.invalid") }

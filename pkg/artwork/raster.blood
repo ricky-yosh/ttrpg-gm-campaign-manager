@@ -1,13 +1,11 @@
 namespace artwork;
 
-/// Private, row-major sRGB samples, three bytes per pixel.
 pub struct Raster {
     pub width: u64,
     pub height: u64,
     pub rgb: Vec<u8>,
 }
 
-/// Header of a fully validated source. Borrow the same bytes for sampling.
 @derive(Copy)
 pub struct Source {
     pub width: u64,
@@ -38,8 +36,6 @@ priv fn dimension(bytes: [u8], mut at: u64) -> u64 fails { contract.Problem } {
     n
 }
 
-/// Accept only canonical RGB8 P6 or straight RGBA8 with two big-endian
-/// uint32 dimensions. Reject hidden color even when the digest is correct.
 pub fn inspect(bytes: [u8]) -> Source fails { contract.Problem } {
     if bytes.len() > contract.MEDIA_BYTES { fail limit() }
     if bytes.len() >= 16 && std.bytes.eq(bytes[0..8], contract.RGBA_TAG) {
@@ -78,16 +74,12 @@ pub fn validate(bytes: [u8], width: u64, height: u64) fails { contract.Problem }
     let _ = matching(bytes, width, height)?
 }
 
-/// Internal loops only. Use an in-bounds, row-major index and the same
-/// immutable bytes that passed inspect or matching.
 priv fn sample(source: Source, bytes: [u8], pixel: u64) -> Linear {
     let i = source.offset + source.channels * pixel
     let a: u8 = if source.channels == 3 { 255 } else { bytes[i + 3] }
     rgba(bytes[i], bytes[i + 1], bytes[i + 2], a)
 }
 
-/// Composite at native scale before display filtering. Only texture uploads
-/// need a fourth (opaque) byte. Public output contains exactly RGB.
 priv fn flat(source: Source, bytes: [u8], ground: [u8; 3], texture: bool) -> Vec<u8> {
     let count = source.width * source.height
     if source.channels == 3 && !texture {
@@ -119,7 +111,6 @@ pub fn preview(bytes: [u8], width: u64, height: u64, ground: [u8; 3]) -> Vec<u8>
     flat(matching(bytes, width, height)?, bytes, ground, true)
 }
 
-/// Render a selected underlay over the same safe black ground as a blank map.
 pub fn decode(bytes: [u8]) -> Raster fails { contract.Problem } {
     let source = inspect(bytes)?
     unpack(source, bytes)

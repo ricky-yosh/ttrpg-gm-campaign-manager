@@ -156,8 +156,6 @@ priv fn forget(mut s: State, id: str) {
     s.group.retain { other => other != id }
 }
 
-/// A completed save can advance the base while newer typing stays dirty.
-/// Preserve the actual widgets, selection and undo history in both cases.
 pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     if s.importing is .Some(target) && (c.isolated || ctx.generation != target.generation) {
         s.importing = .None
@@ -173,8 +171,6 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     for id in s.started.keys_view().to_vec() {
         if client.draft(c, s.editor, id).is_some() { continue }
         forget(mut s, id)
-        // A save can finish while a different record is on screen. Keep
-        // the original field selections only for that exact saved body.
         if s.parked.remove(id) is .Some(previous) {
             let current = row(c, id)
             if current.body != "null" && current.body == encode(previous) {
@@ -212,16 +208,12 @@ pub fn view(s: State, c: client.State) -> client.View {
     let id = selected(s)
     if s.access != .Ready || (compact(s) && (s.directory || s.picker.is_some() || s.newMenu)) { return result }
     if client.draft(c, s.editor, id).is_none() && !s.form.deleting && !c.isolated && !c.shielded {
-        // The title stays above the scroll view. Fall back to the quiet cue
-        // if the name might not fit in the smallest supported workspace.
         let name = value(s.form, "name")
         if !name.is_empty() && name.len() <= 20 && !name.contains("\n") { result.fields.insert(id, ["name"]) }
     }
     result
 }
 
-/// The desktop owns receipts, reconciliation and errors. Never infer success
-/// from a send, or replace the active editor on the reply path.
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     if result.method == "image.thumbnail" { receive_thumbnail(mut s, result)?; return }
     if result.method != "campaign.edit" { fail invalid() }
@@ -237,8 +229,6 @@ priv fn remember(mut s: State, mut c: client.State) fails { contract.Problem } {
     else if !s.started.contains(id) { s.started.insert(id, s.composingAt ?? c.cache.cursor) }
 }
 
-/// Row versions are commit revisions. A required guard newer than the
-/// draft's snapshot demands explicit review, even if the row was reverted.
 priv fn guards(s: State, c: client.State, id: str) -> Map<str, str> fails { contract.Problem } {
     let .Some(d) = client.draft(c, s.editor, id) else { fail invalid() }
     if d.incoming.is_some() || row(c, id).version != d.base.version { fail conflict() }
@@ -253,9 +243,6 @@ priv fn guards(s: State, c: client.State, id: str) -> Map<str, str> fails { cont
     versions
 }
 
-/// Bodies are embedded in one edit command. If their raw lengths already
-/// fill the frame, the command envelope cannot fit either. Exact admission
-/// remains in wire when the body total is smaller.
 priv fn command_too_large(c: client.State, editor: u64, ids: Vec<str>) -> bool {
     let bytes: u64 = 0
     for id in ids {
@@ -266,8 +253,6 @@ priv fn command_too_large(c: client.State, editor: u64, ids: Vec<str>) -> bool {
     false
 }
 
-/// Explicit Save on close includes this editor’s parked work. Submission
-/// still requires the original guards and cannot absorb any sibling draft.
 pub fn save_all(s: State, c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
     save(s, c, ctx, client.draft_ids(c, s.editor))?
 }

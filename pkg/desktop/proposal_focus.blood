@@ -1,14 +1,11 @@
 namespace desktop;
 
-// Only return focus when the disappearing review or choice itself had it.
-// Never raise a window or return across a remount, selection or reconnect.
 priv struct ProposalReturn {
     owner: Ticket,
     generation: u64,
     record: str,
     origin: ui.Id,
     review: bool,
-    // Nonzero only for the explicit Keep/Restore comparison in flight.
     choiceStamp: u64 = 0,
     waited: bool = false,
 }
@@ -43,8 +40,6 @@ priv fn proposal_choice(editor: u64, name: str) -> ui.Id {
         .child("proposal-panel").child(name).child("choice")
 }
 
-// Replacing the comparison briefly removes the focused button. Keep its
-// identity through that one request, never through an unsolicited refresh.
 priv fn proposal_choice_here(s: State, saved: ProposalReturn) -> bool {
     let .Some(p) = s.proposals.panel else { return false }
     if p.ticket != saved.owner || s.proposals.pending.is_some() || !p.message.is_empty() ||
@@ -85,8 +80,6 @@ priv fn proposal_focus_window(mut s: State, mut r: ui.app.Runner<u64, Msg>, move
         defer r.restore_slot(index, move w)
         if w.sh.host_handle() != h.handle || w.session.scene.eph.preedit.is_some() ||
             !proposal_still_here(s, saved, w.session.scene.focused()) { return }
-        // Runner.send defers a missing target without another application
-        // check. Wait for the new control here so a later Tab wins instead.
         if saved.choiceStamp != 0 && saved.choiceStamp != s.proposals.stamp &&
             w.session.scene.control(saved.origin).is_none() {
             if !saved.waited { s.proposals.restore = .Some(ProposalReturn { waited:true, ..saved }) }
@@ -98,8 +91,6 @@ priv fn proposal_focus_window(mut s: State, mut r: ui.app.Runner<u64, Msg>, move
         else { let _ = r.send(mut s, t.host, .Host(.Focus(saved.origin)), on) }
         return
     }
-    // The receipt may precede the private feed. Discard on any intervening
-    // focus change. Never keep this request through an uncertain decision.
     if s.proposals.pending is .Some(d) {
         if d.phase == .Applying { s.proposals.restore = .Some(move saved) }
         return

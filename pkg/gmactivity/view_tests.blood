@@ -218,8 +218,6 @@ test "the reconnect result is dismissible inside private Activity with Follow of
     let prior = Msg.DismissRecovery { generation: 1, key: client.recovery_key(w.c) }
     assert update(mut w.state,mut w.c,w.ctx,prior)? is .None
     assert client.summary(w.c) == label
-    // The historical range may no longer be revealed. Keep neither its
-    // button nor text visible while the clear is waiting for its cutoff.
     w.state.awaitingCutoff = .Some(intent(.Activity,w.c,w.ctx))
     scene.invalidate()
     let _ = scene.step_with(w,mut shell,ui.OutlineText {},view)
@@ -234,8 +232,6 @@ test "the reconnect result is dismissible inside private Activity with Follow of
     assert !scene.a11y.speak(message).contains("at 3")
     assert update(mut w.state,mut w.c,w.ctx,late)? is .None
     assert client.summary(w.c) == "Resynced from snapshot"
-    // A delayed click after another clear must be refused even if its
-    // generic label still matches on the very same connection.
     let old = Msg.DismissRecovery { generation: 2, key: client.recovery_key(w.c) }
     client.observe(mut w.c,newer,sync.head(request,4,4)?)?
     assert update(mut w.state,mut w.c,w.ctx,old)? is .None

@@ -99,8 +99,6 @@ priv fn first_leaf(t: Tree, node: u64) -> u64 {
     node
 }
 
-/// Excise exactly one leaf and its parent. A workspace never disappears
-/// implicitly. Moving its final pane leaves a new empty root there.
 priv fn remove_leaf(mut t: Tree, id: u64, moving: bool) {
     let next: u64 = 0
     if parent(t, id) is .Some(b) {
@@ -145,7 +143,6 @@ priv fn prune(mut t: Tree, id: u64) {
     }
 }
 
-/// The caller has already handled Save, Discard or Cancel for this instance.
 pub fn close(mut s: State, editor: u64) -> bool {
     let id = pane(s, editor)
     if id == 0 { return false }
@@ -155,8 +152,6 @@ pub fn close(mut s: State, editor: u64) -> bool {
     commit(mut s, move t)
 }
 
-/// Drop a tab before an existing editor (0 appends), or split at an edge.
-/// Centering a whole pane exchanges its slot with the destination pane.
 @derive(Copy, std.Eq)
 pub struct Move {
     pub generation: u64,

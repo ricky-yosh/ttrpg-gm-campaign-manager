@@ -39,9 +39,6 @@ priv fn same_grants(a: Vec<str>, b: Vec<str>) -> bool {
     true
 }
 
-/// A scoped proof resumes precisely the original caller and grant set in
-/// this owner instance. It cannot request control, widen access or identify a
-/// principal after restart. A page cursor is never accepted as proof.
 priv fn scoped(mut clients: Sessions, id: u64, proof: str, mut reply: wire.Hello) -> str
     needs { vault.Native } fails { contract.Problem } {
     if !proof.is_empty() {
@@ -81,8 +78,6 @@ priv fn login(mut clients: Sessions, event: ipc.Event, params: str) -> Login
         if clients.restricted && !requested.proof.is_empty() && requested.proof != clients.gmProof &&
             (requested.campaign.is_empty() || requested.epoch.is_empty()) { fail problem("access.denied") }
         if clients.restricted && requested.proof.is_empty() {
-            // Opening the GM application must remain possible after restart.
-            // Its inherited socket is distinct from this launch-only caller.
             owner.capabilities = ["catalog", "gm.launch"]
         }
         let reply = wire.hello(params, owner)?

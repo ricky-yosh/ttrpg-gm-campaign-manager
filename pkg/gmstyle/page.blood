@@ -1,8 +1,5 @@
 namespace gmstyle;
 
-/// Page only the focused control's scroll view. The pinned toolkit builds Tab
-/// and activation routes for visible controls. Keep the existing focus and
-/// selection, then let it rebuild those routes from the scrolled frame.
 pub fn page<M>(mut scene: ui.Scene<M>, down: bool) -> bool {
     if scene.eph.grip.is_some() || scene.eph.drag.is_some() || scene.eph.input_grip.is_some() { return false }
     let .Some(node) = scene.slab.v.decl.find(scene.focused()) else { return false }
@@ -13,8 +10,6 @@ pub fn page<M>(mut scene: ui.Scene<M>, down: bool) -> bool {
         if !(scene.slab.v.decl.kind[i] is .Scroll) { continue }
         let id = scene.slab.v.decl.id[i]
         let .Some(view) = scene.rect_of(id) else { return false }
-        // Check the displayed route so a covering dialog, removed view or
-        // overlapping sibling cannot redirect a command to another pane.
         let .Some(range) = scene.scroll_range(view.x + view.w * 0.5, view.y + view.h * 0.5) else { return false }
         if range.key != id.bits { return false }
         let distance = range.height * 0.85
@@ -28,8 +23,6 @@ pub fn page<M>(mut scene: ui.Scene<M>, down: bool) -> bool {
     false
 }
 
-/// On a keyboard focus change reveal the stop and give Tab a neighboring
-/// row to reach. Do not pull back a view the user scrolled by hand.
 pub fn reveal_stop<M>(mut scene: ui.Scene<M>, panel: ui.Id, previous: ui.Id) -> bool {
     let target = scene.focused()
     if target.is_none() || target == previous || !scene.focus_visible() ||
@@ -37,8 +30,6 @@ pub fn reveal_stop<M>(mut scene: ui.Scene<M>, panel: ui.Id, previous: ui.Id) -> 
     reveal_row(mut scene, panel, target, previous)
 }
 
-/// Scroll only the target's own presented viewport. A true result means
-/// the caller must wait for the next frame before requesting focus.
 pub fn reveal_row<M>(mut scene: ui.Scene<M>, panel: ui.Id, target: ui.Id, previous: ui.Id) -> bool {
     if scene.eph.grip.is_some() || scene.eph.drag.is_some() || scene.eph.input_grip.is_some() { return false }
     let .Some(at) = scene.slab.v.decl.find(target) else { return false }
@@ -57,9 +48,6 @@ pub fn reveal_row<M>(mut scene: ui.Scene<M>, panel: ui.Id, target: ui.Id, previo
     let gap = std.f32.max(0.0,std.f32.min(row.h+6.0,(range.height-row.h)*0.5))
     let y = middle - range.height*0.5 + gap
     let bottom = middle + range.height*0.5 - gap
-    // Moving back over a picture or a paragraph may put the previous
-    // control farther than one row away. Bias that direction without
-    // ever losing the focused row itself.
     let reverse = scene.rect_of(previous) is .Some(old) && old.y > row.y
     let shift = if reverse { row.bottom() - (middle+range.height*0.5-2.0) }
         else if row.y < y { row.y-y } else { std.f32.max(0.0,row.bottom()-bottom) }

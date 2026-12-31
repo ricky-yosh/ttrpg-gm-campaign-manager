@@ -1,7 +1,5 @@
 namespace artwork;
 
-/// Owner-only. Keep geometry and masks, without GM names, references,
-/// nonselected markers, private pixels or a path back to changing sources.
 @derive(std.Json)
 pub struct Basis {
     pub geometry: maps.MapRecord,
@@ -43,9 +41,6 @@ priv fn mask_for(rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>)
     fail denied()
 }
 
-/// Approve exactly one actor or a reveal or both. No scan or lower layer
-/// is read unless selected. The second review shows the ground under the
-/// initial token too. Outside the selected region keep only opaque fill.
 pub fn live_map(
     rows: Map<str, contract.Row>, id: str, selection: LiveSelection,
     read: str -> Result<Vec<u8>, contract.Problem>,
@@ -106,7 +101,6 @@ priv fn color(mut rgb: Vec<u8>, width: u64, x: u64, y: u64, value: u64) {
 priv fn allowed(b: Basis, x: u64, y: u64, w: u64, h: u64) -> bool {
     let m = b.geometry
     if x >= m.width || y >= m.height || w > m.width - x || h > m.height - y { return false }
-    // A source pixel can straddle multiple cells, even at unit zoom.
     let left = x * m.fogWidth / m.width
     let right = ((x + w) * m.fogWidth + m.width - 1) / m.width
     let top = y * m.fogHeight / m.height
@@ -139,10 +133,6 @@ priv fn pixel(b: Basis, sample: maps.Sample) -> maps.Point fails { contract.Prob
     maps.Point { x: sample.x.to_u64(), y: sample.y.to_u64() }
 }
 
-/// Traverse the true pointer segment before snapping. Rounding first can
-/// move a crossing onto a different row. Recompute distances from the
-/// start to avoid accumulated error. At uncertain corners check both
-/// neighbors, while still advancing in boundary order.
 pub fn check_pointer(b: Basis, start: maps.Sample, end: maps.Sample) fails { contract.Problem } {
     let p = pixel(b, start)?
     let target = pixel(b, end)?
@@ -198,8 +188,6 @@ priv fn counter(b: Basis, mut rgb: Vec<u8>, text: str) {
     }
 }
 
-/// A clipped ruler in public map pixels, never an actor name, private
-/// scale or GM-provided measurement. Small planes retain the line alone.
 priv fn ruler(b: Basis, start: maps.Point, mut rgb: Vec<u8>) fails { contract.Problem } {
     if start.x == b.x && start.y == b.y { return }
     check_path(b, start, maps.Point { x: b.x, y: b.y })?
@@ -253,8 +241,6 @@ priv fn live_frame(b: Basis, exposed: Vec<u8>, origin: Option<maps.Point>) -> st
     finish_frame(b, move rgb, origin)?
 }
 
-/// A token gesture needs only the open pixels. Resolve its fixed mask
-/// once, before the first sample, and drop even eligible concealed art.
 pub struct Ground {
     priv rgb: Vec<u8>,
     priv moving: bool,

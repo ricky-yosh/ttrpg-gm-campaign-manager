@@ -25,8 +25,6 @@ priv fn key() -> std.crypto.SipKey needs { std.sys.Random } fails { contract.Pro
     std.crypto.SipKey.random() catch { _ => fail contract.Problem { kind: "storage.unknown" } }
 }
 
-// An untrusted campaign needs full page, index and freelist admission. Spill
-// files in the private package are unlinked by the pager before any data write.
 priv fn writer(path: str) -> Db needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
     let hash_key = key()?
     let sql = bsqlite.Database.open_writer_with_key(path, "", hash_key) catch {
@@ -52,8 +50,6 @@ priv fn discard_copy(scratch: str, parent: str) needs { std.sys.Fs } fails { con
     } catch { _ => fail contract.Problem { kind: "storage.write_failed" } }
 }
 
-// Call after the vault has bounded file sizes, verified package ownership and
-// refused aliases. The owner holds both locks throughout this inspection.
 // Even a logical reader can create or rebuild the shared-memory index. Run the
 // entire admission walk on a private sibling copy before opening the live file.
 pub fn inspect(path: str, campaign: str, epoch: str) -> State needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
@@ -94,7 +90,6 @@ priv fn admitted_writer(path: str, files: Vec<Option<std.sys.Stat>>) -> Db needs
     writer(path)?
 }
 
-/// Caller holds both owner locks and has verified the package paths.
 pub fn open(path: str, campaign: str, epoch: str) -> Db needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
     let files = inventory(path)?
     let admitted = inspect(path, campaign, epoch)?

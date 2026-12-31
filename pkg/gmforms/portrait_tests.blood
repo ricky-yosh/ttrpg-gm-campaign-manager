@@ -118,8 +118,6 @@ test "J2-U.7 two private portrait size changes and Edit preserve draft text, sel
         method: "image.thumbnail",
         value: std.json.encode(gmview.Thumbnail { digest: hash, width: 1, height: 1, pixels: "aabbcc" }),
     })?
-    // A headless window has no texture uploader. Reserve a test slot to
-    // exercise the actual layout and accessibility actions.
     let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
     a.s.thumb.texture = ui.ImageId.external(slot)
     a.s.thumb.dirty = false
@@ -505,7 +503,6 @@ test "Q05 reading an NPC draft cannot restore a removed link" {
     assert link_request(a.s,a.c,link).is_none() && value(a.s.form,"text") == "Keep this draft"
 }
 
-// Reject even a preview request that the forms reducer would deny.
 priv fn portrait_key_update(mut a: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     assert msg is .ExpandPortrait | .EditPortrait
     scene_update(mut a,move msg,move cmds)
@@ -564,8 +561,6 @@ test "Q05 Q58 Q61 Tab and keyboard activation keep portrait changes local and an
                 assert scene.rect_of(notes) == .Some(anchor) && a.s.form.page == page && a.c.editor == editor
             }
         }
-        // Revoke access while Add or Replace owns focus. Space must not
-        // activate a stale binding or fall through to another control.
         let pick = if has { edit.child("select") } else { edit }
         let pickBounds = scene.rect_of(pick)
         if !has { assert pickBounds.is_some() && scene.a11y.speak(pick).contains("Add portrait") }

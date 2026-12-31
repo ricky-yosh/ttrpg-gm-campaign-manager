@@ -24,8 +24,6 @@ priv fn origin_available(s: State, t: Ticket) -> bool needs { routing.Native } {
     mounted(s, t) && routing.available(h.handle, t.generation)
 }
 
-/// A preference notification can be the only event this turn. Update the
-/// mounted editors and their input bounds before the shell redraws.
 priv fn appearance_changed(mut s: State, preferences: routing.Preferences) {
     if preferences == s.hosts.preferences { return }
     s.hosts.preferences = preferences
@@ -77,8 +75,6 @@ priv fn editor_resource(mut s: State, editor: u64, mut w: ui.Window, mode: Resou
     needs { ui.WindowHost } {
     if editor == s.active {
         native_resources(mut s.board, mut s.forms, mut w, mode)
-        // The local brush may already have ended with an Up in the queue.
-        // Fence the owning Live stream before it can drain another point.
         if mode is .Upload && s.table.motion.editor == editor && !s.table.motion.tool.is_empty() &&
             !s.table.motion.cancelled && !gmmap.can_reveal(s.board) {
             cancel_motion(mut s)
@@ -90,8 +86,6 @@ priv fn editor_resource(mut s: State, editor: u64, mut w: ui.Window, mode: Resou
     }
 }
 
-// An editor can close during a pure Rune update, where native GPU work
-// is unavailable. Drain on the UI thread before the owning slot retires.
 priv struct Retired {
     owner: Host,
     board: gmmap.State,
@@ -166,8 +160,6 @@ priv fn editor_focus(s: State, editor: u64) -> ui.Id {
 
 priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor: u64) -> Option<Input> {
     let saved = Input { editor, field: editor_focus(s, editor) }
-    // A command field has the same Rune ID in both windows but belongs
-    // only to the invoking host. Never transfer it to the other search.
     if saved.field == query_id() { saved.field = ui.Id.none() }
     let .Some(index) = r.find_slot(id) else { return .Some(move saved) }
     let slot = r.take_slot(index)
@@ -184,7 +176,6 @@ priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor:
             }
         }
         if scene.eph.preedit is .Some(mark) {
-            // The close event can arrive before the next input sample.
             if mark.field != saved.field { return .None }
             let .Ok(text) = try std.text.from_utf8_slice(scene.eph.preedit_text()) else { return .None }
             saved.text = move text
@@ -197,30 +188,21 @@ priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor:
 
 priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
     needs { ui.WindowHost } {
-    // A delayed restore must not consume the replacement window's input,
-    // even if the same editor returns to the same native ID.
     let .Some(current) = host_at(s.hosts, host.id) else { return }
     if current.phase != .Mounted || current.generation != host.generation || current.editor != host.editor { return }
     let editor = if host.id == 1 { gmlayout.active(s.layout) } else { host.editor }
     let .Some(pending) = s.hosts.focus.get_view(editor) else { return }
     let field = pending.field
-    // Revocation and field replacement invalidate the transfer even while
-    // shielded. Only an input still owned by this editor may wait for trust.
     if puzzle_editor(s, editor) && !field.is_none() && !gmpuzzle.owns_focus(s.puzzle, editor, puzzle_scope(editor), field) {
         let _ = s.hosts.focus.remove(editor)
         return
     }
-    // Never restore against a formerly trusted scene, even before repaint.
     if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated { return }
     let .Some(index) = r.find_slot(host.id) else { return }
     let .Some(saved) = s.hosts.focus.remove(editor) else { return }
-    // The two shells share layout_parent(editor). Restore only the exact
-    // field captured at transfer, never a subsequently selected target.
     let slot = r.take_slot(index)
     if move slot is .Some(w) {
         defer r.restore_slot(index, move w)
-        // A fresh composition can arrive after the move while the
-        // destination's first layout settles. Preserve both edits.
         if w.session.scene.eph.preedit.is_some() {
             s.hosts.focus.insert(editor, move saved)
             return
@@ -236,8 +218,6 @@ priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
         if scrolled { w.session.dirty = true; r.wake_now() }
         if field.is_none() { return }
         if w.session.scene.rect_of(field).is_none() {
-            // Wait for the first layout and any restored scroll to settle.
-            // A field absent from a settled editor must not block new input.
             if scrolled || w.session.scene.rect_of(layout_parent(editor)).is_none() {
                 s.hosts.focus.insert(editor, move saved)
             }
@@ -264,8 +244,6 @@ priv fn retire_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     r.wake_now()
 }
 
-// A background Close can select a tab over the primary's marked
-// field. A return to a different workspace leaves that field in place.
 priv fn receiving_marked(s: State, mut r: ui.app.Runner<u64, Msg>, item: Host) -> bool {
     if item.dock != 0 {
         if gmlayout.home(s.layout, item.dock) != s.layout.tree.current { return false }
@@ -328,8 +306,6 @@ priv fn missing_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     recover_window(mut s, mut r, i, prior)
 }
 
-// Only native retirement touches the window handle. Recover the editor
-// after its old ticket has stopped accepting callbacks.
 priv fn recover_window(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64, prior: Phase)
     needs { ui.WindowHost } {
     let h = s.hosts.entries[i]
@@ -360,9 +336,6 @@ priv fn open_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     if h.phase == .Opening {
         match move_editor(mut s, mut r, i) {
             .Moved => {}
-            // A composition may start after the original request. The
-            // primary still owns its toolbar and the editor. Retire only
-            // the hidden destination and keep the specific explanation.
             .Composing => { retire_host(mut s, mut r, i); return }
             .Blocked => { missing_host(mut s, mut r, i); return }
         }
@@ -384,10 +357,7 @@ priv fn attempt_return(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64, qui
         }
     }
     s.hosts.entries[i].phase = .Mounted
-    // A failed Dock cancels its explicit target. A later native Close
-    // must use the original slot, never a stale destination.
     s.hosts.entries[i].dock = 0
-    // The close event suspended private controls while the move was pending.
     resize(mut s)
     s.changed = true
     r.invalidate_all()

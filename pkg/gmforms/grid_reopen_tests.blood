@@ -1,7 +1,5 @@
 namespace gmforms;
 
-// Feed the submitted rows to a new client through a full snapshot. The
-// fixture substitutes for durable storage and never retains a draft or camera.
 priv fn reopen_grid(a: Fixture, edit: contract.Edit) -> Surfaces fails { contract.Problem } {
     let rows = a.c.cache.rows.clone()
     let revision = a.c.cache.cursor + 1
@@ -49,7 +47,6 @@ test "J1-G.3 imported image keeps its offset grid and linked markers across a fr
     let map = gmmap.selected(s.board)
     assert map == imported.rows[0].id
 
-    // Isolate the dimension guard while the private map is still empty.
     let other = std.text.repeat("b", 64)
     pick_grid_image(mut s, other, 55)?
     assert (try gmmap.update(mut s.board, mut s.records.c, context(), .Replace)).is_err()
@@ -94,8 +91,6 @@ test "J1-G.3 imported image keeps its offset grid and linked markers across a fr
         method, value: "{\"digest\":\"$digest\",\"offset\":0,\"size\":${bytes.len()},\"hex\":\"$hex\"}",
     })?
 
-    // Default 560 x 260 canvas gives ten points per source pixel. The
-    // snapped token is centered between grid lines. Pins use pixel centers.
     let scene = ui.Scene.open<SurfaceMsg>(1024, 560.0, 380.0)
     defer scene.close()
     let host = ui.FakeShell {}

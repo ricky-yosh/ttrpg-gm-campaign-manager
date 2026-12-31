@@ -370,7 +370,6 @@ test "J2-R.1 losing a GM field or one linked read invalidates comparison and Sav
             let review = decode<contract.ProposalReview>(offer_call(mut owner,gm,"review",compare)?)?
             assert !review.digest.is_empty() && !review.review.is_empty() && review.dependencies.contains("npc:other")
             let accept = std.json.encode(accept_request(gm,review))
-            // The GM retains the inherited control while the data peer changes.
             disconnect(mut owner,data)
             assert owner.proposals.reviews.is_empty() && owner.proposals.cursors.is_empty()
             let next = data.clone()
@@ -446,7 +445,6 @@ test "J2-R.1 a hidden replacement neither wakes the reader nor invalidates its v
             let _ = offer_call(mut owner,author,"submit",std.json.encode(request))?
             assert take_proposal_hint(mut owner,.Some(gm.clone())) == data.id
         }
-        // One author fills a page and reaches the per-author limit.
         let more = offer_request(second,"visible-16")?
         let _ = offer_call(mut owner,second,"submit",std.json.encode(more))?
         assert take_proposal_hint(mut owner,.Some(gm.clone())) == data.id

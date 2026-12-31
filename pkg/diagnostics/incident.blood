@@ -1,6 +1,5 @@
 namespace diagnostics;
 
-/// The only capture input. No operation accepts a message, RPC data or raw error.
 @derive(Copy)
 pub enum Failure {
     Open,
@@ -93,7 +92,6 @@ priv fn report(value: Incident) -> str {
     "$header\n\n$detail\n\n- Steps to reproduce (omit private details)\n- Expected result\n- Observed result"
 }
 
-/// Reopen the current log on every selection. Never pick a fallback incident.
 pub fn export_text(reference: str) -> str needs { Log } fails { contract.Problem } {
     let listing = list()?
     for value in listing.incidents {
@@ -102,7 +100,6 @@ pub fn export_text(reference: str) -> str needs { Log } fails { contract.Problem
     fail unavailable()
 }
 
-/// The window drops this value on cancel. Loss of a confirmed GM route invalidates it.
 pub struct Preview {
     priv text: str,
 }
@@ -117,7 +114,6 @@ pub fn visible(mut value: Preview, confirmed: bool) -> str {
     value.text.clone()
 }
 
-/// Called only on explicit Copy. The GM platform adapter owns the clipboard write.
 pub fn copy_text(move value: Preview, confirmed: bool) -> str fails { contract.Problem } {
     if !confirmed || value.text.is_empty() { fail unavailable() }
     value.text

@@ -143,8 +143,6 @@ test "J3-V.1 the numeric pixel ruler requires an entirely open label rectangle" 
     assert clipped[label..label+6] == "000000" && clipped[line..line+6] == "ffffff"
 }
 
-// Independent separating-axis oracle. Test the unit square's two axes
-// and the normal to the segment. Touching any closed edge counts.
 priv fn touched(start: maps.Point, end: maps.Point, x: u64, y: u64) -> bool {
     if x < std.num.min(start.x, end.x) || x > std.num.max(start.x, end.x) ||
         y < std.num.min(start.y, end.y) || y > std.num.max(start.y, end.y) { return false }

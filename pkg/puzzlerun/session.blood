@@ -12,7 +12,6 @@ pub extern service Native {
     priv fn stop(child: i32, channel: i32) = "cgm_puzzle_stop"
 }
 
-/// One per owner. The channel is unrelated to both GM and player transports.
 pub struct Session {
     priv child: i32 = -1,
     priv channel: i32 = -1,
@@ -44,7 +43,6 @@ pub fn close(mut s: Session) needs { Native } {
 
 priv fn lost(mut s: Session, reason: str) needs { Native } {
     close(mut s)
-    // An owner tick may precede the next explicit GM operation.
     s.failure = reason.clone()
 }
 
@@ -70,13 +68,10 @@ priv fn greet(mut s: Session, bytes: [u8], now: u64) needs { Native } {
     }
 }
 
-/// One nonblocking read per tick. A pending session can be cancelled but
-/// cannot supply or retain a candidate for promotion.
 pub fn current(mut s: Session) -> str needs { Native } {
     if s.deadline > 0 { expire(mut s, Native.now_ms()) }
     let starting = s.bootUntil > 0
     if starting {
-        // An extra byte catches oversize greetings without an unbounded buffer.
         let bytes = [0u8; 7]
         let n = Native.greeting(s.child, s.channel, mut bytes)
         if n < 0 {
@@ -144,8 +139,6 @@ priv fn play(mut s: Session, moveRequest: puzzle.Move) needs { Native } fails { 
     if Native.healthy(s.child, s.channel) != 1 { fail contract.Problem { kind: "puzzle.failed" } }
 }
 
-/// Authenticated GM channel only. The owner supplies the session nonce and
-/// duplicate-free params. No method grants Stage, preview approval or Save.
 pub fn handle(mut s: Session, method: str, params: str, freshSession: str) -> str needs { Native } fails { contract.Problem } {
     let _ = current(mut s)
     if !s.failure.is_empty() && (method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish") {
