@@ -90,7 +90,7 @@ test "native author draft reviews and applies a reusable inn with linked entranc
         }?
     reply(mut s, gmview.Reply { method:"map.propose", value:offerBody.clone() })?
     let offer = decode<structure.Offer>(offerBody)?
-    assert offer.map == "map:m" && offer.affected.len() == 2
+    assert offer.map == "map:m" && offer.affected.len() == 3
     let _ = update(mut s, mut c, ctx, .Page("Review"))?
     let reviewBody = inn_effect(mut s, mut c, .Review { id:offer.id.clone(), version:offer.version.clone() }, "map.review")?
     let comparison = structure.handle(mut plans, inn_role(true), "map.review", reviewBody, c.cache.rows, 101, "") { _ => "" }?
@@ -99,12 +99,13 @@ test "native author draft reviews and applies a reusable inn with linked entranc
         id:offer.id.clone(), version:offer.version.clone(), digest:offer.digest.clone(),
     }, "map.apply")?
     let edit = structure.apply(plans, inn_role(true), applyBody, c.cache.rows, 102)?
-    assert edit.rows.len() == 2 && edit.rows[0].id == "asset:stone" && edit.rows[1].id == "scene:m"
-    for row in edit.rows { assert row.id == "asset:stone" || row.id == "scene:m" }
+    assert edit.rows.len() == 3 && edit.rows[0].id == "asset:stone" &&
+        edit.rows[1].id == "asset:flat-ink" && edit.rows[2].id == "scene:m"
+    for row in edit.rows { assert row.id == "asset:stone" || row.id == "asset:flat-ink" || row.id == "scene:m" }
     let receipt = contract.Receipt { key:"admit", revision:"2", versions:Map.new(), undoable:true }
     reply(mut s, gmview.Reply { method:"map.apply", value:std.json.encode(receipt) })?
     assert !dirty(s) && can_reverse(s, ctx, "admit", false)
-    let scene = decode<structure.Scene>(edit.rows[1].body)?
+    let scene = decode<structure.Scene>(edit.rows[2].body)?
     assert scene.groups.len() == 3 && scene.patches.get("lot")?.image == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     assert scene.groups.get("inn")?.halls.get("entry")? == "location:hall"
     assert scene.groups.get("second")?.halls.is_empty()
