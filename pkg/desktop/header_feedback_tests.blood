@@ -1,0 +1,36 @@
+namespace desktop;
+
+test "command search feedback spans its input and keeps the cue independent" {
+    for scale in [1.0f32, 1.5, 2.0] {
+        let s = chrome_fixture(1180.0, 760.0, scale)?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let field = query_id()
+        let cue = cue_id()
+        let .Some(field_bounds) = scene.rect_of(field) else { fail mismatch() }
+        let .Some(cue_bounds) = scene.rect_of(cue) else { fail mismatch() }
+        let field_style = shown_style(scene, field)?
+        let cue_style = shown_style(scene, cue)?
+        assert field_style.focus_for == field
+        assert field_style.bg == .Some(ui.Color.clear())
+        assert field_style.hover_bg.is_some() && field_style.pressed_bg.is_some()
+        assert field_style.hover_bg != field_style.pressed_bg
+        assert cue_style.focus_for == cue
+        assert field_bounds.right() <= cue_bounds.x && cue_bounds.right() <= s.width
+
+        let middle = field_bounds.y + field_bounds.h * 0.5
+        for x in [field_bounds.x + 1.0, field_bounds.right() - 1.0] {
+            scene.input_with(mut s, .Move { x, y: middle }, command_view, command_input)
+            assert scene.hovered() == field
+        }
+        scene.input_with(mut s, .Focus(field), command_view, command_input)
+        assert scene.focused() == field
+        scene.input_with(mut s, .Move { x: 1.0, y: 1.0 }, command_view, command_input)
+        assert scene.hovered() != field && scene.focused() == field
+
+        scene.input_with(mut s, .Activate(cue), command_view, command_input)
+        assert scene.focused() == field && s.press.is_none()
+    }
+}

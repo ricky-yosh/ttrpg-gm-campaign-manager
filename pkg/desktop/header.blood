@@ -111,6 +111,8 @@ priv fn commands(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
     let input = v.lookup_style(spec.style)
     input.border = .Some(ui.Color.clear())
     input.bg = .Some(ui.Color.clear())
+    input.hover_bg = gmstyle.appearance(t, .Inset).bg
+    input.pressed_bg = gmstyle.appearance(t, .Header).bg
     spec.style = v.style(input)
     spec.w = .Fixed { pt: room - key }
     v.text_field("search", "Find command", s.query, spec) { move change => .Query(move change) }
