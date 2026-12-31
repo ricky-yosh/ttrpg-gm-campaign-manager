@@ -66,7 +66,7 @@ priv fn workspace_insets(s: State) -> ui.Insets {
 
 priv fn brand(s: State, t: gmstyle.Theme, side: f32, mut v: ui.View<Msg>) {
     let gap = gmstyle.space(.Tight)
-    let tools = v.open_row("identity", ui.Box { w: .Fill, h: .Fill, align: .Center, gap })
+    let tools = v.open_row("identity", ui.Box { w: .Fixed { pt: side }, h: .Fill, align: .Center, gap })
     defer v.end(move tools)
     let history = s.ctrl.trusted && client.ready(s.c)
     let budget = side - (if history { 2.0 * t.control + 3.0 * gap + 1.0 } else { 0.0 })
@@ -147,7 +147,8 @@ priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let id = selected(s)
     let ready = preview_ready(s, id)
     if !ready {
-        let name = if s.table.inspect.is_some() { "Preview open" } else { "Player preview" }
+        if t.scale > 1.15 && s.width < 1150.0 { return }
+        let name = if s.table.inspect.is_some() { "Preview open" } else { "Preview" }
         v.text_box("inactive", if t.scale > 1.15 { "Preview" } else { name }, .Hug, .Hug,
             gmstyle.style(mut v, t, .Disabled))
         v.describe(ui.DISABLED, name)
@@ -157,15 +158,30 @@ priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     if portrait_shortcut(s,id) {
         let photo = choice.clone()
         photo.portrait = "image"
-        gmstyle.icon(mut v, t, "portrait", "person.crop.square", "Show portrait", false, t.control,
+        gmstyle.icon(mut v, t, "portrait", "person.crop.square", "Preview Portrait", false, t.control,
             inspect_choice(s.table, move photo))
     }
     let msg = inspect_choice(s.table, move choice)
     if t.scale > 1.15 {
-        gmstyle.icon(mut v, t, "preview", "eye", "Player preview", false, t.control, move msg)
+        gmstyle.icon(mut v, t, "preview", "eye", "Preview", false, t.control, move msg)
         return
     }
-    gmstyle.icon_label(mut v, t, "preview", "eye", "Player preview", move msg)
+    gmstyle.icon_label(mut v, t, "preview", "eye", "Preview", move msg)
+}
+
+priv fn present_action(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
+    let x = s.table.current
+    let compact = s.width < 760.0 || s.width < 760.0 * t.scale
+    if x.mode == "stopped" {
+        let opening = session_bar(s) || (s.press is .Some(p) && p.action is .Start)
+        gmstyle.action(mut v, t, "present", if compact { "▶" } else { "▶ Present" }, gmstyle.Control {
+            role: .Confirm, disabled: opening || !s.ctrl.trusted, name: "Present · ⌘ Return", h: .Fixed { pt: t.control },
+        }, press(s.table, .Start))
+        return
+    }
+    gmstyle.action(mut v, t, "end-show", if compact { "■" } else { "■ End Show" }, gmstyle.Control {
+        role: .Danger, disabled: stopping(s) || !s.ctrl.trusted, name: "End Show", h: .Fixed { pt: t.control },
+    }, .Stop)
 }
 
 priv fn toolbar(s: State, mut v: ui.View<Msg>) {
@@ -181,25 +197,38 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         return
     }
     let narrow = s.width < 760.0
-    let center = if narrow { s.width - pad.left - pad.right } else {
+    let preview = narrow && !session_bar(s) && preview_ready(s, selected(s))
+    let presentWidth = if narrow { t.control + 16.0 + (if preview { t.control + gmstyle.space(.Tight) } else { 0.0 }) } else { 0.0 }
+    let center = if narrow { s.width - pad.left - pad.right - presentWidth - gmstyle.space(.Tight) } else {
         std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
     }
     let side = (s.width - center - pad.left - pad.right - 2.0 * gmstyle.space(.Tight)) * 0.5
     let base = gmstyle.appearance(t, .Field)
     let _ = v.paint_rect(ui.PaintRect {
-        pin_x: .Center, at: ui.Rect.new(0.0, pad.top, center, chrome_bar(t)),
+        pin_x: if narrow { .Start } else { .Center }, at: ui.Rect.new(if narrow { pad.left } else { 0.0 }, pad.top, center, chrome_bar(t)),
         fill: base.bg ?? ui.Color.clear(), radius: base.radius, border_w: base.border_w,
         border_color: gmstyle.appearance(t, .Rule).bg ?? ui.Color.clear(),
     })
     if !narrow { brand(s, t, side, mut v) }
     commands(s, t, center, mut v)
-    if narrow { return }
+    if narrow {
+        if preview {
+            v.row("access", ui.Box.fixed(t.control, t.control)) { mut row =>
+                gmstyle.icon(mut row, t, "preview", "eye", "Preview", false, t.control, inspect_choice(s.table, selection(s, selected(s))))
+            }
+        }
+        present_action(s, t, mut v)
+        return
+    }
     v.row("access", ui.Box { h: .Fill, gap: t.gap, align: .Center, justify: .End }) { mut row =>
-        let ink = gmstyle.appearance(t, .Caption)
-        gmstyle.symbol(mut row, "lock", "lock", gmstyle.icon_size(t.control), ink.color ?? ui.Color.clear())
-        row.text_box("privacy", "GM only", .Hug, .Hug, row.style(ink))
+        if side >= 270.0 || side >= 225.0 * t.scale {
+            let ink = gmstyle.appearance(t, .Caption)
+            gmstyle.symbol(mut row, "lock", "lock", gmstyle.icon_size(t.control), ink.color ?? ui.Color.clear())
+            row.text_box("privacy", "GM only", .Hug, .Hug, row.style(ink))
+        }
         if !session_bar(s) { idle_preview(s, t, mut row) }
     }
+    present_action(s, t, mut v)
 }
 
 priv fn status_box(s: State, t: gmstyle.Theme) -> ui.Box {
@@ -210,5 +239,5 @@ priv fn preview_trigger(s: State, key: str) -> ui.Id {
     let root = ui.key("root")
     if !session_bar(s) { return root.child("toolbar").child("access").child(key).child("action") }
     let button = root.child("player").child(key)
-    if layout_theme(s).scale > 1.15 { button.child("action") } else { button }
+    if s.width < 760.0 || layout_theme(s).scale > 1.15 { button.child("action") } else { button }
 }

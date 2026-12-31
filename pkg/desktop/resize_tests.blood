@@ -99,7 +99,7 @@ test "narrow GM windows keep command search and player safety actions in bounds"
         }
         for key in ["pause", "blank", "stop"] {
             let parent = ui.key("root").child("player").child(key)
-            let id = if scale > 1.15 { parent.child("action") } else { parent }
+            let id = if key == "stop" { ui.key("root").child("toolbar").child("end-show") } else { parent.child("action") }
             let .Some(box) = scene.rect_of(id) else { fail mismatch() }
             assert box.x >= 0.0 && box.right() <= s.width && box.w > 0.0
         }

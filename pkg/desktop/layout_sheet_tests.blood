@@ -41,7 +41,7 @@ test "one workspace hides the top strip while navigation controls the sidebar in
             let id = root.child("player").child(key)
             let .Some(r) = scene.rect_of(id) else { fail mismatch() }
             assert scene.control(id).is_some() && r.bottom() <= area.y && r.right() <= s.width
-            assert scene.a11y.speak(id).contains(if key == "pause" { "Pause" } else if key == "blank" { "Blank" } else { "Stop" })
+            assert scene.a11y.speak(id).contains(if key == "pause" { "Pause" } else if key == "blank" { "Clear Display" } else { "End Show" })
         }
         let spaces = s.layout.tree.spaces.clone()
         let expanded = s.layout.tree.expanded
@@ -512,7 +512,7 @@ test "large text tools scroll to Close and the player safety controls stay above
         let chooser = root.child("arrangement").child("choices")
         let list = chooser.child("list")
         let close = list.child("close")
-        let id = root.child("player").child(action)
+        let id = if action == "stop" { root.child("toolbar").child("end-show") } else { root.child("player").child(action) }
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let .Some(box) = scene.rect_of(list) else { fail mismatch() }
         let .Some(before) = scene.rect_of(chooser.child("cancel")) else { fail mismatch() }
@@ -528,11 +528,11 @@ test "large text tools scroll to Close and the player safety controls stay above
         let issued = s.serial
         if action == "stop" {
             activity_click(mut s, mut scene, root.child("player").child("blank"))?
-            assert s.press is .Some(p) && p.action is .Blank
+            assert s.press is .Some(p) && p.action is .Blackout
         }
         activity_click(mut s, mut scene, id)?
         if action == "pause" { assert s.press is .Some(p) && p.action is .Pause }
-        if action == "blank" { assert s.press is .Some(p) && p.action is .Blank }
+        if action == "blank" { assert s.press is .Some(p) && p.action is .Blackout }
         if action == "stop" { assert s.press.is_none() && s.serial == issued + 2 && stopping(s) }
         assert s.ordinary.is_none() && s.c.cache.cursor == 1 && s.table.current == frame_test()
     }

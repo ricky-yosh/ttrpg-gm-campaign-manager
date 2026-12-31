@@ -504,7 +504,7 @@ test "main safety bar stays in bounds alongside a map with every supported publi
     let host = ui.FakeShell {}
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
     let row = ui.key("root").child("player")
-    for key in ["check", "move", "reveal", "preview", "trace", "stage", "pause", "blank", "stop"] {
+    for key in ["check", "move", "reveal", "preview", "trace", "stage", "pause", "blank", "show-window"] {
         assert scene.rect_of(row.child(key)).is_some()
         let .Some(rect) = scene.rect_of(row.child(key)) else { fail mismatch() }
         assert rect.w > 0.0 && rect.x >= 0.0 && rect.right() <= 908.0 && rect.bottom() <= s.height
@@ -521,7 +521,7 @@ test "main safety bar stays in bounds alongside a map with every supported publi
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
     assert !available(s, "move") && !available(s, "reveal")
     assert scene.rect_of(row.child("move")).is_none() && scene.rect_of(row.child("reveal")).is_none()
-    for key in ["pause", "blank", "stop"] { assert scene.rect_of(row.child(key)).is_some() }
+    for key in ["pause", "blank", "show-window"] { assert scene.rect_of(row.child(key)).is_some() }
     let cmds = ui.Cmds.new<Msg>()
     assert (try present(mut s, stale, mut cmds)).is_err()
     assert s.table.motion.tool.is_empty() && s.press.is_none() && s.table.current == held && !gmmap.can_arm(s.board)
