@@ -19,9 +19,22 @@ case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
 esac
 
+routing_checks() (
+    [ "$(uname -s)" = Darwin ] || exit 0
+    work=$(mktemp -d "${TMPDIR:-/tmp}/cgm-routing.XXXXXXXX")
+    trap 'rm -f "$work/claims"; rmdir "$work"' EXIT
+    clang -fobjc-arc -framework AppKit -framework CoreGraphics tests/gm/claims.m tests/gm/route_window.m -o "$work/claims"
+    "$work/claims"
+)
+
 native_checks() {
     scripts/blood check "$@"
     scripts/blood lint "$@"
+    for target do
+        case "/${target%/}/" in
+            */pkg/routing/*|*/pkg/|/./) routing_checks; break ;;
+        esac
+    done
     for target do
         shift
         if [ -d "$target" ]; then

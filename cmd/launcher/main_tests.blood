@@ -43,6 +43,44 @@ test "headless chooser routes only deliberate open and create requests" {
     }
 }
 
+test "launcher layout clips controls at tiny window bounds and recovers after resizing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Briar Glen.campaign")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        s.name.set("River")
+        launchpad.load(mut s.browser)
+        let host = ui.FakeShell {}
+        let body = ui.key("launcher").child("content")
+        let field = body.child("new").child("name")
+        let create = body.child("new").child("create")
+        let open = body.child("files-/GM-0").child("file-0")
+        let scene = ui.Scene.open<Msg>(256, 620.0, 540.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        scene.input_with(mut s, .Focus(field), chooser, handle)
+        assert scene.focused() == field
+        assert !restore_focus(mut s, mut scene)
+        for size in [ui.Size.new(1.0, 1.0), ui.Size.new(1.0, 180.0), ui.Size.new(180.0, 1.0)] {
+            scene.input_with(mut s, .Resize { width: size.w, height: size.h }, chooser, handle)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+            assert scene.control(create).is_none() && scene.control(open).is_none()
+            assert !restore_focus(mut s, mut scene)
+            assert scene.pick(.Control, size.w * 0.5, size.h * 0.5).is_none()
+            scene.input_with(mut s, .Key { key: .PageDown }, chooser, handle)
+            scene.input_with(mut s, .Key { key: .Tab }, chooser, handle)
+            assert s.page.is_none() && s.visit.is_none() && s.pending.is_none()
+        }
+        scene.input_with(mut s, .Resize { width: 620.0, height: 540.0 }, chooser, handle)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.control(create).is_some() && scene.control(open).is_some()
+        assert restore_focus(mut s, mut scene)
+        assert s.name.value == "River" && s.pending.is_none() && scene.focused() == field
+    }
+}
+
 test "opening failures identify quarantine, uncertain writes and launch errors without raw detail" {
     let recovery = open_failure("storage.corrupt", false)
     assert recovery.contains("quarantined") && recovery.contains("verified backup")
@@ -459,5 +497,58 @@ test "Q09 Tab skips disabled Create and drops stale reveals, pending visits and 
         update(mut s, .Browse(.Refresh), mut cmd)
         update(mut s, .Tab(false), mut cmd)
         assert s.browser.pending && !traverse(mut s, mut scene) && s.visit.is_none()
+    }
+}
+
+priv fn resize_chooser(mut s: State, mut runner: ui.app.Runner<u64, Msg>, width: i32, height: i32)
+    needs { ui.WindowHost } {
+    let .Some(index) = runner.find_slot(1) else { assert false; return }
+    let slot = runner.take_slot(index)
+    let .Some(window) = move slot else { assert false; return }
+    window.sh.set_logical_size(width.to_u32(), height.to_u32())
+    assert window.sh.post_event(ui.engine.EV_RESIZE, 0, width * 16, height * 16)
+    runner.restore_slot(index, move window)
+    for _ in 0..2 {
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, update)
+        capture_chooser(mut s, mut runner)
+    }
+    let .Some(info) = runner.window(1) else { assert false; return }
+    assert info.w == width.to_f32() && info.h == height.to_f32()
+}
+
+test "repeated launcher resizes preserve an edited name and only restore Create on expansion" {
+    provide { ui.WindowHost, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        launchpad.load(mut s.browser)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        assert runner.next(mut s, shell, draw, update)
+        let group = ui.key("launcher").child("content").child("new")
+        let field = group.child("name")
+        let create = group.child("create")
+        let .Some(index) = runner.find_slot(1) else { assert false; return }
+        let slot = runner.take_slot(index)
+        let .Some(window) = move slot else { assert false; return }
+        window.session.scene.input_with(mut s, .Focus(field), chooser, handle)
+        window.session.scene.input_with(mut s, .Commit { text: "River", composed: false }, chooser, handle)
+        runner.restore_slot(index, move window)
+        capture_chooser(mut s, mut runner)
+        for _ in 0..3 {
+            for (width, height) in [(1i32, 540i32), (620, 1), (1, 1)] {
+                for expanded in [false, true] {
+                    resize_chooser(mut s, mut runner, if expanded { 620 } else { width }, if expanded { 540 } else { height })
+                    let next = runner.take_slot(index)
+                    let .Some(current) = move next else { assert false; return }
+                    assert current.session.scene.control(create).is_some() == expanded
+                    if expanded { assert current.session.scene.focused() == field }
+                    else { current.session.scene.input_with(mut s, .Key { key: .Enter }, chooser, handle) }
+                    runner.restore_slot(index, move current)
+                    assert s.name.value == "River" && s.pending.is_none()
+                }
+            }
+        }
     }
 }

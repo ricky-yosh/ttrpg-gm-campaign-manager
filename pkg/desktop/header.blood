@@ -111,6 +111,8 @@ priv fn commands(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
     let input = v.lookup_style(spec.style)
     input.border = .Some(ui.Color.clear())
     input.bg = .Some(ui.Color.clear())
+    input.hover_bg = gmstyle.appearance(t, .Inset).bg
+    input.pressed_bg = gmstyle.appearance(t, .Header).bg
     spec.style = v.style(input)
     spec.w = .Fixed { pt: room - key }
     v.text_field("search", "Find command", s.query, spec) { move change => .Query(move change) }
@@ -178,7 +180,10 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
         return
     }
-    let center = std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
+    let narrow = s.width < 760.0
+    let center = if narrow { s.width - pad.left - pad.right } else {
+        std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
+    }
     let side = (s.width - center - pad.left - pad.right - 2.0 * gmstyle.space(.Tight)) * 0.5
     let base = gmstyle.appearance(t, .Field)
     let _ = v.paint_rect(ui.PaintRect {
@@ -186,8 +191,9 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         fill: base.bg ?? ui.Color.clear(), radius: base.radius, border_w: base.border_w,
         border_color: gmstyle.appearance(t, .Rule).bg ?? ui.Color.clear(),
     })
-    brand(s, t, side, mut v)
+    if !narrow { brand(s, t, side, mut v) }
     commands(s, t, center, mut v)
+    if narrow { return }
     v.row("access", ui.Box { h: .Fill, gap: t.gap, align: .Center, justify: .End }) { mut row =>
         let ink = gmstyle.appearance(t, .Caption)
         gmstyle.symbol(mut row, "lock", "lock", gmstyle.icon_size(t.control), ink.color ?? ui.Color.clear())

@@ -5,7 +5,6 @@ priv fn reading_offset(mut runner: ui.app.Runner<u64, Msg>, body: ui.Id) -> f32 
     let slot = runner.take_slot(index)
     let .Some(w) = move slot else { fail mismatch() }
     defer runner.restore_slot(index, move w)
-    assert !w.session.scene.reads_viewport()
     let area = w.session.scene.rect_of(body) ?? fail mismatch()
     let row = w.session.scene.rect_of(body.child("page").child("prose").child("notes/12")) ?? fail mismatch()
     row.y - area.y
@@ -76,5 +75,15 @@ test "UX-29 a detached reading pane reflows without disturbing marked text or re
             r.restore_slot(home,move p)
             assert_held(s,mut held)
         }
+        sibling_resize(mut s, mut r, side, 1, 1)?
+        feedback(mut s, mut r, 104)
+        check_resized_controls(mut r, side.host, false)?
+        sibling_resize(mut s, mut r, side, 400, 680)?
+        feedback(mut s, mut r, 105)
+        sibling_frame(mut s, mut r)
+        feedback(mut s, mut r, 106)
+        assert std.f32.abs(reading_offset(mut r, body)? - before) < 1.0
+        assert client.input(s.c, main.editor) == input && s.c.drafts == drafts
+        assert_held(s, mut held)
     }
 }

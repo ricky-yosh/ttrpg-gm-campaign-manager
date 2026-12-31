@@ -95,6 +95,7 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
         if move slot is .Some(w) {
             defer r.restore_slot(index, move w)
             if w.sh.host_handle() != host.handle { continue }
+            if compact_host(host.id, host.info.w, host.info.h) { continue }
             if s.active != 0 && gmlayout.host(s.layout, s.active) == host.id && gmforms.restore_link_scroll(mut s.forms) {
                 if gmforms.restore_scroll(s.forms, s.c, mut w.session.scene, r.now_ns()) { w.session.dirty = true }
             }

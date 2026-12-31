@@ -1,0 +1,140 @@
+namespace desktop;
+
+@derive(Copy)
+priv struct SidebarVisualCase {
+    width: f32,
+    height: f32,
+    themeScale: f32,
+    backing: ui.BackingScale,
+}
+
+priv fn pixel_is_color(pixels: [u8], size: ui.PixelSize, x: u64, y: u64, color: ui.Color) -> bool {
+    let offset = (y * size.w.to_u64() + x) * 4u64
+    pixels[offset] == ui.linear_to_srgb_u8(color.b) &&
+        pixels[offset + 1] == ui.linear_to_srgb_u8(color.g) &&
+        pixels[offset + 2] == ui.linear_to_srgb_u8(color.r) &&
+        pixels[offset + 3] == 255u8
+}
+
+priv fn rendered_sidebar_selection(s: State, backing: ui.BackingScale, expanded: bool)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let window = ui.Window.open(s.width, s.height, "Sidebar visual regression", ui.tokens.Theme.Light,
+        ui.SurfaceMode.Headless { scale: backing })
+    defer window.close()
+    assert window.is_open()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let root = ui.key("root").child("arrangement").child("nav-frame").child("navigation").child("destinations")
+    let selected = root.child(current_destination(s)).child("action")
+    let idle_name = if current_destination(s) == "NPCs" { "Records" } else { "NPCs" }
+    let idle = root.child(idle_name).child("action")
+    let kind = scene.step_host_with(s, mut window, command_view)
+    let _ = window.flush_offscreen(scene.slab.v.decl.bytes.view_of(), kind, false)
+    let size = window.pixel_size()
+    assert !size.is_empty()
+    let pixels = Vec.filled<u8>(size.byte_len(), 0)
+    assert window.read_pixels(mut pixels) == size.byte_len()
+    let .Some(selected_bounds) = scene.rect_of(selected) else { fail mismatch() }
+    let .Some(idle_bounds) = scene.rect_of(idle) else { fail mismatch() }
+    assert selected_bounds.w == idle_bounds.w && selected_bounds.h == idle_bounds.h
+    let .Some(nav) = scene.rect_of(root) else { fail mismatch() }
+    assert selected_bounds.x >= nav.x && selected_bounds.right() <= nav.right()
+    let sx = size.w.to_f32() / s.width
+    let sy = size.h.to_f32() / s.height
+    assert sx == sy && sx == (if backing is .Scale1x { 1.0 } else { 2.0 })
+    let sample_y = ((selected_bounds.y + selected_bounds.h * 0.5) * sy).to_u64()
+    let idle_y = ((idle_bounds.y + idle_bounds.h * 0.5) * sy).to_u64()
+    let stripe_x = ((selected_bounds.x + 4.0) * sx).to_u64()
+    let fill_x = ((selected_bounds.x + 6.0) * sx).to_u64()
+    let idle_x = ((idle_bounds.x + 4.0) * sx).to_u64()
+    let theme = layout_theme(s)
+    let stripe = if expanded {
+        gmstyle.appearance(theme, .Active).bg ?? ui.Color.clear()
+    } else {
+        gmstyle.appearance(theme, .Selected).color ?? ui.Color.clear()
+    }
+    let selected_fill = gmstyle.appearance(theme, .Selected).bg ?? ui.Color.clear()
+    let idle_fill = gmstyle.appearance(theme, .Chrome).bg ?? ui.Color.clear()
+    let top = ((selected_bounds.y + 3.0) * sy).to_u64()
+    let bottom = ((selected_bounds.bottom() - 3.0) * sy).to_u64()
+    for y in top..bottom { assert pixel_is_color(pixels, size, stripe_x, y, stripe) }
+    assert !pixel_is_color(pixels, size, stripe_x, top - 1, stripe)
+    assert !pixel_is_color(pixels, size, stripe_x, bottom, stripe)
+    assert pixel_is_color(pixels, size, fill_x, sample_y, selected_fill)
+    assert pixel_is_color(pixels, size, idle_x, idle_y, idle_fill)
+}
+
+test "sidebar selection marker and full-row target persist across compact and expanded navigation" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement").child("nav-frame").child("navigation").child("destinations")
+    let selected = root.child("Records").child("action")
+    let other = root.child("NPCs").child("action")
+
+    for expanded in [true, false] {
+        if s.layout.tree.expanded != expanded {
+            let cmds = ui.Cmds.new<Msg>()
+            layout_update(mut s, .Retract, mut cmds)
+        }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(selected_bounds) = scene.rect_of(selected) else { fail mismatch() }
+        let .Some(other_bounds) = scene.rect_of(other) else { fail mismatch() }
+        let .Some(nav) = scene.rect_of(root) else { fail mismatch() }
+        assert selected_bounds.w == other_bounds.w && selected_bounds.h == other_bounds.h
+        assert selected_bounds.x >= nav.x && selected_bounds.right() <= nav.right()
+        assert selected_bounds.y >= nav.y && selected_bounds.bottom() <= nav.bottom()
+        let row = root.child("Records")
+        if expanded {
+            let found = false
+            for paint in scene.slab.v.decl.paints {
+                if scene.slab.v.decl.id[paint.node.to_u64()] != row.child("face") { continue }
+                assert paint.mark.at == ui.Rect.new(3.0, 0.0, 2.0, selected_bounds.h - 6.0)
+                assert paint.mark.pin_y is .Center
+                found = true
+            }
+            assert found
+        } else {
+            let stripe = row.child("mark").child("selection")
+            assert scene.rect_of(stripe) == .Some(ui.Rect.new(selected_bounds.x + 3.0,
+                selected_bounds.y + 3.0, 2.0, selected_bounds.h - 6.0))
+        }
+        let selected_style = shown_style(scene, selected)?
+        assert selected_style.bg == gmstyle.appearance(layout_theme(s), .Selected).bg
+        assert selected_style.hover_bg != selected_style.bg
+        assert scene.a11y.node(selected) is .Some(node) && (node.flags & ui.SELECTED) != 0
+
+        scene.input_with(mut s, .Move { x: selected_bounds.x + 4.0, y: selected_bounds.y + 4.0 }, command_view, command_input)
+        assert scene.hovered() == selected
+        scene.input_with(mut s, .Move { x: s.width - 1.0, y: s.height - 1.0 }, command_view, command_input)
+        assert scene.hovered() != selected
+        assert shown_style(scene, selected)?.bg == selected_style.bg
+
+        scene.input_with(mut s, .Focus(other), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == other && scene.focus_visible()
+        assert shown_style(scene, selected)?.bg == selected_style.bg
+        assert scene.a11y.node(selected) is .Some(node) && (node.flags & ui.SELECTED) != 0
+    }
+}
+
+test "rendered sidebar selection stripe and fill stay aligned at window and backing scales" {
+    provide { ui.WindowHost } {
+        for visual in [
+            SidebarVisualCase { width: 940.0, height: 620.0, themeScale: 1.0, backing: .Scale1x },
+            SidebarVisualCase { width: 1280.0, height: 820.0, themeScale: 1.0, backing: .Retina2x },
+            SidebarVisualCase { width: 1760.0, height: 980.0, themeScale: 1.5, backing: .Retina2x },
+        ] {
+            for expanded in [false, true] {
+                let s = chrome_fixture(visual.width, visual.height, visual.themeScale)?
+                s.layout.tree.expanded = expanded
+                resize(mut s)
+                rendered_sidebar_selection(s, visual.backing, expanded)?
+            }
+        }
+    }
+}

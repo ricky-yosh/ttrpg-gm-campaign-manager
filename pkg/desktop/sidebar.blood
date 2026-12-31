@@ -69,7 +69,7 @@ priv fn campaign_sidebar(s: State, theme: gmstyle.Theme, area: gmlayout.Rect, mu
         if wide {
             let line = v.open_stack(name, ui.Box.fixed(width, t.control))
             named_item(mut v, t, LayoutItem {
-                name: name.clone(), meaning: name.clone(), symbol: mark, width, selected: chosen,
+                name: name.clone(), meaning: name.clone(), symbol: mark, width, selected: chosen, marker: chosen,
             }, .Layout(.Destination(name.clone())))
             v.end(move line)
         } else {

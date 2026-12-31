@@ -255,6 +255,13 @@ priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
                     if gmlayout.host(s.layout, editor) == t.host { cancel_editor(mut s, editor) }
                 }
             }
+            if host.info.w > 0.0 && host.info.h > 0.0 && compact_host(t.host, host.info.w, host.info.h) &&
+                !compact_host(t.host, info.w, info.h) &&
+                s.safe && !s.c.shielded && !s.c.isolated {
+                let editor = if t.host == 1 { gmlayout.active(s.layout) } else { t.editor }
+                let focus = if editor == s.active { s.focus } else { editor_focus(s, editor) }
+                if !focus.is_none() { cmds.focus(focus) }
+            }
             for h in mut s.hosts.entries {
                 if h.id == t.host { h.info = info; break }
             }
@@ -403,11 +410,10 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
         if h.phase == .Retired || h.phase == .Unavailable { continue }
         let main = h.id == 1
         let initial = if main { ui.Size.new(1180.0, 760.0) } else { ui.Size.new(640.0, 680.0) }
-        let minimum = if main { ui.Size.new(940.0, 600.0) } else { ui.Size.new(400.0, 420.0) }
         let t = ticket(s, h.id, h.editor)
         sh.window_with(h.id, if main { "Campaign GM" } else { "Campaign GM · Private editor" }, ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: initial, min: .Some(minimum),
+                initial_size: initial,
                 visible: s.safe && (h.phase == .Mounted || h.phase == .Returning), close: .Ask,
             },
             capacity: 2048, theme: gmstyle.window_theme(),
@@ -419,17 +425,40 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.on_quit(.Close)
 }
 
+priv fn compact_host(id: u64, width: f32, height: f32) -> bool {
+    if id == 1 { width < 400.0 || height < 240.0 }
+    else { width < 320.0 || height < 200.0 }
+}
+
+priv fn compact_view(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
+    let t = layout_theme(s)
+    let root = v.open_col("compact", ui.Box.fill().with_style(gmstyle.style(mut v, t, .Chrome)))
+    defer v.end(move root)
+    if width < 160.0 || height < 36.0 { return }
+    let player = session_bar(s) && width >= 368.0
+    if player { safety_bar(s, mut v) }
+    if height >= (if player { 36.0 } else { 0.0 }) + t.control {
+        v.text_box("restore", "Enlarge window to edit", .Fill, .Hug, gmstyle.style(mut v, t, .Status))
+    }
+}
+
 priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     let .Some(h) = host_at(s.hosts, id) else { return }
     if !s.safe || (h.phase != .Mounted && h.phase != .Returning) { return }
+    if id != 1 && gmlayout.host(s.layout, h.editor) != id { return }
     let first = v.msgs.len()
+    let size = ui.Size.new(v.width(), v.height())
+    if compact_host(id, size.w, size.h) {
+        compact_view(s, size.w, size.h, mut v)
+        stamp(s, id, h.editor, first, mut v)
+        return
+    }
     if id == 1 {
         paint(id, s, mut v)
         stamp(s, 1, 0, first, mut v)
         return
     }
     let editor = h.editor
-    if gmlayout.host(s.layout, editor) != id { return }
     let t = layout_theme(s)
     let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: gmstyle.style(mut v, t, .Chrome) }
     if s.c.shielded || s.c.isolated {

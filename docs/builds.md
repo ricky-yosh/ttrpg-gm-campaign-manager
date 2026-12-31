@@ -102,6 +102,10 @@ routing, hardware input, display latency or power use.
 Record the exact revision, compiler, build hashes, target and results on the relevant
 GitHub issue. Keep raw traces private. Use matching synthetic fixtures.
 
+- With a synthetic campaign, shrink the launcher, GM window and detached editor
+  horizontally and vertically to the native limits, then restore them repeatedly.
+  Check keyboard focus, selection, drafts and pointer targets after each cycle.
+  Verify hidden actions stay inactive and Live or paused output stays unchanged.
 - On an awake Mac, check both CLI and GUI launch orders, private control loss,
   reconnect, stale callbacks, editor teardown and draft recovery. The hidden GM
   Continue timeout remains open in [Mac comparisons](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/62).

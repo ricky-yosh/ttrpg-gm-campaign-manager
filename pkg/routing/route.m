@@ -519,6 +519,26 @@ static NSScreen *survivor(NSString *preferred) {
     return fallback;
 }
 
+static bool parkedOffscreenGeometry(NSRect frame, NSRect destination, bool connected, bool untrustedOverlap) {
+    return connected && !NSContainsRect(destination, frame) && !untrustedOverlap;
+}
+
+static bool parkedOffscreen(NSWindow *window, CGMHost *host) {
+    NSRect frame = window.frame;
+    NSScreen *destination = nil;
+    bool untrustedOverlap = false;
+    for (NSScreen *screen in NSScreen.screens) {
+        NSString *key = identity(screen);
+        if (![privateScreens containsObject:key]) {
+            if (NSIntersectsRect(frame, screen.frame)) untrustedOverlap = true;
+        } else if ([host.destination isEqual:key]) {
+            destination = screen;
+        }
+    }
+    return parkedOffscreenGeometry(frame, destination ? destination.frame : NSZeroRect,
+                                   destination != nil, untrustedOverlap);
+}
+
 static bool checkPlayer(NSWindow *win, CGMHost *host, uint32_t display, int32_t visible) {
     NSScreen *s = win.screen;
     if (!host.player || !contained(win, s) || display != screenID(s) ||
@@ -549,6 +569,7 @@ int32_t cgm_route_window(uint64_t revision, uint32_t display, int32_t visible) {
             }
             NSScreen *s = w.screen;
             if (!contained(w, s) || ![privateScreens containsObject:identity(s)]) {
+                if (parkedOffscreen(w, host)) continue;
                 conceal(host);
                 if (host.moving || host.resizing) continue;
                 if (visible || !place(w, survivor(host.destination), NSZeroRect)) return 0;

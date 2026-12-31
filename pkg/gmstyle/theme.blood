@@ -195,7 +195,7 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
     if role == .Inset { return ui.Style { bg: .Some(bg), radius, ..base } }
     let solid = role is .Confirm | .Active
     let hover = if solid { t.colors.activeHover } else { t.colors.hover }
-    let pressed = if solid { t.colors.base.text } else if role == .Selected { bg } else { t.colors.primary }
+    let pressed = if solid { t.colors.base.text } else if role == .Selected { t.colors.raised } else { t.colors.primary }
     let edge = t.colors.base.border
     let focus = t.colors.focus
     let field = role == .Field
