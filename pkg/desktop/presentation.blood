@@ -1,7 +1,9 @@
 namespace desktop;
 
 priv fn portrait(s: State, id: str) -> Option<model.Prep> {
-    if !id.starts_with("npc:") || !allowed_source(s, id) { return .None }
+    let kind = model.kind(id) catch { contract.Problem { .. } => return .None }
+    if !model.supports_portrait(kind) ||
+        !allowed_source(s, id) { return .None }
     for d in s.c.drafts.values_view() { if d.base.id == id { return .None } }
     let .Some(row) = s.c.cache.rows.get_view(id) else { return .None }
     let card = std.json.decode<model.Prep>(row.body) catch { std.json.Bad { .. } => return .None }

@@ -7,7 +7,8 @@ priv fn source_digest(row: contract.Row) -> str {
     if row.body == "null" { return "" }
     let body = decode<SourceField>(row.body) catch { contract.Problem { .. } => return "" }
     if row.id.starts_with("map:") { return body.image }
-    if row.id.starts_with("npc:") { return body.portrait }
+    let kind = model.kind(row.id) catch { contract.Problem { .. } => return "" }
+    if model.supports_portrait(kind) { return body.portrait }
     if row.id.starts_with("source:") { return body.digest }
     ""
 }
@@ -40,11 +41,14 @@ priv fn media_access(owner: Owner, session: wire.Session, method: str, raw: str)
     let version = requested.version
     if id.is_empty() || version.is_empty() || version_of(owner.state.rows, id) != version { fail denied() }
     if writing {
-        if !id.starts_with("source:") && !id.starts_with("map:") && !id.starts_with("npc:") { fail denied() }
+        let kind = model.kind(id)?
+        if !id.starts_with("source:") && !id.starts_with("map:") &&
+            !model.supports_portrait(kind) { fail denied() }
         wire.require_access(session, operation, id, "", version)?
         return
     }
-    let field = if id.starts_with("map:") { "image" } else if id.starts_with("npc:") { "portrait" } else { "digest" }
+    let kind = model.kind(id)?
+    let field = if id.starts_with("map:") { "image" } else if model.supports_portrait(kind) { "portrait" } else { "digest" }
     wire.require_access(session, operation, id, field, version)?
     check_read(session, owner.state.rows, id, field)?
     let .Some(row) = owner.state.rows.get_view(id) else { fail denied() }
@@ -73,7 +77,8 @@ priv fn metadata(owner: Owner, session: wire.Session, raw: str) -> str
     needs { vault.Native } fails { contract.Problem } {
     let request = decode<MetadataRequest>(raw)?
     let id = request.id
-    let field = if id.starts_with("map:") { "image" } else if id.starts_with("npc:") { "portrait" } else { "digest" }
+    let kind = model.kind(id)?
+    let field = if id.starts_with("map:") { "image" } else if model.supports_portrait(kind) { "portrait" } else { "digest" }
     wire.require_access(session, "media.metadata", id, field, request.version)?
     check_read(session, owner.state.rows, id, field)?
     let .Some(row) = owner.state.rows.get_view(id) else { fail denied() }

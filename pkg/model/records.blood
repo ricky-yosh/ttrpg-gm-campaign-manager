@@ -5,6 +5,7 @@ namespace model;
 pub struct Prep {
     pub name: str,
     pub text: str = "",
+    @std.Json(omit_empty: true) pub journal: str = "",
     pub links: Vec<str> = [],
     pub publicLabel: str = "",
     pub publicDescription: str = "",
@@ -96,6 +97,10 @@ pub fn kind(id: str) -> str fails { contract.Problem } {
         }
     }
     parts[0].clone()
+}
+
+pub fn supports_portrait(k: str) -> bool {
+    k is "npc" | "location" | "faction" | "session"
 }
 
 priv fn prep(k: str) -> bool {
@@ -197,7 +202,8 @@ pub fn roster(cache: Map<str, contract.Row>, faction: str) -> Vec<str> fails { c
 
 pub fn portrait_eligibility(cache: Map<str, contract.Row>, edit: contract.Edit) -> bool fails { contract.Problem } {
     for put in edit.rows {
-        if !put.id.starts_with("npc:") { continue }
+        let k = kind(put.id)?
+        if !supports_portrait(k) { continue }
         let old = if cache.get_view(put.id) is .Some(row) && row.body != "null" {
             decode<Prep>(row.body)?.publicPortrait
         } else { "" }

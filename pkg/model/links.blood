@@ -39,9 +39,12 @@ priv fn read(row: contract.Row) -> Record fails { contract.Problem } {
     if prep(k) {
         let value = decode<Prep>(row.body)?
         if value.name.trim().is_empty() { fail invalid() }
+        if k != "session" && !value.journal.is_empty() { fail invalid() }
         if value.statblock is .Some(block) && (k != "npc" || !stat_issue(block).is_empty()) { fail invalid() }
-        if k != "npc" && (!value.portrait.is_empty() || !value.publicPortrait.is_empty() || !value.publicAlias.is_empty()) {
-            fail invalid()
+        if k != "npc" {
+            if !value.publicAlias.is_empty() { fail invalid() }
+            if !supports_portrait(k) &&
+                (!value.portrait.is_empty() || !value.publicPortrait.is_empty()) { fail invalid() }
         }
         if !value.portrait.is_empty() && (value.portrait.len() != 64 || !std.enc.is_lower_hex(value.portrait)) {
             fail invalid()

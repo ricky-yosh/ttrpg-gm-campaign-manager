@@ -246,6 +246,11 @@ test "source, portrait and tile checks validate canonical bytes independently of
         row = contract.Row { id: "npc:mara", version: "1", body: std.json.encode(npc) }
         media(path, row, mut sizes)?
         assert (try native_v1(row)).is_err()
+        for id in ["faction:marsh", "location:marsh", "session:marsh"] {
+            row = contract.Row { id: id.clone(), version: "1", body: std.json.encode(npc) }
+            media(path, row, mut sizes)?
+            assert sizes.get(digest)? == pixels.len()
+        }
         let bytes = std.bytes.Bytes.new()
         bytes.push_str("CGMTILE1")
         bytes.push_bytes([1, 1, 0, 1, 0, 2, 0, 3, 0, 4])

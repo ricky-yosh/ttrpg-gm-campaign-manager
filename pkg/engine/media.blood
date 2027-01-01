@@ -96,7 +96,11 @@ priv struct Collection { removed: u64 }
 
 priv fn keep_art(row: contract.Row, mut keep: Set<str>) fails { contract.Problem } {
     if row.body == "null" { return }
-    if row.id.starts_with("source:") {
+    let kind = model.kind(row.id)?
+    if model.supports_portrait(kind) {
+        let portrait = decode<model.Prep>(row.body)?.portrait
+        if !portrait.is_empty() { let _ = keep.insert(portrait) }
+    } else if row.id.starts_with("source:") {
         let _ = keep.insert(decode<maps.Source>(row.body)?.digest.clone())
     } else if row.id.starts_with("tile:") {
         let _ = keep.insert(decode<maps.Tile>(row.body)?.digest.clone())
@@ -108,10 +112,7 @@ priv fn collect(owner: Owner) -> str needs { vault.Native } fails { contract.Pro
     for row in owner.state.rows.values_view() {
         if row.body == "null" { continue }
         keep_art(row, mut keep)?
-        if row.id.starts_with("npc:") {
-            let portrait = decode<model.Prep>(row.body)?.portrait
-            if !portrait.is_empty() { let _ = keep.insert(portrait) }
-        } else if row.id.starts_with("map:") {
+        if row.id.starts_with("map:") {
             let image = decode<maps.MapRecord>(row.body)?.image
             if !image.is_empty() { let _ = keep.insert(image) }
         }

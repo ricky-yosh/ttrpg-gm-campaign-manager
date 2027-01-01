@@ -40,7 +40,8 @@ priv fn row_version(owner: Owner, session: wire.Session, raw: str) -> str fails 
 }
 
 priv fn field_metadata(session: wire.Session, row: contract.Row, field: str) fails { contract.Problem } {
-    let name = if row.id.starts_with("map:") { "image" } else if row.id.starts_with("npc:") { "portrait" }
+    let kind = model.kind(row.id)?
+    let name = if row.id.starts_with("map:") { "image" } else if model.supports_portrait(kind) { "portrait" }
         else if row.id.starts_with("source:") || row.id.starts_with("tile:") { "digest" } else { return }
     if !field.is_empty() && field != name && field != "publicPortrait" { return }
     if row.id.starts_with("tile:") || !source_digest(row).is_empty() {
