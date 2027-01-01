@@ -1,0 +1,111 @@
+namespace structure;
+
+priv fn crossing_water() -> Landform {
+    Landform {
+        id: "river", material: "shallow", width: 8,
+        points: [roads.Point { x: 24, y: 8 }, roads.Point { x: 24, y: 56 }],
+    }
+}
+
+priv fn crossing_network() -> roads.Network fails { contract.Problem } {
+    let network = roads.Network {}
+    network = roads.edit(network, roads.Op {
+        kind: "node", id: "west", node: .Some(roads.Node { site: roads.Point { x: 8, y: 24 } }),
+    }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op {
+        kind: "node", id: "east", node: .Some(roads.Node { site: roads.Point { x: 56, y: 24 } }),
+    }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op { kind: "brush", id: "stone", recipe: .Some(roads.Brush { width: 3 }) }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op {
+        kind: "draw", id: "main", brush: "stone", line: ["west", "east"],
+    }, 64, 64, Map.new())?
+    network
+}
+
+priv fn crossing_vertical_network() -> roads.Network fails { contract.Problem } {
+    let network = roads.Network {}
+    network = roads.edit(network, roads.Op {
+        kind: "node", id: "north", node: .Some(roads.Node { site: roads.Point { x: 24, y: 8 } }),
+    }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op {
+        kind: "node", id: "south", node: .Some(roads.Node { site: roads.Point { x: 24, y: 56 } }),
+    }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op { kind: "brush", id: "stone", recipe: .Some(roads.Brush { width: 3 }) }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op {
+        kind: "draw", id: "main", brush: "stone", line: ["north", "south"],
+    }, 64, 64, Map.new())?
+    network
+}
+
+test "bridge suggestions are empty without paved roads" {
+    let scene = Scene { map: "map:test" }
+    scene.landforms.insert("river", crossing_water())
+    assert bridge_suggestions(scene, 64, 64)?.is_empty()
+}
+
+test "bridge suggestions use a stable horizontal span and ignore existing bridges" {
+    let scene = Scene { map: "map:test", roads: crossing_network()? }
+    scene.landforms.insert("river", crossing_water())
+    let suggestions = bridge_suggestions(scene, 64, 64)?
+    assert suggestions.len() == 1
+    let bridge = suggestions[0]
+    assert bridge.id.starts_with("bridge-") && bridge.sprite == 49 && bridge.turns == 1
+    assert bridge.size == 15 && bridge.x <= 30 && bridge.y == 17 && !bridge.visible
+    let again = bridge_suggestions(scene, 64, 64)?
+    assert again.len() == suggestions.len() && again[0].id == bridge.id && again[0].size == bridge.size
+    scene.stamps.insert("placed", Stamp {
+        id: "placed", sprite: 49, x: bridge.x, y: bridge.y, size: bridge.size, turns: bridge.turns,
+    })
+    assert bridge_suggestions(scene, 64, 64)?.is_empty()
+}
+
+test "vertical roads keep the bridge sprite unturned" {
+    let scene = Scene { map: "map:test", roads: crossing_vertical_network()? }
+    scene.landforms.insert("river", Landform {
+        id: "river", material: "shallow", width: 8,
+        points: [roads.Point { x: 8, y: 24 }, roads.Point { x: 56, y: 24 }],
+    })
+    let suggestions = bridge_suggestions(scene, 64, 64)?
+    assert suggestions.len() == 1
+    assert suggestions[0].sprite == 49 && suggestions[0].turns == 0
+    assert suggestions[0].size == 15 && suggestions[0].x == 17 && suggestions[0].y <= 30
+}
+
+test "locked trees crossing water are reported once in stable order" {
+    let scene = Scene { map: "map:test" }
+    scene.landforms.insert("river", crossing_water())
+    let forest = Forest {
+        id: "bank", seed: 1, density: 20,
+        points: [
+            roads.Point { x: 2, y: 2 }, roads.Point { x: 60, y: 2 },
+            roads.Point { x: 60, y: 60 }, roads.Point { x: 2, y: 60 },
+        ],
+    }
+    forest.overrides.insert("1/1", TreeOverride {
+        slot: "1/1", locked: true, x: 21, y: 20, size: 7, sprite: 3,
+    })
+    forest.overrides.insert("2/1", TreeOverride {
+        slot: "2/1", locked: true, x: 21, y: 20, size: 7, sprite: 4,
+    })
+    scene.forests.insert("bank", forest)
+    let conflicts = water_conflicts(scene)
+    assert conflicts == ["tree:bank:1/1", "tree:bank:2/1"]
+}
+
+test "pinned frontage groups intersecting water are reported" {
+    let scene = Scene { map: "map:test" }
+    scene.landforms.insert("river", crossing_water())
+    scene.groups.insert("home", Group {
+        id: "home", asset: "asset:home", sourceVersion: "1", width: 8, height: 8,
+        x: 20, y: 20, parts: [],
+    })
+    let slots: Map<str, FrontageSlot> = Map.new()
+    slots.insert("home", FrontageSlot {
+        group: "home", state: "pinned", rect: Rect { x: 20, y: 20, width: 8, height: 8 },
+    })
+    scene.frontages.insert("lane", Frontage {
+        street: Street { id: "lane", run: "main", spacing: 8, side: "left" },
+        slots, roadSnapshot: "", width: 64, height: 64,
+    })
+    assert water_conflicts(scene) == ["home:home"]
+}

@@ -1,0 +1,118 @@
+namespace structure;
+
+priv fn crossing_rect(x: u64, y: u64, width: u64, height: u64) -> Rect {
+    Rect { x, y, width, height }
+}
+
+priv fn crossing_intersects(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width &&
+        a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+priv fn crossing_span(form: Landform, road: roads.Part, centerX: u64, centerY: u64, horizontal: bool, limit: u64) -> (u64, u64) {
+    let center = if horizontal { centerX } else { centerY }
+    let axisStart = if horizontal { road.x } else { road.y }
+    let axisLength = if horizontal { road.width } else { road.height }
+    let sample = center
+    let found = false
+    for offset in 0..axisLength {
+        let position = axisStart + offset
+        let x = if horizontal { position } else { centerX }
+        let y = if horizontal { centerY } else { position }
+        if land_distance(form.points, form.width, x, y) <= 0.0 {
+            sample = position
+            found = true
+            break
+        }
+    }
+    if !found { return (center, 0) }
+    let center = sample
+    let start = center
+    while start > 0 && center - start < 256 {
+        let x = if horizontal { start - 1 } else { centerX }
+        let y = if horizontal { centerY } else { start - 1 }
+        if land_distance(form.points, form.width, x, y) > 0.0 { break }
+        start -= 1
+    }
+    let end = center
+    while end < limit && end - center < 256 {
+        let x = if horizontal { end + 1 } else { centerX }
+        let y = if horizontal { centerY } else { end + 1 }
+        if land_distance(form.points, form.width, x, y) > 0.0 { break }
+        end += 1
+    }
+    ((start + end) / 2, end - start + 1)
+}
+
+pub fn bridge_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> fails { contract.Problem } {
+    if width == 0 || height == 0 || width > 1048576 || height > 1048576 { fail invalid() }
+    let suggestions: Vec<Stamp> = []
+    let roadParts = roads.parts(scene.roads)?
+    let landIds: Vec<str> = []
+    for id in scene.landforms.keys_view() { landIds.push(id.clone()) }
+    landIds.sort()
+    for landId in landIds {
+        let .Some(form) = scene.landforms.get_view(landId) else { fail invalid() }
+        if !is_water(form) { continue }
+        for road in roadParts {
+            if road.kind != "paving" { continue }
+            let centerX = road.x + road.width / 2
+            let centerY = road.y + road.height / 2
+            if !land_intersects(form, crossing_rect(road.x, road.y, road.width, road.height)) { continue }
+            let horizontal = road.width > road.height
+            let spanLimit = if horizontal { width } else { height }
+            let span = crossing_span(form, road, centerX, centerY, horizontal, spanLimit)
+            if span.1 == 0 { continue }
+            let bridgeSize = std.num.max(6, span.1 + 6)
+            if bridgeSize > 256 { continue }
+            let bridgeCenterX = if horizontal { span.0 } else { centerX }
+            let bridgeCenterY = if horizontal { centerY } else { span.0 }
+            if bridgeCenterX < bridgeSize / 2 || bridgeCenterY < bridgeSize / 2 ||
+                bridgeCenterX + bridgeSize / 2 > width || bridgeCenterY + bridgeSize / 2 > height { continue }
+            let x = bridgeCenterX - bridgeSize / 2
+            let y = bridgeCenterY - bridgeSize / 2
+            if (suggestions.any { existing =>
+                let dx = if existing.x > x { existing.x - x } else { x - existing.x }
+                let dy = if existing.y > y { existing.y - y } else { y - existing.y }
+                dx <= bridgeSize && dy <= bridgeSize
+            }) { continue }
+            let waterKey = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(landId)))[0..12]
+            let id = "bridge-${waterKey}-${bridgeCenterX}-${bridgeCenterY}"
+            if (scene.stamps.values_view().any { existing =>
+                existing.sprite >= 49 && existing.sprite <= 52 &&
+                    crossing_intersects(crossing_rect(x, y, bridgeSize, bridgeSize), crossing_rect(existing.x, existing.y, existing.size, existing.size))
+            }) { continue }
+            suggestions.push(Stamp {
+                id: id.clone(), sprite: 49,
+                x, y, size: bridgeSize, turns: if horizontal { 1 } else { 0 }, visible: false,
+            })
+        }
+    }
+    suggestions
+}
+
+pub fn water_conflicts(scene: Scene) -> Vec<str> {
+    let conflicts: Set<str> = Set.new()
+    for id in scene.groups.keys_view() {
+        let .Some(group) = scene.groups.get_view(id) else { continue }
+        if frontage_state(scene, id) != "pinned" { continue }
+        let rect = crossing_rect(group.x, group.y, group.width, group.height)
+        for form in scene.landforms.values_view() {
+            if is_water(form) && land_intersects(form, rect) { conflicts.insert("home:${id}") }
+        }
+    }
+    for forestId in scene.forests.keys_view() {
+        let .Some(forest) = scene.forests.get_view(forestId) else { continue }
+        for slot in forest.overrides.keys_view() {
+            let .Some(tree) = forest.overrides.get_view(slot) else { continue }
+            if !tree.locked || tree.removed || tree.size == 0 { continue }
+            let rect = crossing_rect(tree.x, tree.y, tree.size, tree.size)
+            for form in scene.landforms.values_view() {
+                if is_water(form) && land_intersects(form, rect) { conflicts.insert("tree:${forestId}:${slot}") }
+            }
+        }
+    }
+    let result = conflicts.items()
+    result.sort()
+    result
+}
