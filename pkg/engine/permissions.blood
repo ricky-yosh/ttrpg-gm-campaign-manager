@@ -57,7 +57,7 @@ priv fn retained_access(owner: Owner, session: wire.Session, key: str, method: s
         if row.id.starts_with("links") || row.id.starts_with("members:") { return true }
         if !wire.allows(session, "record.read", row.id, "", row.version) ||
             (try check_links(session, rows, row, "")).is_err() { return false }
-        let kind = model.kind(row.id) catch { contract.Problem { .. } => "" }
+        let .Ok(kind) = try model.kind(row.id) else { return false }
         if row.body != "null" && (row.id.starts_with("map:") || model.supports_portrait(kind)) &&
             !source_digest(row).is_empty() {
             let field = if row.id.starts_with("map:") { "image" } else { "portrait" }

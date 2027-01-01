@@ -49,3 +49,15 @@ test "split session journal input keeps multiline text and saves with the plan" 
     let session = decode<model.Prep>(edit.rows[0].body)?
     assert session.text == "Plan at dusk" && session.journal == "First watch\nSecond watch"
 }
+
+test "reading a linked journal preserves the current session" {
+    let a = fixture()?
+    feed(mut a, "session:before", std.json.encode(model.Prep { name:"First", journal:"Private recap" }))?
+    feed(mut a, "session:s", std.json.encode(model.Prep { name:"Second", links:["session:before"] }))?
+    local(mut a, .Open("session:s"))?
+    let before = encode(a.s.form)
+    local(mut a, .LinkedJournal("session:before"))?
+    assert a.s.form.reading.contains("session:before") && selected(a.s) == "session:s"
+    local(mut a, .LinkedJournal("session:before"))?
+    assert !a.s.form.reading.contains("session:before") && encode(a.s.form) == before
+}

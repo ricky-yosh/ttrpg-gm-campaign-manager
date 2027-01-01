@@ -86,7 +86,7 @@ priv fn read_field_lines<M>(t: gmstyle.Theme, key: str, lines: Vec<ui.TextField>
         return
     }
     for i in 0..lines.len() {
-        let id = if i == 0 { key.clone() } else { "$key/$i" }
+        let id = if i == 0 { "$key" } else { "$key/$i" }
         let line = lines[i].value
         let role = paragraph_role(lines,i)
         if role == .Caption { v.spacer(id, .Fill, .Fixed { pt: gmstyle.space(.Tight) }) }

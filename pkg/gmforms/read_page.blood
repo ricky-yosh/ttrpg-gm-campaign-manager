@@ -38,7 +38,9 @@ priv fn page_references(s: State) -> ui.Id {
 priv fn session_journal<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let journal = value(s.form, "journal")
     if reading_page(s) {
-        if !journal.is_empty() {
+        if journal.is_empty() {
+            gmstyle.action(mut v, s.theme, "start-journal", "Write journal entry", gmstyle.Control { role:.Command }, send(.Document))
+        } else {
             gmstyle.text(mut v, page_type(s), "journal-heading", "Session journal", .Section)
             let .Some(lines) = s.form.fields.get_view("journal") else { return }
             read_field_lines(page_type(s),"journal",lines.to_owned(),mut v)
@@ -48,15 +50,18 @@ priv fn session_journal<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     }
 }
 
-priv fn previous_journals<M>(s: State, c: client.State, mut v: ui.View<M>) {
+priv fn linked_journals<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     for target in s.form.links {
         if !target.starts_with("session:") || target == selected(s) { continue }
         let .Some(row) = c.cache.rows.get_view(target) else { continue }
         if row.body == "null" { continue }
         let prep = std.json.decode<model.Prep>(row.body) catch { std.json.Bad { .. } => continue }
         if prep.journal.is_empty() { continue }
-        gmstyle.text(mut v, page_type(s), "journal-reference-heading/$target", "Linked journal · ${label(s,c,target)}", .Section)
-        read_field_lines(page_type(s),"journal-reference/$target",lines(prep.journal),mut v)
+        let expanded = s.form.reading.contains(target)
+        let action = if expanded { "Hide journal" } else { "Read journal" }
+        gmstyle.action(mut v, s.theme, "journal-reference-heading/$target", "$action · ${label(s,c,target)}",
+            gmstyle.Control { role:.Link }, send(.LinkedJournal(target.clone())))
+        if expanded { read_field_lines(page_type(s),"journal-reference/$target",lines(prep.journal),mut v) }
     }
 }
 
@@ -103,7 +108,7 @@ priv fn session_content<M>(s: State, c: client.State, mut v: ui.View<M>, send: |
     } else {
         plan_content(s,c,mut v,send)
     }
-    previous_journals(s,c,mut v)
+    linked_journals(s,c,mut v,send)
 }
 
 priv fn draw_page<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {

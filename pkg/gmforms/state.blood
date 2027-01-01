@@ -55,6 +55,7 @@ pub enum Msg {
     Read(str)
     Document
     SessionPane(str)
+    LinkedJournal(str)
     Visibility(bool)
     Share(str)
     Delete

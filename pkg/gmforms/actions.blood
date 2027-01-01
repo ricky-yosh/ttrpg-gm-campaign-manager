@@ -289,6 +289,11 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             }
             return .None
         }
+        .LinkedJournal(target) => {
+            if kind(id) != "session" || !target.starts_with("session:") || !s.form.links.contains(target) { fail invalid() }
+            toggle(mut s.form.reading, target)
+            return .None
+        }
         .SessionPane(pane) => {
             if (kind(id) != "session" || !(pane is "plan" | "journal" | "split")) { fail invalid() }
             s.form.sessionPane = pane
