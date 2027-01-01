@@ -1,10 +1,10 @@
 namespace desktop;
 
 @derive(Copy, std.Eq)
-priv enum TourStep { Session, Npc, MapNavigate, MapPlace, MapFog, MapMeasure, MapEntrance, Presenter }
+priv enum TourStep { Session, RecallJournal, Npc, Faction, Portrait, PrivatePreview, Sentinel, MapNavigate, MapPlace, MapFog, MapMeasure, Encounter, MapEntrance, Puzzle, Journal, Presenter }
 
 @derive(Copy, std.Eq)
-priv enum TourAnchor { Records, SessionLink, MapMove, MapAdd, MapReveal, MapMeasure, MapCanvas, Presenter }
+priv enum TourAnchor { Records, SessionLink, FactionLink, Portrait, Statblock, PrivatePreview, MapMove, MapAdd, MapReveal, MapMeasure, Encounter, MapCanvas, Puzzle, Journal, Presenter }
 
 @derive(Copy, std.Eq)
 priv enum TourAction { Start, Back, Next, Skip, Restart }
@@ -31,12 +31,20 @@ priv fn tour_matches(s: DemoTour, campaign: str, epoch: str, hidden: bool) -> bo
 priv fn tour_anchor(s: DemoTour) -> TourAnchor {
     match s.step {
         .Session => .Records
+        .RecallJournal => .SessionLink
         .Npc => .SessionLink
+        .Faction => .FactionLink
+        .Portrait => .Portrait
+        .Sentinel => .Statblock
+        .PrivatePreview => .PrivatePreview
         .MapNavigate => .MapMove
         .MapPlace => .MapAdd
         .MapFog => .MapReveal
         .MapMeasure => .MapMeasure
+        .Encounter => .Encounter
         .MapEntrance => .MapCanvas
+        .Puzzle => .Puzzle
+        .Journal => .Journal
         .Presenter => .Presenter
     }
 }
@@ -54,24 +62,40 @@ priv fn tour_action(mut s: DemoTour, move action: TourAction, campaign: str, epo
         .Back if s.active => {
             s.step = match s.step {
                 .Session => .Session
-                .Npc => .Session
-                .MapNavigate => .Npc
+                .RecallJournal => .Session
+                .Npc => .RecallJournal
+                .Faction => .Npc
+                .Portrait => .Faction
+                .PrivatePreview => .Portrait
+                .Sentinel => .PrivatePreview
+                .MapNavigate => .Sentinel
                 .MapPlace => .MapNavigate
                 .MapFog => .MapPlace
                 .MapMeasure => .MapFog
-                .MapEntrance => .MapMeasure
-                .Presenter => .MapEntrance
+                .Encounter => .MapMeasure
+                .MapEntrance => .Encounter
+                .Puzzle => .MapEntrance
+                .Journal => .Puzzle
+                .Presenter => .Journal
             }
         }
         .Next if s.active => {
             match s.step {
-                .Session => s.step = .Npc
-                .Npc => s.step = .MapNavigate
+                .Session => s.step = .RecallJournal
+                .RecallJournal => s.step = .Npc
+                .Npc => s.step = .Faction
+                .Faction => s.step = .Portrait
+                .Portrait => s.step = .PrivatePreview
+                .PrivatePreview => s.step = .Sentinel
+                .Sentinel => s.step = .MapNavigate
                 .MapNavigate => s.step = .MapPlace
                 .MapPlace => s.step = .MapFog
                 .MapFog => s.step = .MapMeasure
-                .MapMeasure => s.step = .MapEntrance
-                .MapEntrance => s.step = .Presenter
+                .MapMeasure => s.step = .Encounter
+                .Encounter => s.step = .MapEntrance
+                .MapEntrance => s.step = .Puzzle
+                .Puzzle => s.step = .Journal
+                .Journal => s.step = .Presenter
                 .Presenter => { s.active = false; s.finished = true }
             }
         }
@@ -123,48 +147,77 @@ priv fn tour_placement(anchor: Option<ui.Rect>, viewport: ui.Rect, scale: f32) -
 
 priv fn step_title(step: TourStep) -> str {
     match step {
-        .Session => "1 · The Bell Below"
-        .Npc => "2 · Inspect a linked NPC"
-        .MapNavigate => "3 · Move around the map"
-        .MapPlace => "4 · Place a companion"
-        .MapFog => "5 · Reveal the route"
-        .MapMeasure => "6 · Measure distance and area"
-        .MapEntrance => "7 · Enter the Tollhouse"
-        .Presenter => "8 · Review before showing"
+        .Session => "1 · Prepare The Bell Below"
+        .RecallJournal => "2 · Recall the last ferry"
+        .Npc => "3 · Meet Mara Vale"
+        .Faction => "4 · Check the Fordkeepers"
+        .Portrait => "5 · Inspect Mara’s portrait"
+        .Sentinel => "7 · Inspect the sentinel"
+        .PrivatePreview => "6 · Preview the illustration"
+        .MapNavigate => "8 · Move around the map"
+        .MapPlace => "9 · Place a companion"
+        .MapFog => "10 · Reveal the route"
+        .MapMeasure => "11 · Measure distance and area"
+        .Encounter => "12 · Prepare the encounter"
+        .MapEntrance => "13 · Enter the Tollhouse"
+        .Puzzle => "14 · Discover the lock"
+        .Journal => "15 · Record the session"
+        .Presenter => "16 · Review before showing"
     }
 }
 
 priv fn step_detail(tour: DemoTour) -> str {
     if tour.arrived {
         return match tour.step {
-            .Session => "Read the opening scene. When you’re ready, choose Mara Vale under Linked records."
-            .Npc => "Mara knows the first half of the verse. Read her clue, then go back to the session."
+            .Session => "Read the plan for The Bell Below. Follow its linked records when you’re ready."
+            .RecallJournal => "Choose Read journal · The Missing Ferryman to see what happened without leaving the plan."
+            .Npc => "Mara knows the first half of the verse. Read her clue, then follow The Fordkeepers under Linked records."
+            .Faction => "Read the Fordkeepers’ record for their stake in the crossing. Return to Mara when you’re ready."
+            .Portrait => "Inspect Mara’s portrait and the clues in her record. Browsing stays in your private workspace."
+            .Sentinel => "Open the sentinel’s stat block to review its defenses and abilities before the encounter."
+            .PrivatePreview => "This is a private preview. Inspect the illustration here, then close it when ready. It is not staged or shown to players."
             .MapNavigate => "Space-drag to pan. Hold Ctrl or Command while scrolling to zoom. Snap to grid stays available in the map tools."
             .MapPlace => "Choose Add token, click beside Mara, then select Lyra Reed and save. Return to Maps to continue."
             .MapFog => "Choose Reveal and brush a route toward the Tollhouse. The change stays private until you explicitly stage and show it."
             .MapMeasure => "Choose Measure, then Line. Drag six squares east from Mara for 30 ft. Try a 10 ft Radius, then aim a Cone at both sentinels."
+            .Encounter => "Review the ford encounter and its participants. Saving changes never publishes them."
             .MapEntrance => "Double-click Orin to hear the rest of the verse. Open the lock and lantern pins for clues. Use Back on the map to return to the ford."
+            .Puzzle => "Open the Bellwater Lock puzzle and inspect its clue. Start a private attempt only when you choose; the tour won’t start it."
+            .Journal => "Choose Journal for the private session recap. Split shows it beside the plan. Choose Edit session to add what happened."
             .Presenter => "Review Up Next here before Show to Players. If a display is running, Pause holds its last confirmed frame. The tour never starts or publishes a display."
         }
     }
     match tour.step {
-        .Session => "In Records, open The Bell Below. Follow the links to meet the people at the ford."
-        .Npc => "Follow Mara Vale from The Bell Below. Use Back to return to the session."
+        .Session => "Open Sessions and choose The Bell Below."
+        .RecallJournal => "From The Bell Below, open the linked Missing Ferryman journal."
+        .Npc => "Follow Mara Vale from The Bell Below."
+        .Faction => "Open Factions and choose the Fordkeepers."
+        .Portrait => "Open Mara Vale in NPCs and inspect her portrait."
+        .Sentinel => "Open the sentinel NPC record and inspect its stat block."
+        .PrivatePreview => "Open Mara in NPCs, then choose Private preview beside her portrait to inspect the illustration."
         .MapNavigate => "Open Bellwater Ford in Maps. Look for Mara on the riverbank."
         .MapPlace => "Place Lyra Reed beside Mara with Add token."
         .MapFog => "Choose Reveal to show the route toward the Tollhouse in your private map."
         .MapMeasure => "Choose Measure to compare distances and areas."
+        .Encounter => "Open Encounters and review the ford encounter."
         .MapEntrance => "On Bellwater Ford, choose Move. Double-click the Tollhouse entrance pin on the east porch."
+        .Puzzle => "Open Puzzles and inspect the Bellwater Lock clue."
+        .Journal => "Return to The Bell Below and open its Journal pane."
         .Presenter => "Open Presenter to see what players can see. The tour never starts a display or publishes a frame."
     }
 }
 
 priv fn step_location(step: TourStep) -> str {
     match step {
-        .Session => "Records"
-        .Npc => "The Bell Below in Records"
-        .MapNavigate | .MapPlace | .MapFog | .MapMeasure | .MapEntrance => "Maps"
+        .Session | .Journal => "Sessions"
+        .RecallJournal => "The Bell Below in Sessions"
+        .Npc | .Portrait | .Sentinel => "NPCs"
+        .Faction => "Factions"
+        .PrivatePreview => "Mara Vale in NPCs"
         .Presenter => "Presenter"
+        .MapNavigate | .MapPlace | .MapFog | .MapMeasure | .MapEntrance => "Maps"
+        .Encounter => "Encounters"
+        .Puzzle => "Puzzles"
     }
 }
 
@@ -203,7 +256,9 @@ priv fn draw_tour<M>(s: DemoTour, campaign: str, epoch: str, hidden: bool, ancho
 }
 
 priv const GUIDE_SESSION: str = "session:the-bell-below"
+priv const GUIDE_MISSING_FERRYMAN: str = "session:missing-ferryman"
 priv const GUIDE_NPC: str = "npc:mara-vale"
+priv const GUIDE_FACTION: str = "faction:fordkeepers"
 priv const GUIDE_MAP: str = "map:bellwater-ford"
 priv const GUIDE_INTERIOR: str = "map:tollhouse"
 
@@ -240,9 +295,17 @@ priv fn tour_destination_open(s: State) -> bool {
     if s.active == 0 || gmlayout.host(s.layout, s.active) != 1 || s.unavailable { return false }
     match s.tour.step {
         .Session => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
-        .Npc => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC
+        .RecallJournal => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
+        .Npc | .Portrait => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC
+        .Faction => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_FACTION
+        .Sentinel => s.tab == .Records && gmforms.selected(s.forms).starts_with("npc:") &&
+            gmforms.selected(s.forms).contains("sentinel")
+        .PrivatePreview => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC && s.table.inspect.is_some()
         .MapNavigate | .MapPlace | .MapFog | .MapMeasure => s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP
+        .Encounter => s.tab == .Records && gmforms.selected(s.forms) == "encounter:bellwater-watch"
         .MapEntrance => s.tab == .Map && gmmap.selected(s.board) == GUIDE_INTERIOR
+        .Puzzle => s.tab == .Puzzle
+        .Journal => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
         .Presenter => s.tab == .Table
     }
 }
@@ -297,9 +360,19 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
             if scene.control(mode).is_some() { return mode }
             let row = records.child("browser").child("index").child(GUIDE_SESSION).child("action")
             if scene.control(row).is_some() { return row }
-            sidebar.child("All records").child("action")
+            sidebar.child("Sessions").child("action")
         }
         .SessionLink => {
+            if s.tour.step == .RecallJournal && s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION {
+                let journal = gmforms.link_body(s.forms)
+                    .child("page").child("prose").child("journal-reference-heading/$GUIDE_MISSING_FERRYMAN")
+                if scene.rect_of(journal).is_some() { return journal }
+                return sidebar.child("Sessions").child("action")
+            }
+            if s.tour.step == .Npc && s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION {
+                let sessionLink = gmforms.preview_links(s.forms).find { link => link.target == GUIDE_NPC }
+                if sessionLink is .Some(link) { return link.node }
+            }
             if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC {
                 let card = workspace.child("forms").child("records").child(GUIDE_NPC)
                 let back = card.child("return-link")
@@ -312,6 +385,35 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
                 }
             }
             ui.Id.none()
+        }
+        .FactionLink => {
+            if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC {
+                for link in gmforms.preview_links(s.forms) {
+                    if link.target == GUIDE_FACTION { return link.node }
+                }
+            }
+            sidebar.child("Factions").child("action")
+        }
+        .Portrait => {
+            let card = workspace.child("forms").child("records").child(GUIDE_NPC)
+            let portrait = card.child("portrait")
+            if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC && scene.rect_of(portrait).is_some() { return portrait }
+            sidebar.child("NPCs").child("action")
+        }
+        .Statblock => {
+            let id = gmforms.selected(s.forms)
+            let stats = workspace.child("forms").child("records").child(id)
+                .child("body").child("dossier").child("references").child("stat-title")
+            if s.tab == .Records && id.starts_with("npc:") && id.contains("sentinel") && scene.rect_of(stats).is_some() { return stats }
+            sidebar.child("NPCs").child("action")
+        }
+        .PrivatePreview => {
+            let preview = workspace.child("forms").child("records").child(GUIDE_NPC).child("portrait").child("actions").child("show")
+            if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC {
+                if scene.rect_of(preview).is_some() { return preview }
+                return workspace.child("forms").child("records").child(GUIDE_NPC).child("portrait")
+            }
+            sidebar.child("NPCs").child("action")
         }
         .MapMove | .MapAdd | .MapReveal | .MapMeasure => {
             if s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP {
@@ -337,6 +439,24 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
                 return map_tool_anchor(s, scene, "Move")
             }
             sidebar.child("Maps").child("action")
+        }
+        .Encounter => {
+            let id = gmforms.selected(s.forms)
+            let encounter = workspace.child("forms").child("records").child(id)
+            if s.tab == .Records && id == "encounter:bellwater-watch" { return encounter.child("identity").child("title").child("heading") }
+            sidebar.child("Encounters").child("action")
+        }
+        .Puzzle => sidebar.child("Puzzles").child("action")
+        .Journal => {
+            let journal = workspace.child("forms").child("records").child(GUIDE_SESSION)
+            if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION {
+                let pane = journal.child("identity").child("tools").child("session-panes").child("journal")
+                if scene.rect_of(pane).is_some() { return pane }
+                let prose = journal.child("body").child("page").child("prose")
+                let content = prose.child("session-panes").child("journal")
+                if scene.rect_of(content).is_some() { return content }
+            }
+            sidebar.child("Sessions").child("action")
         }
         .Presenter => {
             if s.tab == .Table {

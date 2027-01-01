@@ -1,0 +1,40 @@
+namespace desktop;
+
+test "the Bellwater tour opens the prior journal in place and routes to the current Journal pane" {
+    let s = demo_desk()?
+    s.c.cache.rows.insert("session:missing-ferryman", contract.Row { id:"session:missing-ferryman", version:"1",
+        body:r#"{"name":"The Missing Ferryman","journal":"Found the ferry ledger."}"# })
+    s.c.cache.rows.insert(GUIDE_SESSION.clone(), contract.Row { id:GUIDE_SESSION.clone(), version:"1",
+        body:r#"{"name":"The Bell Below","text":"Cross the ford.","journal":"The rope snapped.","links":["session:missing-ferryman","npc:mara-vale"]}"# })
+    refresh(mut s)
+    s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+    open_demo_session(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    advance_tour(mut s,.Start,mut cmds)
+    advance_tour(mut s,.Next,mut cmds)
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let read = tour_control(s,scene)
+    assert scene.a11y.speak(read).contains("Read journal")
+    scene.input_with(mut s,.Activate(read),command_view,command_input)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert scene.a11y.speak(read).contains("Hide journal")
+    assert gmforms.selected(s.forms) == GUIDE_SESSION
+    assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Found the ferry ledger.")
+    s.tour.step = .Journal
+    let _ = track_tour(mut s,mut scene)
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let journal = tour_control(s,scene)
+    let expected = layout_parent(s.active).child("workspace").child("forms").child("records").child(GUIDE_SESSION).child("identity").child("tools").child("session-panes").child("journal")
+    assert scene.rect_of(expected).is_some()
+    assert journal == expected
+    assert scene.control(journal).is_some()
+    scene.input_with(mut s,.Activate(journal),command_view,command_input)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("The rope snapped.")
+    assert s.c.drafts.is_empty() && s.press.is_none() && s.table.current == stopped()
+}
