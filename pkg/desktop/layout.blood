@@ -510,7 +510,16 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
             layout_dock(mut s, editor, target, mut cmds)
             return
         }
-        .Maximize(yes) => gmlayout.maximize(mut s.layout, yes)
+        .Maximize(yes) => {
+            if yes && expand_solo_map(s) {
+                palette_dismiss(mut s)
+                gmlayout.focus_mode(mut s.layout, true)
+            } else if !yes && canvas_focus(s) {
+                gmlayout.focus_mode(mut s.layout, false)
+            } else {
+                gmlayout.maximize(mut s.layout, yes)
+            }
+        }
         .Focus => {
             palette_dismiss(mut s)
             gmlayout.focus_mode(mut s.layout, !focus)
