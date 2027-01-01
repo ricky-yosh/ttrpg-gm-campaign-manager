@@ -5,6 +5,7 @@ priv fn default_text(id: str) -> str {
         "X" | "Y" | "Offset X" | "Offset Y" | "Level" | "Scale" | "Order" | "Lamp spacing" => "0"
         "Width" | "Height" | "Version" | "Short end" => "1"
         "Density" => "60"
+        "Radius" => "12"
         "Seed" => "1"
         "Spacing" => "16"
         "Homes" => "none"
@@ -205,6 +206,12 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
             if d.points.len() < 3 { fail invalid() }
             for point in d.points { plot.points.push(roads.Point { x: point.x, y: point.y }) }
             append(mut step, "forest", plot)?
+        }
+        "Clear trees" => {
+            let clearing = structure.Clearing { forest: required(d, "Forest")?, radius: number(d, "Radius")?, points: [] }
+            if d.points.is_empty() || clearing.radius == 0 || clearing.radius > 128 { fail invalid() }
+            for point in d.points { clearing.points.push(roads.Point { x: point.x, y: point.y }) }
+            append(mut step, "clearTrees", clearing)?
         }
         "Remove forest" => append(mut step, "removeForest", required(d, "Forest")?)?
         "Atmosphere" => append(mut step, "atmosphere", required(d, "Weather")?)?

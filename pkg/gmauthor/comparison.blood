@@ -70,6 +70,7 @@ priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Ve
         let .Some(plot) = next.forests.get_view(id) else { continue }
         if old.forests.get_view(id) is .Some(previous) && std.json.encode(previous) == std.json.encode(plot) { continue }
         lines.push("Forest $id · ${plot.points.len()} points · ${plot.density}% density · seed ${plot.seed}")
+        if !plot.clearings.is_empty() { lines.push("Clearing strokes · ${plot.clearings.len()}") }
         if plot.visible { lines.push("Eligible for player view") }
     }
     let a = old.roads

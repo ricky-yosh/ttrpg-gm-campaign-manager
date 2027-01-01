@@ -77,20 +77,38 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         s.draft.page = "Parts"
     }
     let tool = s.draft.tool.clone()
-    if tool == "Illustration" {
-        let stamp = if !s.selectedStamp.is_empty() {
-            let existing = selected_stamp(s)?
-            existing.x = last.x
-            existing.y = last.y
-            existing
-        } else {
-            structure.Stamp {
-                id: "illustration-${s.sceneVersion}-${s.selectedSprite}-${s.draft.serial}", sprite: s.selectedSprite,
-                x: last.x, y: last.y, size: 8, turns: 0, visible: false,
+    if tool == "Clear trees" {
+        s.draft.points = points.clone()
+        queue(mut s)?
+        return
+    }
+    if tool == "Move junction" && first != last {
+        let .Some(scene) = s.scene else { fail stale() }
+        let closest = ""
+        let distance = 65u64
+        for id in scene.roads.nodes.keys_view() {
+            let .Some(node) = scene.roads.nodes.get_view(id) else { continue }
+            if !node.door.is_empty() { continue }
+            let dx = node.site.x.to_i64() - first.x.to_i64()
+            let dy = node.site.y.to_i64() - first.y.to_i64()
+            let squared = (dx * dx + dy * dy).to_u64()
+            if squared < distance || squared == distance && id < closest {
+                closest = id.clone()
+                distance = squared
             }
         }
-        queue_illustration(mut s, stamp)?
-        s.notice = "Illustration placement added to private draft"
+        if closest.is_empty() {
+            s.notice = "Start the drag on a road junction."
+            return
+        }
+        fill(mut s.draft, "Node", closest)
+        fill(mut s.draft, "X", "${last.x}")
+        fill(mut s.draft, "Y", "${last.y}")
+        queue(mut s)?
+        return
+    }
+    if tool == "Illustration" {
+        place_art(mut s, first, last)?
         return
     }
     if tool == "Forest" && points.len() == 2 {

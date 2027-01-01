@@ -138,6 +138,19 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.selectedStamp = id.clone()
             s.draft.points.clear()
         }
+        .ClearForest(id) => {
+            let .Some(scene) = s.scene else { fail stale() }
+            if !scene.forests.contains(id) { fail stale() }
+            s.draft.page = "Sites"
+            s.draft.tool = "Clear trees"
+            fill(mut s.draft, "Forest", id)
+            s.draft.points.clear()
+        }
+        .StampEligibility => {
+            let stamp = selected_stamp(s)?
+            stamp.visible = !stamp.visible
+            queue_illustration(mut s, stamp)?
+        }
         .TurnStamp => {
             let stamp = selected_stamp(s)?
             stamp.turns = (stamp.turns + 1) % 4

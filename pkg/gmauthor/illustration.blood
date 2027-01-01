@@ -22,6 +22,9 @@ priv fn selected_stamp(s: State) -> structure.Stamp fails { contract.Problem } {
 }
 
 priv fn queue_illustration(mut s: State, stamp: structure.Stamp) fails { contract.Problem } {
+    let .Some(row) = s.current else { fail stale() }
+    let map = decode<maps.MapRecord>(row.body)?
+    if stamp.x >= map.width || stamp.y >= map.height || stamp.size > map.width - stamp.x || stamp.size > map.height - stamp.y { fail invalid() }
     let step = Step { label: "Illustration · ${structure.sprite_name(stamp.sprite)}" }
     append(mut step, "stamp", stamp)?
     if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
@@ -36,6 +39,9 @@ priv fn illustration_palette<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, s
     let items = placed(s) ?? Map.new()
     if items.get_view(s.selectedStamp) is .Some(stamp) {
         caption(mut v, t, "${structure.sprite_name(stamp.sprite)} · ${stamp.size}px · ${stamp.turns * 90}°")
+        let label = if stamp.visible { "Keep private" } else { "Allow in player view" }
+        button(mut v, t, "visibility", label, send(.StampEligibility))
+        caption(mut v, t, "Players see changes only after publication.")
         let controls = v.open_row("adjust", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
         button(mut v, t, "turn", "Turn 90°", send(.TurnStamp))
         button(mut v, t, "smaller", "Smaller", send(.ResizeStamp(false)))
@@ -72,4 +78,38 @@ priv fn illustration_palette<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, s
             send(.Sprite(sprite)))
         v.end(move row)
     }
+}
+
+priv fn place_art(mut s: State, first: maps.Point, last: maps.Point) fails { contract.Problem } {
+    let items = placed(s)?
+    let hit = ""
+    for stamp in items.values_view() {
+        if first.x >= stamp.x && first.x - stamp.x < stamp.size &&
+            first.y >= stamp.y && first.y - stamp.y < stamp.size && stamp.id > hit {
+            hit = stamp.id.clone()
+        }
+    }
+    if !hit.is_empty() {
+        s.selectedStamp = hit
+        let stamp = selected_stamp(s)?
+        s.selectedSprite = stamp.sprite
+        if first == last {
+            s.notice = "Drag to move this illustration."
+            return
+        }
+        stamp.x = last.x - std.num.min(last.x, first.x - stamp.x)
+        stamp.y = last.y - std.num.min(last.y, first.y - stamp.y)
+        queue_illustration(mut s, stamp)?
+        return
+    }
+    let dx = std.num.max(first.x, last.x) - std.num.min(first.x, last.x)
+    let dy = std.num.max(first.y, last.y) - std.num.min(first.y, last.y)
+    let size = if first == last { 32u64 } else { std.num.max(4, std.num.max(dx, dy)) }
+    let id = "illustration-${s.sceneVersion}-${s.selectedSprite}-${s.draft.serial}"
+    if items.contains(id) { fail stale() }
+    queue_illustration(mut s, structure.Stamp {
+        id: id.clone(), sprite: s.selectedSprite, x: std.num.min(first.x, last.x),
+        y: std.num.min(first.y, last.y), size, turns: 0, visible: false,
+    })?
+    s.selectedStamp = id
 }

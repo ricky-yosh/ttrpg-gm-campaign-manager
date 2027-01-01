@@ -62,6 +62,7 @@ priv fn fields(tool: str) -> Vec<str> {
         "Move junction" => ["Node","X","Y"]
         "Disconnect" => ["Node"]
         "Forest" => ["Forest","Density","Seed","Public"]
+        "Clear trees" => ["Forest","Radius"]
         "Remove forest" => ["Forest"]
         "Atmosphere" => ["Weather"]
         "Roadside homes" => ["Street","Run","Spacing","Side"]
@@ -93,6 +94,9 @@ priv fn hint(tool: str) -> str {
         "Set plot" => "Use commas to separate items."
         "Patch scan" => "Stays on the original scan."
         "New junction" => "Entrance uses group/door."
+        "Move junction" => "Drag a road junction to preview its new position."
+        "Illustration" => "Click to place. Drag to size new art or move existing art."
+        "Clear trees" => "Drag across the forest to clear trees. Radius is in map pixels (1–128)."
         "Forest" => "Trace a woodland boundary or drag a rectangle. Redraw an existing forest to replace its outline."
         "Remove forest" => "Enter the forest name to clear its trees."
         "Atmosphere" => "Review the lighting or weather before applying it."
@@ -279,6 +283,7 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
         if d.page == "Sites" && s.scene is .Some(scene) {
             for id in scene.forests.keys_view() {
                 button(mut v, t, "forest-$id", cut("Edit forest · $id"), send(.EditForest(id.clone())))
+                button(mut v, t, "clear-$id", cut("Clear trees · $id"), send(.ClearForest(id.clone())))
             }
             for id in scene.sites.keys_view() { caption(mut v, t, cut("Plot $id")) }
         }
@@ -304,6 +309,7 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
         if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
         input(d, names, at, t, mut v, send)
     }
+    if d.tool == "Clear trees" { return }
     if d.tool == "Protect piece" || d.tool == "Omit piece" { pieces(s, t, mut v, send) }
     if d.tool == "Check route" { route(s, t, mut v) }
     else if d.tool == "Find assets" { catalog(s, ready, t, mut v, send) }

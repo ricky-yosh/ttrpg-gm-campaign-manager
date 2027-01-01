@@ -99,3 +99,16 @@ test "one captured road can populate a private settlement without a preexisting 
     }
     assert found
 }
+
+test "dragging a junction previews the moved road without editing campaign rows" {
+    let c = road_client()?
+    let s = open()
+    let before = road_scene(c)?
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Move junction"))?
+    stroke(mut s, c, road_context(), [maps.Point { x: 26, y: 20 }, maps.Point { x: 28, y: 18 }])?
+    assert s.draft.steps.len() == 1 && text(s.draft, "Node") == "fork"
+    let .Some(parts) = canvas_preview(s, c) else { fail invalid() }
+    assert parts != structure.gm_parts(c.cache.rows, "map:m")?
+    assert std.json.encode(before) == std.json.encode(road_scene(c)?)
+}

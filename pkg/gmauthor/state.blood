@@ -101,6 +101,8 @@ pub enum Msg {
     Sprite(u64)
     SelectStamp(str)
     TurnStamp
+    StampEligibility
+    ClearForest(str)
     ResizeStamp(bool)
     DeleteStamp
 }
