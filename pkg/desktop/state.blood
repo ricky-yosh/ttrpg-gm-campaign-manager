@@ -5,6 +5,9 @@ priv const EDIT_SAVED: str = "Edit saved"
 @derive(Copy, std.Eq)
 priv enum Pane { Records, Map, Puzzle, Table, Settings, Import }
 
+@derive(Copy, std.Eq)
+priv struct DragPoint { x: u64, y: u64 }
+
 priv struct ReturnTo {
     origin: Ticket,
     destination: Ticket,
@@ -117,6 +120,8 @@ priv struct State {
     board: gmmap.State = gmmap.open_for(4),
     links: LinkHost = LinkHost {},
     author: gmauthor.State = gmauthor.open(),
+    dragPreviewPath: Vec<DragPoint> = [],
+    dragPreviewSerial: u64 = 0,
     activity: gmactivity.State = gmactivity.open(),
     puzzle: gmpuzzle.State = gmpuzzle.open_for(4),
     files: launchpad.Browser,
@@ -179,9 +184,11 @@ priv fn display_plan(mut s: State) {
     if plans(s) {
         gmmap.overlay(mut s.board, gmauthor.canvas_preview(s.author, s.c))
         gmmap.overlay_atmosphere(mut s.board, gmauthor.preview_atmosphere(s.author))
+        gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
     } else {
         gmmap.overlay(mut s.board, .None)
         gmmap.overlay_atmosphere(mut s.board, .None)
+        gmmap.scenery_selection(mut s.board, [])
     }
 }
 

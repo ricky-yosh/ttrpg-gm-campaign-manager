@@ -29,7 +29,7 @@ priv fn zoom_rect(s: State) -> ui.Rect {
 
 priv fn quiet_stack(s: State) -> bool {
     s.layers.pane == .Stack && (s.layers.menu is .Closed | .Quick) && s.layers.form.method.is_empty() &&
-        !s.more && s.imported.is_none() && !s.gesture.active && !s.gesture.keyboard && s.author.is_none()
+        !s.more && s.imported.is_none() && !s.gesture.active && !s.gesture.keyboard && !has_author_preview(s)
 }
 
 priv fn sheet_rect(s: State) -> ui.Rect {
@@ -73,7 +73,7 @@ priv fn sheet_rect(s: State) -> ui.Rect {
 priv fn contextual(s: State, c: client.State) -> bool {
     !s.quietCanvas && s.access == .Ready && client.ready(c) && !c.isolated && !c.shielded &&
         !s.board.id.is_empty() && !s.gesture.keyboard && !waiting_for_map(s) && s.status.is_empty() &&
-        s.author.is_none() && (s.tool is .Add | .Measure | .Reveal | .Conceal ||
+        !has_author_preview(s) && (s.tool is .Add | .Measure | .Reveal | .Conceal ||
             (s.tool == .Move && s.markerActions && !s.marker.is_empty() && !s.gesture.active))
 }
 
@@ -81,7 +81,7 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let private = s.access == .Ready && !c.isolated && !c.shielded
     if private {
         if has_inspector(s) { return ui.Rect.zero() }
-        let idle = !s.gesture.keyboard && s.author.is_none() && s.status.is_empty()
+        let idle = !s.gesture.keyboard && !has_author_preview(s) && s.status.is_empty()
         if idle && client.ready(c) && !waiting_for_map(s) && !contextual(s, c) { return ui.Rect.zero() }
     }
     let scale = s.theme.scale

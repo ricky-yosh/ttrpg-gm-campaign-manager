@@ -34,7 +34,7 @@ priv fn hint(s: State, c: client.State) -> str {
     if !s.art.error.is_empty() { return "Image unavailable. ${s.art.error}" }
     if !s.art.digest.is_empty() && s.art.texture.is_none() { return "Loading map image…" }
     if s.gesture.keyboard { return "Arrow keys adjust the preview · Enter commits · Escape cancels" }
-    if s.author.is_some() {
+    if has_author_preview(s) {
         if s.tool == .Author { return "Private preview" }
         return "Private proposal · Review in Plans"
     }
@@ -366,7 +366,7 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     let compact = !s.vertical && !over_map(s) && s.layers.pane == .Closed &&
         s.imported.is_none() && !s.board.id.is_empty()
     let short = compact && options_height(s) < s.theme.control * 2.0
-    let review = short && !pending && !error && s.author.is_some() && s.tool == .Move &&
+    let review = short && !pending && !error && has_author_preview(s) && s.tool == .Move &&
         s.marker.is_empty() && !s.gesture.active && !s.gesture.keyboard
     if review {
         gmstyle.text(mut v, s.theme, "hint", hint(s, c), .Status)
@@ -401,7 +401,7 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     }
     if quiet_stack(s) { return }
     if s.layers.pane == .Brush && !editing && !s.gesture.active && !s.gesture.keyboard &&
-        !s.more && s.imported.is_none() && s.author.is_none() && brush_block(s).is_empty() { return }
+        !s.more && s.imported.is_none() && !has_author_preview(s) && brush_block(s).is_empty() { return }
     if !review && !pending && !error && !s.board.id.is_empty() && !folded && !(idle && popup(s) && over_map(s)) {
         gmstyle.text(mut v, s.theme, "hint", hint(s, c), role)
     }

@@ -112,3 +112,22 @@ test "dragging a junction previews the moved road without editing campaign rows"
     assert parts != structure.gm_parts(c.cache.rows, "map:m")?
     assert std.json.encode(before) == std.json.encode(road_scene(c)?)
 }
+
+test "transient procedural stroke previews do not alter the author draft" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Curve road"))?
+    fill(mut s.draft, "Run", "transient")
+    fill(mut s.draft, "Brush", "stone")
+    let before = s.draft.serial
+    let points: Vec<maps.Point> = [
+        maps.Point { x: 10, y: 20 },
+        maps.Point { x: 18, y: 20 },
+        maps.Point { x: 24, y: 25 },
+    ]
+    let .Some(parts) = canvas_preview_with_stroke(s, c, road_context(), points) else { fail road_invalid() }
+    assert !parts.is_empty() && s.draft.steps.is_empty() && s.draft.points.is_empty()
+    assert s.draft.serial == before
+    assert c.cache.rows.get("scene:m")?.body == std.json.encode(road_scene(c)?)
+}

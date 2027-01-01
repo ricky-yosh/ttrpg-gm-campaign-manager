@@ -80,6 +80,40 @@ test "map captions paint a dark backing under each pin and token label" {
     scene.close()
 }
 
+test "procedural author previews update privately without cancelling the active bounded drag" {
+    let f = fixture()?
+    let original = structure.Part { kind: "tree", x: 1, y: 1, width: 2, height: 2, color: "227744" }
+    let proposed = structure.Part { kind: "tree", x: 3, y: 3, width: 2, height: 2, color: "227744" }
+    overlay(mut f.s, .Some([original.clone()]))
+    f.s.tool = .Author
+    f.s.gesture.active = true
+    f.s.gesture.points = [maps.Point { x: 2, y: 3 }]
+    f.s.gesture.cursor = maps.Sample { x: 4.0, y: 5.0 }
+    let path = author_path(f.s) ?? fail invalid()
+    assert path == [maps.Point { x: 2, y: 3 }, maps.Point { x: 4, y: 5 }]
+    let serial = transient_serial(f.s)
+    transient_overlay(mut f.s, .Some([proposed.clone()]))
+    assert f.s.gesture.active && f.s.gesture.points.len() == 1
+    assert author_preview(f.s) == .Some([proposed.clone()]) && transient_serial(f.s) == serial + 1
+    transient_overlay(mut f.s, .Some([proposed.clone()]))
+    assert transient_serial(f.s) == serial + 1
+    cancel(mut f.s)
+    assert !f.s.gesture.active && author_preview(f.s) == .Some([original])
+    assert transient_serial(f.s) == serial + 2
+}
+
+test "author gesture snapshots stay within the stroke point budget" {
+    let f = fixture()?
+    f.s.tool = .Author
+    f.s.gesture.active = true
+    for index in 0..32 {
+        f.s.gesture.points.push(maps.Point { x: index, y: index + 1 })
+    }
+    f.s.gesture.cursor = maps.Sample { x: 32.0, y: 33.0 }
+    let path = author_path(f.s) ?? fail invalid()
+    assert path.len() <= 32 && path[path.len() - 1] == maps.Point { x: 32, y: 33 }
+}
+
 test "native UI routes a captured token drag to one move on release and cancels on blur" {
     let f = fixture()?
     let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)

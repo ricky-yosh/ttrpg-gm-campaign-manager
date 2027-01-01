@@ -1,7 +1,7 @@
 namespace gmmap;
 
 pub fn focus_ready(s: State) -> bool {
-    !has_inspector(s) && s.status.is_empty() && !waiting_for_map(s) && s.author.is_none() &&
+    !has_inspector(s) && s.status.is_empty() && !waiting_for_map(s) && !has_author_preview(s) &&
         s.layers.form.method.is_empty() && (s.tool is .Move | .Pan)
 }
 

@@ -20,7 +20,7 @@ priv fn canopy_visible(at: ui.Rect, c: Camera) -> bool {
 
 pub fn has_visible_canopy(s: State) -> bool {
     if s.sheet.preview.isolated { return false }
-    let pieces = if s.author is .Some(proposal) { proposal } else { s.board.parts }
+    let pieces = if author_preview(s) is .Some(proposal) { proposal } else { s.board.parts }
     let t = transform(s.camera, s.board.map)
     let scanned: u64 = 0
     for item in pieces {
@@ -36,7 +36,7 @@ pub fn has_visible_canopy(s: State) -> bool {
 
 priv fn canopy<M>(mut v: ui.View<M>, s: State, t: Transform, ctx: gmview.Context) {
     if !ctx.frame.animated || s.sheet.preview.isolated { return }
-    let pieces = if s.author is .Some(proposal) { proposal } else { s.board.parts }
+    let pieces = if author_preview(s) is .Some(proposal) { proposal } else { s.board.parts }
     let ink = ui.Color.srgb(229, 246, 176, 0.19)
     let drawn: u64 = 0
     let index: u64 = 0

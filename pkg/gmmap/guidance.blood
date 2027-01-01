@@ -45,7 +45,7 @@ priv fn tool_instruction(s: State) -> str {
 priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, labels: Vec<ui.Rect>,
     stamp: ui.Rect, fogLabel: ui.Rect) {
     if s.quietCanvas || has_inspector(s) || s.gesture.keyboard || s.gesture.presenting ||
-        s.author.is_some() || !s.status.is_empty() || !client.ready(c) || waiting_for_map(s) ||
+        has_author_preview(s) || !s.status.is_empty() || !client.ready(c) || waiting_for_map(s) ||
         !(s.tool is .Move | .Pan | .Reveal | .Conceal) { return }
     let floating = over_map(s)
     let bar = if floating { tool_rect(s) } else { ui.Rect.zero() }

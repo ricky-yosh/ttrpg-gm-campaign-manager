@@ -137,7 +137,7 @@ priv fn waiting_for_map(s: State) -> bool {
 }
 
 priv fn idle_move(s: State) -> bool {
-    s.tool == .Move && s.marker.is_empty() && s.author.is_none() &&
+    s.tool == .Move && s.marker.is_empty() && !has_author_preview(s) &&
         !s.gesture.active && !s.gesture.keyboard
 }
 

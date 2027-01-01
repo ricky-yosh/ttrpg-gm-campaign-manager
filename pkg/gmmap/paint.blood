@@ -62,6 +62,23 @@ priv fn parts<M>(mut v: ui.View<M>, t: Transform, pieces: Vec<structure.Part>) {
     }
 }
 
+priv fn draw_scenery_selection<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    let (dark, light) = gmstyle.map_outline(s.theme)
+    for part in s.selectedScenery {
+        if part.width == 0 || part.height == 0 { continue }
+        let at = box(t, part.x.to_f64(), part.y.to_f64(), part.width.to_f64(), part.height.to_f64())
+        let _ = v.paint_rect(ui.PaintRect {
+            at, border_w: 4.0, border_color: dark.with_alpha(0.92), fill: ui.Color.clear(),
+        })
+        if at.w > 4.0 && at.h > 4.0 {
+            let inner = ui.Rect.new(at.x + 2.0, at.y + 2.0, at.w - 4.0, at.h - 4.0)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: inner, border_w: 1.5, border_color: light.with_alpha(0.98), fill: ui.Color.clear(),
+            })
+        }
+    }
+}
+
 priv fn grid<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
     if !s.grid { return }
     let pitch = s.board.map.gridSize.to_f64() * t.scale
@@ -394,9 +411,10 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     if !s.sheet.preview.isolated {
         if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
         v.stack("repairs", ui.Box.fill()) { mut v =>
-            if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
+            if author_preview(s) is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
         }
     }
+    draw_scenery_selection(mut v, s, t)
     draw_regions(mut v, s, t)
     if s.sheet.preview.isolated { return }
     canopy(mut v, s, t, ctx)

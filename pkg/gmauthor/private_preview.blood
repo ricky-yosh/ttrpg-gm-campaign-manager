@@ -20,3 +20,18 @@ pub fn canvas_preview(s: State, c: client.State) -> Option<Vec<structure.Part>> 
         s.draft.steps.is_empty() && s.draft.points.is_empty() { return .None }
     (try sketch(s, c)).ok()
 }
+
+pub fn canvas_preview_with_stroke(s: State, c: client.State, ctx: gmview.Context,
+    points: Vec<maps.Point>) -> Option<Vec<structure.Part>> {
+    drag_preview(s, c, ctx, points).0
+}
+
+pub fn drag_preview(s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) ->
+    (Option<Vec<structure.Part>>, Vec<structure.Part>) {
+    if points.is_empty() { return (canvas_preview(s, c), selected_scenery(s)) }
+    let temporary = s.clone()
+    let _ = stroke(mut temporary, c, ctx, points) catch {
+        contract.Problem { .. } => return (canvas_preview(s, c), selected_scenery(s))
+    }
+    (canvas_preview(temporary, c), selected_scenery(temporary))
+}
