@@ -40,6 +40,9 @@ test "J2-U.6 a reused Rune window rejects old restores and callbacks through a l
         let .Some(index) = runner.find_slot(2) else { fail mismatch() }
         let slot = runner.take_slot(index)
         let .Some(w) = move slot else { fail mismatch() }
+        let first = ui.FakeShell {}
+        w.session.scene.input_with(mut s, .Activate(mara_body(editor).child("mode")), replay_side, command_input)
+        let _ = w.session.scene.step_with(s, mut first, ui.OutlineText {}, replay_side)
         w.session.scene.input_with(mut s, .Focus(field), replay_side, command_input)
         w.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, replay_side, command_input)
         w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)

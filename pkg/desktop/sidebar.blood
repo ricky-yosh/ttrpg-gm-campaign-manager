@@ -115,7 +115,11 @@ priv fn campaign_sidebar(s: State, theme: gmstyle.Theme, area: gmlayout.Rect, mu
         if name == "All records" { gmstyle.divider(mut v, t, "utilities") }
         if !section.is_empty() {
             if name != "Sessions" { gmstyle.divider(mut v, t, "rule-$name") }
-            if wide { gmstyle.text(mut v, t, "section-$section", section, .Caption) }
+            if wide {
+                let heading = v.open_row("section-$section", ui.Box { h:.Fixed { pt:gmstyle.space(.Section) * t.scale }, align:.Center, pad:ui.Insets.xy(gmstyle.space(.Group),0.0) })
+                gmstyle.text(mut v, t, "label", section, .Caption)
+                v.end(move heading)
+            }
         }
         let chosen = if name == "Activity" { panel(s) } else { name == current }
         let mark = sidebar_symbol(name)
