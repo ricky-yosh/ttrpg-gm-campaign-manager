@@ -15,7 +15,7 @@ pub struct DetailSlot {
 }
 
 priv const DETAIL_FIRST_SPRITE: u64 = 195
-priv const DETAIL_LAST_SPRITE: u64 = 210
+priv const DETAIL_LAST_SPRITE: u64 = 258
 priv const DETAIL_MAX_ITEMS: u64 = 1024
 priv const DETAIL_MAX_AXIS: u64 = 1048576
 priv const DETAIL_SIZE: u64 = 4
@@ -62,26 +62,26 @@ priv fn detail_water_nearby(scene: Scene, group: Group) -> bool {
 
 priv fn detail_sprite_options(street: Street, group: Group, waterNearby: bool) -> Vec<u64> {
     if street.zone == "agricultural" || street.preset == "farming" || group.sprite >= 163 && group.sprite <= 178 {
-        return [195, 197, 202, 204, 205, 207]
+        return [195, 197, 202, 204, 205, 207, 227, 228, 231, 233, 237, 241, 243, 247]
     }
     if street.preset == "fishing" {
-        if waterNearby { return [197, 199, 201, 202, 208, 209] }
-        return [197, 199, 200, 201, 202, 203]
+        if waterNearby { return [197, 199, 201, 202, 208, 209, 211, 214, 217, 220, 243, 248, 253, 256] }
+        return [197, 199, 200, 201, 202, 203, 227, 230, 233, 236, 243, 247, 251, 255]
     }
     if street.zone == "commercial" || street.zone == "industrial" || street.preset == "market" ||
         group.sprite >= 131 && group.sprite <= 146 {
-        return [199, 200, 201, 202, 203, 210]
+        return [199, 200, 201, 202, 203, 210, 211, 212, 215, 218, 221, 224, 243, 245, 249, 253, 257]
     }
     if street.zone == "military" || street.preset == "fortified" || group.sprite >= 179 && group.sprite <= 186 {
-        return [195, 196, 203, 206, 210]
+        return [195, 196, 203, 206, 210, 211, 214, 219, 223, 243, 246, 250, 254]
     }
     if street.preset == "ruins" || group.sprite >= 187 && group.sprite <= 194 {
-        return [196, 197, 203, 206, 210]
+        return [196, 197, 203, 206, 210, 227, 229, 232, 235, 238, 241, 243, 248, 252, 256]
     }
     if street.zone == "religious" || group.sprite >= 155 && group.sprite <= 162 {
-        return [196, 197, 198, 203, 206, 207]
+        return [196, 197, 198, 203, 206, 207, 211, 213, 216, 219, 222, 225, 227, 231, 235, 239, 243, 247]
     }
-    [195, 196, 197, 203, 204, 207]
+    [195, 196, 197, 203, 204, 207, 211, 213, 216, 220, 223, 226, 227, 230, 234, 238, 242, 243, 247, 251, 255]
 }
 
 priv fn detail_sprite(street: Street, group: Group, waterNearby: bool) -> u64 {

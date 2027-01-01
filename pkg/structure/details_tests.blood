@@ -104,11 +104,16 @@ test "district detail choices follow zoning and nearby water" {
     let market = detail_sprite_options(Street { id: "market", run: "main", spacing: 8, side: "both", zone: "commercial" }, group, false)
     assert market.any { sprite => sprite == 199 }
     assert market.all { sprite => sprite != 208 && sprite != 209 }
+    assert market.any { sprite => sprite >= 211 && sprite <= 226 }
+    assert market.any { sprite => sprite >= 243 && sprite <= 258 }
     let farm = detail_sprite_options(Street { id: "farm", run: "main", spacing: 8, side: "both", preset: "farming" }, group, false)
     assert farm.any { sprite => sprite == 205 } && farm.any { sprite => sprite == 204 }
+    assert farm.any { sprite => sprite >= 227 && sprite <= 242 }
+    assert farm.any { sprite => sprite >= 243 && sprite <= 258 }
     let fishing = Street { id: "shore", run: "main", spacing: 8, side: "both", preset: "fishing" }
     let landlocked = detail_sprite_options(fishing, group, false)
     assert landlocked.all { sprite => sprite != 208 && sprite != 209 }
+    assert landlocked.any { sprite => sprite >= 227 && sprite <= 242 }
     let (scene, _, _) = detail_test_scene()
     scene.landforms.insert("lake", Landform {
         id: "lake", material: "deep",
@@ -120,4 +125,6 @@ test "district detail choices follow zoning and nearby water" {
     assert detail_water_nearby(scene, group)
     let waterside = detail_sprite_options(fishing, group, true)
     assert waterside.any { sprite => sprite == 208 } && waterside.any { sprite => sprite == 209 }
+    assert waterside.any { sprite => sprite >= 211 && sprite <= 226 }
+    assert waterside.all { sprite => sprite >= 195 && sprite <= 258 }
 }

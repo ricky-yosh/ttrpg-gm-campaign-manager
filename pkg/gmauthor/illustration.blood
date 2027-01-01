@@ -52,7 +52,7 @@ priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut
         }
     }
     caption(mut v, t, "Choose art, then place it on the map")
-    for sprite in 1..211 {
+    for sprite in 1..259 {
         if !structure.illustration_id(sprite) { continue }
         let name = structure.sprite_name(sprite)
         if !std.text.lower(name).contains(query) { continue }
