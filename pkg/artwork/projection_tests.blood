@@ -81,6 +81,36 @@ test "private base image requires explicit style opt-in" {
     }
 }
 
+test "tree art has a shaded canopy and trunk inside its full bounds" {
+    let image = Raster { width: 12, height: 12, rgb: Vec.filled(432, 0) }
+    let tree = structure.Part { kind: "tree", x: 0, y: 0, width: 12, height: 12, color: "4a9b42" }
+    let painted = paint(image, [tree.clone()])?
+    let crown = 3 * (2 * 12 + 6)
+    let trunk = 3 * (9 * 12 + 6)
+    assert painted.rgb[crown + 1] > painted.rgb[crown]
+    assert painted.rgb[trunk] > painted.rgb[trunk + 1]
+    assert painted.rgb[0] == 0 && painted.rgb[1] == 0 && painted.rgb[2] == 0
+    assert painted.rgb[crown + 1] != painted.rgb[3 * (2 * 12 + 3) + 1]
+}
+
+test "clipped tree raster matches the same crop from a full render" {
+    let map = maps.MapRecord { name: "woods", width: 18, height: 16, fogWidth: 18, fogHeight: 16 }
+    let tree = structure.Part { kind: "tree", x: 3, y: 2, width: 12, height: 12, color: "4a9b42" }
+    let full = Plane { width: 18, height: 16, rgb: Vec.filled(18 * 16 * 3, 0) }
+    draw_parts(mut full, map, [tree.clone()])?
+    let clipped = Plane { width: 7, height: 6, rgb: Vec.filled(7 * 6 * 3, 0), left: 6, top: 5 }
+    draw_parts(mut clipped, map, [tree])?
+    for y in 0..clipped.height {
+        for x in 0..clipped.width {
+            let fullPixel = 3 * ((clipped.top + y) * full.width + clipped.left + x)
+            let clippedPixel = 3 * (y * clipped.width + x)
+            assert clipped.rgb[clippedPixel] == full.rgb[fullPixel]
+            assert clipped.rgb[clippedPixel + 1] == full.rgb[fullPixel + 1]
+            assert clipped.rgb[clippedPixel + 2] == full.rgb[fullPixel + 2]
+        }
+    }
+}
+
 test "explicit markers use fixed z-order, no private caption or linked content" {
     provide { Native } {
         let rows = clue()

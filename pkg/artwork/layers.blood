@@ -218,7 +218,22 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
         let pixel = rgba(color[0], color[1], color[2], 255)
         for y in clip.y..clip.y + clip.height {
             let start = (y - plane.top) * plane.width + (clip.x - plane.left)
-            for col in 0..clip.width { blend(mut plane, start + col, pixel) }
+            for col in 0..clip.width {
+                if p.kind == "tree" || p.kind == "roof" {
+                    let localX = clip.x + col - p.x
+                    let localY = y - p.y
+                    let art = if p.kind == "tree" {
+                        tree_pixel(color, localX, localY, p.width, p.height)
+                    } else {
+                        roof_pixel(color, localX, localY, p.width, p.height)
+                    }
+                    if art is .Some(pixelColor) {
+                        blend(mut plane, start + col, rgba(pixelColor[0], pixelColor[1], pixelColor[2], 255))
+                    }
+                } else {
+                    blend(mut plane, start + col, pixel)
+                }
+            }
         }
     }
 }

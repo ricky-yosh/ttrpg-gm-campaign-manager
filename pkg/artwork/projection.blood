@@ -196,6 +196,19 @@ priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Pr
         let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
         for y in p.y..p.y + p.height {
             for x in p.x..p.x + p.width {
+                if p.kind == "tree" || p.kind == "roof" {
+                    let art = if p.kind == "tree" {
+                        tree_pixel(color, x - p.x, y - p.y, p.width, p.height)
+                    } else {
+                        roof_pixel(color, x - p.x, y - p.y, p.width, p.height)
+                    }
+                    let .Some(pixelColor) = art else { continue }
+                    let i = 3 * (y * image.width + x)
+                    image.rgb[i] = pixelColor[0]
+                    image.rgb[i + 1] = pixelColor[1]
+                    image.rgb[i + 2] = pixelColor[2]
+                    continue
+                }
                 let i = 3 * (y * image.width + x)
                 image.rgb[i] = color[0]
                 image.rgb[i + 1] = color[1]

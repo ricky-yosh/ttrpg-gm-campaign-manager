@@ -1,0 +1,39 @@
+namespace artwork;
+
+priv fn scaled_channel(channel: u8, factor: u64) -> u8 {
+    std.num.min(255, channel.to_u64() * factor / 100).to_u8()
+}
+
+priv fn tree_leaf(base: [u8], x: u64, y: u64, width: u64, height: u64) -> Option<[u8; 3]> {
+    let crownTop = height * 5 / 100
+    let crownBottom = height * 77 / 100
+    if y < crownTop || y >= crownBottom { return .None }
+    let crownHeight = std.num.max(1, crownBottom - crownTop)
+    let vertical = y - crownTop
+    let spread = std.num.max(1, width * (28 + vertical * 68 / crownHeight) / 100)
+    let center = width / 2
+    let dx = std.num.max(x, center) - std.num.min(x, center)
+    if dx >= spread { return .None }
+    let edge = spread - dx
+    let lobe = (x / std.num.max(1, width / 7) + y / std.num.max(1, height / 9)) % 4
+    if edge <= std.num.max(1, width / 24) && lobe == 0 { return .None }
+    let shade = if edge <= std.num.max(1, width / 16) { 66 }
+        else if (x * 3 + y * 5) % 17 < 4 { 83 }
+        else if y < height * 37 / 100 && (x + y * 2) % 13 < 5 { 133 }
+        else if x < width / 2 { 116 } else { 94 }
+    .Some([
+        scaled_channel(base[0], shade),
+        scaled_channel(base[1], shade),
+        scaled_channel(base[2], shade),
+    ])
+}
+
+priv fn tree_pixel(base: [u8], x: u64, y: u64, width: u64, height: u64) -> Option<[u8; 3]> {
+    let trunkLeft = width * 43 / 100
+    let trunkRight = std.num.max(trunkLeft + 1, width * 57 / 100)
+    if y >= height * 66 / 100 && x >= trunkLeft && x < trunkRight {
+        return .Some(if x < width / 2 { [91, 57, 34] } else { [126, 78, 43] })
+    }
+    tree_leaf(base, x, y, width, height)
+}
+
