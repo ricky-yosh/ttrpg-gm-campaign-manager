@@ -126,3 +126,26 @@ test "street rejects malformed requests and unknown runs" {
     }
     assert (try populate_street(mut street_scene(), Street { id: "market", run: "main", spacing: 12, side: "both" }, Dimensions { width: 16, height: 16 })).is_err()
 }
+
+test "adding a bend control along a straight road preserves home spacing" {
+    let street = Street { id: "market", run: "main", spacing: 16, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    let direct = street_scene()
+    let split = street_scene()
+    let middle = roads.Point { x: 31, y: 20 }
+    split.roads.nodes.insert("middle", roads.Node { site: middle })
+    let run = split.roads.runs.get("main")?
+    let left = run.legs[0].clone()
+    let right = run.legs[0].clone()
+    left.b = "middle"
+    left.pieces[0].last = middle
+    right.a = "middle"
+    right.pieces[0].start = middle
+    right.pieces[0].id = "second"
+    run.legs = [move left, move right]
+    split.roads.runs.insert("main", move run)
+    populate_street(mut direct, street, dim)?
+    populate_street(mut split, street, dim)?
+    assert !direct.groups.is_empty()
+    assert std.json.encode(direct.groups) == std.json.encode(split.groups)
+}

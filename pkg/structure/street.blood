@@ -170,6 +170,7 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
     let added: Vec<Rect> = []
     let placement = 0
     let candidateCount: u64 = 0
+    let at: u64 = 0
     for leg in run.legs {
         let .Some(from) = scene.roads.nodes.get_view(leg.a) else { fail invalid() }
         let .Some(to) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
@@ -179,7 +180,6 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
         if length == 0 { continue }
         let roadWidth = 1
         for piece in leg.pieces { roadWidth = std.num.max(roadWidth, piece.width) }
-        let at = 0
         while at <= length {
             let point = street_sample(from.site, to.site, at, length)
             for sideIndex in 0..street_side_count(street) {
@@ -207,9 +207,9 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
                 placement += 1
                 if placement >= MAX_STREET_SITES { return }
             }
-            if length - at < street.spacing { break }
             at += street.spacing
         }
+        at -= length
     }
     if placement == 0 { fail invalid() }
 }
