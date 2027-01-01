@@ -7,6 +7,25 @@ pub struct Street {
     pub run: str,
     pub spacing: u64,
     pub side: str,
+    pub preset: str = "",
+    pub zone: str = "mixed",
+    pub density: u64 = 100,
+    pub size: u64 = 8,
+    pub variation: u64 = 40,
+    pub setback: u64 = 0,
+    pub seed: u64 = 1,
+    pub points: Vec<roads.Point> = [],
+    pub details: bool = false,
+}
+
+@derive(Copy)
+pub struct LotReport {
+    pub placed: u64 = 0,
+    pub blocked: u64 = 0,
+    pub water: u64 = 0,
+    pub steep: u64 = 0,
+    pub protected: u64 = 0,
+    pub capped: u64 = 0,
 }
 
 priv const STREET_WIDTH: u64 = 8
@@ -75,10 +94,10 @@ priv fn street_side(street: Street, sideIndex: u64) -> str {
     }
 }
 
-priv fn street_position(point: roads.Point, from: roads.Point, to: roads.Point, side: str, roadWidth: u64) -> (u64, u64) {
+priv fn street_position(point: roads.Point, from: roads.Point, to: roads.Point, side: str, roadWidth: u64, size: u64 = 8, setback: u64 = 0) -> (u64, u64) {
     let dx = to.x.to_i64() - from.x.to_i64()
     let dy = to.y.to_i64() - from.y.to_i64()
-    let halfRoad = (roadWidth / 2 + 1).to_i64()
+    let halfRoad = (roadWidth / 2 + 1 + setback).to_i64()
     let curbAndLamp = 2
     let left = side == "left"
     let absDx = if dx < 0 { -dx } else { dx }
@@ -87,21 +106,21 @@ priv fn street_position(point: roads.Point, from: roads.Point, to: roads.Point, 
         if absDx >= absDy {
             let sign = if dx >= 0 { 1 } else { -1 }
             let direction = if left { -sign } else { sign }
-            let y = point.y.to_i64() + direction * (halfRoad + curbAndLamp + if direction < 0 { STREET_HEIGHT.to_i64() - 1 } else { 0 })
-            (if point.x >= (STREET_WIDTH - 1) / 2 { point.x - (STREET_WIDTH - 1) / 2 } else { STREET_OUTSIDE }, if y < 0 { STREET_OUTSIDE } else { y.to_u64() })
+            let y = point.y.to_i64() + direction * (halfRoad + curbAndLamp + if direction < 0 { size.to_i64() - 1 } else { 0 })
+            (if point.x >= (size - 1) / 2 { point.x - (size - 1) / 2 } else { STREET_OUTSIDE }, if y < 0 { STREET_OUTSIDE } else { y.to_u64() })
         } else {
             let sign = if dy >= 0 { 1 } else { -1 }
             let direction = if left { sign } else { -sign }
-            let x = point.x.to_i64() + direction * (halfRoad + curbAndLamp + if direction < 0 { STREET_WIDTH.to_i64() - 1 } else { 0 })
-            (if x < 0 { STREET_OUTSIDE } else { x.to_u64() }, if point.y >= (STREET_HEIGHT - 1) / 2 { point.y - (STREET_HEIGHT - 1) / 2 } else { STREET_OUTSIDE })
+            let x = point.x.to_i64() + direction * (halfRoad + curbAndLamp + if direction < 0 { size.to_i64() - 1 } else { 0 })
+            (if x < 0 { STREET_OUTSIDE } else { x.to_u64() }, if point.y >= (size - 1) / 2 { point.y - (size - 1) / 2 } else { STREET_OUTSIDE })
         }
     } else {
         let sideSign = if left { 1 } else { -1 }
         let normalX = if dy >= 0 { sideSign } else { -sideSign }
         let normalY = if dx >= 0 { -sideSign } else { sideSign }
-        let clearance = STREET_WIDTH.to_i64() + halfRoad
-        let x = point.x.to_i64() + normalX * clearance - ((STREET_WIDTH - 1) / 2).to_i64()
-        let y = point.y.to_i64() + normalY * clearance - ((STREET_HEIGHT - 1) / 2).to_i64()
+        let clearance = size.to_i64() + halfRoad
+        let x = point.x.to_i64() + normalX * clearance - ((size - 1) / 2).to_i64()
+        let y = point.y.to_i64() + normalY * clearance - ((size - 1) / 2).to_i64()
         (if x < 0 { STREET_OUTSIDE } else { x.to_u64() }, if y < 0 { STREET_OUTSIDE } else { y.to_u64() })
     }
 }
@@ -157,7 +176,7 @@ priv fn street_candidate_clear(scene: Scene, dim: Dimensions, roadParts: Vec<roa
         }
     }
     for stamp in scene.stamps.values_view() {
-        if stamp.sprite >= 17 && stamp.sprite <= 32 &&
+        if building_sprite(stamp.sprite) &&
             street_overlap(candidate, Rect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size }) { return false }
     }
     for rect in prior {
@@ -192,7 +211,7 @@ priv fn street_sample(a: roads.Point, b: roads.Point, step: u64, total: u64) -> 
     }
 }
 
-priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>, refreshing: bool = false) fails { contract.Problem } {
+priv fn populate_legacy_street(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>, refreshing: bool = false) fails { contract.Problem } {
     if !street_valid_id(street.id) || !street_valid_id(street.run) || street.spacing == 0 || street.spacing > 256 ||
         !(street.side == "left" || street.side == "right" || street.side == "both") {
         fail invalid()
@@ -253,4 +272,166 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions, skipp
         routeOffset += length
     }
     if placement == 0 && skipped.is_empty() && !refreshing { fail invalid() }
+}
+
+priv fn lot_asset_id(size: u64) -> str { "asset:district-house-$size" }
+
+priv fn lot_parts(parts: Vec<Piece>, size: u64) -> Vec<Piece> {
+    let scaled: Vec<Piece> = []
+    for part in parts {
+        let item = part.clone()
+        let scale = size.to_i64()
+        item.x = part.x * scale / 8
+        item.y = part.y * scale / 8
+        item.width = ((part.x + part.width.to_i64()) * scale / 8 - item.x).to_u64()
+        item.height = ((part.y + part.height.to_i64()) * scale / 8 - item.y).to_u64()
+        scaled.push(move item)
+    }
+    scaled
+}
+
+priv fn lot_asset(size: u64) -> Asset fails { contract.Problem } {
+    let asset = street_asset(Street { id: "district", run: "", spacing: 1, side: "both" })?
+    asset.id = lot_asset_id(size)
+    asset.name = "District house $size"
+    asset.width = size
+    asset.height = size
+    asset.parts = lot_parts(asset.parts, size)
+    asset
+}
+
+priv fn lot_preset(value: str) -> bool {
+    value == "hamlet" || value == "village" || value == "market" || value == "fishing" || value == "farming" ||
+        value == "fortified" || value == "ruins"
+}
+
+priv fn lot_zone(value: str) -> bool {
+    value == "mixed" || value == "residential" || value == "commercial" || value == "industrial" ||
+        value == "agricultural" || value == "religious" || value == "military" || value == "open"
+}
+
+priv fn lot_sprite(street: Street, station: u64, side: str, mut rng: std.rand.Rng) -> u64 {
+    if street.zone == "religious" { return 155 + rng.below(8) }
+    if street.zone == "military" { return 179 + rng.below(8) }
+    if street.zone == "agricultural" { return 163 + rng.below(16) }
+    if street.zone == "commercial" || street.zone == "industrial" { return 131 + rng.below(16) }
+    if street.zone == "open" { return 0 }
+    if street.zone == "residential" { return 115 + rng.below(16) }
+    if street.preset == "ruins" { return 187 + rng.below(8) }
+    if street.preset == "fortified" { return 179 + rng.below(8) }
+    if street.preset == "farming" { return 163 + rng.below(16) }
+    if street.preset == "market" { return 131 + rng.below(16) }
+    if street.preset == "fishing" { return [118u64, 120, 125, 133, 145][rng.below(5)] }
+    if street.preset == "village" && (station + if side == "right" { 1 } else { 0 }) % 7 == 0 { return 147 + rng.below(8) }
+    115 + rng.below(16)
+}
+
+priv fn lot_inside(points: Vec<roads.Point>, rect: Rect, setback: u64) -> bool {
+    if points.is_empty() { return true }
+    if rect.width == 0 || rect.height == 0 { return false }
+    let corners = [
+        roads.Point { x: rect.x, y: rect.y }, roads.Point { x: rect.x + rect.width - 1, y: rect.y },
+        roads.Point { x: rect.x + rect.width - 1, y: rect.y + rect.height - 1 },
+        roads.Point { x: rect.x, y: rect.y + rect.height - 1 },
+    ]
+    for corner in corners {
+        if !mountain_inside(points, corner.x, corner.y) ||
+            -land_distance(points, 0, corner.x, corner.y) < setback.to_f64() { return false }
+    }
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[(i + 1) % points.len()]
+        if land_segment_distance_to_rect(a, b, rect) < setback.to_f64() { return false }
+        for edge in [
+            (corners[0], corners[1]), (corners[1], corners[2]),
+            (corners[2], corners[3]), (corners[3], corners[0]),
+        ] { if land_segments_intersect(a, b, edge.0, edge.1) { return false } }
+    }
+    true
+}
+
+priv fn populate_lots(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>, refreshing: bool) -> LotReport fails { contract.Problem } {
+    if !street_valid_id(street.id) || !street_valid_id(street.run) || street.spacing == 0 || street.spacing > 256 ||
+        !(street.side == "left" || street.side == "right" || street.side == "both") || !lot_preset(street.preset) ||
+        !lot_zone(street.zone) || street.density == 0 || street.density > 100 || street.size < 8 || street.size > 32 ||
+        street.variation > 100 || street.setback > 64 || street.points.len() > 64 { fail invalid() }
+    if !street.points.is_empty() {
+        validate_landform(Landform { id: street.id.clone(), material: "grass", points: street.points.clone() }, dim)?
+    }
+    if scene.groups.len() > 256 { fail excess() }
+    let .Some(run) = scene.roads.runs.get_view(street.run) else { fail invalid() }
+    if run.legs.is_empty() { fail invalid() }
+    if street.zone == "open" { return LotReport {} }
+    let asset = street_asset(street)?
+    let roadParts = roads.parts(scene.roads)?
+    let added: Vec<Rect> = []
+    let report = LotReport {}
+    let placement: u64 = 0
+    let candidateCount: u64 = 0
+    let at: u64 = 0
+    let routeOffset: u64 = 0
+    for leg in run.legs {
+        let .Some(from) = scene.roads.nodes.get_view(leg.a) else { fail invalid() }
+        let .Some(to) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
+        let dx = if from.site.x < to.site.x { to.site.x - from.site.x } else { from.site.x - to.site.x }
+        let dy = if from.site.y < to.site.y { to.site.y - from.site.y } else { from.site.y - to.site.y }
+        let length = std.num.max(dx, dy)
+        if length == 0 { continue }
+        let roadWidth = 1
+        for piece in leg.pieces { roadWidth = std.num.max(roadWidth, piece.width) }
+        let spacing = street.spacing
+        while at <= length {
+            let point = street_sample(from.site, to.site, at, length)
+            for sideIndex in 0..street_side_count(street) {
+                candidateCount += 1
+                if candidateCount > MAX_STREET_CANDIDATES { fail excess() }
+                let side = street_side(street, sideIndex)
+                let station = routeOffset + at
+                let groupId = frontage_candidate_id(street, station, side)
+                if skipped.contains(groupId) { report.protected += 1; continue }
+                if scene.groups.contains(groupId) { continue }
+                let rng = std.rand.seeded(street.seed ^ (station * 73856093) ^ (sideIndex * 19349663))
+                if rng.below(100) >= street.density { continue }
+                let spread = street.size * street.variation / 100
+                let size = std.num.min(32, std.num.max(8, street.size - std.num.min(spread, street.size - 8)) + rng.below(spread * 2 + 1))
+                let (x, y) = street_position(point, from.site, to.site, side, roadWidth, size, street.setback)
+                if x == STREET_OUTSIDE || y == STREET_OUTSIDE { report.blocked += 1; continue }
+                let candidate = Rect { x, y, width: size, height: size }
+                if !lot_inside(street.points, candidate, street.setback) { report.blocked += 1; continue }
+                if !in_bounds(x, y, size, size, dim) { report.blocked += 1; continue }
+                let isWater = false
+                let isSteep = false
+                let inPass = false
+                for id in scene.landforms.keys_view() {
+                    let .Some(form) = scene.landforms.get_view(id) else { continue }
+                    if is_water(form) && land_intersects(form, candidate) { isWater = true }
+                    if form.relief == "pass" && land_intersects(form, candidate) { inPass = true }
+                    if (form.relief == "cliff" || form.relief == "mountain" && form.elevation >= 6 || form.relief == "slope" && form.elevation >= 7) && land_intersects(form, candidate) { isSteep = true }
+                }
+                if isWater { report.water += 1; continue }
+                if isSteep && !inPass { report.steep += 1; continue }
+                if !street_candidate_clear(scene, dim, roadParts, candidate, added) { report.blocked += 1; continue }
+                if scene.groups.len() >= 256 || placement >= MAX_STREET_SITES { report.capped += 1; continue }
+                let parts = street_with_side(mut asset.clone(), from.site, to.site, side)?
+                let scaled = lot_parts(parts, size)
+                scene.groups.insert(groupId.clone(), Group {
+                    id: groupId.clone(), asset: lot_asset_id(size), sourceVersion: asset.version.clone(), width: size, height: size,
+                    x, y, parts: scaled, sprite: lot_sprite(street, station, side, mut rng), turns: street_turns(from.site, to.site, side),
+                })
+                added.push(candidate)
+                placement += 1
+                report.placed += 1
+            }
+            at += spacing
+        }
+        at -= length
+        routeOffset += length
+    }
+    if report.placed == 0 && skipped.is_empty() && !refreshing { fail invalid() }
+    report
+}
+
+priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>, refreshing: bool = false) fails { contract.Problem } {
+    if street.preset.is_empty() { populate_legacy_street(mut scene, street, dim, skipped, refreshing)? }
+    else { let _ = populate_lots(mut scene, street, dim, skipped, refreshing)? }
 }

@@ -1,0 +1,79 @@
+namespace structure;
+
+test "district lots vary deterministically and use zone sprites" {
+    let first = street_scene()
+    let second = street_scene()
+    let street = Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "village", zone: "commercial",
+        density: 100, size: 16, variation: 50, setback: 1, seed: 71,
+    }
+    let dim = Dimensions { width: 100, height: 60 }
+    let firstReport = populate_lots(mut first, street, dim, Set.new(), false)?
+    let secondReport = populate_lots(mut second, street, dim, Set.new(), false)?
+    assert firstReport.placed == secondReport.placed && firstReport.blocked == secondReport.blocked
+    assert firstReport.placed > 0 && firstReport.placed == first.groups.len()
+    assert std.json.encode(first.groups) == std.json.encode(second.groups)
+    let sizes: Set<u64> = Set.new()
+    for group in first.groups.values_view() {
+        assert group.width >= 8 && group.width <= 24 && group.width == group.height
+        assert group.sprite >= 131 && group.sprite <= 146
+        sizes.insert(group.width)
+    }
+    assert sizes.len() > 1
+}
+
+test "district lot polygons contain whole footprints and apply setbacks" {
+    let scene = street_scene()
+    let street = Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "hamlet", zone: "residential",
+        density: 100, size: 8, variation: 0, setback: 2, seed: 5,
+        points: [
+            roads.Point { x: 0, y: 0 }, roads.Point { x: 80, y: 0 },
+            roads.Point { x: 80, y: 18 }, roads.Point { x: 0, y: 18 },
+        ],
+    }
+    let report = populate_lots(mut scene, street, Dimensions { width: 100, height: 60 }, Set.new(), false)?
+    assert report.placed > 0
+    for group in scene.groups.values_view() {
+        let rect = Rect { x: group.x, y: group.y, width: group.width, height: group.height }
+        assert lot_inside(street.points, rect, street.setback)
+    }
+}
+
+test "open districts persist no building placements" {
+    let scene = street_scene()
+    let report = populate_lots(mut scene, Street {
+        id: "green", run: "main", spacing: 8, side: "both", preset: "village", zone: "open",
+    }, Dimensions { width: 100, height: 60 }, Set.new(), false)?
+    assert report.placed == 0 && scene.groups.is_empty()
+}
+
+test "district reports count water and preserved frontage slots" {
+    let scene = street_scene()
+    scene.landforms.insert("creek", Landform {
+        id: "creek", material: "shallow", width: 12, visible: false,
+        points: [roads.Point { x: 0, y: 10 }, roads.Point { x: 80, y: 10 }],
+    })
+    let street = Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "village", density: 100, size: 8, variation: 0,
+    }
+    let skipped: Set<str> = Set.new()
+    skipped.insert(frontage_candidate_id(street, 0, "left"))
+    let report = populate_lots(mut scene, street, Dimensions { width: 100, height: 60 }, skipped, true)?
+    assert report.water > 0
+    assert report.protected == 1
+}
+
+test "district lot request validates its zoning and footprint parameters" {
+    let scene = street_scene()
+    let dim = Dimensions { width: 100, height: 60 }
+    for street in [
+        Street { id: "market", run: "main", spacing: 8, side: "both", preset: "unknown" },
+        Street { id: "market", run: "main", spacing: 8, side: "both", preset: "village", zone: "unknown" },
+        Street { id: "market", run: "main", spacing: 8, side: "both", preset: "village", size: 7 },
+        Street { id: "market", run: "main", spacing: 8, side: "both", preset: "village", variation: 101 },
+        Street { id: "market", run: "main", spacing: 8, side: "both", preset: "village", points: [roads.Point { x: 0, y: 0 }] },
+    ] {
+        assert (try populate_lots(mut scene.clone(), street, dim, Set.new(), false)).is_err()
+    }
+}
