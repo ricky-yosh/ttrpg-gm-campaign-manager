@@ -144,6 +144,8 @@ priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
         resize(mut s)
         s.changed = true
     }
+    let atmosphereFinished = gmmap.advance_atmosphere(mut s.board, now, s.c.reduced)
+    if atmosphereFinished { s.changed = true }
     let canopy = s.tab == .Map && !s.c.reduced && gmmap.has_visible_canopy(s.board)
     let canopyDue = canopy && gmmap.canopy_frame_due(now, s.canopyFrameMs)
     if canopyDue { s.canopyFrameMs = now }

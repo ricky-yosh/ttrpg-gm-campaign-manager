@@ -254,6 +254,8 @@ priv fn map_tool(t: Tool) -> bool { t is .Artwork | .Paint | .Erase }
 
 priv fn art_install(mut s: State, next: Board) {
     if s.board.id != next.id {
+        s.atmosphereActive = false
+        s.atmosphereStarted = 0
         s.layers = Selection {}
         if map_tool(s.tool) { s.tool = .Move }
         let width = s.width
@@ -263,6 +265,11 @@ priv fn art_install(mut s: State, next: Board) {
         return
     }
     if s.board.art.rows == next.art.rows && s.board.parts == next.parts && s.board.atmosphere == next.atmosphere { return }
+    let atmosphereChanged = s.board.atmosphere != next.atmosphere
+    if s.atmosphereActive && !atmosphereChanged {
+        s.atmosphereActive = false
+        s.atmosphereStarted = 0
+    }
     leave_brush(mut s)
     if (s.gesture.active && map_tool(s.tool)) || !s.layers.drag.id.is_empty() || !s.layers.form.method.is_empty() {
         cancel(mut s)
@@ -277,6 +284,7 @@ priv fn art_install(mut s: State, next: Board) {
     }
     if !next.art.sources.contains(s.layers.source) { s.layers.source = "" }
     if s.board.parts != next.parts || s.board.map.image != next.map.image || s.board.atmosphere != next.atmosphere {
+        s.sheet.keepTransitionTextures = atmosphereChanged && s.atmosphereActive
         retire_regions(mut s.sheet)
     }
     s.sheet.rebuild = true

@@ -87,6 +87,10 @@ pub struct State {
     closedBoundary: bool = false,
     selectedScenery: Vec<structure.Part> = [],
     atmospherePreview: Option<str> = .None,
+    atmosphereFrom: str = "day",
+    atmosphereTo: str = "day",
+    atmosphereStarted: u64 = 0,
+    atmosphereActive: bool = false,
     path: Vec<maps.Point> = [],
     art: Art = Art {},
     sheet: Sheet = Sheet {},
@@ -225,6 +229,32 @@ pub fn overlay_atmosphere(mut s: State, atmosphere: Option<str>) {
     if s.atmospherePreview == atmosphere { return }
     s.atmospherePreview = atmosphere.clone()
     retire_regions(mut s.sheet)
+}
+
+pub const ATMOSPHERE_TRANSITION_MS: u64 = 420
+
+pub fn atmosphere_transition_active(s: State, nowMs: u64) -> bool {
+    s.atmosphereActive && nowMs >= s.atmosphereStarted && nowMs - s.atmosphereStarted < ATMOSPHERE_TRANSITION_MS
+}
+
+pub fn atmosphere_transition_opacity(s: State, nowMs: u64, animated: bool) -> f32 {
+    if !s.atmosphereActive { return 1.0 }
+    if !animated || nowMs < s.atmosphereStarted { return 1.0 }
+    std.f32.clamp((nowMs - s.atmosphereStarted).to_f32() / ATMOSPHERE_TRANSITION_MS.to_f32(), 0.0, 1.0)
+}
+
+pub fn advance_atmosphere(mut s: State, nowMs: u64, reduced: bool) -> bool {
+    if !s.atmosphereActive { return false }
+    if reduced || nowMs < s.atmosphereStarted || nowMs - s.atmosphereStarted >= ATMOSPHERE_TRANSITION_MS {
+        s.atmosphereActive = false
+        s.atmosphereStarted = 0
+        for texture in s.sheet.transitionTextures.values_view() {
+            if !texture.is_none() { s.sheet.retired.push(texture) }
+        }
+        s.sheet.transitionTextures = Map.new()
+        return true
+    }
+    false
 }
 
 priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
@@ -367,6 +397,15 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
             s.status = "This map could not be read."
             return
         }
+    }
+    if s.board.id != next.id {
+        s.atmosphereActive = false
+        s.atmosphereStarted = 0
+    } else if s.board.atmosphere != next.atmosphere {
+        s.atmosphereFrom = s.board.atmosphere.clone()
+        s.atmosphereTo = next.atmosphere.clone()
+        s.atmosphereStarted = ctx.nowMs
+        s.atmosphereActive = !c.reduced && !s.sheet.regions.is_empty() && s.atmosphereFrom != s.atmosphereTo
     }
     if !current(s, c, ctx) { cancel(mut s) }
     if !client.ready(c) { leave_brush(mut s) }

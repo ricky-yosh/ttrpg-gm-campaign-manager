@@ -24,6 +24,7 @@ priv fn canopy_water(item: structure.Part) -> bool {
 
 pub fn has_visible_canopy(s: State) -> bool {
     if s.sheet.preview.isolated || has_author_preview(s) { return false }
+    if s.atmosphereActive { return true }
     let pieces = s.board.parts
     let t = transform(s.camera, s.board.map)
     let scanned: u64 = 0
@@ -62,6 +63,27 @@ priv fn canopy<M>(mut v: ui.View<M>, s: State, t: Transform, ctx: gmview.Context
             let diameter = std.f32.clamp(std.f32.min(crown.w, crown.h) * 0.17, 1.0, 3.0)
             let at = ui.Rect.new(x - diameter / 2.0, y - diameter / 2.0, diameter, diameter)
             let _ = v.paint_rect(ui.PaintRect { at, radius: diameter / 2.0, fill: ink })
+            drawn += 1
+            index += 1
+            if drawn >= CANOPY_LIMIT { return }
+        } else if item.kind == "light" && item.flicker && !item.points.is_empty() && item.channel > 0 {
+            let center = box(t, item.points[0].x.to_f64(), item.points[0].y.to_f64(), 0.0, 0.0)
+            let rgb = std.text.from_hex(item.color) ?? []
+            if rgb.len() != 3 { continue }
+            let radius = lamp_radius(item.channel, t.scale)
+            let diameter = radius * 2.0
+            let at = ui.Rect.new(center.x - radius, center.y - radius, diameter, diameter)
+            if !canopy_visible(at, s.camera) { continue }
+            let alpha = lamp_flicker_alpha(ctx.nowMs, index, item.intensity)
+            let _ = v.paint_rect(ui.PaintRect {
+                at,
+                radius, fill: ui.Color.srgb(rgb[0], rgb[1], rgb[2], alpha),
+            })
+            let core = std.f32.max(1.0, radius * 0.24)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(center.x - core, center.y - core, core * 2.0, core * 2.0),
+                radius: core, fill: ui.Color.srgb(rgb[0], rgb[1], rgb[2], alpha * 1.7),
+            })
             drawn += 1
             index += 1
             if drawn >= CANOPY_LIMIT { return }
