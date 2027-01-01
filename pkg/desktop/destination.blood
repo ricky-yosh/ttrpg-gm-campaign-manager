@@ -42,6 +42,7 @@ priv fn destination_select(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     act(mut s, .Records, move effect, mut cmds) catch { e => s.notice = explain(e.kind) }
 }
 
+@derive(Copy)
 priv enum DestinationRoute { Tab, Command }
 
 priv fn open_destination(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
