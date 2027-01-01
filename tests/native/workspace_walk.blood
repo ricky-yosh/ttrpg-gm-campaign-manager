@@ -23,7 +23,7 @@ priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sy
     event("gm-fixture",records)
     assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
     let before = t.state()
-    visible_steps(mut t,"space-start",["space-note","space-title-nav","space-create","space-icon","space-prep","space-map",
+    visible_steps(mut t,"space-start",["space-note-read","space-note","space-title-nav","space-create","space-icon","space-prep","space-map",
         "space-return","space-again","space-maps"])
     assert t.state() == before
     visible_steps(mut t,"space-navigation",["space-prep-selected","space-input","space-picker"])

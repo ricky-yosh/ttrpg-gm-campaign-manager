@@ -2,7 +2,9 @@ namespace desktop;
 
 priv fn reversal_walk() -> Vec<WalkPhase> {
     let records = records_root()
-    let note = records.child("session:twelve").child("body").child("text").child("line/0")
+    let session = records.child("session:twelve")
+    let note = session.child("body").child("page").child("prose").child("text").child("line/0")
+    let edit = session.child("identity").child("tools").child("mode")
     let bar = ui.key("root").child("toolbar").child("identity")
     let undo = bar.child("undo").child("action")
     let redo = bar.child("redo").child("action")
@@ -12,7 +14,7 @@ priv fn reversal_walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name:"history-draft", actions:[
             .Until(2), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
-            .Click(note), .Type("Keep the draft."), .Capture("history-draft"),
+            .Click(edit), .Click(note), .Type("Keep the draft."), .Capture("history-draft"),
             .Click(undo), .Capture("history-undo-cancel"), .Click(cancel), .Capture("history-undo-off"),
         ] },
         WalkPhase { name:"history-undo", actions:[

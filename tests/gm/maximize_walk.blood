@@ -5,7 +5,7 @@ priv fn note_pane() -> ui.Id {
 }
 
 priv fn split_note() -> ui.Id {
-    note_pane().child("session:twelve").child("body").child("text").child("line/0")
+    note_pane().child("session:twelve").child("body").child("page").child("prose").child("text").child("line/0")
 }
 
 priv fn maximize_walk() -> Vec<WalkPhase> {
@@ -26,6 +26,7 @@ priv fn maximize_walk() -> Vec<WalkPhase> {
             .Click(root.child("move").child("actions").child("accept")),
             .Key('k',1), .Type("Records"), .Key(13,0),
             .Click(note_pane().child("browser").child("index").child("session:twelve").child("action")),
+            .Click(note_pane().child("session:twelve").child("identity").child("tools").child("mode")),
             .Click(split_note()), .Type("Keep this draft."), .Capture("max-note"),
             .Resize(960,660), .Capture("max-compact-note"), .Resize(1180,760), .Capture("max-note-back"),
             .Key(63234,2), .Preedit("ゆき"), .Capture("max-mark"),

@@ -81,7 +81,8 @@ priv fn statblock_walk() -> Vec<WalkPhase> {
     let edit = body.child("dossier").child("references").child("stat-start")
     [
         WalkPhase { name:"stat-start", actions:[
-            .Until(1), .Resize(1280,900), .Click(ash), .Click(body.child("stat-start")),
+            .Until(1), .Resize(1280,900), .Click(ash), .Capture("stat-read"),
+            .Click(body.child("mode")), .Click(body.child("stat-start")),
             .Click(size), .Type("Small"), .Click(hp), .Type("16"), .Capture("stat-draft"),
         ] },
         WalkPhase { name:"stat-save", actions:[
@@ -108,6 +109,12 @@ priv fn statblock_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Proble
     let editor = body.child("stat-editor")
     let refs = body.child("dossier").child("references")
     let stats = refs.child("statblock")
+    if name == "stat-read" {
+        let mode = body.child("mode")
+        if accessible(scene,mode) != "Edit record" || scene.control(mode).is_none() ||
+            scene.control(body.child("name").child("line/0")).is_some() { fail issue("probe.npc-read") }
+        return
+    }
     if name == "stat-other" {
         if scene.rect_of(stats).is_some() ||
             scene.control(records_root().child("npc:river").child("body").child("stat-start")).is_none() {
@@ -136,6 +143,7 @@ priv fn statblock_frame(s: State, sample: WalkObservation) -> bool {
     if s.tab != .Records || !sample.windowFocused || sample.player != "stopped" ||
         gmforms.selected(s.forms) != selected || client.pending_for(s.c,s.active) ||
         s.privateCall.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+    if name == "stat-read" { return sample.revision == 1 && sample.draftCount == 0 }
     let .Some(row) = s.c.cache.rows.get_view("npc:ash") else { return false }
     let initial = name == "stat-draft"
     if sample.revision != (if initial { 1u64 } else { 2u64 }) || row.version != (if initial { "1" } else { "2" }) {
