@@ -110,7 +110,7 @@ pub fn relief_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> f
         for reliefId in ids {
             let .Some(relief) = scene.landforms.get_view(reliefId) else { fail invalid() }
             if (relief.relief != "cliff" && relief.relief != "mountain") || relief.points.is_empty() { continue }
-            let .Some(contact) = interaction_contact_point(water.to_owned(), relief.to_owned()) else { continue }
+            let .Some(contact) = interaction_contact_point(water, relief) else { continue }
             let .Some(origin) = interaction_stamp_origin(contact, 8, width, height) else { continue }
             let x = origin.0
             let y = origin.1
