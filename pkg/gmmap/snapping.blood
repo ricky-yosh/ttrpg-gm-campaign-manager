@@ -1,0 +1,20 @@
+namespace gmmap;
+
+priv fn toggle_snap(mut s: State, mut c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
+    if s.access != .Ready || !client.ready(c) || !current(s, c, ctx) || ctx.key.is_empty() {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    if !s.pending.method.is_empty() || !s.layers.form.method.is_empty() || s.gesture.active {
+        fail contract.Problem { kind: "owner.busy" }
+    }
+    if !s.board.parts.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+    if client.has_draft(c, s.board.id) { fail contract.Problem { kind: "conflict.version" } }
+    let next = s.board.map.clone()
+    next.snap = !next.snap
+    let rows: Vec<contract.Put> = [contract.Put { id: s.board.id.clone(), body: std.json.encode(next) }]
+    let expected = model.guards(rows, c.cache.rows)?
+    .Save(contract.Edit {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(),
+        expected, rows,
+    })
+}

@@ -76,7 +76,7 @@ priv fn snap_axis(p: u64, origin: u64, step: u64, size: u64) -> Option<u64> {
     .Some(mid - offset)
 }
 
-priv fn destination(m: MapRecord, p: Sample) -> Option<Point> {
+pub fn placement_point(m: MapRecord, p: Sample) -> Option<Point> {
     if !inside(m, p) { return .None }
     let x = p.x.to_u64()
     let y = p.y.to_u64()
@@ -87,7 +87,7 @@ priv fn destination(m: MapRecord, p: Sample) -> Option<Point> {
 }
 
 pub fn Drag.sample(mut d: Drag, p: Sample) {
-    if d.capture.active { d.ghost = destination(d.capture.geometry, p) }
+    if d.capture.active { d.ghost = placement_point(d.capture.geometry, p) }
 }
 
 pub fn Drag.ghost(d: Drag) -> Option<Point> { d.ghost }
@@ -101,7 +101,7 @@ pub fn Drag.release(mut d: Drag, context: Context, rows: Map<str, contract.Row>,
     d.ghost = .None
     if !finish(mut d.capture, context, rows, key) { return .None }
     let c = d.capture
-    let .Some(end) = destination(c.geometry, p) else { return .None }
+    let .Some(end) = placement_point(c.geometry, p) else { return .None }
     if end == d.origin { return .None }
     .Some(Move {
         campaign: context.campaign.clone(), epoch: context.epoch.clone(), actor: "human", key: key.clone(),

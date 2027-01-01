@@ -6,6 +6,7 @@ Package {
         Dep { name: "client" },
         Dep { name: "contract" },
         Dep { name: "maps" },
+        Dep { name: "model" },
         Dep { name: "structure" },
         Dep { name: "artwork", allow_ffi: true },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
