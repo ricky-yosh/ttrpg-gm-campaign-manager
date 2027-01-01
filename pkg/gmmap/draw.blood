@@ -340,9 +340,6 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     let ready = client.ready(c)
     let editing = !s.layers.form.method.is_empty()
     let adjustable = ready && s.tool != .Add && s.tool != .Measure && !editing && !s.board.id.is_empty() && (s.tool != .Move || !s.marker.is_empty())
-    if !over_map(s) && s.tool == .Move && !s.marker.is_empty() {
-        marker_controls(s, c, mut v, send)
-    }
     if token_link(s, c, ctx) is .Some(link) {
         let key = "inspect/${link.context.generation}/${link.marker}/${link.version}/${link.target}/${link.targetVersion}"
         gmstyle.action(mut v, s.theme, key, "Inspect NPC", gmstyle.Control {
@@ -382,6 +379,9 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     } else {
         picker(s, ready, mut v, send)
         if !folded { selection(s, ready, mut v, send) }
+        if !over_map(s) && s.tool == .Move && (s.markerActions || s.more) && !s.marker.is_empty() {
+            marker_controls(s, c, mut v, send)
+        }
     }
     if ready && !editing && s.imported.is_some() && !s.board.id.is_empty() {
         let admit = group(s, "admit", mut v)

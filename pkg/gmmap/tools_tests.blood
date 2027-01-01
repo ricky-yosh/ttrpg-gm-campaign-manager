@@ -248,11 +248,11 @@ test "J2-U.7 short split moves idle guidance to More without hiding progress or 
     let canvas = root.child("canvas")
     let bounds = scene.rect_of(canvas)
     assert scene.rect_of(marker).is_none() && scene.rect_of(help).is_none()
-    assert scene.a11y.speak(canvas).contains("Add pins and tokens in Records.")
+    assert scene.a11y.speak(canvas).contains("Choose Add token or create a pin in Records.")
     event(mut scene, mut f, .Activate(more))
     assert scene.rect_of(canvas) == bounds && scene.rect_of(help).is_some()
     reveal(mut scene, mut f, options, marker)?
-    assert scene.a11y.speak(marker).contains("Add pins and tokens in Records.")
+    assert scene.a11y.speak(marker).contains("Choose Add token or create a pin in Records.")
     event(mut scene, mut f, .Activate(more))
     assert scene.rect_of(marker).is_none() && scene.rect_of(help).is_none()
     f.s.sheet.error = "offline"
@@ -318,7 +318,7 @@ test "J2-U.7 a short Map shows the private review instead of half a marker instr
     assert scene.a11y.speak(help).contains("Private proposal") && scene.rect_of(marker).is_none()
     event(mut scene, mut f, .Activate(more))
     reveal(mut scene, mut f, options, marker)?
-    assert scene.a11y.speak(marker).contains("Add pins and tokens in Records.")
+    assert scene.a11y.speak(marker).contains("Choose Add token or create a pin in Records.")
     assert scene.control(options.child("picker").child("layers")).is_some()
     let layers = options.child("picker").child("layers")
     let .Some(edge) = scene.rect_of(layers) else { fail invalid() }
