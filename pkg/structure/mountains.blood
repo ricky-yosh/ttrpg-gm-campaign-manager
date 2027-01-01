@@ -78,7 +78,7 @@ priv fn mountain_validate(form: Landform, width: u64, height: u64) fails { contr
     }
 }
 
-priv fn mountain_form_parts(form: Landform, exclusions: Map<str, Landform>, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
+priv fn mountain_form_parts(form: Landform, exclusions: Map<str, Landform>, width: u64, height: u64, mut candidates: u64) -> Vec<Part> fails { contract.Problem } {
     mountain_validate(form, width, height)?
     let left = width
     let top = height
@@ -95,7 +95,8 @@ priv fn mountain_form_parts(form: Landform, exclusions: Map<str, Landform>, widt
     let first_row = top / MOUNTAIN_CELL_SPACING
     let last_row = bottom / MOUNTAIN_CELL_SPACING
     let count = (last_column - first_column + 1) * (last_row - first_row + 1)
-    if count > MOUNTAIN_MAX_CANDIDATES { fail mountain_excess() }
+    candidates += count + form.overrides.len()
+    if candidates > MOUNTAIN_MAX_CANDIDATES { fail mountain_excess() }
     let parts: Vec<Part> = []
     for row in first_row..=last_row {
         for column in first_column..=last_column {
@@ -164,7 +165,8 @@ priv fn mountain_parse_slot(slot: str) -> Option<(u64, u64)> {
 
 pub fn mountain_parts(forms: Map<str, Landform>, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
     if width == 0 || height == 0 || width > MOUNTAIN_MAX_AXIS || height > MOUNTAIN_MAX_AXIS { fail mountain_invalid() }
-    if forms.len() > 256 { fail mountain_excess() }
+    let candidates: u64 = 0
+    if forms.len() > 64 { fail mountain_excess() }
     let ids = forms.keys_view().to_vec()
     ids.sort()
     let parts: Vec<Part> = []
@@ -178,7 +180,7 @@ pub fn mountain_parts(forms: Map<str, Landform>, width: u64, height: u64) -> Vec
         if form.id != id { fail mountain_invalid() }
         if is_water(form) { continue }
         if form.relief != "mountain" { continue }
-        for part in mountain_form_parts(form.to_owned(), exclusions, width, height)? { parts.push(part.clone()) }
+        for part in mountain_form_parts(form.to_owned(), exclusions, width, height, mut candidates)? { parts.push(part.clone()) }
     }
     parts
 }

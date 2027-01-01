@@ -128,3 +128,16 @@ test "passes cut through mountains and other relief never seeds extra peaks" {
         assert !land_intersects(pass, Rect { x: part.x, y: part.y, width: part.width, height: part.height })
     }
 }
+
+test "mountain candidate budget is shared across overlapping regions" {
+    let forms = Map<str, Landform>.new()
+    for id in ["a", "b"] {
+        let ridge = mountain_fixture()
+        ridge.id = id.clone()
+        ridge.density = 1
+        ridge.points = [roads.Point { x: 0, y: 0 }, roads.Point { x: 2300, y: 0 },
+            roads.Point { x: 2300, y: 2300 }, roads.Point { x: 0, y: 2300 }]
+        forms.insert(id.clone(), ridge)
+    }
+    assert (try mountain_parts(forms, 2304, 2304)).is_err()
+}
