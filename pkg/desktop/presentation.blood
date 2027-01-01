@@ -150,9 +150,8 @@ priv fn player_display_explanation(s: State) -> str {
     if x.mode == "blank" && s.table.playerBlanked {
         return "Player View is blank and stays blank until you review and explicitly show content."
     }
-    if x.mode == "blank" { return "Player View is waiting for the GM. A private Preview does not publish content." }
-    if x.mode == "running" && x.frame == 0 {
-        return "Player View is waiting for the GM. Review and Show to Players are required to publish content."
+    if x.mode == "blank" || (x.mode == "running" && x.frame == 0) {
+        return "Approved previews stay private until you choose Show to Players."
     }
     if x.mode == "running" { return "Player View shows confirmed frame ${x.frame}. A private Preview does not publish content." }
     "Player View state is being checked."

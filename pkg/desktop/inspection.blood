@@ -113,10 +113,12 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     if !s.safe || !s.ctrl.trusted || (!t.check && t.inspect.is_none()) { return }
     let theme = layout_theme(s)
     let inset = gmstyle.space(.Group)
-    let width = std.num.min(s.width - 60.0, 344.0 * theme.scale)
-    let height = std.num.min(s.height - 196.0, (if t.check { 274.0 } else { 458.0 }) * theme.scale)
-    let left = std.num.max(0.0, s.width - width - 44.0)
-    let box = gmlayout.Rect { x:left, y:inset, w:width, h:height }
+    let frame = layout_frame(s)
+    let ideal = 344.0 * theme.scale
+    let trailing = if frame.w >= ideal + theme.control + 2.0 * inset { theme.control + inset } else { inset }
+    let width = std.num.min(frame.w - inset - trailing, ideal)
+    let height = std.num.min(frame.h - 2.0 * inset, (if t.check { 274.0 } else { 458.0 }) * theme.scale)
+    let box = gmlayout.Rect { x:frame.w - width - trailing, y:inset, w:width, h:height }
     let editor = inspecting_editor(s)
     let coversRecord = false
     if editor != 0 {
@@ -127,12 +129,13 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
         width = slot.w
         height = slot.h
     }
+    if width <= 2.0 * inset || height <= 2.0 * inset { return }
     let place = v.open_col("preview", layout_place(box))
     defer v.end(move place)
-    let short = editor != 0 && height < 320.0*theme.scale
+    let short = height < 320.0 * theme.scale && !t.check
     let surface = ui.Box { style: v.style(ui.Style {
         blocks_input: coversRecord, clip_children: true, ..gmstyle.surface(theme, .Inspector)
-    }), h: .Fill, gap: inset / 2.0, pad: ui.Insets.all(inset) }
+    }), h: .Fill, gap: gmstyle.space(.Tight), pad: ui.Insets.all(inset) }
     let card = if short { v.open_scroll("card",surface) } else { v.open_col("card",surface) }
     defer v.end(move card)
     gmstyle.button(mut v, theme, "close", "Close preview  ·  Esc", press(t, .Dismiss))
@@ -230,7 +233,7 @@ priv fn review_image(t: Table, theme: gmstyle.Theme, pic: Picture, w: f32, h: f3
         }
     }
     gmstyle.text(mut v, theme, "page", "Area $page of $pages", .Status)
-    let actions = v.open_row("view", ui.Box.row(4.0))
+    let actions = v.open_row("view", ui.Box.row(gmstyle.space(.Tight)))
     defer v.end(move actions)
     gmstyle.button(mut v, theme, "fit", "Fit", press(t, .Detail(0)))
     if page > 1 { gmstyle.button(mut v, theme, "previous", "Back", press(t, .Detail(page - 1))) }

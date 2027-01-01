@@ -117,7 +117,11 @@ test "the first waiting screen stays distinct from a blank confirmed after Clear
     s.table.current = stopped()
     s.table.current.generation = "abc"
     s.table.current.mode = "blank"
-    assert player_display_feedback(s).status == "Waiting for GM"
+    let waiting = player_display_feedback(s)
+    assert waiting.status == "Waiting for GM"
+    assert waiting.explanation.contains("stay private") && waiting.explanation.contains("Show to Players")
+    s.table.current.mode = "running"
+    assert player_display_feedback(s).explanation == waiting.explanation
 
     let pending = stopped()
     pending.generation = "abc"

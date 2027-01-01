@@ -129,6 +129,33 @@ test "the GM header keeps package directories, directional overrides and stale p
     assert scene.control(brand).is_none() && scene.a11y.node(brand).is_none()
 }
 
+test "the private preview stays within the workspace when the toolbar grows or the window shrinks" {
+    for (width, height, scale) in [(940.0f32,600.0f32,1.0f32),(540.0,480.0,1.5),(400.0,340.0,2.0)] {
+        let s = chrome_fixture(width, height, scale)?
+        s.ctrl.trusted = true
+        s.table.current = frame_test()
+        resize(mut s)
+        let current = s.table.current.clone()
+        let pick = selection(s, "session:s")
+        s.table.inspect = .Some(Inspection { source: pick, loading: false, picture: tested_picture(8) })
+        let scene = ui.Scene.open<Msg>(4096, width, height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let frame = scene.rect_of(ui.key("root").child("arrangement")) ?? fail mismatch()
+        let panel = scene.rect_of(preview_id()) ?? fail mismatch()
+        let inset = gmstyle.space(.Group)
+        assert panel.x >= frame.x + inset && panel.right() <= frame.right() - inset
+        assert panel.y == frame.y + inset && panel.bottom() <= frame.bottom() - inset
+        let close = scene.rect_of(preview_id().child("close")) ?? fail mismatch()
+        let heading = scene.rect_of(preview_id().child("display-heading")) ?? fail mismatch()
+        assert close.y >= panel.y && close.bottom() <= panel.bottom()
+        assert heading.y == close.bottom() + gmstyle.space(.Tight)
+        assert scene.control(preview_id().child("close")).is_some()
+        assert s.table.current == current && s.press.is_none()
+    }
+}
+
 test "the private header previews a saved row and restores focus without resizing or publishing" {
     for scale in [1.0f32, 1.5] {
         let s = chrome_fixture(940.0, 600.0, scale)?
