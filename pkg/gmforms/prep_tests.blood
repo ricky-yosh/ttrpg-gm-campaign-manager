@@ -498,9 +498,9 @@ test "D31a private reading uses the full page hierarchy on a wide pane without r
         let text = scene.slab.shown.style[line].font
         let ink = scene.slab.shown.style[refLabel].font
         if width > 1000.0 {
-            assert size.size_pt >= 44.0 && size.face == ui.FACE_USER
-            assert heading.size_pt >= 30.0 && heading.face == size.face
-            assert text.size_pt >= 20.0 && text.size_pt < heading.size_pt && ink.size_pt >= 18.0
+            assert size.size_pt == 32.0 && size.face == ui.FACE_USER
+            assert heading.size_pt == 20.0 && heading.face == size.face
+            assert text.size_pt == 16.0 && text.size_pt < heading.size_pt && ink.size_pt == 14.0
             assert scene.a11y.speak(title).contains("The Midnight Crossing")
         } else {
             assert text == gmstyle.appearance(t,.Reading).font && heading == gmstyle.appearance(t,.Section).font

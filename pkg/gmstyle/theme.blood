@@ -173,14 +173,12 @@ pub fn page_gap(t: Theme) -> f32 {
 }
 
 pub fn typeface(t: Theme, role: Role) -> ui.Font {
-    let roomy = t.page >= 0.75
-    let medium = t.page >= 0.25
     let (point, pitch): (f32, f32) = match role {
-        .Document => if roomy { (44.0, 52.0) } else if medium { (36.0, 44.0) } else { (28.0, 36.0) }
-        .Section => if roomy { (30.0, 40.0) } else if medium { (24.0, 32.0) } else { (20.0, 28.0) }
-        .Reading | .Entry => if roomy { (20.0, 28.0) } else if medium { (18.0, 28.0) } else { (16.0, 24.0) }
-        .Link | .Disabled => if roomy { (18.0, 24.0) } else if medium { (16.0, 20.0) } else { (13.0, 16.0) }
-        .Caption => if roomy { (15.0, 20.0) } else if medium { (14.0, 20.0) } else { (13.0, 16.0) }
+        .Document => (32.0, 40.0)
+        .Section => (20.0, 28.0)
+        .Reading | .Entry => (16.0, 24.0)
+        .Link | .Disabled => (14.0, 20.0)
+        .Caption => (13.0, 20.0)
         .Title => (20.0, 28.0)
         .PanelTitle | .Brand => (16.0, 20.0)
         .RowTitle | .Text | .Difference | .Field => (14.0, 20.0)
