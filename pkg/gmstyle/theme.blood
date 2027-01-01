@@ -56,6 +56,7 @@ priv struct Palette {
     activeHover: ui.Color,
     hover: ui.Color,
     pressed: ui.Color,
+    selectionPressed: ui.Color,
     focus: ui.Color,
     warning: ui.Color,
     danger: ui.Color,
@@ -76,7 +77,7 @@ priv fn palette(contrast: bool) -> Palette {
                 text: ink(0x00180f), muted: ink(0x1a4039), subtle: ink(0x244a43), accent: ink(0x004738),
             },
             raised: ink(0xffffff), primary: ink(0x004738), activeHover: ink(0x00291f),
-            hover: ink(0xd0f0e8), pressed: ink(0x94d3c6), focus: ink(0x00180f),
+            hover: ink(0xd0f0e8), pressed: ink(0x94d3c6), selectionPressed: ink(0x82c6b9), focus: ink(0x00180f),
             warning: ink(0x552d00), danger: ink(0x730e1d), dangerHover: ink(0xffe4e7), dangerPressed: ink(0xffccd3),
             tint: ink(0xb5e6da), line: ink(0x284b42), wash: ink(0xe2f6f1),
         }
@@ -87,7 +88,7 @@ priv fn palette(contrast: bool) -> Palette {
             text: ink(0x1f302e), muted: ink(0x52645f), subtle: ink(0x586b66), accent: ink(0x006257),
         },
         raised: ink(0xffffff), primary: ink(0x006d60), activeHover: ink(0x005548),
-        hover: ink(0xe2ebe9), pressed: ink(0xc3e3da), focus: ink(0x00473e),
+        hover: ink(0xe2ebe9), pressed: ink(0xc3e3da), selectionPressed: ink(0xb6d7ce), focus: ink(0x00473e),
         warning: ink(0x804409), danger: ink(0x973647), dangerHover: ink(0xffeef0), dangerPressed: ink(0xf8dbe1),
         tint: ink(0xd5ebe5), line: ink(0xcdd9d6), wash: ink(0xe7eeec),
     }
@@ -213,7 +214,7 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
         .Active | .Confirm => t.colors.base.text
         .Danger => t.colors.dangerPressed
         .Disabled | .Field => bg
-        .Selected => t.colors.hover
+        .Selected => t.colors.selectionPressed
         _ => t.colors.pressed
     }
     let edge = t.colors.base.border

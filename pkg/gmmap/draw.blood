@@ -157,10 +157,11 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
         role: if over_map(s) { .List } else { .Button }, w: if stacked { .Fill } else { .Hug },
     }
     if !s.board.id.is_empty() {
+        let menu = popup(s) && over_map(s)
         let name = s.board.map.name
         let label = if grid { gmstyle.fit_caption(mut v, name, gmstyle.appearance(t, .Text).font, cell - 2.0) }
             else { name.clone() }
-        gmstyle.text(mut v, t, "title", label, if over_map(s) { .Section } else { .Text })
+        gmstyle.text(mut v, t, "title", label, if menu { .PanelTitle } else if over_map(s) { .Section } else { .Text })
         if label != name { v.describe(0, name) }
         if s.ids.len() > 1 {
             let short = grid && cell < picker_width(mut v, gmstyle.appearance(t, .Button), "Next map")
@@ -169,7 +170,6 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
             gmstyle.action(mut v, t, "next", if short { "Next" } else { "Next map" },
                 gmstyle.Control { name: "Next map", ..item }, send(.Map(true)))
         }
-        let menu = popup(s) && over_map(s)
         if menu { map_options(s, mut v, send) }
         gmstyle.action(mut v, t, "details", if menu { "Map details" } else { "Details" }, item, send(.EditMap))
         if s.layers.pane == .Closed {
@@ -258,16 +258,28 @@ priv fn fog_settings<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
 }
 
 priv fn adjust<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let label = if s.gesture.keyboard { "Preview · ${s.gesture.cursor.x}, ${s.gesture.cursor.y}" }
-        else { "Adjust ${tool_name(s.tool)}" }
-    gmstyle.text(mut v, s.theme, "adjust", label, .Text)
-    let controls = group(s, "adjustments", mut v)
-    option(s, mut v, "left", "Left", send(.Adjust(.Left)))
-    option(s, mut v, "right", "Right", send(.Adjust(.Right)))
-    option(s, mut v, "up", "Up", send(.Adjust(.Up)))
-    option(s, mut v, "down", "Down", send(.Adjust(.Down)))
+    let title = if s.tool == .Move && !s.marker.is_empty() { "Nudge marker" } else { "Adjust ${tool_name(s.tool)}" }
+    gmstyle.text(mut v, s.theme, "adjust", title, .PanelTitle)
+    if s.gesture.keyboard {
+        gmstyle.text(mut v, s.theme, "preview-status", "Preview · ${s.gesture.cursor.x}, ${s.gesture.cursor.y}", .Status)
+    }
+    let columns = [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]
+    let controls = v.open_grid("adjustments", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) }, columns)
+    gmstyle.action(mut v, s.theme, "left", "← Left", gmstyle.Control {
+        role: .Button, w: .Fill, h: .Fixed { pt: s.theme.control }, name: "Move left",
+    }, send(.Adjust(.Left)))
+    gmstyle.action(mut v, s.theme, "right", "Right →", gmstyle.Control {
+        role: .Button, w: .Fill, h: .Fixed { pt: s.theme.control }, name: "Move right",
+    }, send(.Adjust(.Right)))
+    gmstyle.action(mut v, s.theme, "up", "↑ Up", gmstyle.Control {
+        role: .Button, w: .Fill, h: .Fixed { pt: s.theme.control }, name: "Move up",
+    }, send(.Adjust(.Up)))
+    gmstyle.action(mut v, s.theme, "down", "↓ Down", gmstyle.Control {
+        role: .Button, w: .Fill, h: .Fixed { pt: s.theme.control }, name: "Move down",
+    }, send(.Adjust(.Down)))
     v.end(move controls)
     if s.gesture.keyboard {
+        gmstyle.divider(mut v, s.theme, "preview-rule")
         let pending = group(s, "preview", mut v)
         defer v.end(move pending)
         option(s, mut v, "cancel", "Cancel preview", send(.Adjust(.Escape)))

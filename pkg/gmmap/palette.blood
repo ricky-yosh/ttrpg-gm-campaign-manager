@@ -95,8 +95,8 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
     let indirect = s.tool is .Paint | .Erase | .Artwork
     let expanded: u8 = if s.more { ui.EXPANDED } else { 0 }
     if indirect {
-        gmstyle.active_tool_menu(mut v, t, "more", instrument(s.tool), "More map tools",
-            "More map tools, ${tool_name(s.tool)} active", side, s.more, send(.More))
+        gmstyle.active_tool_menu(mut v, t, "more", side, instrument(s.tool), "More map tools",
+            "More map tools, ${tool_name(s.tool)} active", s.more, send(.More))
         return
     }
     gmstyle.action(mut v, t, "more", "•••", gmstyle.Control {

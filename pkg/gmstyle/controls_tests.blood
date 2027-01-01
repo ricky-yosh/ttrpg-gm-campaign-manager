@@ -196,7 +196,10 @@ test "shared button states stay consistent across native and wrapping controls" 
             assert wrapped.focus_for == root.child(pair.1)
         }
         let selected = appearance(s.theme, .Selected)
-        assert selected.bg != selected.hover_bg && selected.hover_bg != selected.pressed_bg
+        let .Some(rest) = selected.bg else { assert false; return }
+        let .Some(hover) = selected.hover_bg else { assert false; return }
+        let .Some(press) = selected.pressed_bg else { assert false; return }
+        assert luminance(rest) > luminance(hover) && luminance(hover) > luminance(press)
         assert_contrast(selected.color, selected.bg)
         assert_contrast(selected.color, selected.hover_bg)
         assert_contrast(selected.pressed_color, selected.pressed_bg)
@@ -217,7 +220,7 @@ priv fn interaction_contract(s: Sample, mut v: ui.View<u64>) {
         icon(mut v, s.theme, "selected_icon", "map", "Map", true, s.theme.control, 15)
         action(mut v, s.theme, "row", "Records", Control { role: .List, w: .Fill }, 18)
         target(mut v, s.theme, "tab", "Maps", Control { role: .Tab, w: .Fill, h: .Fixed { pt: s.theme.control } }, 19)
-        active_tool_menu(mut v, s.theme, "menu", "map", "Map tools", "Active tool", s.theme.control, false, 20)
+        active_tool_menu(mut v, s.theme, "menu", s.theme.control, "map", "Map tools", "Active tool", false, 20)
         v.stack("art", ui.Box.fixed(120.0, 64.0)) { mut layer =>
             illustrated_choice(mut layer, s.theme, "Map", true, 64.0, 21)
         }
