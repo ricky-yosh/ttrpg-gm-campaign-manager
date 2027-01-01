@@ -48,8 +48,11 @@ priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Ve
         let street = front.street
         if street.preset.is_empty() { continue }
         if old.frontages.get_view(street.id) is .Some(previous) && std.json.encode(previous.street) == std.json.encode(street) { continue }
-        lines.push("District ${street.id} · ${street.preset} · ${street.zone} · road ${street.run}")
-        lines.push("Density ${street.density}% · size ${street.size} · setback ${street.setback} · seed ${street.seed}")
+        let runLabel = street.run.clone()
+        for run in street.runs { runLabel.push(", ${run}") }
+        lines.push("District ${street.id} · ${street.preset} · ${street.zone} · roads $runLabel")
+        lines.push("${street.layout} layout · ${street.streetDensity}% street density · ${street.density}% building density · size ${street.size}")
+        lines.push("Setback ${street.setback} · variation ${street.variation}% · seed ${street.seed}")
     }
     compare_groups(old, next, mut lines)
     changed(old.landforms, next.landforms, "landscape", mut lines)

@@ -75,6 +75,8 @@ pub struct State {
     priv scenery: Vec<structure.Part> = [],
     priv multiple: bool = false,
     priv snapScenery: bool = false,
+    priv districtAdvanced: bool = false,
+    priv pickingRoads: bool = false,
 }
 
 pub enum Msg {
@@ -121,6 +123,10 @@ pub enum Msg {
     ReliefSuggestion(u64)
     SelectionCycle
     EditDistrict(str)
+    DistrictOptions
+    ToggleDistrictRoadPicking
+    ToggleDistrictRoad(str)
+    RerollDistrictSeed
     EditLight(str)
     RemoveLight(str)
     ResetSun

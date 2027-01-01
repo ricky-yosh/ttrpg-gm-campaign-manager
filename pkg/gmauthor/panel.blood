@@ -83,7 +83,7 @@ priv fn fields(tool: str) -> Vec<str> {
         "Sun" => ["Direction","Altitude","Ambient","Warmth","Softness","Public"]
         "Light" => ["Light","Fixture","Radius","Intensity","Color","Flicker","Public"]
         "Roadside homes" => ["Street","Run","Spacing","Side"]
-        "District" => ["District","Run","Preset","Zone","Density","Size","Variation","Setback","Seed","Details"]
+        "District" => ["District","Layout","Street density","Preset","Zone","Density","Size","Variation","Setback","Seed","Details"]
         "Curve road" => ["Run","Brush","Homes","Public"]
         "Draw road" => ["Run","Brush","Nodes","Start node","End node","Level","Passage","Supported","Locked","Order","Public"]
         "Reroute" => ["Run","Brush","Nodes","Start node","End node","Level","Public"]
@@ -133,7 +133,7 @@ priv fn hint(tool: str) -> str {
         "Light" => "Place a fixture or edit a selected light in the private draft."
         "Roadside homes" => "Choose a road ID and name this street. Homes become individually editable buildings."
         "Select" => "Click an object to edit it. Drag to move it."
-        "District" => "Draw an optional boundary polygon, or leave it empty to use the selected road frontage."
+        "District" => "Pick roads, then finish picking. For new streets, draw around a junction on the first road. Drag a corner to reshape."
         "Curve road" => "Draw a path. Leave Brush blank for stone. Homes face the road and stay private."
         "Draw road" | "Reroute" => "Draw on the map with Author, or list junction IDs separated by commas."
         "Sample road" => "Copy the style between two adjacent junctions."
@@ -152,6 +152,7 @@ priv fn options(id: str) -> Vec<str> {
         "Weather" => ["day","dusk","night","rain","snow"]
         "Forest preset" => ["mixed","evergreen","deciduous","autumn"]
         "Preset" => ["hamlet","village","market","fishing","farming","fortified","ruins"]
+        "Layout" => ["existing","linear","grid","organic","radial"]
         "Zone" => ["mixed","residential","commercial","industrial","agricultural","religious","military","open"]
         "Material" | "Boundary material" => ["grass","earth","sand","stone","marsh","shallow","deep","bank","woodland","scree","granite","snow","alpine","cliff","ash","moss","slate","ice"]
         "Boundary kind" => ["Landform","River","Raise","Lower","Mountain","Cliff","Plateau","Slope","Pass","Forest"]
@@ -397,6 +398,18 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
     let info = hint(d.tool)
     if !info.is_empty() { caption(mut v, t, info) }
     if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
+    if d.tool == "District" {
+        let pickLabel = if s.pickingRoads { "Finish picking roads" } else { "Pick roads on map" }
+        button(mut v, t, "district-pick-roads", pickLabel, send(.ToggleDistrictRoadPicking))
+        caption(mut v, t, "Selected roads")
+        let selectedRuns = district_runs(d)
+        if selectedRuns.is_empty() { caption(mut v, t, "None") }
+        for id in selectedRuns {
+            button(mut v, t, "district-remove-road-$id", "Remove · $id", send(.ToggleDistrictRoad(id.clone())))
+        }
+        let rerollLabel = "Regenerate with new seed"
+        button(mut v, t, "district-reroll", rerollLabel, send(.RerollDistrictSeed))
+    }
     if s.selectionHits.len() > 1 {
         button(mut v, t, "selection-cycle", "Next overlapping object (${s.selectionIndex + 1} of ${s.selectionHits.len()})", send(.SelectionCycle))
     }
@@ -417,6 +430,13 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
     }
     for at in 0..names.len() {
         let id = names[at]
+        if d.tool == "District" {
+            if id == "Street density" && text(d, "Layout") == "existing" { continue }
+            if id == "Setback" {
+                button(mut v, t, "district-advanced", if s.districtAdvanced { "Hide advanced options" } else { "Advanced options" }, send(.DistrictOptions))
+            }
+            if !s.districtAdvanced && (id == "Setback" || id == "Seed" || id == "Details") { continue }
+        }
         if d.tool == "Edit boundary" && id == "Boundary owner" {
             caption(mut v, t, "Selected boundary · ${text(d, id)}")
             continue
@@ -452,9 +472,10 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
         if id == "Public" { caption(mut v, t, "Players see changes only after you publish.") }
         if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
         input(d, names, at, t, mut v, send)
-        if d.tool == "District" && id == "Run" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
+        if d.tool == "District" && id == "District" && s.pickingRoads && ready && (try working_scene(s, c)).ok() is .Some(scene) {
             for roadId in scene.roads.runs.keys_view() {
-                button(mut v, t, "road-choice-$roadId", cut("Use road · $roadId"), send(.Choose { id: "Run", value: roadId.clone() }))
+                if !authored_road(scene, roadId) || district_runs(d).contains(roadId) { continue }
+                button(mut v, t, "road-choice-$roadId", cut("Add · $roadId"), send(.ToggleDistrictRoad(roadId.clone())))
             }
         }
     }

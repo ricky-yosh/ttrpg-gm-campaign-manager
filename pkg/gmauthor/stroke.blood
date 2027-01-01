@@ -60,12 +60,38 @@ priv fn part_pose(s: State, target: maps.Point) -> (i64, i64) fails { contract.P
     (x, y)
 }
 
+priv fn boundary_vertex(handles: Vec<maps.Point>, start: maps.Point) -> Option<u64> {
+    let chosen: Option<u64> = .None
+    let distance = 65u64
+    for index in 0..handles.len() {
+        let dx = handles[index].x.to_i64() - start.x.to_i64()
+        let dy = handles[index].y.to_i64() - start.y.to_i64()
+        let squared = (dx * dx + dy * dy).to_u64()
+        if squared < distance { chosen = .Some(index); distance = squared }
+    }
+    chosen
+}
+
 pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) fails { contract.Problem } {
     if points.is_empty() { return }
     if points.len() > 32 { fail limit() }
     if s.map != ctx.map || s.generation != ctx.generation || s.current.is_none() || !client.ready(c) { fail stale() }
     let first = points[0]
     let last = points[points.len() - 1]
+    if s.draft.tool == "District" {
+        if s.pickingRoads {
+            pick_district_road(mut s, c, first)?
+            return
+        }
+        if boundary_vertex(s.draft.points, first) is .Some(index) {
+            if first == last { return }
+            record_base(mut s)
+            s.draft.points[index] = last
+            s.draft.changed = true
+            s.notice = "District boundary adjusted"
+            return
+        }
+    }
     if s.draft.tool == "Select" {
         if first == last {
             select_at(mut s, c, first)?
@@ -113,16 +139,7 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
     if tool == "Edit boundary" {
         let handles = s.draft.points.clone()
         if handles.len() < 2 { fail stale() }
-        let chosen: Option<u64> = .None
-        let distance = 65u64
-        for index in 0..handles.len() {
-            let handle = handles[index]
-            let dx = handle.x.to_i64() - first.x.to_i64()
-            let dy = handle.y.to_i64() - first.y.to_i64()
-            let squared = (dx * dx + dy * dy).to_u64()
-            if squared < distance { chosen = .Some(index); distance = squared }
-        }
-        let .Some(index) = chosen else {
+        let .Some(index) = boundary_vertex(handles, first) else {
             s.notice = "Start on a boundary point to move it."
             return
         }

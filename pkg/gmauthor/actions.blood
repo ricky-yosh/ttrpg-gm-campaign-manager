@@ -124,6 +124,23 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     match msg {
         .SelectionCycle => cycle_selection(mut s, c)?
         .EditDistrict(id) => edit_district(mut s, c, id)?
+        .DistrictOptions => s.districtAdvanced = !s.districtAdvanced
+        .ToggleDistrictRoadPicking => {
+            if s.draft.tool != "District" { fail invalid() }
+            s.pickingRoads = !s.pickingRoads
+        }
+        .ToggleDistrictRoad(id) => {
+            let scene = working_scene(s, c)?
+            if s.draft.tool != "District" || !authored_road(scene, id) { fail stale() }
+            toggle_district_road(mut s, id)
+        }
+        .RerollDistrictSeed => {
+            if s.draft.tool != "District" { fail invalid() }
+            let current = number(s.draft, "Seed")?
+            fill(mut s.draft, "Seed", "${if current >= 2147483647 { 1 } else { current + 1 }}")
+            record_base(mut s)
+            s.draft.changed = true
+        }
         .Page(name) => {
             if name != "Review" { s.review = .None }
             s.draft.page = name.clone()
@@ -133,6 +150,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .Tool(name) => {
             s.draft.tool = name.clone()
+            s.pickingRoads = false
             s.scenery = []
             if name == "District" { start_district(mut s, c)? }
             if name == "Curve road" {
