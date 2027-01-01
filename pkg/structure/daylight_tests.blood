@@ -52,3 +52,11 @@ test "invalid sun and light values are rejected during scene validation" {
         assert (try changes(request("0", raw)?, cache)).is_err()
     }
 }
+
+test "resetting staged daylight can preview the original without admitting an empty revision" {
+    let cache = town()
+    let request = request("0", r#"{"sun":{"ambient":42}},{"sun":null}"#)?
+    assert draft_scene(request, cache)?.sun.is_none()
+    assert draft_parts(request, cache)? == gm_parts(cache, "map:m")?
+    assert (try changes(request, cache)).is_err()
+}

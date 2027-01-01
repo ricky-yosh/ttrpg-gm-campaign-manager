@@ -113,7 +113,7 @@ priv fn add_targets(mut into: Map<str, contract.Row>, cache: Map<str, contract.R
     }
 }
 
-priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contract.Put> fails { contract.Problem } {
+priv fn changes(request: Proposal, cache: Map<str, contract.Row>, preview: bool = false) -> Vec<contract.Put> fails { contract.Problem } {
     let dim = dimensions(cache, request.map)?
     let id = scene_id(request.map)
     let _ = contract.version(request.version)?
@@ -217,7 +217,7 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
     refresh_frontages(mut scene, dim)?
     let body = std.json.encode(scene)
     if body.len() > 262144 { fail excess() }
-    if body != original {
+    if preview || body != original {
         add_targets(mut working, cache, contract.Row { id: id.clone(), body: body.clone() })?
         validate_scene(scene, dim, working)?
         puts.push(contract.Put { id, body })
