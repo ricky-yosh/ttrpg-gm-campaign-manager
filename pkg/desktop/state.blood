@@ -131,6 +131,7 @@ priv struct State {
     notes: bool = false,
     typing: bool = false,
     back: Option<ReturnTo> = .None,
+    backHistory: Map<u64, Vec<ReturnTo>> = Map.new(),
     lastField: ui.Id = ui.Id.none(),
     focus: ui.Id = ui.Id.none(),
     width: f32 = 1180.0,

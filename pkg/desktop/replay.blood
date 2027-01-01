@@ -71,17 +71,24 @@ priv fn show_map(mut s: State, port: Port, id: str) fails { contract.Problem } {
         if !gmmap.available(s.c, id) || !gmlayout.activate(mut s.layout, destination) { fail blocked() }
         materialize(mut s)
     }
+    let alreadySelected = gmmap.selected(s.board) == id
     let original = gmmap.bookmark(s.board)
     gmmap.select(mut s.board, s.c, id)?
     let here = ticket(s, host, s.active)
-    if s.back is .Some(old) && (old.destination != here || (host == 1 && old.space != s.space)) {
-        s.back = .None
+    let returnTo = ReturnTo {
+        origin, destination:here, space:s.space, pane, focus,
+        binding:target, previousTab:previous, board:original, sessionBar:session_bar(s),
     }
-    if s.back.is_none() {
-        s.back = .Some(ReturnTo {
-            origin, destination:here, space:s.space, pane, focus,
-            binding:target, previousTab:previous, board:original, sessionBar:session_bar(s),
-        })
+    let currentBack = s.back is .Some(old) && old.destination == here && (host != 1 || old.space == s.space)
+    if currentBack && !alreadySelected {
+        let .Some(old) = s.back.take() else { return }
+        let history = s.backHistory.get(s.active) ?? []
+        history.push(old)
+        s.backHistory.insert(s.active, move history)
+        s.back = .Some(move returnTo)
+    } else if !currentBack {
+        let _ = s.backHistory.remove(s.active)
+        s.back = .Some(move returnTo)
     }
     navigate(mut s, .Map)
     refresh(mut s)
@@ -161,5 +168,12 @@ priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
             s.hosts.focus.insert(source, Input { editor:source, field:previous.focus })
         }
         cmds.focus(previous.focus)
+    }
+    if s.backHistory.get_view(s.active) is .Some(historyView) && !historyView.is_empty() {
+        let history: Vec<ReturnTo> = historyView.to_owned()
+        let next = history.pop() catch { std.NotFound { .. } => return }
+        if history.is_empty() { let _ = s.backHistory.remove(s.active) }
+        else { s.backHistory.insert(s.active, move history) }
+        s.back = .Some(move next)
     }
 }
