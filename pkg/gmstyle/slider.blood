@@ -1,6 +1,11 @@
 namespace gmstyle;
 
 pub fn integer_slider(mut v: ui.View<u64>, t: Theme, key: str, label: str, value: u64, low: u64, high: u64, width: f32) {
+    slider_with_focus(mut v, t, key, label, value, low, high, width, .None, .None, { n => n })
+}
+
+pub fn slider_with_focus<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, value: u64, low: u64, high: u64,
+    width: f32, move previous: Option<M>, move nextControl: Option<M>, send: |u64| -> M) {
     let spec = ui.kit.SliderSpec { min: low.to_f32(), max: high.to_f32(), step: 1.0, width }
     let track = v.open_stack(key, ui.Box.fixed(spec.width, t.control))
     defer v.end(move track)
@@ -12,23 +17,25 @@ pub fn integer_slider(mut v: ui.View<u64>, t: Theme, key: str, label: str, value
     let inc = ui.kit.slider_step_by(current, 1, spec).to_u64()
     let dec = ui.kit.slider_step_by(current, -1, spec).to_u64()
     let hit = ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }
-    v.button_box("action", "", .Fill, .Fill, v.style(hit), inc)
+    v.button_box("action", "", .Fill, .Fill, v.style(hit), send(inc))
     v.describe_label(label)
     v.describe_range(ui.kit.slider_clamp(current, spec), spec.min, spec.max, true, true)
     v.on_drag { ev =>
         if ev.kind is .Cancel || ev.rect.w <= thumb { return .None }
         let ratio = (ev.x - ev.rect.x - thumb / 2.0) / (ev.rect.w - thumb)
         let next = ui.kit.slider_from_ratio(if rtl { 1.0 - ratio } else { ratio }, spec)
-        if next == current { .None } else { .Some(next.to_u64()) }
+        if next == current { .None } else { .Some(send(next.to_u64())) }
     }
-    v.on_key(if rtl { .Left } else { .Right }, ui.Mods {}, inc)
-    v.on_key(if rtl { .Right } else { .Left }, ui.Mods {}, dec)
-    v.on_key(.Up, ui.Mods {}, inc)
-    v.on_key(.Down, ui.Mods {}, dec)
-    v.on_key(.PageUp, ui.Mods {}, ui.kit.slider_step_by(current, 10, spec).to_u64())
-    v.on_key(.PageDown, ui.Mods {}, ui.kit.slider_step_by(current, -10, spec).to_u64())
-    v.on_key(.Home, ui.Mods {}, low)
-    v.on_key(.End, ui.Mods {}, high)
+    v.on_key(if rtl { .Left } else { .Right }, ui.Mods {}, send(inc))
+    v.on_key(if rtl { .Right } else { .Left }, ui.Mods {}, send(dec))
+    v.on_key(.Up, ui.Mods {}, send(inc))
+    v.on_key(.Down, ui.Mods {}, send(dec))
+    v.on_key(.PageUp, ui.Mods {}, send(ui.kit.slider_step_by(current, 10, spec).to_u64()))
+    v.on_key(.PageDown, ui.Mods {}, send(ui.kit.slider_step_by(current, -10, spec).to_u64()))
+    v.on_key(.Home, ui.Mods {}, send(low))
+    v.on_key(.End, ui.Mods {}, send(high))
+    if previous is .Some(back) { v.on_key(.Tab, ui.Mods { shift: true }, move back) }
+    if nextControl is .Some(forward) { v.on_key(.Tab, ui.Mods {}, move forward) }
     let rail = ui.Style { corners: .Capsule, clip_children: true, bg: appearance(t, .Rule).bg, transition: .Snap }
     let fill = ui.Style { corners: .Capsule, bg: appearance(t, .Active).bg, transition: .Snap }
     let field = appearance(t, .Field)

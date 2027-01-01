@@ -17,8 +17,24 @@ test "material picker choices follow terrain and water tool limits" {
     assert material_choices("Edit boundary", "Mountain") == material_choices("Mountain", "")
 }
 
-test "four column material rows keep all eighteen choices visible" {
-    let choices = structure.landscape_materials()
-    assert (choices.len() + 3) / 4 == 5
-    assert choices.len() % 4 == 2
+test "terrain tiles select a material without queuing a change or exposing generated IDs" {
+    let app = RoadControls { state: open(), client: road_client()? }
+    let ctx = road_controls_context()
+    refresh(mut app.state, app.client, ctx)
+    let _ = update(mut app.state, mut app.client, ctx, .Page("Sites"))?
+    let _ = update(mut app.state, mut app.client, ctx, .Tool("Terrain"))?
+    let scene = ui.Scene.open<Msg>(4096, 332.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    road_controls_frame(mut scene, app, mut host)
+    let panel = road_controls_content("Sites", "Terrain")
+    assert scene.rect_of(panel.child("input-Landform")).is_none()
+    let materials = structure.landscape_materials()
+    for i in 0..materials.len() {
+        let id = panel.child("material-row-${i / 4}").child("material-${materials[i]}").child("choice")
+        assert scene.rect_of(id).is_some()
+        if materials[i] == "sand" { road_controls_tap(mut scene, mut app, id)? }
+    }
+    assert text(app.state.draft, "Material") == "sand" && !dirty(app.state)
 }

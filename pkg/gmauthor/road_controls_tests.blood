@@ -74,7 +74,7 @@ test "sample a named road into a new brush from the narrow GM panel" {
     road_controls_tap(mut scene, mut app, road_controls_root().child("tabs").child("Roads"))?
     road_controls_frame(mut scene, app, mut host)
     let tool = "Sample road"
-    road_controls_tap(mut scene, mut app, road_controls_content("Roads", "").child("tools-2").child(tool))?
+    road_controls_tap(mut scene, mut app, road_controls_content("Roads", "").child("tools-3").child(tool))?
     road_controls_frame(mut scene, app, mut host)
     for (key, label, value) in [("Run","Road ID","lane"), ("Brush","New brush ID","granite"),
         ("Start node","From junction","a"), ("End node","To junction","fork")] {
@@ -108,7 +108,7 @@ test "road tools accept pointer and keyboard input and queue typed operations" {
     assert app.state.draft.page == "Roads"
     road_controls_frame(mut scene, app, mut host)
 
-    let newBrush = road_controls_content("Roads", "").child("tools-0").child("New brush")
+    let newBrush = road_controls_content("Roads", "").child("tools-1").child("New brush")
     assert scene.control(newBrush).is_some()
     road_controls_tap(mut scene, mut app, newBrush)?
     assert app.state.draft.tool == "New brush"
@@ -136,7 +136,7 @@ test "road tools accept pointer and keyboard input and queue typed operations" {
     road_controls_tap(mut scene, mut app, menu)?
     assert app.state.draft.tool.is_empty()
     road_controls_frame(mut scene, app, mut host)
-    let keepClear = road_controls_content("Roads", "").child("tools-4").child("Keep clear")
+    let keepClear = road_controls_content("Roads", "").child("tools-5").child("Keep clear")
     road_controls_tap(mut scene, mut app, keepClear)?
     road_controls_frame(mut scene, app, mut host)
     let openingField = road_controls_field_id("Keep clear", "Opening", false)
@@ -153,7 +153,7 @@ test "road tools accept pointer and keyboard input and queue typed operations" {
 
     road_controls_tap(mut scene, mut app, road_controls_content("Roads", "Keep clear").child("menu"))?
     road_controls_frame(mut scene, app, mut host)
-    let reroute = road_controls_content("Roads", "").child("tools-1").child("Reroute")
+    let reroute = road_controls_content("Roads", "").child("tools-2").child("Reroute")
     road_controls_tap(mut scene, mut app, reroute)?
     road_controls_frame(mut scene, app, mut host)
     for (field, value) in [("Run", "lane"), ("Brush", "granite"), ("Nodes", "a,fork,b")] {
@@ -167,4 +167,40 @@ test "road tools accept pointer and keyboard input and queue typed operations" {
     assert rerouteOp.kind == "reroute" && rerouteOp.id == "lane" && rerouteOp.brush == "granite"
     assert rerouteOp.line == ["a", "fork", "b"]
     assert app.state.notice == "Added to private draft" && app.state.pending.is_none()
+}
+
+test "direct drawing exposes visual route settings without generated identifiers or queue actions" {
+    let app = RoadControls { state: open(), client: road_client()? }
+    refresh(mut app.state, app.client, road_controls_context())
+    let _ = update(mut app.state, mut app.client, road_controls_context(), .Page("Roads"))?
+    let _ = update(mut app.state, mut app.client, road_controls_context(), .Tool("Draw road"))?
+    let scene = ui.Scene.open<Msg>(1024, 332.0, 620.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    road_controls_frame(mut scene, app, mut host)
+    let root = road_controls_content("Roads", "Draw road")
+    let surface = root.child("road-setting-Surface").child("choices").child("choice-1")
+    let snap = root.child("road-setting-Snap").child("choices").child("choice-1")
+    let shape = root.child("road-setting-Shape").child("choices").child("choice-1")
+    assert scene.rect_of(root.child("road-setting-Surface")).is_some()
+    assert scene.rect_of(root.child("slider-Road width").child("track")).is_some()
+    assert scene.rect_of(snap).is_some() && scene.rect_of(shape).is_some()
+    assert scene.rect_of(road_controls_field_id("Draw road", "Run", false)).is_none()
+    assert scene.rect_of(root.child("add")).is_none()
+    assert text(app.state.draft, "Surface") == "dirt"
+    scene.input_with(mut app, .Activate(surface), road_controls_draw, road_controls_on)
+    assert text(app.state.draft, "Surface") == "stone"
+    scene.input_with(mut app, .Activate(snap), road_controls_draw, road_controls_on)
+    assert text(app.state.draft, "Snap") == "no"
+    scene.input_with(mut app, .Activate(shape), road_controls_draw, road_controls_on)
+    assert text(app.state.draft, "Shape") == "straight"
+    let _ = update(mut app.state, mut app.client, road_controls_context(), .Tool("Forest"))?
+    road_controls_frame(mut scene, app, mut host)
+    let forest = road_controls_content("Roads", "Forest")
+    assert scene.rect_of(forest.child("input-Forest")).is_none() && scene.rect_of(forest.child("add")).is_none()
+    let _ = update(mut app.state, mut app.client, road_controls_context(), .Tool("River"))?
+    road_controls_frame(mut scene, app, mut host)
+    let river = road_controls_content("Roads", "River")
+    assert scene.rect_of(river.child("input-Landform")).is_none() && scene.rect_of(river.child("add")).is_none()
 }
