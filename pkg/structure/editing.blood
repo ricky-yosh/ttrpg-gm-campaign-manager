@@ -131,6 +131,10 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
         let raw = std.json.encode(operation.values_view()[0])
         if action == "landform" {
             let form = decode<Landform>(raw)?
+            if !form.overrides.is_empty() { fail invalid() }
+            if scene.landforms.get_view(form.id) is .Some(old) {
+                form.overrides = old.overrides.clone()
+            }
             validate_landform(form, dim)?
             scene.landforms.insert(form.id.clone(), move form)
         } else if action == "removeLandform" {
@@ -157,6 +161,13 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
             let id = decode<str>(raw)?
             if !scene.forests.contains(id) { fail invalid() }
             let _ = scene.forests.remove(id)
+        } else if action == "sun" {
+            scene.sun = decode<Option<Sun>>(raw)?
+        } else if action == "light" {
+            let light = decode<Light>(raw)?
+            scene.lights.insert(light.id.clone(), move light)
+        } else if action == "removeLight" {
+            if scene.lights.remove(decode<str>(raw)?).is_none() { fail invalid() }
         } else if action == "atmosphere" {
             scene.atmosphere = decode<str>(raw)?
         } else if action == "asset" || action == "street" {

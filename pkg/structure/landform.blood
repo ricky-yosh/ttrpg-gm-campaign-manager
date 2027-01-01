@@ -143,15 +143,37 @@ priv fn land_segment_distance_to_rect(a: roads.Point, b: roads.Point, rect: Rect
 pub fn is_water(form: Landform) -> bool { form.material == "shallow" || form.material == "deep" }
 
 priv fn land_material(material: str) -> bool {
-    material == "grass" || material == "earth" || material == "sand" || material == "stone" ||
+    material == "scree" || material == "granite" || material == "snow" || material == "alpine" ||
+        material == "cliff" || material == "ash" || material == "moss" || material == "slate" || material == "ice" ||
+        material == "grass" || material == "earth" || material == "sand" || material == "stone" ||
         material == "marsh" || material == "shallow" || material == "deep" || material == "bank" || material == "woodland"
 }
 
 priv fn validate_landform(form: Landform, dim: Dimensions) fails { contract.Problem } {
     if form.id.is_empty() || form.points.len() > LANDFORM_MAX_POINTS || !land_material(form.material) ||
         dim.width == 0 || dim.height == 0 || dim.width > LANDFORM_MAX_AXIS || dim.height > LANDFORM_MAX_AXIS { fail land_invalid() }
+    if form.relief.is_empty() {
+        if form.elevation != 0 { fail invalid() }
+    } else {
+        if form.elevation < 1 || form.elevation > 8 || is_water(form) { fail invalid() }
+        match form.relief {
+            "raise" | "lower" | "mountain" | "plateau" | "slope" => { if form.width != 0 { fail invalid() } }
+            "cliff" | "pass" => { if form.width == 0 { fail invalid() } }
+            _ => fail invalid()
+        }
+    }
+    if form.density == 0 || form.density > 100 || form.roughness > 100 { fail invalid() }
+    if form.relief != "mountain" && !form.overrides.is_empty() { fail invalid() }
+    if form.overrides.len() > 1024 { fail excess() }
+    for key in form.overrides.keys_view() {
+        let .Some(item) = form.overrides.get_view(key) else { fail invalid() }
+        if mountain_parse_slot(key).is_none() || !slug(key) || item.slot != key || item.turns > 3 ||
+            item.size > 256 || (item.locked && item.size < 2) ||
+            (!item.removed && (item.sprite < 74 || item.sprite > 89)) ||
+            (item.size > 0 && !in_bounds(item.x, item.y, item.size, item.size, dim)) { fail invalid() }
+    }
     if form.width > 0 {
-        if form.points.len() < 2 || form.width < 2 || form.width > 512 || !(form.material == "shallow" || form.material == "deep") { fail land_invalid() }
+        if form.points.len() < 2 || form.width < 2 || form.width > 512 || (form.relief.is_empty() && !is_water(form)) { fail land_invalid() }
         for i in 0..form.points.len() {
             let point = form.points[i]
             if point.x > dim.width || point.y > dim.height { fail land_invalid() }

@@ -14,6 +14,15 @@ priv fn validate_landscape(forms: Map<str, Landform>, dim: Dimensions) fails { c
 
 priv fn landscape_texture(material: str) -> u64 fails { contract.Problem } {
     match material {
+        "scree" => 106
+        "granite" => 107
+        "snow" => 108
+        "alpine" => 109
+        "cliff" => 110
+        "ash" => 111
+        "moss" => 112
+        "slate" => 113
+        "ice" => 114
         "grass" => 65
         "earth" => 66
         "sand" => 67
@@ -31,10 +40,12 @@ priv fn draw_landscape(mut parts: Vec<Part>, forms: Map<str, Landform>, dim: Dim
     validate_landscape(forms, dim)?
     let ids = forms.keys_view().to_vec()
     ids.sort()
-    for water in [false, true] {
+    for layer in 0..4 {
         for id in ids {
             let .Some(form) = forms.get_view(id) else { fail invalid() }
-            if is_water(form) != water { continue }
+            let water = is_water(form)
+            let order = if water { 3 } else if form.relief == "pass" { 2 } else if !form.relief.is_empty() { 1 } else { 0 }
+            if layer != order { continue }
             let left = dim.width
             let top = dim.height
             let right: u64 = 0
@@ -53,6 +64,7 @@ priv fn draw_landscape(mut parts: Vec<Part>, forms: Map<str, Landform>, dim: Dim
             parts.push(Part {
                 x: left, y: top, width: right - left, height: bottom - top,
                 color: if water { "397d92" } else { "889459" }, kind: "landform",
+                relief: form.relief.clone(), elevation: form.elevation, roughness: form.roughness,
                 sprite: landscape_texture(form.material)?, points: form.points.clone(), channel: form.width,
             })
         }

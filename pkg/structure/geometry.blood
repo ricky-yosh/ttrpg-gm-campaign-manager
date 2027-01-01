@@ -130,6 +130,8 @@ priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.R
         check_site(site, dim, cache)?
     }
     validate_landscape(scene.landforms, dim)?
+    validate_lighting(scene, dim)?
+    let _ = mountain_parts(scene.landforms, dim.width, dim.height)?
     for id in scene.patches.keys_view() {
         let .Some(p) = scene.patches.get_view(id) else { fail invalid() }
         if dim.publicImage || !slug(id) || p.id != id || !hex(p.image, 64) || p.image != dim.image ||
@@ -137,7 +139,7 @@ priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.R
     }
     for id in scene.stamps.keys_view() {
         let .Some(stamp) = scene.stamps.get_view(id) else { fail invalid() }
-        if !slug(id) || stamp.id != id || stamp.sprite < 1 || stamp.sprite > 64 ||
+        if !slug(id) || stamp.id != id || !illustration_id(stamp.sprite) ||
             stamp.turns > 3 || !dimension(stamp.size) ||
             !in_bounds(stamp.x, stamp.y, stamp.size, stamp.size, dim) { fail invalid() }
     }

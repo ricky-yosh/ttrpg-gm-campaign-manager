@@ -36,6 +36,36 @@ priv fn copy_position(scene: Scene, dim: Dimensions, group: Group, op: SceneryEd
 
 priv fn edit_scenery(mut scene: Scene, dim: Dimensions, op: SceneryEdit) fails { contract.Problem } {
     if !op.slot.is_empty() {
+        if op.slot.starts_with("peak-") {
+            if op.action == "duplicate" {
+                if !slug(op.copy) || scene.stamps.contains(op.copy) || op.sprite < 74 || op.sprite > 89 ||
+                    op.turns > 3 || op.size < 2 || op.size > 256 || op.x + op.size > dim.width || op.y + op.size > dim.height {
+                    fail invalid()
+                }
+                scene.stamps.insert(op.copy.clone(), Stamp {
+                    id: op.copy.clone(), x: op.x, y: op.y, size: op.size, sprite: op.sprite, turns: op.turns,
+                })
+                return
+            }
+            let .Some(form) = scene.landforms.remove(op.owner) else { fail invalid() }
+            if form.relief != "mountain" { fail invalid() }
+            if op.action == "reset" {
+                if form.overrides.remove(op.slot).is_none() { fail invalid() }
+            } else if op.action == "remove" {
+                form.overrides.insert(op.slot.clone(), TreeOverride { slot: op.slot.clone(), removed: true })
+            } else if op.action == "lock" || op.action == "customize" {
+                if op.sprite < 74 || op.sprite > 89 || op.turns > 3 || op.size < 2 || op.size > 256 ||
+                    op.x + op.size > dim.width || op.y + op.size > dim.height { fail invalid() }
+                let locked = op.action == "lock"
+                if form.overrides.get_view(op.slot) is .Some(previous) && previous.locked { locked = true }
+                form.overrides.insert(op.slot.clone(), TreeOverride {
+                    slot: op.slot.clone(), locked: locked, x: if locked { op.x } else { 0 }, y: if locked { op.y } else { 0 },
+                    size: if locked { op.size } else { 0 }, sprite: op.sprite, turns: op.turns,
+                })
+            } else { fail invalid() }
+            scene.landforms.insert(op.owner.clone(), move form)
+            return
+        }
         let .Some(forest) = scene.forests.remove(op.owner) else { fail invalid() }
         if op.action == "reset" {
             if forest.overrides.remove(op.slot).is_none() { fail invalid() }

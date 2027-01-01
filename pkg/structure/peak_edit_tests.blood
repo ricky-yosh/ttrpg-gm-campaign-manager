@@ -1,0 +1,54 @@
+namespace structure;
+
+priv fn peak_scene() -> Scene {
+    let scene = Scene { map: "map:peak" }
+    scene.landforms.insert("ridge", Landform {
+        id: "ridge", material: "stone", relief: "mountain", elevation: 5, density: 100, roughness: 70, seed: 918,
+        points: [roads.Point { x: 8, y: 8 }, roads.Point { x: 184, y: 8 },
+            roads.Point { x: 184, y: 184 }, roads.Point { x: 8, y: 184 }],
+    })
+    scene
+}
+
+test "generated peak overrides lock customize remove and reset their stable slot" {
+    let scene = peak_scene()
+    let dim = Dimensions { width: 192, height: 192 }
+    let before = mountain_parts(scene.landforms, dim.width, dim.height)?
+    let .Some(chosen) = before.find { p => p.kind == "peak" } else { fail invalid() }
+    let op = SceneryEdit { owner: chosen.owner.clone(), slot: chosen.slot.clone(), action: "lock",
+        x: 30, y: 40, size: chosen.width, sprite: chosen.sprite, turns: chosen.turns }
+    edit_scenery(mut scene, dim, op)?
+    let .Some(form) = scene.landforms.get_view("ridge") else { fail invalid() }
+    let .Some(locked) = form.overrides.get_view(chosen.slot) else { fail invalid() }
+    assert locked.locked && locked.x == 30 && locked.y == 40 && locked.size == chosen.width
+    assert mountain_parts(scene.landforms, dim.width, dim.height)?.any { p =>
+        p.slot == chosen.slot && p.x == 30 && p.y == 40 && p.sprite == chosen.sprite && p.turns == chosen.turns
+    }
+    op.action = "customize"
+    op.sprite = if chosen.sprite == 89 { 74 } else { chosen.sprite + 1 }
+    op.turns = 3
+    edit_scenery(mut scene, dim, op)?
+    let .Some(form) = scene.landforms.get_view("ridge") else { fail invalid() }
+    let .Some(customized) = form.overrides.get_view(chosen.slot) else { fail invalid() }
+    assert customized.locked && customized.x == 30 && customized.sprite == op.sprite && customized.turns == 3
+    op.action = "remove"
+    edit_scenery(mut scene, dim, op)?
+    let .Some(form) = scene.landforms.get_view("ridge") else { fail invalid() }
+    let .Some(removed) = form.overrides.get_view(chosen.slot) else { fail invalid() }
+    assert removed.removed && !mountain_parts(scene.landforms, dim.width, dim.height)?.any { p => p.slot == chosen.slot }
+    op.action = "reset"
+    edit_scenery(mut scene, dim, op)?
+    assert mountain_parts(scene.landforms, dim.width, dim.height)? == before
+}
+
+test "a generated peak duplicates as a stamp retaining its artwork and transform" {
+    let scene = peak_scene()
+    let dim = Dimensions { width: 192, height: 192 }
+    let .Some(chosen) = mountain_parts(scene.landforms, dim.width, dim.height)?.find { p => p.kind == "peak" } else { fail invalid() }
+    let op = SceneryEdit { owner: chosen.owner.clone(), slot: chosen.slot.clone(), action: "duplicate",
+        copy: "peak-copy", x: 50, y: 60, size: chosen.width, sprite: chosen.sprite, turns: chosen.turns }
+    edit_scenery(mut scene, dim, op)?
+    let .Some(copy) = scene.stamps.get_view("peak-copy") else { fail invalid() }
+    assert copy.x == 50 && copy.y == 60 && copy.size == chosen.width
+    assert copy.sprite == chosen.sprite && copy.turns == chosen.turns
+}

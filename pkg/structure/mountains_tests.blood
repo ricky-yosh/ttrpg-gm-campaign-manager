@@ -1,0 +1,130 @@
+namespace structure;
+
+priv fn mountain_fixture(material: str = "stone") -> Landform {
+    Landform {
+        id: "highlands", material: material.clone(), relief: "mountain", elevation: 5,
+        density: 100, roughness: 70, seed: 918,
+        points: [
+            roads.Point { x: 8, y: 8 }, roads.Point { x: 200, y: 8 },
+            roads.Point { x: 200, y: 200 }, roads.Point { x: 8, y: 200 },
+        ],
+    }
+}
+
+test "mountain peaks and foothills are deterministic and bounded by their polygon" {
+    let forms = Map<str, Landform>.new()
+    forms.insert("highlands", mountain_fixture())
+    let first = mountain_parts(forms, 208, 208)?
+    let second = mountain_parts(forms, 208, 208)?
+    assert first == second && !first.is_empty()
+    assert first.any { part => part.kind == "peak" && part.sprite < 86 }
+    assert first.any { part => part.kind == "peak" && part.sprite >= 86 }
+    for part in first {
+        assert part.owner == "highlands" && part.slot.starts_with("peak-")
+        assert part.width == part.height && part.turns <= 3
+        assert part.sprite >= 74 && part.sprite <= 89
+        assert mountain_square_inside(mountain_fixture().points, part.x, part.y, part.width)
+    }
+}
+
+test "mountain sprite families follow snow and volcanic material" {
+    let volcanic = Map<str, Landform>.new()
+    volcanic.insert("highlands", mountain_fixture("ash"))
+    for part in mountain_parts(volcanic, 208, 208)? {
+        if part.sprite < 86 { assert part.sprite >= 82 && part.sprite <= 85 && part.color == "55514d" }
+    }
+    let snowy_form = mountain_fixture("stone")
+    snowy_form.elevation = 8
+    let snowy = Map<str, Landform>.new()
+    snowy.insert("highlands", snowy_form)
+    for part in mountain_parts(snowy, 208, 208)? {
+        if part.sprite < 86 { assert part.sprite >= 78 && part.sprite <= 81 && part.color == "eeeeee" }
+    }
+}
+
+test "mountain overrides remove, customize, and retain locked placements" {
+    let form = mountain_fixture()
+    let base_forms = Map<str, Landform>.new()
+    base_forms.insert("highlands", form.clone())
+    let base = mountain_parts(base_forms, 208, 208)?
+    let chosen = base[0]
+    let edited = form.clone()
+    edited.overrides.insert(chosen.slot.clone(), TreeOverride { slot: chosen.slot.clone(), removed: true })
+    let removed_forms = Map<str, Landform>.new()
+    removed_forms.insert("highlands", edited.clone())
+    assert !mountain_parts(removed_forms, 208, 208)?.any { part => part.slot == chosen.slot }
+
+    edited.overrides.insert(chosen.slot.clone(), TreeOverride {
+        slot: chosen.slot.clone(), sprite: 75, turns: 2,
+    })
+    let customized_forms = Map<str, Landform>.new()
+    customized_forms.insert("highlands", edited.clone())
+    let customized = mountain_parts(customized_forms, 208, 208)?
+    assert customized.any { part => part.slot == chosen.slot && part.sprite == 75 && part.turns == 2 }
+
+    let absent_slot = "peak-99-99"
+    edited.overrides.insert(absent_slot.clone(), TreeOverride {
+        slot: absent_slot.clone(), locked: true, x: 40, y: 40, size: 12, sprite: 74, turns: 1,
+    })
+    let locked_forms = Map<str, Landform>.new()
+    locked_forms.insert("highlands", edited)
+    assert mountain_parts(locked_forms, 208, 208)?.any { part =>
+        part.slot == absent_slot && part.x == 40 && part.y == 40 && part.sprite == 74 && part.turns == 1
+    }
+}
+
+test "water and pass forms do not receive mountain parts" {
+    let forms = Map<str, Landform>.new()
+    forms.insert("highlands", mountain_fixture())
+    forms.insert("lake", Landform {
+        id: "lake", material: "deep", points: [
+            roads.Point { x: 40, y: 40 }, roads.Point { x: 120, y: 40 },
+            roads.Point { x: 120, y: 120 }, roads.Point { x: 40, y: 120 },
+        ],
+    })
+    let parts = mountain_parts(forms, 208, 208)?
+    for part in parts {
+        assert !land_intersects(forms.get("lake")?, Rect { x: part.x, y: part.y, width: part.width, height: part.height })
+    }
+    let pass = mountain_fixture()
+    pass.id = "pass"
+    pass.relief = "pass"
+    let passes = Map<str, Landform>.new()
+    passes.insert("pass", pass)
+    assert mountain_parts(passes, 208, 208)?.is_empty()
+}
+
+test "mountain generation rejects invalid settings and excessive candidate grids" {
+    let invalid = Map<str, Landform>.new()
+    let bad = mountain_fixture()
+    bad.elevation = 9
+    invalid.insert("highlands", bad)
+    assert (try mountain_parts(invalid, 208, 208)).is_err()
+
+    let huge = Map<str, Landform>.new()
+    huge.insert("highlands", Landform {
+        id: "highlands", material: "stone", relief: "mountain", elevation: 4,
+        density: 40, points: [
+            roads.Point { x: 0, y: 0 }, roads.Point { x: 1048576, y: 0 },
+            roads.Point { x: 1048576, y: 1048576 }, roads.Point { x: 0, y: 1048576 },
+        ],
+    })
+    assert (try mountain_parts(huge, 1048576, 1048576)).is_err()
+}
+
+test "passes cut through mountains and other relief never seeds extra peaks" {
+    let forms = Map<str, Landform>.new()
+    let pass = Landform { id: "cut", relief: "pass", width: 32, elevation: 1, material: "scree",
+        points: [roads.Point { x: 88, y: 0 }, roads.Point { x: 88, y: 207 }] }
+    forms.insert("cut", pass.clone())
+    let slope = mountain_fixture()
+    slope.relief = "slope"
+    forms.insert("highlands", slope)
+    assert mountain_parts(forms, 208, 208)?.is_empty()
+    forms.insert("highlands", mountain_fixture())
+    let peaks = mountain_parts(forms, 208, 208)?
+    assert !peaks.is_empty()
+    for part in peaks {
+        assert !land_intersects(pass, Rect { x: part.x, y: part.y, width: part.width, height: part.height })
+    }
+}
