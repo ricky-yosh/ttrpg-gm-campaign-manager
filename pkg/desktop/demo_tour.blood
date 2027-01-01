@@ -1,13 +1,13 @@
 namespace desktop;
 
 @derive(Copy, std.Eq)
-priv enum TourStep { Session, RecallJournal, Npc, Faction, Portrait, PrivatePreview, Sentinel, MapNavigate, MapPlace, MapFog, MapMeasure, Encounter, MapEntrance, Puzzle, Journal, Presenter }
+priv enum TourStep { ChoosePath, Session, RecallJournal, Npc, Faction, Portrait, PrivatePreview, Sentinel, MapNavigate, MapPlace, MapFog, MapMeasure, Encounter, MapEntrance, Puzzle, Journal, Presenter, ValleyExplore, ValleyChapel, ValleyCrossing, ValleySelect, ValleyTransform, ValleyProtect, ValleyReshape, ValleyDensity, ValleyForest, ValleyRoad, ValleyDusk, ValleyPreview }
 
 @derive(Copy, std.Eq)
-priv enum TourAnchor { Records, SessionLink, FactionLink, Portrait, Statblock, PrivatePreview, MapMove, MapAdd, MapReveal, MapMeasure, Encounter, MapCanvas, Puzzle, Journal, Presenter }
+priv enum TourAnchor { Records, SessionLink, FactionLink, Portrait, Statblock, PrivatePreview, MapMove, MapAdd, MapReveal, MapMeasure, MapAuthor, Encounter, MapCanvas, Puzzle, Journal, Presenter }
 
 @derive(Copy, std.Eq)
-priv enum TourAction { Start, Back, Next, Skip, Restart }
+priv enum TourAction { Start, ExploreWorld, BuildWorld, RunSession, Back, Next, Skip, Restart }
 
 priv struct DemoTour {
     campaign: str = "",
@@ -18,6 +18,7 @@ priv struct DemoTour {
     available: bool = false,
     active: bool = false,
     finished: bool = false,
+    valley: bool = false,
 }
 
 priv fn begin_tour(campaign: str, epoch: str) -> DemoTour {
@@ -30,6 +31,7 @@ priv fn tour_matches(s: DemoTour, campaign: str, epoch: str, hidden: bool) -> bo
 
 priv fn tour_anchor(s: DemoTour) -> TourAnchor {
     match s.step {
+        .ChoosePath => .Records
         .Session => .Records
         .RecallJournal => .SessionLink
         .Npc => .SessionLink
@@ -46,6 +48,8 @@ priv fn tour_anchor(s: DemoTour) -> TourAnchor {
         .Puzzle => .Puzzle
         .Journal => .Journal
         .Presenter => .Presenter
+        .ValleyExplore | .ValleyChapel | .ValleyCrossing => .MapMove
+        .ValleySelect | .ValleyTransform | .ValleyProtect | .ValleyReshape | .ValleyDensity | .ValleyForest | .ValleyRoad | .ValleyDusk | .ValleyPreview => .MapAuthor
     }
 }
 
@@ -54,7 +58,29 @@ priv fn tour_action(mut s: DemoTour, move action: TourAction, campaign: str, epo
     s.target = .None
     s.arrived = false
     match move action {
+        .Start if s.valley => {
+            s.step = .ChoosePath
+            s.active = true
+            s.finished = false
+        }
         .Start | .Restart => {
+            s.step = .Session
+            s.active = true
+            s.finished = false
+        }
+        .ExploreWorld => {
+            if !s.valley { return }
+            s.step = .ValleyExplore
+            s.active = true
+            s.finished = false
+        }
+        .BuildWorld => {
+            if !s.valley { return }
+            s.step = .ValleySelect
+            s.active = true
+            s.finished = false
+        }
+        .RunSession => {
             s.step = .Session
             s.active = true
             s.finished = false
@@ -62,6 +88,7 @@ priv fn tour_action(mut s: DemoTour, move action: TourAction, campaign: str, epo
         .Back if s.active => {
             s.step = match s.step {
                 .Session => .Session
+                .ChoosePath => { s.active = false; .ChoosePath }
                 .RecallJournal => .Session
                 .Npc => .RecallJournal
                 .Faction => .Npc
@@ -77,10 +104,34 @@ priv fn tour_action(mut s: DemoTour, move action: TourAction, campaign: str, epo
                 .Puzzle => .MapEntrance
                 .Journal => .Puzzle
                 .Presenter => .Journal
+                .ValleyExplore => .ValleyExplore
+                .ValleyChapel => .ValleyExplore
+                .ValleyCrossing => .ValleyChapel
+                .ValleySelect => .ValleySelect
+                .ValleyTransform => .ValleySelect
+                .ValleyProtect => .ValleyTransform
+                .ValleyReshape => .ValleyProtect
+                .ValleyDensity => .ValleyReshape
+                .ValleyForest => .ValleyDensity
+                .ValleyRoad => .ValleyForest
+                .ValleyDusk => .ValleyRoad
+                .ValleyPreview => .ValleyDusk
             }
         }
         .Next if s.active => {
             match s.step {
+                .ChoosePath => {}
+                .ValleyExplore => s.step = .ValleyChapel
+                .ValleyChapel => s.step = .ValleyCrossing
+                .ValleyProtect => s.step = .ValleyReshape
+                .ValleySelect => s.step = .ValleyTransform
+                .ValleyTransform => s.step = .ValleyProtect
+                .ValleyCrossing | .ValleyPreview => { s.active = false; s.finished = true }
+                .ValleyReshape => s.step = .ValleyDensity
+                .ValleyDensity => s.step = .ValleyForest
+                .ValleyForest => s.step = .ValleyRoad
+                .ValleyRoad => s.step = .ValleyDusk
+                .ValleyDusk => s.step = .ValleyPreview
                 .Session => s.step = .RecallJournal
                 .RecallJournal => s.step = .Npc
                 .Npc => s.step = .Faction
@@ -108,7 +159,7 @@ priv fn tour_placement(anchor: Option<ui.Rect>, viewport: ui.Rect, scale: f32) -
     let margin = std.num.min(gmstyle.space(.Group), std.num.min(viewport.w, viewport.h) * 0.25)
     let gap = gmstyle.space(.Related)
     let width = std.f32.max(1.0, std.f32.min(336.0 * scale, viewport.w - 2.0 * margin))
-    let height = std.f32.max(1.0, std.f32.min(192.0 * scale, viewport.h - 2.0 * margin))
+    let height = std.f32.max(1.0, std.f32.min(256.0 * scale, viewport.h - 2.0 * margin))
     let left = viewport.x + margin
     let top = viewport.y + margin
     let right = viewport.right() - width - margin
@@ -147,6 +198,7 @@ priv fn tour_placement(anchor: Option<ui.Rect>, viewport: ui.Rect, scale: f32) -
 
 priv fn step_title(step: TourStep) -> str {
     match step {
+        .ChoosePath => "Choose a tour"
         .Session => "1 · Prepare The Bell Below"
         .RecallJournal => "2 · Recall the last ferry"
         .Npc => "3 · Meet Mara Vale"
@@ -163,6 +215,18 @@ priv fn step_title(step: TourStep) -> str {
         .Puzzle => "14 · Discover the lock"
         .Journal => "15 · Record the session"
         .Presenter => "16 · Review before showing"
+        .ValleyExplore => "Explore · Bellwater Valley"
+        .ValleyChapel => "Explore · The market key"
+        .ValleyCrossing => "Explore · The crossing"
+        .ValleySelect => "Build · Select a building"
+        .ValleyTransform => "Build · Move a building"
+        .ValleyProtect => "Build · Check the inn"
+        .ValleyReshape => "Build · Reshape the valley"
+        .ValleyDensity => "Build · Change density and reroll"
+        .ValleyForest => "Build · Open the forest clearing"
+        .ValleyRoad => "Build · Connect the road"
+        .ValleyDusk => "Build · Preview dusk lighting"
+        .ValleyPreview => "Build · Review privately"
     }
 }
 
@@ -185,10 +249,24 @@ priv fn step_detail(tour: DemoTour) -> str {
             .Puzzle => "Open the Bellwater Lock puzzle and inspect its clue. Start a private attempt only when you choose; the tour won’t start it."
             .Journal => "Choose Journal for the private session recap. Split shows it beside the plan. Choose Edit session to add what happened."
             .Presenter => "Review Up Next here before Show to Players. If a display is running, Pause holds its last confirmed frame. The tour never starts or publishes a display."
+            .ValleyExplore => "Choose Move. Double-click the Copper Kettle pin to start at the inn. Read Mara’s dilemma, then return to the valley."
+            .ValleyChapel => "Visit Spring Market. Follow the key to the Ruined Chapel in the eastern wood. Who might share the watch?"
+            .ValleyCrossing => "Double-click Bellwater Ford at the bridge to open the encounter map. The Tollhouse pin leads inside. Use Back to retrace your steps."
+            .ValleySelect => "Open Design → Sites → Select. Click a roof beside the market to inspect the building."
+            .ValleyTransform => "Drag the building a short distance with Author, then choose Add to draft. To rotate a tree instead, use Select scenery → Turn artwork 90°."
+            .ValleyProtect => "Find the Copper Kettle. It’s already protected. Watch how it stays in place when you change the market around it."
+            .ValleyReshape => "Open Design → Sites → Edit district · valley-market. Drag a corner of the district boundary to make room for new stalls."
+            .ValleyDensity => "In District, adjust Density and choose Regenerate with new seed to compare layouts. Review the regenerated district before adding it to the draft."
+            .ValleyForest => "Open Design → Sites → Clear trees, choose the eastern forest and set Radius, then drag across the trees to open a clearing. Keep fishing access clear."
+            .ValleyRoad => "Open Design → Roads → Draw road or Reroute, draw from the market toward the river bridge, then choose Add to draft. Avoid the protected inn."
+            .ValleyDusk => "Open Design → Sites → Atmosphere and set Weather to dusk. Choose Add to draft to include the private atmosphere change."
+            .ValleyPreview => "Open Plans to review the district, forest clearing, road, and dusk changes together. Propose draft starts review; Apply requires a separate GM decision. Nothing is staged or shown to players."
+            .ChoosePath => "Choose Explore the world, Build your world, or Run a session. Each tour waits for your navigation and never changes map data on its own."
         }
     }
     match tour.step {
         .Session => "Open Sessions and choose The Bell Below."
+        .ChoosePath => "Choose a tour below."
         .RecallJournal => "From The Bell Below, open the linked Missing Ferryman journal."
         .Npc => "Follow Mara Vale from The Bell Below."
         .Faction => "Open Factions and choose the Fordkeepers."
@@ -204,17 +282,20 @@ priv fn step_detail(tour: DemoTour) -> str {
         .Puzzle => "Open Puzzles and inspect the Bellwater Lock clue."
         .Journal => "Return to The Bell Below and open its Journal pane."
         .Presenter => "Open Presenter to see what players can see. The tour never starts a display or publishes a frame."
+        .ValleyExplore | .ValleyChapel | .ValleyCrossing | .ValleySelect | .ValleyTransform | .ValleyProtect | .ValleyReshape | .ValleyDensity | .ValleyForest | .ValleyRoad | .ValleyDusk | .ValleyPreview => "Open Bellwater Valley in Maps."
     }
 }
 
 priv fn step_location(step: TourStep) -> str {
     match step {
         .Session | .Journal => "Sessions"
+        .ChoosePath => "Tour choices"
         .RecallJournal => "The Bell Below in Sessions"
         .Npc | .Portrait | .Sentinel => "NPCs"
         .Faction => "Factions"
         .PrivatePreview => "Mara Vale in NPCs"
         .Presenter => "Presenter"
+        .ValleyExplore | .ValleyChapel | .ValleyCrossing | .ValleySelect | .ValleyTransform | .ValleyProtect | .ValleyReshape | .ValleyDensity | .ValleyForest | .ValleyRoad | .ValleyDusk | .ValleyPreview => "Bellwater Valley in Maps"
         .MapNavigate | .MapPlace | .MapFog | .MapMeasure | .MapEntrance => "Maps"
         .Encounter => "Encounters"
         .Puzzle => "Puzzles"
@@ -225,8 +306,8 @@ priv fn draw_tour<M>(s: DemoTour, campaign: str, epoch: str, hidden: bool, ancho
     viewport: ui.Size, t: gmstyle.Theme, mut v: ui.View<M>, send: |move TourAction| -> M) {
     if !tour_matches(s, campaign, epoch, hidden) { return }
     if !s.active {
-        gmstyle.action(mut v, t, "tour-start", if s.finished { "Restart tour" } else { "Start tour" },
-            gmstyle.Control { role: .Link }, send(if s.finished { .Restart } else { .Start }))
+        gmstyle.action(mut v, t, "tour-start", if s.valley { "Tours" } else if s.finished { "Restart tour" } else { "Start tour" },
+            gmstyle.Control { role: .Link }, send(if s.valley { .Start } else if s.finished { .Restart } else { .Start }))
         return
     }
     let style = v.style(ui.Style { blocks_input: true, ..gmstyle.surface(t, .Inspector) })
@@ -236,21 +317,30 @@ priv fn draw_tour<M>(s: DemoTour, campaign: str, epoch: str, hidden: bool, ancho
     gmstyle.text(mut v, t, "title", step_title(s.step), .PanelTitle)
     v.describe_live_polite()
     gmstyle.text(mut v, t, "detail", step_detail(s), .Text)
-    if !anchorVisible && !s.arrived {
+    if !anchorVisible && !s.arrived && s.step != .ChoosePath {
         gmstyle.text(mut v, t, "location", "Return to ${step_location(s.step)} or skip this step.", .Status)
+    }
+    if s.step == .ChoosePath {
+        let options = v.open_col("tour-choices", ui.Box.col(gmstyle.space(.Tight)))
+        defer v.end(move options)
+        gmstyle.action(mut v, t, "explore-world", "Explore the world", gmstyle.Control { w: .Fill, role: .Link }, send(.ExploreWorld))
+        gmstyle.action(mut v, t, "build-world", "Build your world", gmstyle.Control { w: .Fill, role: .Link }, send(.BuildWorld))
+        gmstyle.action(mut v, t, "run-session", "Run a session", gmstyle.Control { w: .Fill, role: .Confirm }, send(.RunSession))
+        gmstyle.action(mut v, t, "skip", "Close tours", gmstyle.Control { w: .Fill, role: .Link }, send(.Skip))
+        return
     }
     let narrow = viewport.w < 288.0 * t.scale
     if narrow {
         let stacked = v.open_col("stacked-actions", ui.Box.col(gmstyle.space(.Tight)))
         defer v.end(move stacked)
-        gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { w: .Fill, disabled: s.step == .Session }, send(.Back))
-        gmstyle.action(mut v, t, "next", if s.step == .Presenter { "Finish" } else { "Next" }, gmstyle.Control { w: .Fill, role: .Confirm }, send(.Next))
+        gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { w: .Fill, disabled: s.step is .Session | .ValleyExplore | .ValleySelect }, send(.Back))
+        gmstyle.action(mut v, t, "next", if s.step is .Presenter | .ValleyCrossing | .ValleyPreview { "Finish" } else { "Next" }, gmstyle.Control { w: .Fill, role: .Confirm }, send(.Next))
         gmstyle.action(mut v, t, "skip", "Skip tour", gmstyle.Control { w: .Fill, role: .Link }, send(.Skip))
     } else {
         let actions = v.open_row("actions", ui.Box.row(gmstyle.space(.Tight)))
         defer v.end(move actions)
-        gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { disabled: s.step == .Session }, send(.Back))
-        gmstyle.action(mut v, t, "next", if s.step == .Presenter { "Finish" } else { "Next" }, gmstyle.Control { role: .Confirm }, send(.Next))
+        gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { disabled: s.step is .Session | .ValleyExplore | .ValleySelect }, send(.Back))
+        gmstyle.action(mut v, t, "next", if s.step is .Presenter | .ValleyCrossing | .ValleyPreview { "Finish" } else { "Next" }, gmstyle.Control { role: .Confirm }, send(.Next))
         gmstyle.action(mut v, t, "skip", "Skip tour", gmstyle.Control { role: .Link }, send(.Skip))
     }
 }
@@ -260,6 +350,7 @@ priv const GUIDE_MISSING_FERRYMAN: str = "session:missing-ferryman"
 priv const GUIDE_NPC: str = "npc:mara-vale"
 priv const GUIDE_FACTION: str = "faction:fordkeepers"
 priv const GUIDE_MAP: str = "map:bellwater-ford"
+priv const GUIDE_VALLEY: str = "map:bellwater-valley"
 priv const GUIDE_INTERIOR: str = "map:tollhouse"
 
 priv fn identify_demo(mut s: State, root: str) needs { std.os.Libc, vault.Native } {
@@ -269,6 +360,7 @@ priv fn identify_demo(mut s: State, root: str) needs { std.os.Libc, vault.Native
     let marked = profile.is_demo(root, s.ctx.campaign, s.ctx.epoch) catch { std.os.Errno { .. } => false }
     if marked {
         s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+        s.tour.valley = s.c.cache.rows.contains(GUIDE_VALLEY)
         s.changed = true
     }
 }
@@ -294,6 +386,7 @@ priv fn tour_available(s: State) -> bool {
 priv fn tour_destination_open(s: State) -> bool {
     if s.active == 0 || gmlayout.host(s.layout, s.active) != 1 || s.unavailable { return false }
     match s.tour.step {
+        .ChoosePath => false
         .Session => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
         .RecallJournal => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
         .Npc | .Portrait => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC
@@ -302,6 +395,8 @@ priv fn tour_destination_open(s: State) -> bool {
             gmforms.selected(s.forms).contains("sentinel")
         .PrivatePreview => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC && s.table.inspect.is_some()
         .MapNavigate | .MapPlace | .MapFog | .MapMeasure => s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP
+        .ValleyExplore | .ValleyChapel | .ValleyCrossing | .ValleySelect | .ValleyTransform | .ValleyProtect | .ValleyReshape | .ValleyDensity | .ValleyForest | .ValleyRoad | .ValleyDusk | .ValleyPreview =>
+            s.tab == .Map && gmmap.selected(s.board) == GUIDE_VALLEY
         .Encounter => s.tab == .Records && gmforms.selected(s.forms) == "encounter:bellwater-watch"
         .MapEntrance => s.tab == .Map && gmmap.selected(s.board) == GUIDE_INTERIOR
         .Puzzle => s.tab == .Puzzle
@@ -339,9 +434,12 @@ priv fn map_tool_anchor(s: State, scene: ui.Scene<Msg>, tool: str) -> ui.Id {
 
 priv fn advance_tour(mut s: State, action: TourAction, mut cmds: ui.Cmds<Msg>) {
     if s.hosts.dispatch.host > 1 || !tour_available(s) || layout_composing(s) { return }
-    if !s.tour.active && !(action is .Start | .Restart) { return }
+    if !s.tour.active && !(action is .Start | .ExploreWorld | .BuildWorld | .RunSession | .Restart) { return }
     tour_action(mut s.tour, action, s.ctx.campaign, s.ctx.epoch, false)
-    if s.tour.active { cmds.focus(tour_step_id(s, "next")) }
+    if s.tour.active {
+        cmds.focus(if s.tour.step == .ChoosePath { tour_card().child("tour-choices").child("explore-world") }
+            else { tour_step_id(s, "next") })
+    }
     else { cmds.focus(ui.key("root").child("status").child("tour-start")) }
     s.changed = true
 }
@@ -416,7 +514,7 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
             sidebar.child("NPCs").child("action")
         }
         .MapMove | .MapAdd | .MapReveal | .MapMeasure => {
-            if s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP {
+            if s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP && !(s.tour.step is .ValleyExplore | .ValleyChapel | .ValleyCrossing) {
                 let tool = match tour_anchor(s.tour) {
                     .MapMove => "Move"
                     .MapAdd => "Add token"
@@ -426,6 +524,26 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
                 }
                 let target = map_tool_anchor(s, scene, tool)
                 if !target.is_none() { return target }
+            }
+            if s.tab == .Map && gmmap.selected(s.board) == GUIDE_VALLEY &&
+                s.tour.step is .ValleyExplore | .ValleyChapel | .ValleyCrossing {
+                let marker = if s.tour.step == .ValleyExplore { "pin:copper-kettle" }
+                    else if s.tour.step == .ValleyChapel { "pin:ruined-chapel" } else { "pin:ford-crossing" }
+                let label = workspace.child("map").child("panel").child("canvas").child("figures").child(marker).child("label")
+                if scene.rect_of(label).is_some() { return label }
+                let target = map_tool_anchor(s, scene, "Move")
+                if !target.is_none() { return target }
+            }
+            sidebar.child("Maps").child("action")
+        }
+        .MapAuthor => {
+            if s.tab == .Map && gmmap.selected(s.board) == GUIDE_VALLEY {
+                let design = ui.key("root").child("arrangement").child("heading").index(gmlayout.pane(s.layout, s.active)).child("tabs").child("plans")
+                if !plans(s) && scene.control(design).is_some() { return design }
+                let author = map_tool_anchor(s, scene, "Author")
+                if !author.is_none() { return author }
+                let canvas = workspace.child("map").child("panel").child("canvas")
+                if scene.rect_of(canvas).is_some() { return canvas }
             }
             sidebar.child("Maps").child("action")
         }
@@ -472,6 +590,7 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
 }
 
 priv fn tour_target(s: State, scene: ui.Scene<Msg>) -> Option<ui.Rect> {
+    if s.tour.step == .ChoosePath { return .None }
     let .Some(area) = scene.rect_of(ui.key("root").child("arrangement")) else { return .None }
     let id = tour_control(s, scene)
     if id.is_none() { return .None }
