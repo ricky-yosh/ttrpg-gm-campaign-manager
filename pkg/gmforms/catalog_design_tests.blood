@@ -77,24 +77,68 @@ test "Other record types presents grouped choices and opens the selected draft" 
     scene.input_with(mut a, .Activate(index.child("other")), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     let kinds = browser.child("kinds")
-    assert scene.a11y.speak(browser.child("title")).contains("New record")
+    assert scene.a11y.speak(browser.child("heading").child("title")).contains("Create a record")
     for (group, label) in [("people-title", "People and places"), ("story-title", "Sessions and story"),
         ("maps-title", "Maps"), ("connections-title", "Connections")] {
         assert scene.a11y.speak(kinds.child(group)).contains(label)
     }
     for choice in ["npc", "faction", "location", "session", "thread", "encounter", "note", "item", "map", "pin", "token", "affiliation"] {
-        let id = kinds.child(choice)
+        let id = kinds.child(type_group(choice)).child(choice)
         if scene.control(id).is_none() {
             assert gmstyle.reveal_row(mut scene, kinds, id, ui.Id.none())
             let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
         }
         assert scene.control(id).is_some()
     }
-    let selected_type = kinds.child("thread")
+    let selected_type = kinds.child("story").child("thread")
     let _ = gmstyle.reveal_row(mut scene, kinds, selected_type, ui.Id.none())
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     scene.input_with(mut a, .Focus(selected_type), scene_draw, scene_update)
     scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
     assert selected(a.s) == "thread:gm1"
     assert a.c.drafts.contains("thread:gm1") && a.c.cache.cursor == 2 && !a.sent
+}
+
+test "Create record fills an empty desktop workspace and preserves the active split" {
+    let fresh = fixture()?
+    local(mut fresh, .Menu)?
+    let scene = ui.Scene.open<Msg>(768, 1180.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut fresh.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 1180.0, 760.0)
+    let _ = scene.step_with(fresh, mut host, ui.OutlineText {}, scene_draw)
+    let browser = ui.key("root").child("workspace").child("forms").child("records").child("browser")
+    let kinds = browser.child("kinds")
+    let .Some(full_bounds) = scene.rect_of(browser) else { fail invalid() }
+    assert full_bounds.w > 1100.0
+    assert scene.rect_of(browser.child("empty")).is_none()
+    assert scene.a11y.speak(browser.child("heading").child("title")).contains("Create a record")
+    assert scene.a11y.speak(kinds.child("people").child("npc")).contains("NPC")
+    assert !scene.a11y.speak(kinds.child("people").child("npc")).contains("New NPC")
+    let .Some(choice_bounds) = scene.rect_of(kinds.child("people").child("npc")) else { fail invalid() }
+    let .Some(last) = scene.rect_of(kinds.child("people").child("location")) else { fail invalid() }
+    let .Some(affiliation) = scene.rect_of(kinds.child("connections").child("affiliation")) else { fail invalid() }
+    assert choice_bounds.y == last.y && choice_bounds.right() < last.x && last.right() < full_bounds.right()
+    assert affiliation.bottom() <= full_bounds.bottom() && scene.control(kinds.child("connections").child("affiliation")).is_some()
+    assert scene.control(browser.child("heading").child("cancel")).is_some()
+    assert scene.a11y.speak(browser.child("heading").child("cancel")).contains("Cancel")
+    scene.input_with(mut fresh, .Activate(browser.child("heading").child("cancel")), scene_draw, scene_update)
+    assert !fresh.s.newMenu
+
+    let active = fixture()?
+    local(mut active, .Open("npc:ash"))?
+    local(mut active, .Menu)?
+    let split = ui.Scene.open<Msg>(768, 1180.0, 760.0)
+    defer split.close()
+    split.prefer(.Instant)
+    configure(mut active.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 1180.0, 760.0)
+    let _ = split.step_with(active, mut host, ui.OutlineText {}, scene_draw)
+    let .Some(split_bounds) = split.rect_of(browser) else { fail invalid() }
+    assert split_bounds.w < 500.0
+    let npc = records_root().child("npc:ash")
+    let .Some(editor) = split.rect_of(npc) else { fail invalid() }
+    assert editor.x >= split_bounds.right() && editor.w > split_bounds.w
+    let title = npc.child("portrait").child("intro").child("identity").child("title").child("heading")
+    assert split.a11y.speak(title).contains("Ash")
 }

@@ -63,7 +63,7 @@ priv fn stat_edit_section<M>(s: State, fields: Vec<model.StatField>, section: st
         else if section == "Identity" || width < 340.0 { 1 } else { 2 }
     gmstyle.divider(mut v, t, "rule/$section")
     gmstyle.text(mut v, t, "heading/$section", section, .PanelTitle)
-    let grid = stat_columns(mut v, section, ui.Box { gap: gmstyle.space(.Related) }, columns)
+    let grid = equal_columns(mut v, section, ui.Box { gap: gmstyle.space(.Related) }, columns)
     defer v.end(move grid)
     for spec in fields {
         if spec.section == section { input(s, "stat/${spec.key}", spec.label, mut v, send) }

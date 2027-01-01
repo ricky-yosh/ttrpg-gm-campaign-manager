@@ -243,15 +243,47 @@ priv fn type_group(k: str) -> str {
     "story"
 }
 
+priv fn create_record<M>(s: State, room: f32, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let title = "Create a record"
+    let control = gmstyle.appearance(t, .Link)
+    let cancel = v.measure_text("Cancel", control.font) + control.pad.left + control.pad.right
+    let minimum = 160.0 * t.scale
+    let columns: u64 = if room >= 3.0 * minimum + 2.0 * t.gap { 3 }
+        else if room >= 2.0 * minimum + t.gap { 2 } else { 1 }
+    let heading = if columns > 1 { gmstyle.Role.Title } else { gmstyle.Role.PanelTitle }
+    let fits = room >= v.measure_text(title, gmstyle.typeface(t, heading)) + cancel + t.gap
+    let box = ui.Box { gap: t.gap, align: if fits { .Center } else { .Start } }
+    let header = if fits { v.open_row("heading", box) } else { v.open_col("heading", box) }
+    gmstyle.text(mut v, t, "title", title, heading)
+    gmstyle.action(mut v, t, "cancel", "Cancel", gmstyle.Control { role: .Link }, send(.Browse))
+    v.end(move header)
+    let available = kinds()
+    let list = v.open_scroll("kinds", ui.Box { h: .Fill, gap: t.gap })
+    defer v.end(move list)
+    for (group, label) in [("people", "People and places"), ("story", "Sessions and story"),
+        ("maps", "Maps"), ("connections", "Connections")] {
+        gmstyle.text(mut v, t, "$group-title", label, .Brand)
+        let grid = equal_columns(mut v, group, ui.Box { gap: t.gap, pad: ui.Insets { bottom: t.gap } }, columns)
+        for k in available {
+            if type_group(k) != group { continue }
+            let typeName = if k == "npc" { "NPC" } else if k == "thread" { "Story thread" } else { capitalized(k) }
+            gmstyle.action(mut v, t, k, typeName, gmstyle.Control { w: .Fill }, send(.New(k.clone())))
+        }
+        v.end(move grid)
+    }
+}
+
 priv struct DirectoryRow {
     id: str,
     name: str,
     folded: str,
 }
 
-priv fn directory_columns<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) -> ui.Group {
+priv fn directory_columns<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, showType: bool) -> ui.Group {
     let box = ui.Box { align: .Center, gap: gmstyle.space(.Inset), pad: ui.Insets.xy(gmstyle.space(.Group), t.gap) }
-    v.open_grid(key, box, [ui.GridTrack.fr(3.0), ui.GridTrack.fr(1.0)])
+    if showType { v.open_grid(key, box, [ui.GridTrack.fr(3.0), ui.GridTrack.fr(1.0)]) }
+    else { v.open_grid(key, box, [ui.GridTrack.fr(1.0)]) }
 }
 
 priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, page: gmstyle.Theme, table: bool, identify: bool, mut v: ui.View<M>, move msg: M) {
@@ -260,30 +292,40 @@ priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, page: gm
     let typeName = record_type(item.id)
     let title = if item.name == item.id { typeName.clone() } else { item.name.clone() }
     let status = entry_mark(s, c, item.id)
-    let info = if !table && item.name == item.id { item.id.clone() } else { typeName.clone() }
-    if !status.is_empty() { info.push(" · $status") }
+    let showType = s.directoryKind.is_empty() || s.picker.is_some()
+    let details: Vec<str> = []
+    if !table && item.name == item.id { details.push(item.id.clone()) }
+    else if showType { details.push(typeName.clone()) }
+    if !status.is_empty() { details.push(status.clone()) }
+    let info = std.text.join(details, " · ")
+    if identify && item.name != item.id {
+        if !info.is_empty() { info.push("  ·  ") }
+        info.push(item.id)
+    }
     let spoken = if item.name == item.id { "$typeName\n${item.id}" } else { "$title\n$typeName · ${item.id}" }
     if !status.is_empty() { spoken.push(" · $status") }
-    if identify && item.name != item.id { info.push("  ·  ${item.id}") }
     let row = v.open_stack(item.id, ui.Box { min_h: t.control })
     defer v.end(move row)
     gmstyle.target(mut v, t, "action", spoken, gmstyle.Control {
         role: .List, selected: active, w: .Fill, h: .Fill,
     }, move msg)
     if table {
-        let cells = directory_columns(mut v, t, "label")
+        let cells = directory_columns(mut v, t, "label", showType)
         v.decorative()
         gmstyle.text(mut v, page, "name", item.name, .RowTitle)
-        gmstyle.text(mut v, page, "info", info, .Caption)
+        if !info.is_empty() { gmstyle.text(mut v, page, "info", info, .Caption) }
         v.end(move cells)
         return
     }
-    let copy = v.open_col("label", ui.Box { gap: gmstyle.space(.Tight), pad: ui.Insets.all(t.gap) })
+    let copy = v.open_col("label", ui.Box {
+        gap: gmstyle.space(.Tight),
+        pad: ui.Insets { left: gmstyle.space(.Inset), right: t.gap, top: t.gap, bottom: t.gap },
+    })
     defer v.end(move copy)
     v.decorative()
     if active { gmstyle.selected_edge(mut v, t) }
     gmstyle.text(mut v, t, "name", title, .RowTitle)
-    gmstyle.text(mut v, t, "info", info, .Caption)
+    if !info.is_empty() { gmstyle.text(mut v, t, "info", info, .Caption) }
 }
 
 priv fn saved_record(s: State, c: client.State) -> str {
@@ -315,34 +357,19 @@ priv fn saved_result<M>(s: State, c: client.State, id: str, width: f32, mut v: u
 priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let page = if table { gmstyle.page_theme(t, s.width, s.height) } else { t.clone() }
-    let one = compact(s) || table
+    let one = compact(s) || table || (s.newMenu && selected(s).is_empty())
     let width: ui.Sizing = if one { .Fill } else { .Fixed { pt: directory_width(s) } }
     let pad = if one { record_padding(s) } else { gmstyle.space(.Group) }
-    let inner = std.f32.min(v.vp().w, if one { s.width } else { directory_width(s) }) - pad * 2.0
+    let outer = std.f32.min(v.vp().w, if one { s.width } else { directory_width(s) })
+    let inset = if s.newMenu { gmstyle.page_inset(t, outer, pad) } else { pad }
+    let inner = outer - inset * 2.0
     let freshHome = !s.newMenu && fresh_home(s, c)
     let root = v.open_col("browser", ui.Box {
         w: width, h: .Fill, gap: gmstyle.space(.Group), align: if freshHome { .Center } else { .Start },
-        pad: ui.Insets.all(pad), style: gmstyle.style(mut v, t, .Panel),
+        pad: ui.Insets.xy(inset, pad), style: gmstyle.style(mut v, t, .Panel),
     })
     defer v.end(move root)
-    if s.newMenu {
-        gmstyle.text(mut v, t, "title", "New record", .Section)
-        row_button(s, mut v, "cancel", "Cancel", send(.Browse))
-        let available = kinds()
-        v.scroll("kinds", ui.Box { h: .Fill, gap: gmstyle.space(.Tight) }) { mut v =>
-            for (group, label) in [("people", "People and places"), ("story", "Sessions and story"),
-                ("maps", "Maps"), ("connections", "Connections")] {
-                gmstyle.text(mut v, t, "$group-title", label, .Brand)
-                for i in 0..available.len() {
-                    let k = available[i]
-                    if type_group(k) != group { continue }
-                    let typeName = if k == "npc" { "NPC" } else if k == "thread" { "story thread" } else { k.clone() }
-                    row_button(s, mut v, k, "New $typeName", send(.New(k.clone())))
-                }
-            }
-        }
-        return
-    }
+    if s.newMenu { return create_record(s, inner, mut v, send) }
     let disabled = c.isolated || s.access != .Ready || !client.ready(c) || client.composing(c, s.editor)
     let saved = if s.picker.is_none() { saved_record(s, c) } else { "" }
     if s.picker is .Some(target) {
@@ -388,9 +415,10 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
     }
     let found = rows.len()
     if table && found > 0 {
-        let columns = directory_columns(mut v, t, "columns")
+        let showType = s.directoryKind.is_empty()
+        let columns = directory_columns(mut v, t, "columns", showType)
         gmstyle.text(mut v, t, "name", "Name", .Brand)
-        gmstyle.text(mut v, t, "type", "Type", .Brand)
+        if showType { gmstyle.text(mut v, t, "type", "Type", .Brand) }
         v.end(move columns)
         rule(mut v, t, "divider")
     }
