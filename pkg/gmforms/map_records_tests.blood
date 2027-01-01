@@ -168,3 +168,15 @@ test "J2 pin rebase preserves concurrent moves and concealment while keeping edi
     let moved = decode<maps.Pin>(command(mut a, .Save)?.rows[0].body)?
     assert moved.x == 7 && moved.y == 31 && moved.hidden && moved.label == "Ferry"
 }
+
+
+test "location forms can link to an existing interior map" {
+    let a = fixture()?
+    feed(mut a, "map:inside", std.json.encode(maps.MapRecord { name: "Mill Interior", width: 8, height: 8 }))?
+    feed(mut a, "location:mill", std.json.encode(model.Prep { name: "Mill" }))?
+    local(mut a, .Open("location:mill"))?
+    pick(mut a, .Link, "map:inside")?
+    assert a.s.form.links == ["map:inside"]
+    let saved = command(mut a, .Save)?
+    assert decode<model.Prep>(saved.rows[0].body)?.links == ["map:inside"]
+}

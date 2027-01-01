@@ -14,6 +14,13 @@ priv fn eligible(group: Group, p: Piece) -> bool fails { contract.Problem } {
     true
 }
 
+pub fn door_bounds(cache: Map<str, contract.Row>, map: str, group: Group, door: str) -> Part fails { contract.Problem } {
+    check_parts(group.parts)?
+    let piece = group.parts[index_of(group.parts, door)?]
+    if piece.kind != "door" { fail invalid() }
+    position(group, piece, dimensions(cache, map)?)?
+}
+
 priv fn position(group: Group, p: Piece, dim: Dimensions) -> Part fails { contract.Problem } {
     let x = group.x.to_i64() + p.x
     let y = group.y.to_i64() + p.y

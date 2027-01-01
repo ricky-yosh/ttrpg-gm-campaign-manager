@@ -22,7 +22,8 @@ priv fn accepts(f: Form, c: client.State, editor: u64, target: Target, id: str) 
     let k = kind(id)
     if visible(c, editor, id) == "null" { return false }
     match target {
-        .Link => link_kind(k) && id != f.base.id && !f.links.contains(id)
+        .Link => (link_kind(k) || (kind(f.base.id) == "location" && k == "map")) &&
+            id != f.base.id && !f.links.contains(id)
         .Session => k == "session"
         .Npc => k == "npc"
         .Faction => k == "faction"
