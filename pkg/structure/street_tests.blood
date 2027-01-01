@@ -1,0 +1,86 @@
+namespace structure;
+
+priv fn street_scene() -> Scene {
+    let scene = Scene { map: "map:town" }
+    scene.roads.nodes.insert("west", roads.Node { site: roads.Point { x: 10, y: 20 } })
+    scene.roads.nodes.insert("east", roads.Node { site: roads.Point { x: 66, y: 20 } })
+    scene.roads.brushes.insert("stone", roads.Brush { width: 3 })
+    scene.roads.runs.insert("main", roads.Run {
+        legs: [roads.Leg {
+            a: "west",
+            b: "east",
+            brush: "stone",
+            pieces: [roads.Piece {
+                id: "main-road",
+                kind: "road",
+                start: roads.Point { x: 10, y: 20 },
+                last: roads.Point { x: 66, y: 20 },
+                vertical: false,
+                width: 3,
+                color: "908070",
+            }],
+        }],
+        access: roads.Pass { mode: "foot", supported: true },
+        visible: true,
+    })
+    scene
+}
+
+test "street asset has editable validated floors walls roof door and original details" {
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let asset = street_asset(street)?
+    validate_asset(asset)?
+    assert asset.id == "asset:street-market"
+    assert asset.kind == "group" && asset.origin == "manual"
+    assert asset.parts.filter { part => part.kind == "floor" }.len() == 3
+    assert asset.parts.filter { part => part.kind == "wall" }.len() == 1
+    assert asset.parts.filter { part => part.kind == "roof" }.len() == 1
+    assert asset.parts.filter { part => part.kind == "door" }.len() == 1
+    assert asset.parts.filter { part => part.kind == "window" || part.kind == "mark" }.len() == 2
+}
+
+test "street placements are deterministic spaced on both sides and avoid existing art" {
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let first = street_scene()
+    first.groups.insert("obstacle", Group {
+        id: "obstacle",
+        asset: "asset:placeholder",
+        sourceVersion: "1",
+        width: 8,
+        height: 8,
+        x: 15,
+        y: 10,
+        parts: [Piece { id: "wall", kind: "wall", x: 0, y: 0, width: 8, height: 8, color: "c5c1cc" }],
+    })
+    let second = first.clone()
+    populate_street(mut first, street, Dimensions { width: 100, height: 60 })?
+    populate_street(mut second, street, Dimensions { width: 100, height: 60 })?
+    assert std.json.encode(first) == std.json.encode(second)
+    assert first.groups.len() > 3
+    let generated: Vec<Rect> = []
+    for group in first.groups.values_view() {
+        if group.id == "obstacle" { continue }
+        assert group.asset == "asset:street-market"
+        assert group.parts.filter { part => part.kind == "door" }.len() == 1
+        assert group.parts.filter { part => part.kind == "steps" }.len() == 1
+        assert !street_overlap(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, Rect { x: 10, y: 19, width: 57, height: 3 })
+        for prior in generated {
+            assert !street_overlap(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, prior)
+        }
+        generated.push(Rect { x: group.x, y: group.y, width: group.width, height: group.height })
+    }
+    assert generated.len() > 3
+}
+
+test "street rejects malformed requests and unknown runs" {
+    let scene = street_scene()
+    let dim = Dimensions { width: 100, height: 60 }
+    for invalidStreet in [
+        Street { id: "bad/id", run: "main", spacing: 12, side: "left" },
+        Street { id: "market", run: "main", spacing: 0, side: "left" },
+        Street { id: "market", run: "main", spacing: 12, side: "center" },
+        Street { id: "market", run: "missing", spacing: 12, side: "left" },
+    ] {
+        assert (try populate_street(mut scene.clone(), invalidStreet, dim)).is_err()
+    }
+}
