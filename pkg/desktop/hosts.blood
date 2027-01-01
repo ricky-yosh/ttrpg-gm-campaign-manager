@@ -386,7 +386,7 @@ priv fn compact_view(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
     let root = v.open_col("compact", ui.Box.fill().with_style(gmstyle.style(mut v, t, .Chrome)))
     defer v.end(move root)
     if width < 160.0 || height < 36.0 { return }
-    let player = session_bar(s) && width >= 368.0
+    let player = session_bar(s)
     let bar = if player { std.num.min(session_height(t), height) } else { 0.0 }
     if player { safety_bar(s, bar, mut v) }
     if height >= bar + t.control {
@@ -443,7 +443,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
         let side = side_area(s, h)
         if commands { side_toolbar(s, owner, h.info.w, mut body) }
         if map_return(s, id, editor) {
-            body.row("navigation", ui.Box.row(8.0)) { mut row =>
+            body.row("navigation", ui.Box.row(gmstyle.space(.Related))) { mut row =>
                 gmstyle.button(mut row, layout_theme(s), "back", "Back", .Back)
                 row.label(layout_title(s, editor))
             }

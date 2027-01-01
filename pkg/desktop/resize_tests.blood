@@ -84,6 +84,43 @@ test "live and paused output survive repeated editing and tiny resizes in both p
     }
 }
 
+test "compact windows retain keyboard access to clear the display during live play and Pause" {
+    for (width, height, scale) in [(160.0f32,36.0f32,1.0f32),(348.0,340.0,1.0),(348.0,340.0,2.0)] {
+        for paused in [false,true] {
+            let s = chrome_fixture(width, height, scale)?
+            s.ctrl.trusted = true
+            s.table.current = frame_test()
+            if paused { s.table.current.mode = "paused" }
+            resize(mut s)
+            let current = s.table.current.clone()
+            let scene = ui.Scene.open<Msg>(1024, width, height)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            let bar = ui.key("compact").child("player")
+            let right: f32 = 0.0
+            for (key,name) in [("pause","Pause"),("blank","Clear Display"),("stop","End Show")] {
+                let id = bar.child(key).child("action")
+                if paused && key == "pause" { continue }
+                let rect = scene.rect_of(id) ?? fail mismatch()
+                assert scene.control(id).is_some() && scene.a11y.speak(id).contains(name)
+                assert rect.x >= right && rect.right() <= width && rect.y >= 0.0 && rect.bottom() <= height
+                assert rect.w >= 32.0 && rect.h >= 32.0
+                if key == "stop" {
+                    let stop = shown_style(scene, id)?
+                    assert stop.border == gmstyle.appearance(layout_theme(s), .Danger).border && stop.border_w > 0.0
+                }
+                right = rect.right()
+            }
+            let blank = bar.child("blank").child("action")
+            scene.input_with(mut s, .Focus(blank), command_view, command_input)
+            scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
+            assert s.press is .Some(p) && p.action is .Blank && p.seen == current
+            assert s.table.current == current
+        }
+    }
+}
+
 test "narrow GM windows keep command search and player safety actions in bounds" {
     for scale in [1.0f32, 1.5, 2.0] {
         let s = chrome_fixture(410.0, 480.0, scale)?

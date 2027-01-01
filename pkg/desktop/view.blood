@@ -369,10 +369,14 @@ priv fn presentation_controls(s: State, theme: gmstyle.Theme, compact: bool, saf
         else { can_blackout(s) }
     let label = if clear { "Clear Display" } else if x.blackout { "Restore" } else { "Blackout" }
     let action = if clear { Action.Blank } else { Action.Blackout }
-    if compact && (theme.scale > 1.15 || !safety) {
-        if pause { gmstyle.icon(mut v, theme, "pause", "pause.circle", "Pause", false, ui.kit.ButtonSize.Md.metrics().h, press(t, .Pause)) }
-        if blankReady { gmstyle.icon(mut v, theme, "blank", if x.blackout { "eye" } else { "eye.slash.circle" }, label, false, ui.kit.ButtonSize.Md.metrics().h, press(t, move action)) }
-        if safety && !t.stop { bar_action(mut v, theme, "stop", "End Show", "stop.circle", .Stop) }
+    if compact && (!safety || theme.scale > 1.15 || v.width() < 368.0) {
+        let side = ui.kit.ButtonSize.Md.metrics().h
+        let symbol = if !clear && x.blackout { "eye" } else { "eye.slash.circle" }
+        if pause { gmstyle.icon(mut v, theme, "pause", "pause.circle", "Pause", false, side, press(t, .Pause)) }
+        if blankReady { gmstyle.icon(mut v, theme, "blank", symbol, label, false, side, press(t, move action)) }
+        if safety && !t.stop {
+            gmstyle.tool(mut v, theme, "stop", "stop.fill", "End Show", gmstyle.Instrument { destructive: true }, side, .Stop)
+        }
         return
     }
     gmstyle.action(mut v, theme, "pause", "Pause", gmstyle.Control {
