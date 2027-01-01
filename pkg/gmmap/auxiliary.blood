@@ -7,8 +7,23 @@ priv fn auxiliary_input(mut s: State, c: client.State, ctx: gmview.Context, e: u
         return .None
     }
     if e.kind is .Key { key: k, .. } {
+        if s.tool == .Measure && s.measurePersistent && k is .Char { ch } {
+            if ch == '[' { rotate_template(mut s, -15.0); return .None }
+            if ch == ']' { rotate_template(mut s, 15.0); return .None }
+            if ch == '+' || ch == '=' { resize_template(mut s, s.board.map.gridSize.to_f64() / 2.0); return .None }
+            if ch == '-' { resize_template(mut s, -s.board.map.gridSize.to_f64() / 2.0); return .None }
+            if ch == 'x' || ch == 'X' { remove_template(mut s, template_key(s.selectedTemplate)); return .None }
+            if ch == 'z' || ch == 'Z' { undo_template(mut s); return .None }
+        }
         if k is .Home | .Char { .. } { return key(mut s, c, ctx, k)? }
         if k is .Left | .Right | .Up | .Down {
+            if s.tool == .Measure && s.measurePersistent && selected_template_index(s) is .Some(_) {
+                let step = s.board.map.gridSize.to_f64() / 2.0
+                let dx = if k == .Left { -step } else if k == .Right { step } else { 0.0 }
+                let dy = if k == .Up { -step } else if k == .Down { step } else { 0.0 }
+                translate_template(mut s, dx, dy)
+                return .None
+            }
             let dx = if k == .Left { 40.0 } else if k == .Right { -40.0 } else { 0.0 }
             let dy = if k == .Up { 40.0 } else if k == .Down { -40.0 } else { 0.0 }
             pan(mut s.camera, s.board.map, dx, dy)

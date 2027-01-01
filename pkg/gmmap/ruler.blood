@@ -3,6 +3,25 @@ namespace gmmap;
 @derive(Copy, std.Eq)
 pub enum MeasureKind { Line, Radius, Cone }
 
+pub struct TemplateInfo {
+    pub id: str,
+    pub kind: MeasureKind,
+    pub start: maps.Sample,
+    pub end: maps.Sample,
+    pub shared: bool,
+}
+
+priv fn template_key(id: u64) -> str { "combat-template:$id" }
+
+@derive(Copy)
+priv struct CombatTemplate {
+    id: u64,
+    kind: MeasureKind,
+    start: maps.Sample,
+    end: maps.Sample,
+    shared: bool = false,
+}
+
 @derive(Copy)
 priv struct MeasureState {
     kind: MeasureKind = .Line,

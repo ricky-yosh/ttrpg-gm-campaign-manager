@@ -311,7 +311,19 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Grid => s.grid = !s.grid
         .Snap => return toggle_snap(mut s, mut c, ctx)?
         .OpenSelected if s.access == .Ready => return open_selected(s, c)
-        .Shape(shape) if s.tool == .Measure => s.measure.kind = shape
+        .Shape(shape) if s.tool == .Measure => {
+            s.measure.kind = shape
+            s.measurePersistent = true
+        }
+        .Ruler if s.tool == .Measure => {
+            s.measurePersistent = false
+            s.measure.kind = .Line
+            s.measure.start = .None
+            s.measure.end = .None
+            s.measure.active = false
+        }
+        .TemplateRemove(id) => remove_template(mut s, id)
+        .TemplateUndo => undo_template(mut s)
         .Radius(more) => {
             cancel(mut s)
             if more && s.radius < 64 { s.radius += 1 }

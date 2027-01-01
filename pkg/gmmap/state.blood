@@ -19,6 +19,10 @@ pub enum Msg {
     Snap
     OpenSelected
     Shape(MeasureKind)
+    Ruler
+    ShareToken(bool)
+    TemplateRemove(str)
+    TemplateUndo
     Orientation
     More
     Adjust(ui.KeyIn)
@@ -72,6 +76,16 @@ pub struct State {
     grid: bool = true,
     spaceHeld: bool = false,
     measure: MeasureState = MeasureState {},
+    measurePersistent: bool = false,
+    templates: Vec<CombatTemplate> = [],
+    playerTokens: Vec<str> = [],
+    templateSerial: u64 = 0,
+    selectedTemplate: u64 = 0,
+    templateUndo: Vec<Vec<CombatTemplate>> = [],
+    templateDragStart: Option<maps.Sample> = .None,
+    templateDragOriginal: Option<CombatTemplate> = .None,
+    templateDragHandle: bool = false,
+    templateUndoSaved: bool = false,
     tool: Tool = .Move,
     buildMode: bool = false,
     radius: u64 = 0,
@@ -119,6 +133,62 @@ pub struct State {
 pub fn open() -> State { State {} }
 pub fn open_for(editor: u64) -> State { State { editor } }
 pub fn selected(s: State) -> str { s.board.id.clone() }
+
+pub fn templates(s: State) -> Vec<TemplateInfo> {
+    let result: Vec<TemplateInfo> = []
+    for template in s.templates {
+        result.push(TemplateInfo { id: template_key(template.id), kind: template.kind, start: template.start, end: template.end, shared: template.shared })
+    }
+    result
+}
+
+priv fn save_template_undo(mut s: State) {
+    s.templateUndo.push(s.templates.clone())
+    if s.templateUndo.len() > 32 { let _ = s.templateUndo.remove(0) catch { std.NotFound { .. } => [] } }
+}
+
+priv fn remove_template(mut s: State, id: str) {
+    for i in 0..s.templates.len() {
+        if template_key(s.templates[i].id) == id {
+            save_template_undo(mut s)
+            let _ = s.templates.remove(i) catch { std.NotFound { .. } => return }
+            if template_key(s.selectedTemplate) == id { s.selectedTemplate = 0 }
+            return
+        }
+    }
+}
+
+pub fn set_shared(mut s: State, ids: Vec<str>) {
+    for i in 0..s.templates.len() {
+        let included = false
+        let id = template_key(s.templates[i].id)
+        for j in 0..ids.len() { if ids[j] == id { included = true } }
+        s.templates[i].shared = included
+    }
+}
+
+pub fn set_player_tokens(mut s: State, move tokens: Vec<str>) {
+    s.playerTokens = move tokens
+}
+
+pub fn player_token_visible(s: State, id: str) -> bool {
+    for visible in s.playerTokens { if visible == id { return true } }
+    false
+}
+
+priv fn undo_template(mut s: State) {
+    let previous = s.templateUndo.pop() catch { std.NotFound { .. } => return }
+    for i in 0..previous.len() {
+        previous[i].shared = false
+        for current in s.templates { if current.id == previous[i].id { previous[i].shared = current.shared } }
+    }
+    s.templates = move previous
+    if s.selectedTemplate != 0 {
+        let exists = false
+        for template in s.templates { if template.id == s.selectedTemplate { exists = true } }
+        if !exists { s.selectedTemplate = 0 }
+    }
+}
 
 pub fn set_selection_mode(mut s: State, active: bool) {
     if s.selecting == active { return }
@@ -366,6 +436,12 @@ priv fn find(b: Board, id: str) -> Option<u64> {
 }
 
 priv fn install(mut s: State, move next: Board) {
+    if s.board.id != next.id {
+        s.templates.clear()
+        s.templateUndo.clear()
+        s.selectedTemplate = 0
+        s.measure = MeasureState { kind: s.measure.kind }
+    }
     if s.board.revision != next.revision {
         s.hoveredMarker = ""
         s.missedMarker = false

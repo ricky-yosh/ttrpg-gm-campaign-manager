@@ -16,6 +16,7 @@ test "measurement pointer preview stays private and cancels without a map edit" 
     let s = open()
     s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260 }
     s.measure = MeasureState { kind: .Radius }
+    s.measurePersistent = true
     measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 40.0, 50.0))
     assert s.measure.active
     let .Some(start) = s.measure.start else { fail invalid() }
@@ -25,10 +26,76 @@ test "measurement pointer preview stays private and cancels without a map edit" 
     assert end.x == 70.0 && end.y == 90.0
     measure_input(mut s, measure_event(.Up { button: .Left }, 70.0, 90.0))
     assert !s.measure.active && s.measure.kind == .Radius
+    let placed = templates(s)
+    assert placed.len() == 1 && placed[0].kind == .Radius && !placed[0].shared
+    choose(mut s, .Move)
+    assert templates(s).len() == 1
     assert s.board.revision == 0 && s.board.parts.is_empty() && s.board.markers.is_empty()
     measure_input(mut s, measure_event(.Cancel, 0.0, 0.0))
     assert s.measure.start.is_none() && s.measure.end.is_none()
     assert s.board.revision == 0
+}
+
+test "the default ruler stays temporary and does not place a line template" {
+    let s = open()
+    s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260 }
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 40.0, 50.0))
+    measure_input(mut s, measure_event(.Move, 70.0, 90.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 70.0, 90.0))
+    assert !s.measurePersistent && !s.measure.active && s.measure.start.is_some() && s.measure.end.is_some()
+    assert templates(s).is_empty()
+    cancel(mut s)
+    assert s.measure.start.is_none() && templates(s).is_empty()
+}
+
+test "placed templates move resize rotate share and undo without campaign edits" {
+    let s = open()
+    s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260, gridSize: 5 }
+    s.measure = MeasureState { kind: .Cone }
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 80.0, 80.0))
+    measure_input(mut s, measure_event(.Move, 120.0, 80.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 120.0, 80.0))
+    let shapes = templates(s)
+    assert shapes.len() == 1 && shapes[0].kind == .Cone
+    let id = shapes[0].id.clone()
+    set_shared(mut s, [id.clone()])
+    assert templates(s)[0].shared
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 100.0, 80.0))
+    measure_input(mut s, measure_event(.Move, 110.0, 90.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 110.0, 90.0))
+    assert templates(s)[0].start.x == 90.0 && templates(s)[0].start.y == 90.0
+    assert templates(s)[0].shared
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 130.0, 90.0))
+    measure_input(mut s, measure_event(.Move, 150.0, 100.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 150.0, 100.0))
+    assert templates(s)[0].end.x == 150.0 && templates(s)[0].end.y == 100.0
+    undo_template(mut s)
+    assert templates(s)[0].end.x == 130.0 && templates(s)[0].end.y == 90.0
+    rotate_template(mut s, 15.0)
+    assert templates(s)[0].end.x != 130.0 && templates(s)[0].shared
+    remove_template(mut s, id)
+    assert templates(s).is_empty()
+    undo_template(mut s)
+    assert templates(s).len() == 1 && !templates(s)[0].shared
+    assert s.board.revision == 0
+}
+
+test "keyboard shortcuts edit the selected template in Measure mode" {
+    let f = fixture()?
+    f.s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260, gridSize: 4 }
+    f.s.templates.push(CombatTemplate { id: 1, kind: .Line, start: maps.Sample { x: 40.0, y: 50.0 }, end: maps.Sample { x: 80.0, y: 50.0 } })
+    f.s.templateSerial = 1
+    f.s.selectedTemplate = 1
+    f.s.measurePersistent = true
+    choose(mut f.s, .Measure)
+    let before = templates(f.s)[0]
+    let _ = update(mut f.s, mut f.c, f.ctx, .Input(measure_event(.Key { key: .Char { ch: '[' }, repeat: false }, 0.0, 0.0)))?
+    assert templates(f.s)[0].end.x != before.end.x || templates(f.s)[0].end.y != before.end.y
+    let oldX = templates(f.s)[0].start.x
+    let _ = update(mut f.s, mut f.c, f.ctx, .Input(measure_event(.Key { key: .Right, repeat: false }, 0.0, 0.0)))?
+    assert templates(f.s)[0].start.x == oldX + 2.0
+    let _ = update(mut f.s, mut f.c, f.ctx, .Input(measure_event(.Key { key: .Char { ch: 'x' }, repeat: false }, 0.0, 0.0)))?
+    assert templates(f.s).is_empty() && f.c.drafts.is_empty()
 }
 
 test "temporary canvas modes keep camera shortcuts and never publish or edit on Escape" {
@@ -71,7 +138,8 @@ test "the floating ruler aims a private cone and clears it with Escape" {
     event(mut scene, mut f, .Down { x: 480.0, y: 320.0 })
     event(mut scene, mut f, .Move { x: 620.0, y: 480.0 })
     event(mut scene, mut f, .Up { x: 620.0, y: 480.0 })
-    assert scene.rect_of(preview).is_some()
+    assert scene.rect_of(preview).is_none() && scene.rect_of(root.child("canvas").child("figures").child("template/1")).is_some()
     event(mut scene, mut f, .Key { key: .Escape })
-    assert scene.rect_of(preview).is_none() && f.calls.is_empty() && f.errors.is_empty()
+    assert scene.rect_of(preview).is_none() && scene.rect_of(root.child("canvas").child("figures").child("template/1")).is_some()
+    assert f.calls.is_empty() && f.errors.is_empty()
 }

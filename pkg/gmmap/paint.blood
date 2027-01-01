@@ -562,8 +562,9 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     draw_snap_markers(mut v, s, t)
     mark(mut v, s, t)
     let fogLabel = fog_label(mut v, s, c, t, stamp)
-    let labels = if s.tool == .Measure && s.measure.start.is_some() {
-        draw_measure(mut v, s, c, t)
+    draw_templates(mut v, s, c, t)
+    let labels = if s.tool == .Measure && s.measure.start is .Some(start) && s.measure.end is .Some(end) {
+        draw_measure(mut v, s, c, t, "measure_preview", s.measure.kind, start, end, false, true)
     } else if measurement(s) is .Some(span) && span.pixels != 0 {
         ruler(mut v, s, c, t, span)
     } else { marker_labels(mut v,s,t,stamp) }
