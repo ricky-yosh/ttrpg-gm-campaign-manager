@@ -77,7 +77,7 @@ priv fn draw_stamps(mut parts: Vec<Part>, stamps: Map<str, Stamp>, visible_only:
     for id in ids {
         let .Some(stamp) = stamps.get_view(id) else { fail invalid() }
         if visible_only && !stamp.visible { continue }
-        if !slug(id) || stamp.id != id || stamp.sprite < 1 || stamp.sprite > 48 || stamp.turns > 3 ||
+        if !slug(id) || stamp.id != id || stamp.sprite < 1 || stamp.sprite > 64 || stamp.turns > 3 ||
             !in_bounds(stamp.x, stamp.y, stamp.size, stamp.size, dim) { fail invalid() }
         parts.push(Part {
             x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size,
@@ -97,6 +97,7 @@ pub fn gm_parts(cache: Map<str, contract.Row>, map: str) -> Vec<Part> fails { co
             color: patch.color.clone(), kind: "patch",
         })
     }
+    draw_landscape(mut result, scene.landforms, dim)?
     for tree in forest_parts(scene, dim.width, dim.height)? { result.push(tree.clone()) }
     draw_roads(mut result, roads.parts(scene.roads)?, dim)?
     for p in art.parts { result.push(p.clone()) }
@@ -112,6 +113,11 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
     let id = scene_id(map)
     layer.dependencies.insert(map.clone(), current(cache, map))
     layer.dependencies.insert(id.clone(), current(cache, id))
+    let publicForms: Map<str, Landform> = Map.new()
+    for form in scene.landforms.values_view() {
+        if form.visible { publicForms.insert(form.id.clone(), form.clone()) }
+    }
+    draw_landscape(mut layer.parts, publicForms, dim)?
     draw_roads(mut layer.parts, roads.public_parts(scene.roads, art.doors)?, dim)?
     for p in art.parts { layer.parts.push(p.clone()) }
     let forests: Map<str, Forest> = Map.new()
@@ -121,6 +127,7 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
     if !forests.is_empty() {
         let obstacles: Vec<Rect> = []
         for part in layer.parts {
+            if part.kind == "landform" { continue }
             obstacles.push(Rect { x: part.x, y: part.y, width: part.width, height: part.height })
         }
         for stamp in scene.stamps.values_view() {
@@ -128,7 +135,7 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
                 obstacles.push(Rect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size })
             }
         }
-        for tree in forest_layer(forests, obstacles, dim.width, dim.height)? {
+        for tree in forest_land_layer(forests, obstacles, dim.width, dim.height, publicForms)? {
             layer.parts.push(Part { owner: "", slot: "", ..tree.clone() })
         }
     }

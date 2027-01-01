@@ -27,6 +27,12 @@ priv fn frontage_road_snapshot(scene: Scene, street: Street) -> str fails { cont
     snapshot.push(std.json.encode(scene.roads))
     snapshot.push(std.json.encode(scene.sites))
     snapshot.push(std.json.encode(scene.patches))
+    let landformIds = scene.landforms.keys_view().to_vec()
+    landformIds.sort()
+    for id in landformIds {
+        let .Some(form) = scene.landforms.get_view(id) else { continue }
+        if is_water(form) { snapshot.push(std.json.encode(form)) }
+    }
     for stamp in scene.stamps.values_view() {
         if stamp.sprite >= 17 && stamp.sprite <= 32 { snapshot.push(std.json.encode(stamp)) }
     }
@@ -170,7 +176,7 @@ priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Pr
         let _ = scene.frontages.remove(id)
         let sceneStart: Set<str> = Set.new()
         for groupId in scene.groups.keys_view() { sceneStart.insert(groupId.clone()) }
-        populate_street(mut scene, street, dim, skipped)?
+        populate_street(mut scene, street, dim, skipped, true)?
         let generated: Set<str> = Set.new()
         for groupId in scene.groups.keys_view() {
             if !sceneStart.contains(groupId) { generated.insert(groupId.clone()) }

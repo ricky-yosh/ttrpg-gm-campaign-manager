@@ -375,7 +375,28 @@ priv fn forest_override_part(forest: Forest, override: TreeOverride, defaultX: u
     part
 }
 
-priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSpatialIndex, mut candidates: u64, mut checks: u64) -> Vec<Part> fails { contract.Problem } {
+priv fn forest_water_contact(rect: ForestRect, landforms: Map<str, Landform>) -> (bool, bool) {
+    let margin = 12
+    let x = if rect.x > margin { rect.x - margin } else { 0 }
+    let y = if rect.y > margin { rect.y - margin } else { 0 }
+    let bounds = Rect { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    let expanded = Rect {
+        x, y,
+        width: rect.width + rect.x - x + margin,
+        height: rect.height + rect.y - y + margin,
+    }
+    let in_water = false
+    let riparian = false
+    for id in landforms.keys_view() {
+        let .Some(form) = landforms.get_view(id) else { continue }
+        if !is_water(form) { continue }
+        if land_intersects(form, bounds) { in_water = true }
+        else if land_intersects(form, expanded) { riparian = true }
+    }
+    (in_water, riparian)
+}
+
+priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSpatialIndex, landforms: Map<str, Landform>, mut candidates: u64, mut checks: u64) -> Vec<Part> fails { contract.Problem } {
     forest_validate(forest, width, height)?
     let min_x = width
     let min_y = height
@@ -398,15 +419,21 @@ priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSp
             if candidates > FOREST_MAX_CANDIDATES { fail excess() }
             let slot = forest_slot(column, row)
             let rng = std.rand.seeded(forest.seed ^ (column * 73856093) ^ (row * 19349663))
-            let size = forest_size(forest, mut rng)
+            let base_size = forest_size(forest, mut rng)
             let x = column * FOREST_CELL_SPACING + rng.below(FOREST_CELL_SPACING)
             let y = row * FOREST_CELL_SPACING + rng.below(FOREST_CELL_SPACING)
+            let (in_water, riparian) = forest_water_contact(forest_tree_rect(x, y, std.num.min(256, base_size + 1)), landforms)
+            let locked = false
+            if forest.overrides.get_view(slot) is .Some(override) { locked = override.locked }
+            if in_water && !locked { continue }
+            let size = if riparian { std.num.min(256, base_size + 1) } else { base_size }
+            let tree = forest_tree_rect(x, y, size)
+            let density = std.num.min(100, forest.density * forest_cluster(forest, column, row) / 100 + if riparian { 8 } else { 0 })
             let .Some(override) = forest.overrides.get_view(slot) else {
                 if !forest_canopy_inside(forest.points, x, y, size) ||
-                    rng.below(100) >= std.num.min(100, forest.density * forest_cluster(forest, column, row) / 100) { continue }
+                    rng.below(100) >= density { continue }
                 if x < 2 || y < 2 || x + size > width || y + size > height { continue }
                 if forest_blocked(forest_tree_rect(x, y, size), index, mut checks)? { continue }
-                let tree = forest_tree_rect(x, y, size)
                 let cleared = for clearing in forest.clearings {
                     if forest_clearing_hits(clearing, tree) { break true }
                 } else { false }
@@ -423,7 +450,7 @@ priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSp
                 continue
             }
             if !forest_canopy_inside(forest.points, x, y, size) ||
-                rng.below(100) >= std.num.min(100, forest.density * forest_cluster(forest, column, row) / 100) { continue }
+                rng.below(100) >= density { continue }
             if x < 2 || y < 2 || x + size > width || y + size > height { continue }
             if forest_blocked(forest_tree_rect(x, y, size), index, mut checks)? { continue }
             let tree = forest_tree_rect(x, y, size)
@@ -445,7 +472,7 @@ priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSp
     parts
 }
 
-pub fn forest_layer(forests: Map<str, Forest>, obstacles: Vec<Rect>, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
+priv fn forest_layer_inner(forests: Map<str, Forest>, obstacles: Vec<Rect>, width: u64, height: u64, landforms: Map<str, Landform>) -> Vec<Part> fails { contract.Problem } {
     if forests.is_empty() { return [] }
     if width == 0 || height == 0 || width > FOREST_MAX_AXIS || height > FOREST_MAX_AXIS { fail invalid() }
     if forests.len() > 256 || obstacles.len() > FOREST_MAX_OBSTACLES { fail excess() }
@@ -465,12 +492,21 @@ pub fn forest_layer(forests: Map<str, Forest>, obstacles: Vec<Rect>, width: u64,
     for id in ids {
         let .Some(forest) = forests.get_view(id) else { fail invalid() }
         if forest.id != id { fail invalid() }
-        for part in forest_generate(forest.to_owned(), width, height, spatial, mut candidates, mut checks)? {
+        for part in forest_generate(forest.to_owned(), width, height, spatial, landforms, mut candidates, mut checks)? {
             parts.push(part.clone())
             if parts.len() > FOREST_MAX_CANDIDATES { fail excess() }
         }
     }
     parts
+}
+
+pub fn forest_layer(forests: Map<str, Forest>, obstacles: Vec<Rect>, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
+    forest_layer_inner(forests, obstacles, width, height, Map.new())?
+}
+
+pub fn forest_land_layer(forests: Map<str, Forest>, obstacles: Vec<Rect>, width: u64, height: u64,
+    landforms: Map<str, Landform>) -> Vec<Part> fails { contract.Problem } {
+    forest_layer_inner(forests, obstacles, width, height, landforms)?
 }
 
 pub fn forest_parts(scene: Scene, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
@@ -482,5 +518,10 @@ pub fn forest_parts(scene: Scene, width: u64, height: u64) -> Vec<Part> fails { 
             x: obstacle.x, y: obstacle.y, width: obstacle.width, height: obstacle.height,
         })
     }
-    forest_layer(scene.forests, rectangles, width, height)?
+    let landforms: Map<str, Landform> = Map.new()
+    for id in scene.landforms.keys_view() {
+        let .Some(form) = scene.landforms.get_view(id) else { continue }
+        if is_water(form) { landforms.insert(id.clone(), form.to_owned()) }
+    }
+    forest_land_layer(scene.forests, rectangles, width, height, landforms)?
 }

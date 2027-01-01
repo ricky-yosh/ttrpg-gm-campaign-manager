@@ -30,6 +30,31 @@ test "forest placement is deterministic and stays within its polygon" {
     }
 }
 
+test "land-aware forests keep trees out of water and retain locked trees" {
+    let forest = forest_fixture()
+    let locked = Forest {
+        id: forest.id.clone(), seed: forest.seed, density: forest.density, points: forest.points.clone(),
+        overrides: Map.new(),
+    }
+    let slot = forest_slot(5, 5)
+    locked.overrides.insert(slot.clone(), TreeOverride { slot, locked: true, x: 60, y: 60, size: 6 })
+    let forests: Map<str, Forest> = Map.new()
+    forests.insert(locked.id.clone(), locked)
+    let water: Map<str, Landform> = Map.new()
+    water.insert("lake", Landform {
+        id: "lake", material: "deep", points: [
+            roads.Point { x: 40, y: 40 }, roads.Point { x: 90, y: 40 },
+            roads.Point { x: 90, y: 90 }, roads.Point { x: 40, y: 90 },
+        ],
+    })
+    let parts = forest_land_layer(forests, [], 192, 192, water)?
+    assert parts.any { part => part.slot == forest_slot(5, 5) && part.x == 60 && part.y == 60 }
+    for part in parts {
+        if part.slot == forest_slot(5, 5) { continue }
+        assert !land_intersects(water.get("lake")?, Rect { x: part.x, y: part.y, width: part.width, height: part.height })
+    }
+}
+
 test "world grid slots stay stable through forest edits and new forests" {
     let forest = forest_fixture()
     let base = forest_layer(forest_map(), [], 192, 192)?

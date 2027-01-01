@@ -29,6 +29,33 @@ test "frontage refresh regenerates when road anchors change" {
     assert scene.frontages.contains("market")
 }
 
+test "frontage refresh regenerates for private water while retaining a pinned group" {
+    let scene = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, street, dim)?
+    let before = std.json.encode(scene.groups)
+    let pinnedId = scene.groups.keys_view()[0].clone()
+    let pinned = scene.groups.get(pinnedId)?
+    pinned.visible.push("roof")
+    scene.groups.insert(pinnedId.clone(), move pinned)
+    pin_frontage_group(mut scene, pinnedId)
+    let pinnedGroup = std.json.encode(scene.groups.get(pinnedId)?)
+    scene.landforms.insert("creek", Landform {
+        id: "creek", material: "shallow", width: 8, visible: false,
+        points: [roads.Point { x: 8, y: 10 }, roads.Point { x: 68, y: 10 }],
+    })
+    refresh_frontages(mut scene, dim)?
+    let after = std.json.encode(scene.groups)
+    assert after != before
+    assert std.json.encode(scene.groups.get(pinnedId)?) == pinnedGroup
+    for group in scene.groups.values_view() {
+        if group.id == pinnedId { continue }
+        let creek = scene.landforms.get("creek")?
+        assert !land_intersects(creek, Rect { x: group.x, y: group.y, width: group.width, height: group.height })
+    }
+}
+
 test "frontage pinning one generated group preserves independent slots" {
     let scene = street_scene()
     let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
@@ -129,4 +156,20 @@ test "frontage rejects duplicate attachment and invalid street" {
     attach_frontage(mut scene, street, dim)?
     assert (try attach_frontage(mut scene.clone(), street, dim)).is_err()
     assert (try attach_frontage(mut street_scene(), Street { id: "bad/id", run: "main", spacing: 12, side: "left" }, dim)).is_err()
+}
+
+test "flooding a whole street suppresses managed homes until the water recedes" {
+    let scene = street_scene()
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, Street { id: "market", run: "main", spacing: 12, side: "both" }, dim)?
+    let before = std.json.encode(scene.groups)
+    scene.landforms.insert("flood", Landform {
+        id: "flood", material: "deep", width: 60,
+        points: [roads.Point { x: 0, y: 20 }, roads.Point { x: 99, y: 20 }],
+    })
+    refresh_frontages(mut scene, dim)?
+    assert scene.groups.is_empty() && scene.frontages.contains("market")
+    scene.landforms = Map.new()
+    refresh_frontages(mut scene, dim)?
+    assert std.json.encode(scene.groups) == before
 }

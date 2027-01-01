@@ -166,6 +166,10 @@ priv fn street_candidate_clear(scene: Scene, dim: Dimensions, roadParts: Vec<roa
     for part in roadParts {
         if street_overlap(candidate, Rect { x: part.x, y: part.y, width: part.width, height: part.height }) { return false }
     }
+    for id in scene.landforms.keys_view() {
+        let .Some(form) = scene.landforms.get_view(id) else { continue }
+        if is_water(form) && land_intersects(form, candidate) { return false }
+    }
     true
 }
 
@@ -181,7 +185,7 @@ priv fn street_sample(a: roads.Point, b: roads.Point, step: u64, total: u64) -> 
     }
 }
 
-priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>) fails { contract.Problem } {
+priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>, refreshing: bool = false) fails { contract.Problem } {
     if !street_valid_id(street.id) || !street_valid_id(street.run) || street.spacing == 0 || street.spacing > 256 ||
         !(street.side == "left" || street.side == "right" || street.side == "both") {
         fail invalid()
@@ -241,5 +245,5 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions, skipp
         at -= length
         routeOffset += length
     }
-    if placement == 0 && skipped.is_empty() { fail invalid() }
+    if placement == 0 && skipped.is_empty() && !refreshing { fail invalid() }
 }
