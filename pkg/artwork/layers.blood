@@ -209,6 +209,17 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
     let area: u64 = 0
     let landWork: u64 = 0
     for p in parts {
+        if p.kind == "sun" {
+            if p.sun.direction > 359 || p.sun.altitude == 0 || p.sun.altitude > 90 || p.sun.ambient > 150 ||
+                p.sun.warmth < -100 || p.sun.warmth > 100 || p.sun.softness > 100 { fail invalid() }
+            continue
+        }
+        if p.kind == "light" {
+            if p.x >= m.width || p.y >= m.height || p.width == 0 || p.height == 0 ||
+                p.width > m.width - p.x || p.height > m.height - p.y || p.points.is_empty() ||
+                p.points[0].x < p.x || p.points[0].x >= p.x + p.width || p.points[0].y < p.y || p.points[0].y >= p.y + p.height { fail invalid() }
+            continue
+        }
         if p.x >= m.width || p.y >= m.height || p.width > m.width - p.x || p.height > m.height - p.y ||
             p.width == 0 || p.height == 0 || p.color.len() != 6 { fail invalid() }
         let clip = intersection(plane, p.x, p.y, p.width, p.height)?
@@ -218,6 +229,22 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
             if p.points.len() > 64 || clip.width * clip.height * p.points.len() > 33554432 - landWork { fail limit() }
             landWork += clip.width * clip.height * p.points.len()
         }
+    }
+    for p in parts {
+        if p.kind != "landform" { continue }
+        let clip = intersection(plane, p.x, p.y, p.width, p.height)?
+        if clip.width == 0 || clip.height == 0 { continue }
+        for y in clip.y..clip.y + clip.height {
+            let start = (y - plane.top) * plane.width + (clip.x - plane.left)
+            for col in 0..clip.width {
+                blend(mut plane, start + col, relief_pixel(p, clip.x + col, y, mut sprites)?)
+            }
+        }
+    }
+    shadow_pass(mut plane, m, parts)?
+    for p in parts {
+        if p.kind == "landform" || p.kind == "sun" || p.kind == "light" { continue }
+        let clip = intersection(plane, p.x, p.y, p.width, p.height)?
         if clip.width == 0 || clip.height == 0 { continue }
         let spriteLevel = illustration(p, mut sprites)?
         let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
@@ -225,9 +252,7 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
         for y in clip.y..clip.y + clip.height {
             let start = (y - plane.top) * plane.width + (clip.x - plane.left)
             for col in 0..clip.width {
-                if p.kind == "landform" {
-                    blend(mut plane, start + col, landform_pixel(p, clip.x + col, y, mut sprites)?)
-                } else if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) {
+                if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof" || p.kind == "peak") && p.sprite != 0) {
                     let .Some(sprite) = sprites.sprites.get_view(p.sprite) else { fail invalid() }
                     blend(mut plane, start + col, grounded_sprite(sprite.levels[spriteLevel].view_of(), p, spriteLevel,
                         clip.x + col - p.x, y - p.y))
@@ -248,6 +273,7 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
             }
         }
     }
+    lighting(mut plane, m, parts)?
 }
 
 pub fn private_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64, top: u64,

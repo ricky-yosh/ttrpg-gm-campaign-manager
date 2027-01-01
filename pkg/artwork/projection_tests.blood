@@ -437,7 +437,10 @@ test "staged maps shade revealed art before opaque fog covers hidden pixels" {
 
 test "every palette illustration has visible content and a transparent background" {
     let names: Set<str> = Set.new()
-    for id in 1..65 {
+    assert !structure.illustration_id(0) && !structure.illustration_id(65) && !structure.illustration_id(73)
+    assert !structure.illustration_id(106)
+    for id in 1..106 {
+        if !structure.illustration_id(id) { continue }
         let name = structure.sprite_name(id)
         assert !name.is_empty() && names.insert(name)
         let bytes = std.text.from_hex(structure.sprite_rgba(id))?
@@ -447,6 +450,16 @@ test "every palette illustration has visible content and a transparent backgroun
             if bytes[4 * i + 3] > 128 { ink += 1 }
         }
         assert ink > 256 && ink < 4096
+    }
+    assert names.len() == 96
+}
+
+test "terrain material textures are fully opaque and named" {
+    for id in 106..115 {
+        assert !structure.sprite_name(id).is_empty()
+        let bytes = std.text.from_hex(structure.sprite_rgba(id))?
+        assert bytes.len() == 64 * 64 * 4
+        for i in 0..4096 { assert bytes[4 * i + 3] == 255 }
     }
 }
 

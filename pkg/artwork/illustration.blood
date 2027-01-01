@@ -77,8 +77,9 @@ priv fn sprite_side(level: u64) -> u64 {
 }
 
 priv fn illustration(p: structure.Part, mut cache: SpriteCache) -> u64 fails { contract.Problem } {
-    if p.kind != "illustration" && !((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) { return 0 }
-    if p.sprite > 64 || p.width == 0 || p.height == 0 || p.turns > 3 { fail invalid() }
+    if p.kind != "illustration" && p.kind != "peak" && !((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) { return 0 }
+    if !structure.illustration_id(p.sprite) || p.width == 0 || p.height == 0 || p.turns > 3 { fail invalid() }
+    if p.kind == "peak" && (p.sprite < 74 || p.sprite > 89) { fail invalid() }
     cached_sprite(mut cache, p.sprite)?
     sprite_level(p)
 }
@@ -136,8 +137,66 @@ priv fn terrain_shallow_coverage(distance: f64) -> u8 {
     (eased * 255.0).to_u64().to_u8()
 }
 
+priv fn relief_smooth(value: f64) -> f64 {
+    let position = std.num.max(0.0, std.num.min(1.0, value))
+    position * position * (3.0 - 2.0 * position)
+}
+
+priv fn relief_height(p: structure.Part, distance: f64, x: u64, y: u64) -> f64 {
+    let scale = std.num.max(5.0, std.num.min(p.width.to_f64(), p.height.to_f64()) * 0.32)
+    let depth = std.num.max(0.0, -distance) / scale
+    let center = relief_smooth(depth)
+    let amount = p.elevation.to_f64() / 8.0
+    let px = (x.to_f64() - p.x.to_f64()) / std.num.max(1.0, p.width.to_f64())
+    let py = (y.to_f64() - p.y.to_f64()) / std.num.max(1.0, p.height.to_f64())
+    match p.relief {
+        "raise" => amount * center,
+        "lower" => -amount * center,
+        "plateau" => amount * relief_smooth(depth * 3.0),
+        "mountain" => amount * std.num.max(0.0, 1.0 - std.f64.sqrt((px - 0.5) * (px - 0.5) + (py - 0.5) * (py - 0.5)) * 2.0),
+        "slope" => amount * (1.0 - py) * (if distance <= 0.0 { 1.0 } else { 0.0 }),
+        "pass" => -amount * (1.0 - relief_smooth(std.f64.abs(distance) / std.num.max(1.0, p.channel.to_f64() * 0.5))),
+        "cliff" => amount * (if distance < 0.0 { 1.0 } else { 0.0 }),
+        _ => 0.0,
+    }
+}
+
+priv fn relief_pixel(p: structure.Part, x: u64, y: u64, mut cache: SpriteCache) -> Linear fails { contract.Problem } {
+    if p.relief.is_empty() { return landform_pixel(p, x, y, mut cache)? }
+    if p.sprite < 65 || p.sprite > 114 || (p.sprite > 73 && p.sprite < 106) || p.points.len() < 2 || p.elevation < 1 || p.elevation > 8 || p.roughness > 100 {
+        fail invalid()
+    }
+    if p.relief != "raise" && p.relief != "lower" && p.relief != "plateau" && p.relief != "mountain" &&
+        p.relief != "slope" && p.relief != "pass" && p.relief != "cliff" { fail invalid() }
+    if (p.relief == "pass" || p.relief == "cliff") && (p.channel < 2 || p.channel > 512) { fail invalid() }
+    cached_sprite(mut cache, p.sprite)?
+    if p.sprite == 71 { cached_sprite(mut cache, 70)? }
+    if p.sprite == 70 || p.sprite == 71 { cached_sprite(mut cache, 72)? }
+    let .Some(texture) = cache.sprites.get_view(p.sprite) else { fail invalid() }
+    let distance = structure.land_distance(p.points, if p.relief == "cliff" || p.relief == "pass" { p.channel } else { 0 }, x, y)
+    let original = mirrored_texture_pixel(texture.levels[0].view_of(), x, y)
+    let coverage = terrain_coverage(distance).to_u64() * 257
+    let height = relief_height(p, distance, x, y)
+    let contour = std.f64.abs((height * 8.0) - (height * 8.0).to_i64().to_f64())
+    let strata = if contour > 0.88 && distance < 0.0 { 0.78 } else { 1.0 }
+    let rough = p.roughness.to_f64() / 100.0
+    let grain = if ((x * 37 + y * 71 + p.elevation * 13) % 29) < (rough * 8.0).to_u64() { 0.91 } else { 1.0 }
+    let shade = std.f64.clamp(0.82 + height * 0.2, 0.68, 1.16) * strata * grain
+    let lit = Linear {
+        r: std.f64.clamp(original.r.to_f64() * shade, 0.0, 65535.0).to_u64(),
+        g: std.f64.clamp(original.g.to_f64() * shade, 0.0, 65535.0).to_u64(),
+        b: std.f64.clamp(original.b.to_f64() * shade, 0.0, 65535.0).to_u64(),
+        a: original.a,
+    }
+    let result = scale(lit, coverage)
+    if p.relief == "cliff" && std.f64.abs(distance) < 2.0 {
+        return over(scale(rgba(43, 47, 45, 210), ((2.0 - std.f64.abs(distance)) * 32767.0).to_u64()), result)
+    }
+    result
+}
+
 priv fn landform_pixel(p: structure.Part, x: u64, y: u64, mut cache: SpriteCache) -> Linear fails { contract.Problem } {
-    if p.sprite < 65 || p.sprite > 73 || p.points.len() < 2 { fail invalid() }
+    if p.sprite < 65 || p.sprite > 114 || (p.sprite > 73 && p.sprite < 106) || p.points.len() < 2 { fail invalid() }
     cached_sprite(mut cache, p.sprite)?
     if p.sprite == 71 { cached_sprite(mut cache, 70)? }
     if p.sprite == 70 || p.sprite == 71 { cached_sprite(mut cache, 72)? }

@@ -1,0 +1,99 @@
+namespace artwork;
+
+test "lighting absent leaves the base unchanged and local light stays inside its radius" {
+    let map = maps.MapRecord { name: "test", width: 32, height: 24, fogWidth: 32, fogHeight: 24 }
+    let plain = Plane { width: 32, height: 24, rgb: Vec.filled(32 * 24 * 3, linear(70).to_u16()) }
+    let unchanged = plain.clone()
+    draw_parts(mut plain, map, [], mut SpriteCache {})?
+    assert plain.rgb == unchanged.rgb
+    let light = structure.Part {
+        kind: "light", x: 4, y: 4, width: 24, height: 16, color: "ffd080", channel: 7,
+        intensity: 90, points: [roads.Point { x: 16, y: 12 }],
+    }
+    draw_parts(mut plain, map, [light], mut SpriteCache {})?
+    assert plain.rgb[3 * (12 * 32 + 16)] > unchanged.rgb[3 * (12 * 32 + 16)]
+    assert plain.rgb[3 * (4 * 32 + 4)] == unchanged.rgb[3 * (4 * 32 + 4)]
+}
+
+test "sun illumination uses map coordinates identically for full and cropped renders" {
+    let map = maps.MapRecord { name: "test", width: 32, height: 24, fogWidth: 32, fogHeight: 24 }
+    let sun = structure.Part {
+        kind: "sun", x: 0, y: 0, width: 32, height: 24, color: "ffffff",
+        sun: structure.Sun { visible: false, ambient: 65, warmth: 24, direction: 240, altitude: 35, softness: 60 },
+    }
+    let full = Plane { width: 32, height: 24, rgb: Vec.filled(32 * 24 * 3, linear(120).to_u16()) }
+    draw_parts(mut full, map, [sun.clone()], mut SpriteCache {})?
+    assert full.rgb[0] < linear(120)
+    let crop = Plane { width: 11, height: 9, rgb: Vec.filled(11 * 9 * 3, linear(120).to_u16()), left: 8, top: 7 }
+    draw_parts(mut crop, map, [sun], mut SpriteCache {})?
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * full.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == full.rgb[fullAt + channel] }
+        }
+    }
+}
+
+test "local lights clipped by a crop match the corresponding full render" {
+    let map = maps.MapRecord { name: "test", width: 32, height: 24, fogWidth: 32, fogHeight: 24 }
+    let light = structure.Part {
+        kind: "light", x: 3, y: 3, width: 24, height: 18, color: "f08040", channel: 11,
+        intensity: 75, points: [roads.Point { x: 15, y: 12 }],
+    }
+    let full = Plane { width: 32, height: 24, rgb: Vec.filled(32 * 24 * 3, linear(48).to_u16()) }
+    draw_parts(mut full, map, [light.clone()], mut SpriteCache {})?
+    let crop = Plane { width: 9, height: 8, rgb: Vec.filled(9 * 8 * 3, linear(48).to_u16()), left: 10, top: 8 }
+    draw_parts(mut crop, map, [light], mut SpriteCache {})?
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * full.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == full.rgb[fullAt + channel] }
+        }
+    }
+}
+
+test "directional shadows reach cropped terrain while leaving the object frontmost" {
+    let map = maps.MapRecord { name: "test", width: 32, height: 24, fogWidth: 32, fogHeight: 24 }
+    let parts: Vec<structure.Part> = [
+        structure.Part { kind: "sun", x: 0, y: 0, width: 32, height: 24, color: "ffffff",
+            sun: structure.Sun { visible: true, ambient: 100, direction: 0, altitude: 45, softness: 0 } },
+        structure.Part { kind: "building", x: 4, y: 4, width: 8, height: 8, color: "eeeeee" },
+    ]
+    let full = Plane { width: 32, height: 24, rgb: Vec.filled(32 * 24 * 3, linear(120).to_u16()) }
+    draw_parts(mut full, map, parts.clone(), mut SpriteCache {})?
+    let crop = Plane { width: 8, height: 9, rgb: Vec.filled(8 * 9 * 3, linear(120).to_u16()), left: 6, top: 10 }
+    draw_parts(mut crop, map, parts, mut SpriteCache {})?
+    assert full.rgb[3 * (14 * 32 + 6)] < linear(120)
+    assert full.rgb[3 * (6 * 32 + 6)] > linear(120)
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * full.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == full.rgb[fullAt + channel] }
+        }
+    }
+}
+
+test "offscreen directional shadows remain clipped consistently and private sun renders" {
+    let map = maps.MapRecord { name: "test", width: 32, height: 24, fogWidth: 32, fogHeight: 24 }
+    let parts: Vec<structure.Part> = [
+        structure.Part { kind: "sun", x: 0, y: 0, width: 32, height: 24, color: "ffffff",
+            sun: structure.Sun { visible: false, ambient: 80, direction: 90, altitude: 45, softness: 60 } },
+        structure.Part { kind: "building", x: 4, y: 4, width: 8, height: 8, color: "eeeeee" },
+    ]
+    let full = Plane { width: 32, height: 24, rgb: Vec.filled(32 * 24 * 3, linear(120).to_u16()) }
+    draw_parts(mut full, map, parts.clone(), mut SpriteCache {})?
+    let crop = Plane { width: 8, height: 9, rgb: Vec.filled(8 * 9 * 3, linear(120).to_u16()), left: 0, top: 4 }
+    draw_parts(mut crop, map, parts, mut SpriteCache {})?
+    assert full.rgb[3 * (7 * 32)] < linear(120)
+    assert full.rgb[0] < linear(120)
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * full.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == full.rgb[fullAt + channel] }
+        }
+    }
+}

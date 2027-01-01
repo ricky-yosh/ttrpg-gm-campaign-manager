@@ -1,0 +1,74 @@
+namespace artwork;
+
+priv fn relief_part(mode: str, elevation: u64, roughness: u64) -> structure.Part {
+    structure.Part {
+        kind: "landform", x: 0, y: 0, width: 48, height: 48, color: "000000", sprite: 65,
+        relief: mode.clone(), elevation, roughness,
+        points: [roads.Point { x: 4, y: 4 }, roads.Point { x: 43, y: 4 }, roads.Point { x: 43, y: 43 }, roads.Point { x: 4, y: 43 }],
+    }
+}
+
+test "terrain relief follows elevation and distinguishes raised and lowered landforms" {
+    let raised = relief_part("raise", 8, 50)
+    let low_raise = relief_part("raise", 2, 50)
+    let lowered = relief_part("lower", 8, 50)
+    let raised_center = relief_pixel(raised, 24, 24, mut SpriteCache {})?
+    let low_center = relief_pixel(low_raise, 24, 24, mut SpriteCache {})?
+    let lowered_center = relief_pixel(lowered, 24, 24, mut SpriteCache {})?
+    assert raised_center != low_center
+    assert raised_center != lowered_center
+    assert relief_pixel(raised, 1, 24, mut SpriteCache {})?.a == 0
+}
+
+test "plateau mountain slope and cliff produce distinct relief profiles" {
+    let plateau = relief_part("plateau", 6, 50)
+    let mountain = relief_part("mountain", 6, 50)
+    let slope = relief_part("slope", 6, 50)
+    let cliff = structure.Part {
+        kind: "landform", x: 0, y: 0, width: 48, height: 48, color: "000000", sprite: 65,
+        relief: "cliff", elevation: 6, roughness: 50, channel: 8,
+        points: [roads.Point { x: 5, y: 24 }, roads.Point { x: 43, y: 24 }],
+    }
+    let edge = relief_pixel(plateau, 5, 24, mut SpriteCache {})?
+    let plateau_top = relief_pixel(plateau, 24, 24, mut SpriteCache {})?
+    let mountain_top = relief_pixel(mountain, 10, 10, mut SpriteCache {})?
+    let slope_top = relief_pixel(slope, 10, 10, mut SpriteCache {})?
+    let cliff_edge = relief_pixel(cliff, 4, 24, mut SpriteCache {})?
+    assert edge != plateau_top
+    assert plateau_top != mountain_top
+    assert mountain_top != slope_top
+    assert cliff_edge != edge
+}
+
+test "terrain roughness changes rendered grain without changing its footprint" {
+    let smooth = relief_part("raise", 7, 100)
+    let rough = relief_part("raise", 7, 0)
+    let changed: u64 = 0
+    for y in 8..40 {
+        for x in 8..40 {
+            if relief_pixel(smooth, x, y, mut SpriteCache {})? != relief_pixel(rough, x, y, mut SpriteCache {})? { changed += 1 }
+        }
+    }
+    assert changed > 0
+    assert relief_pixel(smooth, 1, 1, mut SpriteCache {})?.a == relief_pixel(rough, 1, 1, mut SpriteCache {})?.a
+}
+
+test "pass and cliff relief follow an open channel and its diameter" {
+    let pass = structure.Part {
+        kind: "landform", x: 0, y: 0, width: 48, height: 48, color: "000000", sprite: 65,
+        relief: "pass", elevation: 6, roughness: 50, channel: 12,
+        points: [roads.Point { x: 5, y: 24 }, roads.Point { x: 43, y: 24 }],
+    }
+    let cliff = structure.Part {
+        kind: "landform", x: 0, y: 0, width: 48, height: 48, color: "000000", sprite: 65,
+        relief: "cliff", elevation: 6, roughness: 50, channel: 12,
+        points: [roads.Point { x: 5, y: 24 }, roads.Point { x: 43, y: 24 }],
+    }
+    let pass_center = relief_pixel(pass, 24, 24, mut SpriteCache {})?
+    let pass_bank = relief_pixel(pass, 24, 29, mut SpriteCache {})?
+    let cliff_center = relief_pixel(cliff, 24, 24, mut SpriteCache {})?
+    let cliff_bank = relief_pixel(cliff, 24, 29, mut SpriteCache {})?
+    assert pass_center != pass_bank
+    assert cliff_center != cliff_bank
+    assert pass_center != cliff_center
+}
