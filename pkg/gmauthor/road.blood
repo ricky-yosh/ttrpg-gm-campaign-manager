@@ -61,7 +61,8 @@ priv fn bounded_road_points(points: Vec<maps.Point>, maximum: u64) -> Vec<maps.P
         let targetDistance = total * target / (count - 1)
         let chosen = previous + 1
         let best = total
-        for index in previous + 1..points.len() - 1 {
+        let lastAllowed = points.len() - count + target
+        for index in previous + 1..lastAllowed + 1 {
             let distance = if cumulative[index] > targetDistance {
                 cumulative[index] - targetDistance
             } else { targetDistance - cumulative[index] }

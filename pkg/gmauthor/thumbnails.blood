@@ -1,8 +1,45 @@
 namespace gmauthor;
 
-pub fn release_thumbnails(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+pub fn asset_thumbnail_key(id: str, version: str) -> str { "$id:$version" }
+
+priv fn asset_thumbnail(asset: structure.Asset) -> Vec<u8> {
+    let rgba = Vec.filled(64 * 64 * 4, 0)
+    if asset.width == 0 || asset.height == 0 { return rgba }
+    let extent = std.num.max(asset.width, asset.height)
+    let contentWidth = std.num.max(1, asset.width * 56 / extent)
+    let contentHeight = std.num.max(1, asset.height * 56 / extent)
+    let offsetX = (64 - contentWidth) / 2
+    let offsetY = (64 - contentHeight) / 2
+    for piece in asset.parts {
+        if piece.x < 0 || piece.y < 0 || piece.width == 0 || piece.height == 0 || piece.color.len() != 6 { continue }
+        let left = offsetX + piece.x.to_u64() * 56 / extent
+        let top = offsetY + piece.y.to_u64() * 56 / extent
+        let right = offsetX + std.num.min(contentWidth, (piece.x.to_u64() + piece.width) * 56 / extent)
+        let bottom = offsetY + std.num.min(contentHeight, (piece.y.to_u64() + piece.height) * 56 / extent)
+        let color = std.text.from_hex(piece.color) catch { std.Malformed { .. } => continue }
+        for y in top..std.num.max(top + 1, bottom) {
+            for x in left..std.num.max(left + 1, right) {
+                if x >= 64 || y >= 64 { continue }
+                let index = (y * 64 + x) * 4
+                rgba[index] = color[0]
+                rgba[index + 1] = color[1]
+                rgba[index + 2] = color[2]
+                rgba[index + 3] = 255
+            }
+        }
+    }
+    rgba
+}
+
+priv fn release_sprite_thumbnails(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
     for texture in s.thumbnails.values_view() { w.release_image(texture) }
     s.thumbnails = Map.new()
+}
+
+pub fn release_thumbnails(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    release_sprite_thumbnails(mut s, mut w)
+    for texture in s.assetThumbnails.values_view() { w.release_image(texture) }
+    s.assetThumbnails = Map.new()
 }
 
 pub fn thumbnail_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
@@ -17,8 +54,7 @@ pub fn thumbnail_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost
             if id > 0 { sprites.push(id) }
         }
     } else {
-        if !s.thumbnails.is_empty() { release_thumbnails(mut s, mut w) }
-        return
+        if !s.thumbnails.is_empty() { release_sprite_thumbnails(mut s, mut w) }
     }
     for id in sprites {
         if s.thumbnails.contains(id) { continue }
@@ -26,5 +62,23 @@ pub fn thumbnail_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost
         if rgba.len() != 16384 { continue }
         let texture = w.upload_image(rgba, 64, 64)
         if !texture.is_none() { s.thumbnails.insert(id, texture) }
+    }
+    let candidates = if s.hits is .Some(hits) { hits.candidates.clone() } else { [] }
+    let activeAssets: Set<str> = Set.new()
+    for candidate in candidates {
+        let key = asset_thumbnail_key(candidate.id, candidate.version)
+        let _ = activeAssets.insert(key.clone())
+        if s.assetThumbnails.contains(key) { continue }
+        let .Some(asset) = candidate.preview else { continue }
+        let rgba = asset_thumbnail(asset)
+        let texture = w.upload_image(rgba, 64, 64)
+        if !texture.is_none() { s.assetThumbnails.insert(move key, texture) }
+    }
+    let stale: Vec<str> = []
+    for id in s.assetThumbnails.keys_view() {
+        if !activeAssets.contains(id) { stale.push(id.clone()) }
+    }
+    for id in stale {
+        if s.assetThumbnails.remove(id) is .Some(texture) { w.release_image(texture) }
     }
 }

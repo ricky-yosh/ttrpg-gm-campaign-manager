@@ -42,6 +42,7 @@ pub struct Candidate {
     pub editable: bool,
     pub entrance: bool,
     pub r#match: bool,
+    pub preview: Option<Asset> = .None,
 }
 
 @derive(std.Json)

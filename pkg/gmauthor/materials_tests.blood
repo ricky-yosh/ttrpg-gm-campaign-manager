@@ -23,6 +23,10 @@ test "terrain tiles select a material without queuing a change or exposing gener
     refresh(mut app.state, app.client, ctx)
     let _ = update(mut app.state, mut app.client, ctx, .Page("Sites"))?
     let _ = update(mut app.state, mut app.client, ctx, .Tool("Terrain"))?
+    for material in structure.landscape_materials() {
+        let sprite = structure.landscape_texture(material)?
+        app.state.thumbnails.insert(sprite, ui.ImageId { raw: sprite.to_u32() })
+    }
     let scene = ui.Scene.open<Msg>(4096, 332.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)
@@ -33,8 +37,52 @@ test "terrain tiles select a material without queuing a change or exposing gener
     let materials = structure.landscape_materials()
     for i in 0..materials.len() {
         let id = panel.child("material-row-${i / 4}").child("material-${materials[i]}").child("choice")
+        let tile = panel.child("material-row-${i / 4}").child("material-${materials[i]}")
         assert scene.rect_of(id).is_some()
-        if materials[i] == "sand" { road_controls_tap(mut scene, mut app, id)? }
+        assert scene.rect_of(tile.child("thumbnail")).is_some()
+        assert scene.a11y.speak(id).contains("Material: ${materials[i]}")
+        if materials[i] == "sand" { road_controls_tap(mut scene, mut app, tile.child("thumbnail"))? }
     }
     assert text(app.state.draft, "Material") == "sand" && !dirty(app.state)
+    road_controls_frame(mut scene, app, mut host)
+    let sand = panel.child("material-row-0").child("material-sand").child("choice")
+    assert scene.a11y.speak(sand).contains("✓ sand")
+}
+
+test "asset preview pixels preserve the saved part colors and layout" {
+    let rgba = asset_thumbnail(structure.Asset {
+        id: "asset:sample", name: "Sample", version: "1", kind: "group", origin: "manual", width: 2, height: 1,
+        parts: [
+            structure.Piece { id: "left", kind: "floor", x: 0, y: 0, width: 1, height: 1, color: "cc3344" },
+            structure.Piece { id: "right", kind: "wall", x: 1, y: 0, width: 1, height: 1, color: "3355cc" },
+        ],
+    })
+    assert rgba.len() == 64 * 64 * 4
+    let left = (20 * 64 + 12) * 4
+    let right = (20 * 64 + 48) * 4
+    assert rgba[left] == 0xcc && rgba[left + 1] == 0x33 && rgba[left + 2] == 0x44 && rgba[left + 3] == 255
+    assert rgba[right] == 0x33 && rgba[right + 1] == 0x55 && rgba[right + 2] == 0xcc && rgba[right + 3] == 255
+}
+
+test "asset catalog previews keep an accessible keyboard action and clickable image" {
+    let app = RoadControls { state: open(), client: road_client()? }
+    let ctx = road_controls_context()
+    refresh(mut app.state, app.client, ctx)
+    let _ = update(mut app.state, mut app.client, ctx, .Page("Sites"))?
+    let _ = update(mut app.state, mut app.client, ctx, .Tool("Find assets"))?
+    app.state.hits = .Some(structure.Candidates { candidates: [structure.Candidate {
+        id: "asset:hall", name: "Hall", version: "1", kind: "group", origin: "manual", uncertain: false,
+        permission: "campaign", width: 8, height: 6, fits: true, editable: true, entrance: true, r#match: true,
+    }] })
+    app.state.assetThumbnails.insert(asset_thumbnail_key("asset:hall", "1"), ui.ImageId { raw: 1 })
+    let scene = ui.Scene.open<Msg>(4096, 332.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    road_controls_frame(mut scene, app, mut host)
+    let card = road_controls_content("Sites", "Find assets").child("asset-asset:hall")
+    assert scene.rect_of(card.child("thumbnail")).is_some()
+    assert scene.a11y.speak(card.child("details").child("asset:hall")).contains("Place this copy")
+    road_controls_tap(mut scene, mut app, card.child("details").child("asset:hall"))?
+    assert text(app.state.draft, "Asset") == "asset:hall"
 }

@@ -178,6 +178,7 @@ priv fn release_capture(mut s: State) {
     s.gesture = Gesture {}
     clear_transient_overlay(mut s)
     s.measure = MeasureState { kind: s.measure.kind }
+    rollback_template_drag(mut s)
     s.layers.drag = Organizing {}
     s.layers.hover = .None
     s.layers.choosingTexture = false

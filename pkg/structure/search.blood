@@ -26,7 +26,7 @@ priv fn find(cache: Map<str, contract.Row>, q: Search) -> Candidates fails { con
         let a = load<Asset>(cache, id)?
         if !a.name.contains(q.query) { continue }
         let kinds: Set<str> = Set.new()
-        for p in a.parts { let _ = kinds.insert(p.kind.clone()) }
+        for p in a.parts.clone() { let _ = kinds.insert(p.kind.clone()) }
         let matched = q.need.is_empty() || kinds.contains(q.need)
         if q.need.is_empty() {
             for need in brief.site.need {
@@ -34,10 +34,10 @@ priv fn find(cache: Map<str, contract.Row>, q: Search) -> Candidates fails { con
             }
         }
         hits.push(Candidate {
-            id: id.clone(), name: a.name, version: a.version, editable: a.kind != "stamp", kind: a.kind,
-            origin: a.origin, uncertain: a.uncertain, permission: a.permission, width: a.width, height: a.height,
+            id: id.clone(), name: a.name.clone(), version: a.version.clone(), editable: a.kind != "stamp", kind: a.kind.clone(),
+            origin: a.origin.clone(), uncertain: a.uncertain, permission: a.permission.clone(), width: a.width, height: a.height,
             entrance: kinds.contains("door"), fits: a.width <= brief.site.width && a.height <= brief.site.height,
-            r#match: matched,
+            r#match: matched, preview: .Some(a),
         })
     }
     hits.sort_by { a, b =>

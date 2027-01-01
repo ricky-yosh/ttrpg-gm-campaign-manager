@@ -43,6 +43,15 @@ test "dense road captures are spatially thinned and preserve the exact endpoints
     assert sampled[4].x >= 48 && sampled[4].x <= 51
 }
 
+test "road sampling reserves enough interior points after a long final segment" {
+    let points: Vec<maps.Point> = [
+        maps.Point { x: 0, y: 0 }, maps.Point { x: 1, y: 0 }, maps.Point { x: 2, y: 0 },
+        maps.Point { x: 3, y: 0 }, maps.Point { x: 1000, y: 0 },
+    ]
+    let sampled = bounded_road_points(points.clone(), points.len())
+    assert sampled == points
+}
+
 test "dense road preview and released geometry use the same bounded path" {
     let c = road_client()?
     let s = open()
