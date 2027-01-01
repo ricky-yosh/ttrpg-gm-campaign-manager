@@ -80,7 +80,10 @@ priv fn number(f: Form, key: str, mut bad: Map<str, str>) -> u64 {
 priv fn decimal(f: Form, key: str, mut bad: Map<str, str>) -> f64 {
     let text = value(f, key).trim()
     if text.is_empty() { return 0.0 }
-    let parsed = std.num.parse_f64(text) catch { std.Malformed { .. } => 0.0 }
+    let .Ok(parsed) = try std.num.parse_f64(text) else {
+        bad.insert(key.clone(), text)
+        return 0.0
+    }
     if !std.f64.is_finite(parsed) || parsed < 0.0 {
         bad.insert(key.clone(), text)
         return 0.0

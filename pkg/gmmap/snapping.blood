@@ -7,7 +7,10 @@ priv fn toggle_snap(mut s: State, mut c: client.State, ctx: gmview.Context) -> g
     if !s.pending.method.is_empty() || !s.layers.form.method.is_empty() || s.gesture.active {
         fail contract.Problem { kind: "owner.busy" }
     }
-    if !s.board.parts.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+    if structure.attached(c.cache.rows, s.board.id) {
+        s.status = "Snap is locked while this map has an attached scene."
+        return .None
+    }
     if client.has_draft(c, s.board.id) { fail contract.Problem { kind: "conflict.version" } }
     let next = s.board.map.clone()
     next.snap = !next.snap

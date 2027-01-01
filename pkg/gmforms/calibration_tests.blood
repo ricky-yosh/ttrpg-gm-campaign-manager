@@ -1,0 +1,10 @@
+namespace gmforms;
+
+test "malformed map calibration stays editable through draft round trips" {
+    let base = contract.Row { id: "map:m" }
+    let form = load_map(base, "null")?
+    form.fields.insert("distancePerGrid", lines("two"))
+    let restored = load_map(base, map_body(form))?
+    assert value(restored, "distancePerGrid") == "two"
+    assert !map_requirement(restored).is_empty()
+}

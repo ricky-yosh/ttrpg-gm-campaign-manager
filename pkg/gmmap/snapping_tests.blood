@@ -15,8 +15,9 @@ test "snap toggle saves one version guarded map update and preserves map setting
 
 test "snap toggle refuses attached structure and a conflicting map draft" {
     let attached = fixture()?
-    attached.s.board.parts.push(structure.Part { x: 0, y: 0, width: 1, height: 1, color: "#000000", kind: "wall" })
-    assert (try toggle_snap(mut attached.s, mut attached.c, attached.ctx)).is_err()
+    put(mut attached.c.cache.rows, "scene:m", structure.Scene { map: "map:m" })
+    assert toggle_snap(mut attached.s, mut attached.c, attached.ctx)? is .None
+    assert attached.s.status.contains("locked")
     assert attached.c.cache.cursor == 1 && attached.c.drafts.is_empty()
 
     let draft = fixture()?
