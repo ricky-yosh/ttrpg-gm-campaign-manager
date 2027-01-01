@@ -78,7 +78,8 @@ priv fn street_side(street: Street, sideIndex: u64) -> str {
 priv fn street_position(point: roads.Point, from: roads.Point, to: roads.Point, side: str, roadWidth: u64) -> (u64, u64) {
     let dx = to.x.to_i64() - from.x.to_i64()
     let dy = to.y.to_i64() - from.y.to_i64()
-    let halfRoad = ((roadWidth - 1) / 2 + 1).to_i64()
+    let halfRoad = (roadWidth / 2 + 1).to_i64()
+    let curbAndLamp = 2
     let left = side == "left"
     let absDx = if dx < 0 { -dx } else { dx }
     let absDy = if dy < 0 { -dy } else { dy }
@@ -86,12 +87,12 @@ priv fn street_position(point: roads.Point, from: roads.Point, to: roads.Point, 
         if absDx >= absDy {
             let sign = if dx >= 0 { 1 } else { -1 }
             let direction = if left { -sign } else { sign }
-            let y = point.y.to_i64() + direction * (halfRoad + if direction < 0 { STREET_HEIGHT.to_i64() } else { 0 })
+            let y = point.y.to_i64() + direction * (halfRoad + curbAndLamp + if direction < 0 { STREET_HEIGHT.to_i64() - 1 } else { 0 })
             (if point.x >= (STREET_WIDTH - 1) / 2 { point.x - (STREET_WIDTH - 1) / 2 } else { STREET_OUTSIDE }, if y < 0 { STREET_OUTSIDE } else { y.to_u64() })
         } else {
             let sign = if dy >= 0 { 1 } else { -1 }
             let direction = if left { sign } else { -sign }
-            let x = point.x.to_i64() + direction * (halfRoad + if direction < 0 { STREET_WIDTH.to_i64() } else { 0 })
+            let x = point.x.to_i64() + direction * (halfRoad + curbAndLamp + if direction < 0 { STREET_WIDTH.to_i64() - 1 } else { 0 })
             (if x < 0 { STREET_OUTSIDE } else { x.to_u64() }, if point.y >= (STREET_HEIGHT - 1) / 2 { point.y - (STREET_HEIGHT - 1) / 2 } else { STREET_OUTSIDE })
         }
     } else {

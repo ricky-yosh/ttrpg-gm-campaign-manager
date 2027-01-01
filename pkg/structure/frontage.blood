@@ -80,7 +80,7 @@ priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Pr
             let _ = scene.frontages.remove(id)
             continue
         }
-        let roadSnapshot = frontage_road_snapshot(scene, street.clone())?
+        let roadSnapshot = frontage_road_snapshot(scene, street)?
         if roadSnapshot == frontage.roadSnapshot && dim.width == frontage.width && dim.height == frontage.height { continue }
         for groupId in frontage.generated.keys_view().to_vec() {
             let _ = scene.groups.remove(groupId)

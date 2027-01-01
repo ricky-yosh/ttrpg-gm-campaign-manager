@@ -1,0 +1,155 @@
+namespace gmauthor;
+
+priv fn village_queue_forest(mut s: State, mut c: client.State, public: str, id: str) fails { contract.Problem } {
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Forest"))?
+    fill(mut s.draft, "Forest", id)
+    fill(mut s.draft, "Seed", "17")
+    fill(mut s.draft, "Density", "100")
+    fill(mut s.draft, "Public", public)
+    stroke(mut s, c, road_context(), [
+        maps.Point { x: 32, y: 28 },
+        maps.Point { x: 124, y: 28 },
+        maps.Point { x: 124, y: 76 },
+        maps.Point { x: 32, y: 76 },
+    ])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+}
+
+priv fn village_queue_atmosphere(mut s: State, mut c: client.State, weather: str) fails { contract.Problem } {
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Atmosphere"))?
+    fill(mut s.draft, "Weather", weather)
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+}
+
+priv fn village_after_scene(comparison: structure.Comparison) -> structure.Scene fails { contract.Problem } {
+    for row in comparison.after {
+        if row.id == "scene:m" { return road_decode<structure.Scene>(row.body)? }
+    }
+    fail road_invalid()
+}
+
+priv fn village_offer(mut plans: structure.Plans, mut s: State, mut c: client.State, fresh: str) -> structure.Offer fails { contract.Problem } {
+    let params = road_request(mut s, mut c, .Propose, "map.propose")?
+    let answer = structure.handle(mut plans, road_role(false), "map.propose", params, c.cache.rows, 100, fresh) {
+        _ => "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }?
+    reply(mut s, gmview.Reply { method: "map.propose", value: answer.clone() })?
+    road_decode<structure.Offer>(answer)?
+}
+
+priv fn village_apply(mut plans: structure.Plans, mut s: State, mut c: client.State, offer: structure.Offer, key: str) fails { contract.Problem } {
+    let context = gmview.Context { map: "map:m", campaign: "town", epoch: "e", generation: 1, nowMs: 103, key: key.clone() }
+    let .Call { method, params, .. } = update(mut s, mut c, context, .Apply {
+        id: offer.id.clone(), version: offer.version.clone(), digest: offer.digest.clone(),
+    })? else { fail road_invalid() }
+    assert method == "map.apply"
+    let committed = structure.apply(plans, road_role(true), params, c.cache.rows, 103)?
+    structure.retire(mut plans, params)
+    assert committed.actor == "human" && committed.key == key
+    assert !committed.rows.is_empty()
+    let .Some(previous) = c.cache.rows.get_view("scene:m") else { fail road_invalid() }
+    let revision = "${contract.version(previous.version)? + 1}"
+    let body = ""
+    let has_scene = false
+    for row in committed.rows {
+        if row.id == "scene:m" { body = row.body.clone(); has_scene = true }
+        c.cache.rows.insert(row.id.clone(), contract.Row { id: row.id.clone(), body: row.body.clone(), version: revision.clone() })
+    }
+    assert has_scene
+    reply(mut s, gmview.Reply { method: "map.apply", value: "{\"key\":\"$key\",\"revision\":\"$revision\",\"versions\":{},\"undoable\":true}" })?
+    refresh(mut s, c, road_context())
+    assert std.json.encode(road_scene(c)?) == body && !dirty(s) && preview(s).is_none()
+}
+
+test "forest and atmosphere are proposed privately and applied only after review" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let before = road_scene(c)?
+    let public_before = structure.public_parts(c.cache.rows, "map:m")?.parts
+
+    village_queue_forest(mut s, mut c, "yes", "northwood")?
+    village_queue_atmosphere(mut s, mut c, "dusk")?
+    assert c.cache.rows.get("scene:m")?.body == std.json.encode(before)
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == public_before
+
+    let offer = village_offer(mut plans, mut s, mut c, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?
+    assert c.cache.rows.get("scene:m")?.body == std.json.encode(before)
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == public_before
+    let comparison = road_review(mut plans, mut s, mut c, offer)?
+    let proposed = village_after_scene(comparison)?
+    let forest = proposed.forests.get("northwood")?
+    assert forest.seed == 17 && forest.density == 100 && forest.visible
+    assert forest.points == [
+        roads.Point { x: 32, y: 28 },
+        roads.Point { x: 124, y: 28 },
+        roads.Point { x: 124, y: 76 },
+        roads.Point { x: 32, y: 76 },
+    ]
+    assert proposed.atmosphere == "dusk"
+
+    village_apply(mut plans, mut s, mut c, offer, "village-forest")?
+    assert road_scene(c)?.forests.contains("northwood") && road_scene(c)?.atmosphere == "dusk"
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts != public_before
+}
+
+test "private forests remain hidden and can be removed through a reviewed proposal" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let public_before = structure.public_parts(c.cache.rows, "map:m")?.parts
+
+    village_queue_forest(mut s, mut c, "no", "hidden-grove")?
+    let create = village_offer(mut plans, mut s, mut c, "dddddddddddddddddddddddddddddddd")?
+    let reviewed = road_review(mut plans, mut s, mut c, create)?
+    let proposed = village_after_scene(reviewed)?
+    assert proposed.forests.get("hidden-grove")?.visible == false
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == public_before
+    village_apply(mut plans, mut s, mut c, create, "village-private")?
+    assert road_scene(c)?.forests.contains("hidden-grove")
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == public_before
+
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Remove forest"))?
+    fill(mut s.draft, "Forest", "hidden-grove")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    assert road_scene(c)?.forests.contains("hidden-grove")
+    let remove = village_offer(mut plans, mut s, mut c, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")?
+    let comparison = road_review(mut plans, mut s, mut c, remove)?
+    assert !village_after_scene(comparison)?.forests.contains("hidden-grove")
+    village_apply(mut plans, mut s, mut c, remove, "village-removal")?
+    assert !road_scene(c)?.forests.contains("hidden-grove")
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == public_before
+}
+
+test "roadside homes stay private until their proposal is reviewed and applied" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let before = road_scene(c)?
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Draw road"))?
+    fill(mut s.draft, "Run", "homes-road")
+    fill(mut s.draft, "Brush", "stone")
+    stroke(mut s, c, road_context(), [maps.Point { x: 70, y: 60 }, maps.Point { x: 140, y: 60 }])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .Tool("Roadside homes"))?
+    fill(mut s.draft, "Street", "homes-east")
+    fill(mut s.draft, "Run", "homes-road")
+    fill(mut s.draft, "Spacing", "18")
+    fill(mut s.draft, "Side", "both")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let raw = s.draft.steps[1].actions[0].get("street") ?? fail road_invalid()
+    let street = road_decode<structure.Street>(std.json.encode(raw))?
+    assert street.id == "homes-east" && street.run == "homes-road" && street.spacing == 18 && street.side == "both"
+    assert std.json.encode(road_scene(c)?) == std.json.encode(before)
+    let offer = village_offer(mut plans, mut s, mut c, "ffffffffffffffffffffffffffffffff")?
+    let comparison = road_review(mut plans, mut s, mut c, offer)?
+    let proposed = village_after_scene(comparison)?
+    assert proposed.groups.contains("homes-east-0")
+    assert std.json.encode(road_scene(c)?) == std.json.encode(before)
+    village_apply(mut plans, mut s, mut c, offer, "village-street")?
+    assert road_scene(c)?.groups.contains("homes-east-0")
+}
