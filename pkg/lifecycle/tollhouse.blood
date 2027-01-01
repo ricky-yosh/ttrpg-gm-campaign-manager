@@ -1,0 +1,97 @@
+namespace lifecycle
+
+priv const TOLLHOUSE_WIDTH: u64 = 640
+priv const TOLLHOUSE_HEIGHT: u64 = 448
+
+priv fn tollhouse_abs(value: i64) -> i64 {
+    if value < 0 { -value } else { value }
+}
+
+priv fn tollhouse_ellipse(x: i64, y: i64, cx: i64, cy: i64, rx: i64, ry: i64) -> bool {
+    let dx = x - cx
+    let dy = y - cy
+    dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry
+}
+
+priv fn tollhouse_map_pixel(x: i64, y: i64) -> [u8; 3] {
+    let grain = (x * 73856093 + y * 19349663 + x * y * 83492791) % 257
+    let outside = x < 32 || x >= 608 || y < 32 || y >= 416
+    let wall = x >= 32 && x < 608 && y >= 32 && y < 416 &&
+        (x < 48 || x >= 592 || y < 48 || y >= 400 ||
+         (x >= 256 && x < 272 && y >= 48 && y < 176) ||
+         (x >= 256 && x < 272 && y >= 272 && y < 400) ||
+         (x >= 272 && x < 352 && y >= 176 && y < 192) ||
+         (x >= 272 && x < 352 && y >= 256 && y < 272) ||
+         (x >= 352 && x < 368 && y >= 48 && y < 176) ||
+         (x >= 352 && x < 368 && y >= 272 && y < 400) ||
+         (x >= 368 && x < 592 && y >= 176 && y < 192) ||
+         (x >= 368 && x < 592 && y >= 256 && y < 272))
+    let floor_tile = x % 32 == 0 || y % 32 == 0
+    let entry_door = x >= 32 && x < 48 && y >= 208 && y < 272
+    let quarters_door = x >= 208 && x < 256 && y >= 160 && y < 176
+    let lantern_door = x >= 352 && x < 400 && y >= 176 && y < 192
+    let passage_door = x >= 272 && x < 352 && y >= 208 && y < 224
+    let barred = passage_door && (x % 16 < 3 || y == 208 || y == 222)
+    let bed = x >= 80 && x < 176 && y >= 64 && y < 128
+    let bed_pillow = x >= 88 && x < 112 && y >= 72 && y < 91
+    let table = tollhouse_ellipse(x, y, 176, 112, 24, 18)
+    let table_ring = table && tollhouse_ellipse(x, y, 176, 112, 20, 14)
+    let desk = x >= 80 && x < 144 && y >= 304 && y < 336
+    let chair = tollhouse_ellipse(x, y, 160, 319, 12, 13)
+    let lantern = tollhouse_ellipse(x, y, 480, 112, 34, 34)
+    let lantern_core = tollhouse_ellipse(x, y, 480, 112, 17, 17)
+    let map_table = tollhouse_ellipse(x, y, 464, 224, 45, 29)
+    let map_paper = x >= 445 && x < 483 && y >= 216 && y < 233
+    let shelf_north = x >= 400 && x < 560 && y >= 64 && y < 80
+    let shelf_south = x >= 400 && x < 560 && y >= 336 && y < 352
+    let barrel = tollhouse_ellipse(x, y, 112, 256, 15, 19) || tollhouse_ellipse(x, y, 160, 256, 15, 19)
+    let stair = x >= 288 && x < 336 && y >= 304 && y < 384
+    let stair_line = stair && (y - 304) % 16 < 3
+    let rug = x >= 96 && x < 192 && y >= 208 && y < 272
+    let rug_edge = rug && (x < 103 || x >= 185 || y < 215 || y >= 265)
+    let window = ((x >= 144 && x < 192) || (x >= 448 && x < 496)) && y >= 32 && y < 48
+    let cracks = (x * 13 + y * 7) % 91 < 2 && !wall
+    if outside { [53, 62, 58] }
+    else if window { if x % 16 < 2 { [74, 117, 119] } else { [113, 171, 169] } }
+    else if barred { [68, 53, 43] }
+    else if entry_door || quarters_door || lantern_door { [102, 67, 46] }
+    else if wall { if (x + y) % 19 < 4 { [109, 103, 82] } else { [138, 127, 98] } }
+    else if lantern_core { [255, 218, 137] }
+    else if lantern { if (x + y) % 7 < 3 { [208, 157, 83] } else { [118, 83, 53] } }
+    else if bed_pillow { [191, 177, 143] }
+    else if bed { if (x - 80) % 12 < 2 { [119, 70, 48] } else { [150, 91, 59] } }
+    else if table_ring { [135, 89, 57] }
+    else if table { [102, 65, 45] }
+    else if desk { if x % 17 < 3 { [105, 66, 45] } else { [144, 93, 57] } }
+    else if chair { [110, 71, 48] }
+    else if map_paper { if (x + y) % 9 < 2 { [190, 176, 137] } else { [222, 207, 163] } }
+    else if map_table { [116, 73, 48] }
+    else if shelf_north || shelf_south { if x % 13 < 3 { [102, 66, 45] } else { [149, 104, 66] } }
+    else if barrel { if x % 7 < 2 { [88, 67, 49] } else { [130, 91, 58] } }
+    else if stair_line { [104, 88, 66] }
+    else if stair { [155, 132, 96] }
+    else if rug_edge { [104, 68, 54] }
+    else if rug { if (x / 12 + y / 12) % 2 == 0 { [137, 84, 64] } else { [157, 100, 72] } }
+    else if floor_tile { [112, 106, 86] }
+    else if cracks { [119, 113, 92] }
+    else if grain < 25 { [153, 143, 112] }
+    else if grain < 65 { [174, 160, 124] }
+    else { [164, 151, 117] }
+}
+
+priv fn tollhouse_map_art() -> Vec<u8> {
+    let image = std.bytes.Bytes.with_capacity(16 + 4 * TOLLHOUSE_WIDTH * TOLLHOUSE_HEIGHT)
+    image.push_str(contract.RGBA_TAG)
+    image.push_u32_be(TOLLHOUSE_WIDTH.to_u32())
+    image.push_u32_be(TOLLHOUSE_HEIGHT.to_u32())
+    for y in 0..TOLLHOUSE_HEIGHT {
+        for x in 0..TOLLHOUSE_WIDTH {
+            let color = tollhouse_map_pixel(x.to_i64(), y.to_i64())
+            image.push_byte(color[0])
+            image.push_byte(color[1])
+            image.push_byte(color[2])
+            image.push_byte(255)
+        }
+    }
+    std.bytes.Bytes.into_vec(move image)
+}

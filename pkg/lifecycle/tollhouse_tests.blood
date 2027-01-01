@@ -1,0 +1,20 @@
+namespace lifecycle
+
+test "Tollhouse map art is an opaque 640 by 448 RGBA raster" {
+    let image = tollhouse_map_art()
+    let source = artwork.inspect(image)?
+    assert source.width == TOLLHOUSE_WIDTH && source.height == TOLLHOUSE_HEIGHT
+    assert source.channels == 4
+    assert image.len() == 16 + 4 * TOLLHOUSE_WIDTH * TOLLHOUSE_HEIGHT
+    for pixel in 0..TOLLHOUSE_WIDTH * TOLLHOUSE_HEIGHT {
+        assert image[16 + pixel * 4 + 3] == 255
+    }
+}
+
+test "Tollhouse map art marks the locked passage and lantern room" {
+    let image = tollhouse_map_art()
+    let passage_bar = 16 + (210 * TOLLHOUSE_WIDTH + 288) * 4
+    let lantern_core = 16 + (112 * TOLLHOUSE_WIDTH + 480) * 4
+    assert image[passage_bar] == 68 && image[passage_bar + 1] == 53 && image[passage_bar + 2] == 43
+    assert image[lantern_core] == 255 && image[lantern_core + 1] == 218 && image[lantern_core + 2] == 137
+}
