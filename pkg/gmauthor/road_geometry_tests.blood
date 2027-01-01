@@ -48,7 +48,7 @@ test "road sampling reserves enough interior points after a long final segment" 
         maps.Point { x: 0, y: 0 }, maps.Point { x: 1, y: 0 }, maps.Point { x: 2, y: 0 },
         maps.Point { x: 3, y: 0 }, maps.Point { x: 1000, y: 0 },
     ]
-    let sampled = maps.sample_path(points.clone(), points.len())
+    let sampled = maps.sample_path(points, points.len())
     assert sampled == points
 }
 
@@ -63,7 +63,7 @@ test "dense road preview and released geometry use the same bounded path" {
     for index in 0..100 {
         captured.push(maps.Point { x: index, y: 40 + index % 3 })
     }
-    let sampled = maps.sample_path(captured.clone(), 32)
+    let sampled = maps.sample_path(captured, 32)
     stroke(mut s, c, road_context(), captured.clone())?
     assert s.draft.points == sampled && sampled.len() == 32
     assert sampled[0] == captured[0] && sampled[sampled.len() - 1] == captured[captured.len() - 1]

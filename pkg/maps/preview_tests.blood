@@ -11,9 +11,9 @@ test "path sampling preserves endpoints, spreads points by travel distance and h
         Point { x: 0, y: 0 }, Point { x: 1, y: 0 }, Point { x: 2, y: 0 },
         Point { x: 3, y: 0 }, Point { x: 1000, y: 0 },
     ]
-    assert sample_path(uneven.clone(), 5) == uneven
-    assert sample_path(uneven.clone(), 1) == [uneven[0]]
-    assert sample_path(uneven.clone(), 0).is_empty()
+    assert sample_path(uneven, 5) == uneven
+    assert sample_path(uneven, 1) == [uneven[0]]
+    assert sample_path(uneven, 0).is_empty()
     let sampled = sample_path(uneven, 4)
     assert sampled.len() == 4 && sampled[0] == Point { x: 0, y: 0 }
     assert sampled[3] == Point { x: 1000, y: 0 }

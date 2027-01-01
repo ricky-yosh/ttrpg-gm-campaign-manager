@@ -77,9 +77,9 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
     let roadDrawing = s.draft.tool == "Draw road" || s.draft.tool == "Curve road" || s.draft.tool == "Reroute"
     if points.len() > 32 && !roadDrawing { fail limit() }
     if s.map != ctx.map || s.generation != ctx.generation || s.current.is_none() || !client.ready(c) { fail stale() }
-    let points = if roadDrawing { maps.sample_path(points, 32) } else { points }
-    let first = points[0]
-    let last = points[points.len() - 1]
+    let captured = if roadDrawing { maps.sample_path(points, 32) } else { points }
+    let first = captured[0]
+    let last = captured[captured.len() - 1]
     if s.draft.tool == "District" {
         if s.pickingRoads {
             pick_district_road(mut s, c, first)?
@@ -134,7 +134,7 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         return
     }
     if tool == "Clear trees" {
-        s.draft.points = points.clone()
+        s.draft.points = captured.clone()
         queue(mut s)?
         return
     }
@@ -185,12 +185,12 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         fill(mut s.draft, "X", "${last.x}")
         fill(mut s.draft, "Y", "${last.y}")
         s.draft.points = [last]
-    } else if (tool == "Forest" || tool == "District" || tool == "Terrain" || tool == "Lake" || relief_tool(tool) && tool != "Cliff" && tool != "Pass") && points.len() == 2 {
+    } else if (tool == "Forest" || tool == "District" || tool == "Terrain" || tool == "Lake" || relief_tool(tool) && tool != "Cliff" && tool != "Pass") && captured.len() == 2 {
         if first.x == last.x || first.y == last.y { fail invalid() }
         s.draft.points = [first, maps.Point { x: last.x, y: first.y }, last, maps.Point { x: first.x, y: last.y }]
     } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" || tool == "District" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || relief_tool(tool) {
-        if points.len() < 2 { fail invalid() }
-        s.draft.points = points.clone()
+        if captured.len() < 2 { fail invalid() }
+        s.draft.points = captured.clone()
         if tool == "District" && first == last { let _ = s.draft.points.pop() ?? fail invalid() }
         if tool == "District" && s.draft.points.len() < 3 { fail invalid() }
         if (tool == "Lake" || tool == "Terrain" || tool == "Coast" || relief_tool(tool) && !boundary_has_width(tool)) && first == last { let _ = s.draft.points.pop() ?? fail invalid() }
@@ -216,7 +216,7 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
             fill(mut s.draft, "X", "$x")
             fill(mut s.draft, "Y", "$y")
         }
-        if area && points.len() > 1 {
+        if area && captured.len() > 1 {
             fill(mut s.draft, "Width", "${std.num.max(first.x, last.x) - p.x + 1}")
             fill(mut s.draft, "Height", "${std.num.max(first.y, last.y) - p.y + 1}")
         }
