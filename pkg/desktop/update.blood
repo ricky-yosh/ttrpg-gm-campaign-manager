@@ -41,17 +41,13 @@ priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     } else if name == "Review map proposals" {
         open_map_plans(mut s, mut cmds)
         command_feedback_set(mut s, if plans(s) { "Opened map proposals." } else { "Map proposals are unavailable." })
-    } else if name is "Records" | "NPCs" | "Notes" {
-        let current = current_destination(s) == name
-        open_destination(mut s, name, mut cmds)
-        let status = if current_destination(s) != name { "$name is unavailable." }
+    } else if name is "Records" | "NPCs" | "Notes" | "Map" | "Puzzles" | "Presenter" {
+        let target = palette_label(name)
+        let current = current_destination(s) == target
+        visit_destination(mut s, target, .Command, mut cmds)
+        let status = if current_destination(s) != target { "$name is unavailable." }
             else if current { "Already in $name." } else { "Opened $name." }
         command_feedback_set(mut s, status)
-    } else if name is "Map" | "Puzzles" | "Presenter" {
-        let page: Pane = if name == "Map" { .Map } else if name == "Puzzles" { .Puzzle } else { .Table }
-        let current = s.tab == page
-        navigate(mut s, page)
-        command_feedback_set(mut s, if current { "Already in $name." } else { "Opened $name." })
     }
 }
 
