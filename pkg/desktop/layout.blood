@@ -28,6 +28,7 @@ priv fn layout_visit(s: State) -> LayoutVisit {
     }
 }
 
+@derive(Copy)
 priv enum MapPanel { Plans, Notes }
 
 priv enum LayoutMsg {
