@@ -79,10 +79,12 @@ test "one workspace hides the top strip while navigation controls the sidebar in
         assert body.x > area.x && body.y > area.y && body.bottom() <= cancel.y && cancel.bottom() < area.bottom()
         assert cancel.right() == body.right() && scene.rect_of(layout_parent(s.active)).is_none()
         for key in ["pause", "blank", "stop"] {
-            let id = root.child("player").child(key)
+            let id = root.child("player").child(key).child("action")
             let .Some(r) = scene.rect_of(id) else { fail mismatch() }
-            assert scene.control(id).is_some() && r.bottom() <= area.y && r.right() <= s.width
-            assert scene.a11y.speak(id).contains(if key == "pause" { "Pause" } else if key == "blank" { "Clear Display" } else { "End Show" })
+            assert scene.control(id).is_some()
+            assert r.bottom() <= area.y
+            assert r.right() <= s.width
+            assert scene.a11y.speak(id).contains(if key == "pause" { "Pause" } else if key == "blank" { "Blackout" } else { "End Show" })
         }
         let spaces = s.layout.tree.spaces.clone()
         let expanded = s.layout.tree.expanded
@@ -556,7 +558,7 @@ test "large text tools scroll to Close and the player safety controls stay above
         let chooser = root.child("arrangement").child("choices")
         let list = chooser.child("list")
         let close = list.child("close")
-        let id = if action == "stop" { root.child("toolbar").child("end-show") } else { root.child("player").child(action) }
+        let id = if action == "stop" { root.child("toolbar").child("end-show") } else { root.child("player").child(action).child("action") }
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let .Some(box) = scene.rect_of(list) else { fail mismatch() }
         let .Some(before) = scene.rect_of(chooser.child("cancel")) else { fail mismatch() }
@@ -571,7 +573,7 @@ test "large text tools scroll to Close and the player safety controls stay above
         assert scene.rect_of(chooser.child("cancel")) == .Some(before)
         let issued = s.serial
         if action == "stop" {
-            activity_click(mut s, mut scene, root.child("player").child("blank"))?
+            activity_click(mut s, mut scene, root.child("player").child("blank").child("action"))?
             assert s.press is .Some(p) && p.action is .Blackout
         }
         activity_click(mut s, mut scene, id)?

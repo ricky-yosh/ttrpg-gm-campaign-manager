@@ -131,7 +131,7 @@ test "UX-57 Focus keeps paused Live, reviewed Next, notices and dirty-close acti
             let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
             assert !canvas_focus(s) && scene.control(query_id()).is_none() && scene.control(cue_id()).is_some()
             for name in ["blank","stop"] {
-                let id = if name == "stop" { root.child("toolbar").child("end-show") } else { player.child(name) }
+                let id = if name == "stop" { root.child("toolbar").child("end-show") } else { player.child(name).child("action") }
                 assert scene.control(id).is_some()
                 let .Some(bounds) = scene.rect_of(id) else { fail mismatch() }
                 assert bounds.x >= 0.0 && bounds.right() <= s.width && bounds.bottom() <= s.height
