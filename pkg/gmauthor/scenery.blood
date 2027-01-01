@@ -71,6 +71,7 @@ priv fn scenery_change(mut s: State, c: client.State, action: str, dx: i64, dy: 
             x: x.to_u64(), y: y.to_u64(), size: p.width, sprite: p.sprite, turns: p.turns,
         }
         let tree = !p.slot.is_empty()
+        if action == "turn" || action == "replace" { change.action = "customize" }
         match action {
             "move" | "lock" => {}
             "remove" => {
@@ -103,6 +104,18 @@ priv fn scenery_change(mut s: State, c: client.State, action: str, dx: i64, dy: 
         }
         append(mut step, "scenery", change)?
     }
+    stage_scenery(mut s, c, move step)?
+}
+
+priv fn restore_scenery(mut s: State, c: client.State, owner: str, slot: str) fails { contract.Problem } {
+    if s.draft.tool != "Select scenery" { fail invalid() }
+    let _ = scenery_parts(s, c)?
+    let step = Step { label: "Restore generated scenery" }
+    append(mut step, "scenery", structure.SceneryEdit { owner: owner.clone(), slot: slot.clone(), action: "reset" })?
+    stage_scenery(mut s, c, move step)?
+}
+
+priv fn stage_scenery(mut s: State, c: client.State, move step: Step) fails { contract.Problem } {
     if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
     let candidate = s.clone()
     candidate.draft.steps.push(step.clone())
@@ -123,6 +136,7 @@ priv fn scenery_panel<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |m
     button(mut v, t, "snap", if s.snapScenery { "Snap: 4 px" } else { "Snap: off" }, send(.Scenery("snap")))
     if s.scenery.is_empty() {
         caption(mut v, t, "Select a tree or rooftop. Drag to move it.")
+        restore_panel(s, t, mut v, send)
         return
     }
     let first = s.scenery[0]
@@ -141,6 +155,7 @@ priv fn scenery_panel<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |m
     button(mut v, t, "duplicate", "Duplicate", send(.Scenery("duplicate")))
     gmstyle.action(mut v, t, "remove", "Delete", gmstyle.Control { role: .Danger, w: .Fill }, send(.Scenery("remove")))
     button(mut v, t, "clear", "Clear selection", send(.Scenery("clear")))
+    restore_panel(s, t, mut v, send)
 }
 
 pub fn selected_scenery(s: State) -> Vec<structure.Part> {

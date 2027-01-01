@@ -105,6 +105,7 @@ pub enum Msg {
     SelectStamp(str)
     TurnStamp
     Scenery(str)
+    RestoreScenery { pub owner: str, pub slot: str }
     StampEligibility
     ClearForest(str)
     ResizeStamp(bool)

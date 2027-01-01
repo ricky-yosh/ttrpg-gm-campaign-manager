@@ -67,3 +67,26 @@ test "an illustrated forest preview updates from the inspector without creating 
     assert s.pending.is_none() && s.draft.steps.is_empty()
     paint(s, c)
 }
+
+test "a private building cannot cut a revealing hole in a public forest" {
+    let c = woodland_client()?
+    let .Some(row) = c.cache.rows.remove("scene:m") else { fail invalid() }
+    let scene = road_decode<structure.Scene>(row.body)?
+    let .Some(plot) = scene.forests.remove("grove") else { fail invalid() }
+    plot.visible = true
+    scene.forests.insert("grove", move plot)
+    row.body = std.json.encode(scene)
+    c.cache.rows.insert("scene:m", row.clone())
+    let before = structure.public_parts(c.cache.rows, "map:m")?.parts
+    assert !before.is_empty()
+    for tree in before { assert tree.owner.is_empty() && tree.slot.is_empty() }
+    let first = before[0]
+    scene.stamps.insert("secret", structure.Stamp {
+        id: "secret", x: first.x, y: first.y, size: first.width, sprite: 17, turns: 0,
+    })
+    row.body = std.json.encode(scene)
+    c.cache.rows.insert("scene:m", move row)
+    let privateParts = structure.gm_parts(c.cache.rows, "map:m")?
+    assert !(privateParts.any { p => p.kind == "tree" && p.x == first.x && p.y == first.y })
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == before
+}

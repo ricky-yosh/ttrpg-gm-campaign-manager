@@ -1,0 +1,21 @@
+namespace gmauthor;
+
+priv fn restore_panel<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let .Some(scene) = s.scene else { return }
+    for forest in scene.forests.values_view() {
+        for slot in forest.overrides.keys_view() {
+            let .Some(override) = forest.overrides.get_view(slot) else { continue }
+            if !override.removed { continue }
+            button(mut v, t, "restore-tree-${forest.id}-${slot}",
+                "Restore tree · ${forest.id} · $slot",
+                send(.RestoreScenery { owner: forest.id.clone(), slot: slot.clone() }))
+        }
+    }
+    for frontage in scene.frontages.values_view() {
+        for slot in frontage.slots.values_view() {
+            if slot.state != "suppressed" { continue }
+            button(mut v, t, "restore-home-${slot.group}", "Restore roadside home · ${slot.group}",
+                send(.RestoreScenery { owner: slot.group.clone(), slot: "" }))
+        }
+    }
+}

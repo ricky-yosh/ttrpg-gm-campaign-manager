@@ -211,14 +211,17 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             record_base(mut s)
         }
         .Scenery(action) => scenery_action(mut s, c, action)?,
+        .RestoreScenery { owner, slot } => restore_scenery(mut s, c, owner, slot)?,
         .Pick { group, part } => pick(mut s, group, part)?
         .Queue => queue(mut s)?
         .Drop => {
             let _ = s.draft.steps.pop() ?? fail invalid()
+            s.scenery.clear()
             s.draft.serial += 1
             if s.draft.steps.is_empty() { s.draft.baseMap = "" }
         }
         .Discard => {
+            s.scenery.clear()
             s.draft.steps.clear()
             s.draft.points.clear()
             s.draft.fields.clear()

@@ -313,14 +313,20 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
     }
     for at in 0..names.len() {
         let id = names[at]
-        if d.tool == "Forest" && (id == "Tree size" || id == "Variation") {
-            let label = if id == "Tree size" { "Tree size · ${text(d, id)}" } else { "Variation · ${text(d, id)}%" }
+        if d.tool == "Forest" && (id == "Tree size" || id == "Variation" || id == "Density") {
+            let label = match id {
+                "Tree size" => "Tree size · ${text(d, id)}",
+                "Density" => "Tree density · ${text(d, id)}%",
+                _ => "Variation · ${text(d, id)}%",
+            }
             gmstyle.text(mut v, t, "label-$id", label, .RowTitle)
-            let value = contract.version(text(d, id)) ?? if id == "Tree size" { 7 } else { 40 }
-            let width = std.f32.clamp(220.0 * t.scale, 120.0 * t.scale, 260.0 * t.scale)
+            let default = if id == "Tree size" { 7 } else if id == "Density" { 60 } else { 40 }
+            let value = contract.version(text(d, id)) ?? default
+            let low = if id == "Tree size" { 2 } else if id == "Density" { 1 } else { 0 }
+            let high = if id == "Tree size" { 256 } else { 100 }
+            let width = 192.0 * t.scale
             v.scope("slider-$id", { move n: u64 => send(.Choose { id: id.clone(), value: "${n}" }) }) { mut child =>
-                gmstyle.integer_slider(mut child, t, "track", label, value,
-                    if id == "Tree size" { 2 } else { 0 }, if id == "Tree size" { 256 } else { 100 }, width)
+                gmstyle.integer_slider(mut child, t, "track", label, value, low, high, width)
             }
             continue
         }
