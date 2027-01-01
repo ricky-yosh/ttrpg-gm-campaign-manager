@@ -77,6 +77,21 @@ priv fn cancel_close_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
+priv fn toggle_map_panel(mut s: State, panel: MapPanel) {
+    match panel {
+        .Notes => {
+            gmmap.cancel(mut s.board)
+            s.notes = !s.notes
+        }
+        .Plans => {
+            let _ = cancel_reversal(mut s)
+            s.authoring = !s.authoring
+            if s.authoring { s.offersAt = 0 }
+            display_plan(mut s)
+        }
+    }
+}
+
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     command_feedback_clear(mut s)
     s.serial += 1
@@ -139,16 +154,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             if command.is_empty() { return }
             run_command(mut s, command, mut cmds)
         }
-        .Notes => {
-            gmmap.cancel(mut s.board)
-            s.notes = !s.notes
-        }
-        .Authoring => {
-            let _ = cancel_reversal(mut s)
-            s.authoring = !s.authoring
-            if s.authoring { s.offersAt = 0 }
-            display_plan(mut s)
-        }
+        .Notes => toggle_map_panel(mut s, .Notes)
+        .Authoring => toggle_map_panel(mut s, .Plans)
         .Changed(info) => {
             if info.focused && !s.focused { s.checking = true }
             if !info.focused {

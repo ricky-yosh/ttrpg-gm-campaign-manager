@@ -205,6 +205,25 @@ priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
     }
 }
 
+priv fn map_panel_owner(s: State, editor: u64) -> bool {
+    editor != 0 && editor == s.active && editor == gmlayout.active(s.layout) && s.tab == .Map &&
+        !s.unavailable && !s.closeAsked && s.askEditor == 0 && s.reverse.is_none()
+}
+
+priv fn map_panel_space(s: State, t: gmstyle.Theme, editor: u64, width: f32) -> f32 {
+    if !map_panel_owner(s, editor) { return 0.0 }
+    let gap = gmstyle.space(.Tight)
+    let panels = 2.0 * (64.0 * t.scale + gap)
+    let minimum = 128.0 * t.scale + 3.0 * (t.control + gap) + 3.0 * gap
+    if width >= minimum + panels { panels } else { 0.0 }
+}
+
+priv fn map_panels_in_menu(s: State, t: gmstyle.Theme, editor: u64) -> bool {
+    if !map_panel_owner(s, editor) { return false }
+    let .Some(body) = layout_bounds(s, editor) else { return false }
+    map_panel_space(s, t, editor, body.w) == 0.0 || body.h == 0.0
+}
+
 priv fn layout_compact(t: gmstyle.Theme, r: gmlayout.Rect) -> bool {
     let gap = gmstyle.space(.Tight)
     r.w < 3.0 * (t.control + gap) + 3.0 * gap + 64.0 * t.scale || r.h < layout_header(t)
@@ -214,7 +233,7 @@ priv fn layout_before(s: State, t: gmstyle.Theme, id: u64, r: gmlayout.Rect, x: 
     if layout_compact(t, r) { return 0 }
     for p in s.layout.tree.panes {
         if p.id != id { continue }
-        let strip = layout_strip(p, t, r.w)
+        let strip = layout_strip(p, t, r.w - map_panel_space(s, t, p.active, r.w))
         for i in strip.first..strip.first + strip.count {
             if x < r.x + gmstyle.space(.Tight) + (0.5 + (i - strip.first).to_f32()) * strip.width {
                 return p.tabs[i].editor
@@ -304,7 +323,8 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         v.end(move row)
         return
     }
-    let strip = layout_strip(p, t, r.w)
+    let panels = map_panel_space(s, t, active, r.w)
+    let strip = layout_strip(p, t, r.w - panels)
     if active != 0 && strip.count > 0 { tab_surface(mut v, t, strip, current) }
     let entries: Vec<LayoutItem> = []
     for i in strip.first..strip.first + strip.count {
@@ -313,6 +333,16 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
     }
     gmstyle.icon(mut v, t, "new", "plus", "New tab", false, t.control, .Layout(.Menu(.NewTab(p.id))))
     v.space()
+    if panels > 0.0 {
+        let origin = ticket(s, 1, active)
+        let option = gmstyle.Control { role: .Tab, w: .Fixed(panels * 0.5 - gap), h: .Fixed(t.control) }
+        gmstyle.action(mut v, t, "plans", "Design", gmstyle.Control {
+            name: "Map design", selected: plans(s), ..option
+        }, .Native(origin, .Authoring))
+        gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control {
+            name: "Map notes", selected: notes(s), ..option
+        }, .Native(origin, .Notes))
+    }
     if strip.count < p.tabs.len() {
         let label = "${p.tabs.len() - strip.count} more"
         overflow_button(mut v, t, "more", strip.overflow, label, "$label · All ${p.tabs.len()} tabs", .Tabs(p.id))
@@ -322,7 +352,7 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         let max = s.layout.maximized != 0
         let symbol = if max { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }
         let title = if max { "Restore Layout" } else { "Maximize" }
-        let room = r.w - 2.0 * gap - strip.width * strip.count.to_f32() - 2.0 * t.control - 3.0 * gap
+        let room = r.w - panels - 2.0 * gap - strip.width * strip.count.to_f32() - 2.0 * t.control - 3.0 * gap
         let caption = v.measure_text(title, gmstyle.appearance(t,.Link).font) + 2.0 * t.gap + gap
         if max && room >= caption {
             let box = v.open_stack("max",ui.Box.fixed(caption,t.control))

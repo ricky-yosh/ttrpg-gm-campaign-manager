@@ -26,7 +26,7 @@ priv fn plan_walk() -> Vec<WalkPhase> {
     let records = records_root()
     let note = records.child("session:twelve").child("body").child("text").child("line/0")
     let status = ui.key("root").child("status")
-    let plans = status.child("plans")
+    let plans = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("plans")
     let confirm = status.child("confirm")
     let cancel = status.child("cancel")
     [

@@ -48,6 +48,10 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 let max = s.layout.maximized != 0
                 layout_action(mut v, rows, "max", if max { "Restore Layout" } else { "Maximize" }, .Maximize(!max))
                 layout_action(mut v, rows, "focus", if s.layout.focus { "Exit Focus mode" } else { "Focus mode" }, .Focus)
+                if map_panels_in_menu(s, t, editor) {
+                    layout_action(mut v, rows, "plans", if plans(s) { "Hide map design" } else { "Show map design" }, .MapPanel(.Plans))
+                    layout_action(mut v, rows, "notes", if notes(s) { "Hide map notes" } else { "Show map notes" }, .MapPanel(.Notes))
+                }
                 gmstyle.divider(mut v, t, "work")
                 let pane = gmlayout.current_pane(s.layout)
                 layout_action(mut v, rows, "new", "New tab", .Menu(.NewTab(pane)))

@@ -135,7 +135,7 @@ priv fn proposal_panel(s: State, forms: gmforms.State, t: gmstyle.Theme, p: Prop
             gmstyle.action(mut v, t, "plans", "Open map plans", gmstyle.Control { role: .Link, disabled: busy },
                 .Proposal(.MapPlans(list.stamp)))
         } else {
-            gmstyle.text(mut v, t, "plans", "Review map proposals in the main window under Maps → Plans.", .Status)
+            gmstyle.text(mut v, t, "plans", "Review map proposals in the main window under Maps → Design → Plans.", .Status)
         }
         v.end(move body)
         return

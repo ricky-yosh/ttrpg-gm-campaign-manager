@@ -75,10 +75,6 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     if map_return(s, 1, active) {
         gmstyle.button(mut v, t, "back", "Back", .Native(ticket(s, 1, active), .Back))
     }
-    if s.tab == .Map {
-        gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
-        gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
-    }
     let offer = !s.tour.active && tour_available(s)
     if offer {
         draw_tour(s.tour, s.ctx.campaign, s.ctx.epoch, false, false, ui.Size { w: s.width, h: s.height }, t, mut v,
@@ -101,7 +97,7 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         else if !commandMessage.is_empty() { commandMessage }
         else { state_label(s) }
     let occupied = v.measure_text(line, gmstyle.appearance(t, .Status).font) +
-        (if s.tab == .Map { 144.0 * t.scale } else { 0.0 }) +
+        (if map_return(s, 1, active) { 64.0 * t.scale } else { 0.0 }) +
         (if offer { 112.0 * t.scale } else { 0.0 }) +
         (if dismissible(s) { 96.0 * t.scale } else { 0.0 }) + gmstyle.space(.Spread)
     let available = s.width - occupied

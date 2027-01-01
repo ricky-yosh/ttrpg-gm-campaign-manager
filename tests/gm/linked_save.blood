@@ -150,7 +150,7 @@ priv fn map_note_walk() -> Vec<WalkPhase> {
     let root = records_root()
     let note = root.child("note:ferry")
     let text = note.child("body").child("text").child("line/0")
-    let toggle = ui.key("root").child("status").child("notes")
+    let toggle = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("notes")
     [
         WalkPhase { name:"notebook-start", actions:[
             .Until(1), .Click(root.child("browser").child("index").child("note:ferry").child("action")),
