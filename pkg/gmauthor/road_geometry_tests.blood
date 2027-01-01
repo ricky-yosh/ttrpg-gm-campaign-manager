@@ -1,0 +1,48 @@
+namespace gmauthor;
+
+test "direct road defaults use a private dirt brush and stable draft identity" {
+    let s = open()
+    s.draft.tool = "Draw road"
+    s.draft.serial = 7
+    road_defaults(mut s.draft, "v3")
+    assert text(s.draft, "Run") == "road-v3-7"
+    assert text(s.draft, "Surface") == "dirt"
+    assert text(s.draft, "Road width") == "16"
+    assert text(s.draft, "Snap") == "yes"
+    assert text(s.draft, "Shape") == "curve"
+    assert text(s.draft, "Public") == "no"
+
+    s.draft.points = [maps.Point { x: 10, y: 20 }, maps.Point { x: 20, y: 20 }]
+    let step = make_step(s)?
+    assert step.actions.len() >= 3
+    let raw = step.actions[0].get("road") ?? fail invalid()
+    let brush = decode<roads.Op>(std.json.encode(raw))?
+    assert brush.kind == "brush" && brush.id == "path-road-v3-7"
+    assert brush.recipe is .Some(recipe) && recipe.kit == "dirt" && recipe.width == 16
+}
+
+test "road capture sampling keeps endpoints and respects a small action budget" {
+    let points: Vec<maps.Point> = []
+    for index in 0..100 { points.push(maps.Point { x: index, y: index % 7 }) }
+    let sampled = bounded_road_points(points, 5)
+    assert sampled.len() == 5
+    assert sampled[0] == maps.Point { x: 0, y: 0 }
+    assert sampled[4] == maps.Point { x: 99, y: 1 }
+    assert bounded_road_points(points, 0).is_empty()
+}
+
+test "road endpoint snapping selects the nearest non-door junctions within eight pixels" {
+    let scene = structure.Scene { map: "map:m", roads: road_network()? }
+    let s = open()
+    s.draft.tool = "Draw road"
+    fill(mut s.draft, "Snap", "yes")
+    s.draft.points = [maps.Point { x: 3, y: 21 }, maps.Point { x: 42, y: 22 }]
+    road_snap(mut s.draft, scene)
+    assert text(s.draft, "Start node") == "gate"
+    assert text(s.draft, "End node") == "b"
+
+    fill(mut s.draft, "Snap", "no")
+    fill(mut s.draft, "Start node", "manual")
+    road_snap(mut s.draft, scene)
+    assert text(s.draft, "Start node") == "manual"
+}

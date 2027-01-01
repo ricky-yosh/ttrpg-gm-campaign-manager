@@ -165,20 +165,7 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
     }
     if tool == "Move junction" && first != last {
         let .Some(scene) = s.scene else { fail stale() }
-        let closest = ""
-        let distance = 65u64
-        for id in scene.roads.nodes.keys_view() {
-            let .Some(node) = scene.roads.nodes.get_view(id) else { continue }
-            if !node.door.is_empty() { continue }
-            let dx = node.site.x.to_i64() - first.x.to_i64()
-            let dy = node.site.y.to_i64() - first.y.to_i64()
-            let squared = (dx * dx + dy * dy).to_u64()
-            if squared < distance || squared == distance && id < closest {
-                closest = id.clone()
-                distance = squared
-            }
-        }
-        if closest.is_empty() {
+        let .Some(closest) = nearest_road_node(scene, first) else {
             s.notice = "Start the drag on a road junction."
             return
         }
@@ -231,6 +218,10 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
             fill(mut s.draft, "Width", "${std.num.max(first.x, last.x) - p.x + 1}")
             fill(mut s.draft, "Height", "${std.num.max(first.y, last.y) - p.y + 1}")
         }
+    }
+    if tool == "Draw road" {
+        for id in ["Start node", "End node"] { fill(mut s.draft, id, "") }
+        if text(s.draft, "Snap") == "yes" { road_snap(mut s.draft, working_scene(s, c)?) }
     }
     record_base(mut s)
     s.draft.changed = true

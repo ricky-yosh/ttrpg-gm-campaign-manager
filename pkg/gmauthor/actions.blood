@@ -153,6 +153,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.pickingRoads = false
             s.scenery = []
             if name == "District" { start_district(mut s, c)? }
+            if name == "Draw road" { road_defaults(mut s.draft, s.sceneVersion) }
             if name == "Curve road" {
                 for field in ["Brush", "Nodes", "Start node", "End node"] { fill(mut s.draft, field, "") }
                 for field in ["Passage", "Supported", "Locked", "Order", "Level"] { fill(mut s.draft, field, default_text(field)) }

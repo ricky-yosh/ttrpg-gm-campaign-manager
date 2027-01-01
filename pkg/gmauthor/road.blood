@@ -1,5 +1,75 @@
 namespace gmauthor;
 
+priv fn road_defaults(mut d: Draft, sceneVersion: str) {
+    if d.steps.is_empty() { fill(mut d, "Brush", "") }
+    for field in ["Nodes", "Start node", "End node"] { fill(mut d, field, "") }
+    for field in ["Passage", "Supported", "Locked", "Order", "Level"] { fill(mut d, field, default_text(field)) }
+    fill(mut d, "Run", "road-${sceneVersion}-${d.serial}")
+    fill(mut d, "Surface", "dirt")
+    fill(mut d, "Road width", "16")
+    fill(mut d, "Snap", "yes")
+    fill(mut d, "Shape", "curve")
+}
+
+priv fn road_refresh_id(mut d: Draft, sceneVersion: str) {
+    fill(mut d, "Run", "road-${sceneVersion}-${d.serial}")
+}
+
+priv fn road_snap(mut d: Draft, scene: structure.Scene) {
+    if text(d, "Snap") != "yes" || d.points.len() < 2 { return }
+    let first = nearest_road_node(scene, d.points[0])
+    let last = nearest_road_node(scene, d.points[d.points.len() - 1])
+    if first is .Some(id) { fill(mut d, "Start node", id) }
+    if last is .Some(id) { fill(mut d, "End node", id) }
+}
+
+priv fn nearest_road_node(scene: structure.Scene, point: maps.Point) -> Option<str> {
+    let nearest = ""
+    let best = 65u64
+    for id in scene.roads.nodes.keys_view() {
+        let .Some(node) = scene.roads.nodes.get_view(id) else { continue }
+        if !node.door.is_empty() { continue }
+        let dx = node.site.x.to_i64() - point.x.to_i64()
+        let dy = node.site.y.to_i64() - point.y.to_i64()
+        let distance = (dx * dx + dy * dy).to_u64()
+        if distance <= 64 && (distance < best || distance == best && (nearest.is_empty() || id < nearest)) {
+            nearest = id.clone()
+            best = distance
+        }
+    }
+    if nearest.is_empty() { .None } else { .Some(nearest) }
+}
+
+priv fn bounded_road_points(points: Vec<maps.Point>, maximum: u64) -> Vec<maps.Point> {
+    let result: Vec<maps.Point> = []
+    if points.is_empty() || maximum == 0 { return result }
+    let count = std.num.min(points.len(), maximum)
+    if count == 1 { result.push(points[0]); return result }
+    for index in 0..count {
+        let point = points[index * (points.len() - 1) / (count - 1)]
+        if result.is_empty() || result[result.len() - 1] != point { result.push(point) }
+    }
+    result
+}
+
+priv fn road_brush(mut step: Step, d: Draft, run: str) -> str fails { contract.Problem } {
+    let brush = text(d, "Brush").trim()
+    if !brush.is_empty() { return brush }
+    let id = "path-$run"
+    let surface = text(d, "Surface").trim()
+    let kit = if d.tool == "Curve road" { "stone" } else if surface.is_empty() { "dirt" } else { surface }
+    let width = if d.tool == "Draw road" { number(d, "Road width")? } else { 3 }
+    let recipe = roads.Brush { kit, width }
+    if recipe.kit == "dirt" {
+        recipe.stones = ["c69e67", "d1ae77"]
+        recipe.curb = "88613e"
+    }
+    append(mut step, "road", roads.Op {
+        kind: "brush", id: id.clone(), recipe: .Some(recipe),
+    })?
+    id
+}
+
 priv fn access(d: Draft) -> roads.Pass {
     roads.Pass { mode: text(d, "Passage"), supported: yes(d, "Supported"), locked: yes(d, "Locked") }
 }
@@ -10,16 +80,13 @@ priv fn location(d: Draft) -> roads.Point fails { contract.Problem } {
 
 priv fn line(mut step: Step, d: Draft, id: str) -> Vec<str> fails { contract.Problem } {
     if d.points.is_empty() { return values(d, "Nodes") }
-    let points = if d.tool == "Curve road" { curve_points(d.points)? } else { d.points.clone() }
-    if d.tool == "Curve road" {
-        let reserved = step.actions.len() + (if text(d, "Homes") == "none" { 1 } else { 2 })
-        if points.len() + reserved > 64 {
-            let samples: Vec<maps.Point> = []
-            let count = 64 - reserved
-            for index in 0..count { samples.push(points[index * (points.len() - 1) / (count - 1)]) }
-            points = move samples
-        }
-    }
+    let curve = d.tool == "Curve road" || d.tool == "Draw road" && text(d, "Shape") == "curve"
+    let count = if curve { 32u64 } else if d.tool == "Draw road" && text(d, "Shape") == "straight" { 2u64 } else { 63u64 }
+    let captured = bounded_road_points(d.points, count)
+    let points = if curve && (d.tool == "Curve road" || captured.len() > 2) { curve_points(captured)? } else { captured }
+    let reserved = step.actions.len() + (if d.tool == "Curve road" && text(d, "Homes") != "none" { 2 } else { 1 })
+    let points = bounded_road_points(points, 64 - reserved)
+    if points.len() < 2 { fail invalid() }
     let first = text(d, "Start node").trim()
     let last = text(d, "End node").trim()
     if d.tool == "Reroute" && (first.is_empty() || last.is_empty()) { fail invalid() }
@@ -40,12 +107,11 @@ priv fn line(mut step: Step, d: Draft, id: str) -> Vec<str> fails { contract.Pro
 }
 
 priv fn road_step(mut step: Step, d: Draft) fails { contract.Problem } {
-    let brush = text(d, "Brush").trim()
     let run = text(d, "Run").trim()
-    if d.tool == "Curve road" && brush.is_empty() {
-        brush = "path-$run"
-        append(mut step, "road", roads.Op { kind: "brush", id: brush.clone(), recipe: .Some(roads.Brush {}) })?
-    }
+    let brush = text(d, "Brush").trim()
+    let brush = if (d.tool == "Draw road" || d.tool == "Curve road") && brush.is_empty() {
+        road_brush(mut step, d, run)?
+    } else { brush }
     let visible = yes(d, "Public")
     let op = match d.tool {
         "New brush" => roads.Op {
