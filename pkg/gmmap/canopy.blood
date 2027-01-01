@@ -1,0 +1,67 @@
+namespace gmmap;
+
+priv const CANOPY_LIMIT: u64 = 96
+priv const CANOPY_SCAN_LIMIT: u64 = 2048
+priv const CANOPY_PERIOD: u64 = 3200
+pub const CANOPY_FRAME_INTERVAL_MS: u64 = 100
+
+pub fn canopy_frame_due(nowMs: u64, previousMs: u64) -> bool {
+    previousMs == 0 || (nowMs >= previousMs && nowMs - previousMs >= CANOPY_FRAME_INTERVAL_MS)
+}
+
+priv fn canopy_phase(nowMs: u64, index: u64) -> f32 {
+    let step = (nowMs / 100) + index * 7
+    (step % (CANOPY_PERIOD / 100)).to_f32() / (CANOPY_PERIOD / 100).to_f32()
+}
+
+priv fn canopy_visible(at: ui.Rect, c: Camera) -> bool {
+    at.right() > 0.0 && at.bottom() > 0.0 && at.x < c.w && at.y < c.h
+}
+
+pub fn has_visible_canopy(s: State) -> bool {
+    if s.sheet.preview.isolated { return false }
+    let pieces = if s.author is .Some(proposal) { proposal } else { s.board.parts }
+    let t = transform(s.camera, s.board.map)
+    let scanned: u64 = 0
+    for item in pieces {
+        scanned += 1
+        if scanned > CANOPY_SCAN_LIMIT { return false }
+        if item.kind != "tree" { continue }
+        let crown = box(t, item.x.to_f64(), item.y.to_f64(),
+            item.width.to_f64(), item.height.to_f64())
+        if canopy_visible(crown, s.camera) { return true }
+    }
+    false
+}
+
+priv fn canopy<M>(mut v: ui.View<M>, s: State, t: Transform, ctx: gmview.Context) {
+    if !ctx.frame.animated || s.sheet.preview.isolated { return }
+    let pieces = if s.author is .Some(proposal) { proposal } else { s.board.parts }
+    let ink = ui.Color.srgb(229, 246, 176, 0.19)
+    let drawn: u64 = 0
+    let index: u64 = 0
+    let scanned: u64 = 0
+    for item in pieces {
+        scanned += 1
+        if scanned > CANOPY_SCAN_LIMIT { return }
+        if item.kind != "tree" { continue }
+        let crown = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
+        if !canopy_visible(crown, s.camera) { continue }
+        let phase = canopy_phase(ctx.nowMs, index)
+        let x = crown.x + crown.w * (0.2 + 0.6 * phase)
+        let y = crown.y + crown.h * (0.32 + 0.22 * std.f32.sin(phase * 6.283185))
+        let diameter = std.f32.clamp(std.f32.min(crown.w, crown.h) * 0.17, 1.0, 3.0)
+        let at = ui.Rect.new(x - diameter / 2.0, y - diameter / 2.0, diameter, diameter)
+        let _ = v.paint_rect(ui.PaintRect { at, radius: diameter / 2.0, fill: ink })
+        drawn += 1
+        index += 1
+        if drawn >= CANOPY_LIMIT { return }
+    }
+}
+
+test "canopy frames follow the bounded ten frame per second cadence" {
+    assert canopy_frame_due(120, 0)
+    assert !canopy_frame_due(199, 120)
+    assert canopy_frame_due(220, 120)
+    assert !canopy_frame_due(110, 120)
+}
