@@ -57,8 +57,8 @@ priv fn marker_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |
         let label = if shared { "Hide from players" } else { "Show to players" }
         gmstyle.action(mut v, s.theme, "player-visibility", label, gmstyle.Control {
             w: .Fill, disabled: !shared && visibility != "Eligible for player view",
-            name: if shared { "Prepare to hide this token from players" }
-                else if visibility == "Eligible for player view" { "Prepare this token to show to players" }
+            name: if shared { "Hide from players · Review before publishing" }
+                else if visibility == "Eligible for player view" { "Show to players · Review before publishing" }
                 else { "Token cannot be shown: $visibility" },
         }, send(.ShareToken(!shared)))
     }

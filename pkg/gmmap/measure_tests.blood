@@ -72,7 +72,7 @@ test "placed templates move resize rotate share and undo without campaign edits"
     assert templates(s)[0].end.x == 150.0 && templates(s)[0].end.y == 100.0
     undo_template(mut s)
     assert templates(s)[0].end.x == 130.0 && templates(s)[0].end.y == 90.0
-    rotate_template(mut s, 15.0)
+    adjust_endpoint(mut s, 15.0, 0.0)
     assert templates(s)[0].end.x != 130.0 && templates(s)[0].shared
     remove_template(mut s, id)
     assert templates(s).is_empty()
@@ -123,7 +123,7 @@ test "Add token requests a private character at the snapped drop point" {
     assert f.c.drafts.is_empty() && f.c.cache.cursor == 1
 }
 
-test "the floating ruler aims a private cone and clears it with Escape" {
+test "a placed cone stays private and survives Escape" {
     let f = fixture()?
     let scene = ui.Scene.open<Msg>(2048, 1100.0, 760.0)
     defer scene.close()

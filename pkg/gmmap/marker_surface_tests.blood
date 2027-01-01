@@ -1,9 +1,5 @@
 namespace gmmap;
 
-priv fn render_marker_controls(f: Fixture, mut v: ui.View<Msg>) {
-    marker_controls(f.s, f.c, mut v, { move msg => move msg })
-}
-
 test "marker visibility distinguishes private markers from player eligible markers" {
     let pin = Marker { id: "pin:p", version: "1", point: maps.Point { x: 0, y: 0 }, name: "Pin", hidden: true }
     let token = Marker { id: "token:t", version: "1", point: maps.Point { x: 0, y: 0 }, name: "Token", hidden: false }
@@ -54,20 +50,24 @@ test "the selected token player action follows confirmed scope and fits the cont
 
 test "selected token control changes from Show to Hide only after confirmed scope arrives" {
     let f = fixture()?
-    put(mut f.c.cache.rows, "token:t", maps.Token { map:"map:m", x:1, y:1, label:"Hero", target:"npc:ash" })
+    put(mut f.c.cache.rows, "token:t", maps.Token { map:"map:m", x:1, y:1, hidden:false, label:"Hero", target:"npc:ash" })
     put(mut f.c.cache.rows, "npc:ash", model.Prep { name:"Ash", publicLabel:"Guard" })
     put(mut f.c.cache.rows, "fog:f", maps.Fog { map:"map:m", cells:"ffff" })
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), 1100.0, 760.0)
+    f.s.board.revision = 0
     refresh(mut f.s, f.c, f.ctx)
     f.s.marker = "token:t"
     f.s.markerActions = true
     let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
     defer scene.close()
     let host = ui.FakeShell {}
-    let action = ui.key("root").child("marker-controls").child("player-visibility")
-    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render_marker_controls)
-    assert scene.control(action).is_some() && scene.a11y.speak(action).contains("Show to players")
+    assert selected_token_visibility(f.s, f.c) == "Eligible for player view"
+    let action = ui.key("panel").child("notice").child("card").child("marker-controls").child("player-visibility")
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.control(action).is_some()
+    assert scene.a11y.speak(action).contains("Show to players")
     set_player_tokens(mut f.s, ["token:t"])
     scene.invalidate()
-    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render_marker_controls)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.a11y.speak(action).contains("Hide from players")
 }

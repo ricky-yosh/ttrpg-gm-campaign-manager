@@ -312,15 +312,14 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Snap => return toggle_snap(mut s, mut c, ctx)?
         .OpenSelected if s.access == .Ready => return open_selected(s, c)
         .Shape(shape) if s.tool == .Measure => {
-            s.measure.kind = shape
+            rollback_template_drag(mut s)
+            s.measure = MeasureState { kind: shape }
             s.measurePersistent = true
         }
         .Ruler if s.tool == .Measure => {
             s.measurePersistent = false
-            s.measure.kind = .Line
-            s.measure.start = .None
-            s.measure.end = .None
-            s.measure.active = false
+            rollback_template_drag(mut s)
+            s.measure = MeasureState {}
         }
         .TemplateRemove(id) => remove_template(mut s, id)
         .TemplateUndo => undo_template(mut s)

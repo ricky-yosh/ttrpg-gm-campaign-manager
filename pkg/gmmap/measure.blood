@@ -41,33 +41,30 @@ priv fn selected_template_index(s: State) -> Option<u64> {
     .None
 }
 
+priv fn edit_template(mut s: State, i: u64, next: CombatTemplate) {
+    if !inside(s.board.map, next.start) || !inside(s.board.map, next.end) { return }
+    save_template_undo(mut s)
+    s.templates[i] = next
+}
+
 priv fn translate_template(mut s: State, dx: f64, dy: f64) {
     let .Some(i) = selected_template_index(s) else { return }
-    save_template_undo(mut s)
-    s.templates[i].start.x += dx
-    s.templates[i].start.y += dy
-    s.templates[i].end.x += dx
-    s.templates[i].end.y += dy
+    let next = s.templates[i]
+    next.start.x += dx
+    next.start.y += dy
+    next.end.x += dx
+    next.end.y += dy
+    edit_template(mut s, i, next)
 }
 
-priv fn rotate_template(mut s: State, degrees: f64) {
+priv fn adjust_endpoint(mut s: State, degrees: f64, amount: f64) {
     let .Some(i) = selected_template_index(s) else { return }
-    save_template_undo(mut s)
-    let template = s.templates[i]
-    let angle = std.f64.atan2(template.end.y - template.start.y, template.end.x - template.start.x) + degrees * std.f64.PI / 180.0
-    let radius = measure_length(template.start, template.end)
-    s.templates[i].end.x = template.start.x + radius * std.f64.cos(angle)
-    s.templates[i].end.y = template.start.y + radius * std.f64.sin(angle)
-}
-
-priv fn resize_template(mut s: State, amount: f64) {
-    let .Some(i) = selected_template_index(s) else { return }
-    save_template_undo(mut s)
-    let template = s.templates[i]
-    let radius = std.f64.max(1.0, measure_length(template.start, template.end) + amount)
-    let angle = std.f64.atan2(template.end.y - template.start.y, template.end.x - template.start.x)
-    s.templates[i].end.x = template.start.x + radius * std.f64.cos(angle)
-    s.templates[i].end.y = template.start.y + radius * std.f64.sin(angle)
+    let next = s.templates[i]
+    let radius = std.f64.max(1.0, measure_length(next.start, next.end) + amount)
+    let angle = std.f64.atan2(next.end.y - next.start.y, next.end.x - next.start.x) + degrees * std.f64.PI / 180.0
+    next.end.x = next.start.x + radius * std.f64.cos(angle)
+    next.end.y = next.start.y + radius * std.f64.sin(angle)
+    edit_template(mut s, i, next)
 }
 
 priv fn template_hit(s: State, p: maps.Sample, scale: f64) -> Option<(u64, bool)> {
