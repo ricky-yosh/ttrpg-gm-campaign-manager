@@ -28,6 +28,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "move" {
         let op = decode<Move>(raw)?
         let g = group_for(scene, op.group)?
+        detach_frontage(mut scene, op.group)
         if op.part.is_empty() {
             if op.x < 0 || op.y < 0 { fail invalid() }
             g.x = op.x.to_u64()
@@ -41,6 +42,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "add" {
         let op = decode<Add>(raw)?
         let g = group_for(scene, op.group)?
+        detach_frontage(mut scene, op.group)
         g.parts.push(op.piece)
         scene.groups.insert(op.group, move g)
     } else if action == "swap" {
@@ -48,6 +50,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
         if !ref_id(op.asset, "asset:") { fail invalid() }
         let asset = load<Asset>(cache, op.asset)?
         let g = group_for(scene, op.group)?
+        detach_frontage(mut scene, op.group)
         let i = index_of(g.parts, op.part)?
         if asset.kind != "part" || asset.parts.len() != 1 || asset.parts[0].kind != g.parts[i].kind { fail invalid() }
         g.parts[i].width = asset.parts[0].width
@@ -59,6 +62,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "link" {
         let op = decode<Link>(raw)?
         let g = group_for(scene, op.group)?
+        detach_frontage(mut scene, op.group)
         let i = index_of(g.parts, op.door)?
         if g.parts[i].kind != "door" { fail invalid() }
         if op.hall.is_empty() {
@@ -70,6 +74,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "reveal" {
         let op = decode<Reveal>(raw)?
         let g = group_for(scene, op.group)?
+        detach_frontage(mut scene, op.group)
         let _ = index_of(g.parts, op.part)?
         if op.visible == g.visible.contains(op.part) { fail invalid() }
         if op.visible {
@@ -81,6 +86,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "remove" {
         let op = decode<Remove>(raw)?
         let g = group_for(scene, op.group)?
+        detach_frontage(mut scene, op.group)
         if op.part.is_empty() {
             if !g.halls.is_empty() { fail invalid() }
             let _ = scene.groups.remove(op.group)
@@ -136,7 +142,7 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
             let asset = if action == "street" {
                 let street = decode<Street>(raw)?
                 let template = street_asset(street)?
-                populate_street(mut scene, street, dim)?
+                attach_frontage(mut scene, street, dim)?
                 template
             } else { decode<Asset>(raw)? }
             validate_asset(asset)?
@@ -169,6 +175,7 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
     }
     let art = layout(scene, dim, false)?
     scene.roads = roads.refit(scene.roads, dim.width, dim.height, art.doors)?
+    refresh_frontages(mut scene, dim)?
     let body = std.json.encode(scene)
     if body.len() > 262144 { fail excess() }
     if body != original {
