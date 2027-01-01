@@ -1,0 +1,16 @@
+fence
+wagon
+crate
+bed
+table
+well
+firepit
+tent
+barrel
+chair
+workbench
+market stall
+chest
+hay bale
+trough
+signpost

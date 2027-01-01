@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+names="$work/names"
+pixels="$work/pixels"
+index=0
+for set in woodland village props; do
+    file="assets/maps/$set"
+    count=0
+    while IFS= read -r name || [[ -n $name ]]; do
+        [[ $name =~ ^[[:alpha:]][[:alpha:][:space:]-]*$ ]]
+        index=$((index+1))
+        printf '        %d => "%s"\n' "$index" "$name" >> "$names"
+        case $set in
+            woodland) xs=(0 312 628 942 1254); ys=(0 310 624 930 1254) ;;
+            village) xs=(0 314 632 942 1264); ys=(0 314 620 920 1264)
+                if ((count >= 12)); then xs=(0 292 641 911 1264); fi ;;
+            props) xs=(0 312 622 947 1261); ys=(0 316 628 948 1247) ;;
+        esac
+        col=$((count%4)); row=$((count/4))
+        crop="$((xs[col+1]-xs[col]))x$((ys[row+1]-ys[row]))+${xs[col]}+${ys[row]}"
+        cell="$work/cell.png"
+        magick "$file.png" -crop "$crop" +repage -resize 62x62 -gravity center -background none -extent 64x64 -channel A -level 3%,100% +channel "$cell"
+        rgba=$(magick "$cell" -alpha on -depth 8 rgba:- | xxd -p | tr -d '\n')
+        [[ ${#rgba} == 32768 ]]
+        printf '        %d => "%s"\n' "$index" "$rgba" >> "$pixels"
+        count=$((count+1))
+    done < "$file.txt"
+    [[ $count == 16 ]]
+done
+{
+    echo 'namespace structure;'
+    for part in name rgba; do
+        echo
+        echo "pub fn sprite_$part(id: u64) -> str {"
+        echo '    match id {'
+        if [[ $part == name ]]; then cat "$names"; else cat "$pixels"; fi
+        echo '        _ => ""'
+        echo '    }'
+        echo '}'
+    done
+} > "$work/sprites.blood"
+cp "$work/sprites.blood" pkg/structure/sprites.blood
