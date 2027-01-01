@@ -230,8 +230,8 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
             let material = if d.tool == "Edit boundary" { text(d, "Boundary material") } else { text(d, "Material") }
             let width = if boundary_has_width(kind) { number(d, "Width")? } else { 0 }
             let relief = if relief_tool(kind) { std.text.lower(kind) } else { "" }
-            let point_count = if width > 0 { 2 } else { 3 }
-            if d.points.len() < point_count { fail invalid() }
+            let minimumPoints = if width > 0 || d.tool == "Coast" { 2 } else { 3 }
+            if d.points.len() < minimumPoints { fail invalid() }
             let captured = if kind == "River" && d.tool != "Edit boundary" { curve_points(d.points)? } else { d.points.clone() }
             let points: Vec<roads.Point> = []
             for point in captured { points.push(roads.Point { x: point.x, y: point.y }) }
