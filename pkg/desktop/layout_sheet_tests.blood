@@ -1,5 +1,19 @@
 namespace desktop;
 
+priv fn edit_sheet_session_field(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, editor: u64) -> ui.Id fails { contract.Problem } {
+    let record = layout_parent(editor).child("workspace").child("forms").child("records").child("session:s")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Activate(record.child("identity").child("tools").child("mode")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let field = record.child("body").child("page").child("prose").child("text").child("line/0")
+    let scroll = record.child("body")
+    let .Some(view) = scene.rect_of(scroll) else { fail mismatch() }
+    let .Some(target) = scene.rect_of(field) else { fail mismatch() }
+    scene.input_with(mut s, .Wheel { x: view.x + 4.0, y: view.y + 4.0, dy: target.y - view.y - 12.0 }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    field
+}
+
 test "a single workspace keeps its strip hidden and exposes New workspace in wide and narrow chrome" {
     for width in [520.0f32, 940.0] {
         let s = chrome_fixture(width, 600.0, 1.0)?
@@ -113,9 +127,8 @@ test "overflow opens a saved tab with its draft intact and Escape returns to the
     let frame = ui.key("root").child("arrangement")
     let tabs = frame.child("heading").index(pane).child("tabs")
     let list = frame.child("choices").child("list")
-    let field = layout_parent(original).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let field = edit_sheet_session_field(mut s, mut scene, mut host, original)?
     scene.input_with(mut s, .Focus(field), command_view, command_input)
     scene.input_with(mut s, .Commit { text: " not sent", composed: false }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
@@ -133,7 +146,7 @@ test "overflow opens a saved tab with its draft intact and Escape returns to the
     scene.input_with(mut s, .Activate(tabs.child("more").child("action")), command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let name = scene.a11y.speak(list.child(tab))
-    assert name.contains("Inn") && name.contains("Unsaved") && name.contains("Records") && !name.contains("not sent")
+    assert name.contains("Inn") && name.contains("Unsaved") && name.contains("All records") && !name.contains("not sent")
     assert scene.focused() == list.child(tab)
     scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
     assert s.arrange.submit.is_some() && s.active != original
@@ -472,7 +485,8 @@ priv fn contextual_sheet(height: f32) needs { routing.Native } fails { contract.
     let area = root.child("arrangement")
     let body = layout_parent(editor)
     let record = body.child("workspace").child("forms").child("records").child("session:s")
-    let field = record.child("body").child("name").child("line/0")
+    let field = edit_sheet_session_field(mut s, mut scene, mut host, editor)?
+    let initialScroll = scene.scroll_of(record.child("body"))
     let save = record.child("status").child("actions").child("save")
     let tools = area.child("heading").index(pane).child("tabs").child("tools").child("action")
     let cmds = ui.Cmds.new<Msg>()
@@ -517,7 +531,7 @@ priv fn contextual_sheet(height: f32) needs { routing.Native } fails { contract.
     scene.input_with(mut s, .Up { x, y }, command_view, command_input)
     scene.input_with(mut s, .Wheel { x, y, dy: 125.0 }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    assert scene.scroll_of(record.child("body")) == 0.0 && s.arrange.panel is .Tools(_)
+    assert scene.scroll_of(record.child("body")) == initialScroll && s.arrange.panel is .Tools(_)
     assert s.layout.tree == tree && s.active == editor && s.c.drafts == draft
     assert_held(s, mut held)
     scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
@@ -587,7 +601,10 @@ test "a primary pane picker leaves a detached editor free to type and compose" {
     let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
     let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
     let old = delayed_control(s, cancel)?
-    let field = mara_body(copy).child("text").child("line/0")
+    let body = mara_body(copy)
+    side.input_with(mut s, .Activate(body.child("mode")), replay_side, command_input)
+    let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+    let field = body.child("text").child("line/0")
     side.input_with(mut s, .Focus(field), replay_side, command_input)
     side.input_with(mut s, .Commit { text: "Side note", composed: false }, replay_side, command_input)
     side.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 3, cursor_end: 6 }, replay_side, command_input)
@@ -644,9 +661,8 @@ test "tab search filters saved captions, protects preedit and cannot activate a 
     let search = sheet.child("filter")
     let list = sheet.child("list")
     let hit = list.child("tab-${row.id}")
-    let field = layout_parent(first).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let field = edit_sheet_session_field(mut s, mut scene, mut host, first)?
     scene.input_with(mut s, .Focus(field), command_view, command_input)
     scene.input_with(mut s, .Commit { text: "Secret", composed: false }, command_view, command_input)
     provide { routing.Native } { remember_origin(mut s, scene, field) }
@@ -733,10 +749,9 @@ test "J2-U.2 workspace sheets leave the same two private panes visible but inert
     let list = root.child("choices").child("list")
     let sidebar = list.child("sidebar")
     let trigger = ui.key("root").child("toolbar").child("identity").child("campaign").child("action")
-    let field = layout_parent(s.active).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
     let second = layout_parent(s.layout.tree.panes[1].active)
     let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let field = edit_sheet_session_field(mut s,mut scene,mut host,s.active)?
     scene.input_with(mut s,.Focus(field),command_view,command_input)
     scene.input_with(mut s,.Commit { text:" still editing", composed:false },command_view,command_input)
     let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)

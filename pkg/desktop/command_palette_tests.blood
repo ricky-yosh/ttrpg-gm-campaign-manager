@@ -48,8 +48,11 @@ test "command palette filters results, moves selection and reports an empty quer
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    let field = layout_parent(s.active).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
+    let record = layout_parent(s.active).child("workspace").child("forms").child("records").child("session:s")
+    let body = record.child("body")
+    scene.input_with(mut s, .Activate(record.child("identity").child("tools").child("mode")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let field = body.child("page").child("prose").child("name").child("line/0")
     scene.input_with(mut s, .Focus(field), command_view, command_input)
     scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
@@ -113,7 +116,7 @@ test "record destinations in the palette reuse sidebar tabs and keep the current
     let drafts = s.c.drafts.clone()
     assert !drafts.is_empty()
     let first = s.active
-    for name in ["NPCs", "Notes", "Records"] {
+    for name in ["NPCs", "Notes", "All records"] {
         s.query.set(name)
         update(mut s, .Run, mut cmds)?
         assert current_destination(s) == name && s.c.drafts == drafts && s.press.is_none()
@@ -123,6 +126,17 @@ test "record destinations in the palette reuse sidebar tabs and keep the current
     }
     assert s.active == first
     assert palette_names(s, "Notes", true).is_empty()
+}
+
+test "record category commands search and open their named sidebar destinations" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    for (name, directory) in [("Sessions", "session"), ("Factions", "faction"), ("Locations", "location"), ("Encounters", "encounter")] {
+        let names = palette_names(s, name.clone(), false)
+        assert names.len() == 1 && names[0] == name
+        run_command(mut s, name.clone(), mut cmds)
+        assert current_destination(s) == name && s.forms.directoryKind == directory
+    }
 }
 
 test "returning from the map, puzzles or presenter restores the same record draft and selection" {
@@ -194,7 +208,7 @@ test "scaled compact commands fit the arrangement and announce arrow selection w
     assert scene.focused() == query_id() && scene.a11y.speak(query_id()).contains("Agent Activity")
     scene.input_with(mut s, .Key { key: .Down }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    assert scene.focused() == query_id() && scene.a11y.speak(query_id()).contains("Records")
+    assert scene.focused() == query_id() && scene.a11y.speak(query_id()).contains("All records")
 }
 
 test "keyboard navigation reveals the highlighted result while the query keeps focus" {

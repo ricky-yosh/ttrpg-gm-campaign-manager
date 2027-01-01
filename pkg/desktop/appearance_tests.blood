@@ -88,6 +88,7 @@ priv fn shown_style(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Style fails { contrac
 
 test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact paused pixels stay private" {
     let s = editor_pair()?
+    let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .Document)?
     let h = hold_display(mut s)?
     let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
     defer scene.close()
@@ -101,7 +102,7 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     let mountedMap = ticket(s, 1, board)
     let records = layout_parent(editor).child("workspace")
     let record = records.child("forms").child("records").child("session:s")
-    let field = record.child("body").child("name").child("line/0")
+    let field = record.child("body").child("page").child("prose").child("name").child("line/0")
     let actions = record.child("status").child("actions")
     let save = actions.child("save")
     let compare = actions.child("compare")
