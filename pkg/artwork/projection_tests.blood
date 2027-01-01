@@ -354,3 +354,18 @@ test "staged maps shade revealed art before opaque fog covers hidden pixels" {
         assert night.dependencies.contains("scene:m")
     }
 }
+
+test "every palette illustration has visible content and a transparent background" {
+    let names: Set<str> = Set.new()
+    for id in 1..49 {
+        let name = structure.sprite_name(id)
+        assert !name.is_empty() && names.insert(name)
+        let bytes = std.text.from_hex(structure.sprite_rgba(id))?
+        assert bytes.len() == 64 * 64 * 4 && bytes[3] == 0
+        let ink: u64 = 0
+        for i in 0..4096 {
+            if bytes[4 * i + 3] > 128 { ink += 1 }
+        }
+        assert ink > 256 && ink < 4096
+    }
+}
