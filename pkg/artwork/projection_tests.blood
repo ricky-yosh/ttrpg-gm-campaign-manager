@@ -111,6 +111,46 @@ test "clipped tree raster matches the same crop from a full render" {
     }
 }
 
+test "illustrated stamps blend alpha and preserve quarter turns in full and clipped renders" {
+    let map = maps.MapRecord { name: "woods", width: 70, height: 70, fogWidth: 70, fogHeight: 70 }
+    let sample = std.text.from_hex(structure.sprite_rgba(1))?
+    let transparent: u64 = 0
+    let colored: u64 = 0
+    for at in 0..64 * 64 {
+        if sample[4 * at + 3] == 0 { transparent += 1 }
+        if sample[4 * at + 3] > 0 { colored += 1 }
+    }
+    assert transparent > 0 && colored > 0
+    let sprite: u64 = 1
+    let normal = Plane { width: 70, height: 70, rgb: Vec.filled(70 * 70 * 3, 0x24) }
+    let turned = Plane { width: 70, height: 70, rgb: Vec.filled(70 * 70 * 3, 0x24) }
+    let asymmetric = false
+    while sprite <= 48 {
+        normal.rgb = Vec.filled(70 * 70 * 3, 0x24)
+        turned.rgb = Vec.filled(70 * 70 * 3, 0x24)
+        let normalPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite }
+        let turnedPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite, turns: 1 }
+        draw_parts(mut normal, map, [normalPart])?
+        draw_parts(mut turned, map, [turnedPart])?
+        if normal.rgb != turned.rgb { asymmetric = true; break }
+        sprite += 1
+    }
+    assert asymmetric
+    sprite = 1
+    let normalPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite }
+    normal.rgb = Vec.filled(70 * 70 * 3, 0x24)
+    draw_parts(mut normal, map, [normalPart.clone()])?
+    let crop = Plane { width: 19, height: 21, rgb: Vec.filled(19 * 21 * 3, 0x24), left: 22, top: 20 }
+    draw_parts(mut crop, map, [normalPart])?
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * normal.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == normal.rgb[fullAt + channel] }
+        }
+    }
+}
+
 test "explicit markers use fixed z-order, no private caption or linked content" {
     provide { Native } {
         let rows = clue()

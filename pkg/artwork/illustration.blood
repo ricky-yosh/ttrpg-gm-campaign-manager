@@ -1,0 +1,21 @@
+namespace artwork;
+
+priv fn illustration(p: structure.Part) -> Vec<u8> fails { contract.Problem } {
+    if p.kind != "illustration" { return [] }
+    if p.width == 0 || p.width != p.height || p.turns > 3 { fail invalid() }
+    let bytes = std.text.from_hex(structure.sprite_rgba(p.sprite)) catch { std.Malformed { .. } => fail invalid() }
+    if bytes.len() != 64 * 64 * 4 { fail invalid() }
+    bytes
+}
+
+priv fn illustration_pixel(sprite: Vec<u8>, p: structure.Part, x: u64, y: u64) -> Linear {
+    let last = p.width - 1
+    let (sx, sy) = match p.turns {
+        1 => (y, last - x)
+        2 => (last - x, last - y)
+        3 => (last - y, x)
+        _ => (x, y)
+    }
+    let at = 4 * ((sy * 64 / p.width) * 64 + sx * 64 / p.width)
+    rgba(sprite[at], sprite[at + 1], sprite[at + 2], sprite[at + 3])
+}

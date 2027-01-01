@@ -193,9 +193,19 @@ priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Pr
         }
         area += p.width * p.height
         if area > 33554432 { fail limit() }
+        let sprite = illustration(p)?
         let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
         for y in p.y..p.y + p.height {
             for x in p.x..p.x + p.width {
+                if p.kind == "illustration" {
+                    let back = 3 * (y * image.width + x)
+                    let result = over(illustration_pixel(sprite, p, x - p.x, y - p.y),
+                        rgba(image.rgb[back], image.rgb[back + 1], image.rgb[back + 2], 255))
+                    image.rgb[back] = srgb(result.r)
+                    image.rgb[back + 1] = srgb(result.g)
+                    image.rgb[back + 2] = srgb(result.b)
+                    continue
+                }
                 if p.kind == "tree" || p.kind == "roof" {
                     let art = if p.kind == "tree" {
                         tree_pixel(color, x - p.x, y - p.y, p.width, p.height)

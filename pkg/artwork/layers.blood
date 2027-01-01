@@ -214,12 +214,15 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
         area += p.width * p.height
         if area > 33554432 { fail limit() }
         if clip.width == 0 || clip.height == 0 { continue }
+        let sprite = illustration(p)?
         let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
         let pixel = rgba(color[0], color[1], color[2], 255)
         for y in clip.y..clip.y + clip.height {
             let start = (y - plane.top) * plane.width + (clip.x - plane.left)
             for col in 0..clip.width {
-                if p.kind == "tree" || p.kind == "roof" {
+                if p.kind == "illustration" {
+                    blend(mut plane, start + col, illustration_pixel(sprite, p, clip.x + col - p.x, y - p.y))
+                } else if p.kind == "tree" || p.kind == "roof" {
                     let localX = clip.x + col - p.x
                     let localY = y - p.y
                     let art = if p.kind == "tree" {
