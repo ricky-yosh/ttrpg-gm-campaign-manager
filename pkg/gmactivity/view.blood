@@ -4,17 +4,30 @@ pub fn focus_id(parent: ui.Id) -> ui.Id {
     parent.child("header").child("actions").child("pin")
 }
 
+priv fn fit_action<M>(mut v: ui.View<M>, t: gmstyle.Theme, label: str) -> f32 {
+    let st = gmstyle.appearance(t, .Button)
+    v.measure_text(label, st.font) + st.pad.left + st.pad.right
+}
+
+priv fn feedback_switch_width<M>(mut v: ui.View<M>, t: gmstyle.Theme, label: str) -> f32 {
+    let st = gmstyle.appearance(t, .List)
+    let rail = ui.kit.SwitchSize.track(ui.kit.COMPACT_SWITCH, 36.0, 11.0).w
+    v.measure_text(label, st.font) + st.pad.left + st.pad.right + rail * t.scale + gmstyle.space(.Related) * t.scale
+}
+
+priv fn settings_copy_minimum(t: gmstyle.Theme) -> f32 {
+    12.0 * gmstyle.appearance(t, .Status).font.size_pt
+}
+
 priv fn feedback<M>(t: gmstyle.Theme, width: f32, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let widest = std.f32.max(
-        fit_switch(mut v, gmstyle.appearance(t, .List), "○ Reduce motion · Off"),
-        fit_switch(mut v, gmstyle.appearance(t, .Selected), "✓ Reduce motion · On"))
+        feedback_switch_width(mut v, t, "Activity cues"),
+        feedback_switch_width(mut v, t, "Reduce motion"))
     let line = if width >= 2.0 * widest + t.gap { v.open_row("feedback", ui.Box.row(t.gap)) }
         else { v.open_col("feedback", ui.Box.col(t.gap)) }
     defer v.end(move line)
-    let cues = if c.follow { "On" } else { "Off" }
-    let motion = if c.reduced { "On" } else { "Off" }
-    gmstyle.switch_control(mut v, t, "follow", "Activity cues · $cues", c.follow, .Quiet, send(.Follow(!c.follow)))
-    gmstyle.switch_control(mut v, t, "motion", "Reduce motion · $motion", c.reduced, .Quiet, send(.Reduced(!c.reduced)))
+    gmstyle.switch_control(mut v, t, "follow", "Activity cues", c.follow, .Quiet, send(.Follow(!c.follow)))
+    gmstyle.switch_control(mut v, t, "motion", "Reduce motion", c.reduced, .Quiet, send(.Reduced(!c.reduced)))
 }
 
 priv fn position(path: client.Movement) -> str {
@@ -153,14 +166,17 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
 }
 
 priv fn history<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    gmstyle.text(mut v, s.theme, "history-title", "History", .RowTitle)
     if (s.confirm is .Some(ask) && ask.which == .Artwork) || (s.active is .Some(job) && job.which == .Artwork) {
+        gmstyle.text(mut v, s.theme, "history-title", "History", .RowTitle)
         gmstyle.text(mut v, s.theme, "separate", "Removing unused artwork leaves Activity, Undo and Redo unchanged.", .Status)
     } else if s.active.is_some() || waiting(s, c) {
+        gmstyle.text(mut v, s.theme, "history-title", "History", .RowTitle)
         gmstyle.text(mut v, s.theme, "pending", "Waiting for the campaign owner.", .Pending)
     } else if !controls(c, ctx) {
+        gmstyle.text(mut v, s.theme, "history-title", "History", .RowTitle)
         gmstyle.text(mut v, s.theme, "offline", "History controls need a current campaign connection.", .Status)
     } else if s.confirm is .Some(request) {
+        gmstyle.text(mut v, s.theme, "history-title", "History", .RowTitle)
         let activity = request.which == .Activity
         if activity {
             gmstyle.text(mut v, s.theme, "warning", "Hide all current Activity for this campaign? Undo and Redo stay available. This cannot securely erase journal data, backups or other copies.", .Conflict)
@@ -172,18 +188,42 @@ priv fn history<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
             if activity { "Confirm Clear Activity" } else { "Confirm Clear Undo/Redo" },
             gmstyle.Control { role: .Danger, w: .Fill }, send(.Confirm(request.which)))
     } else {
+        let activityLabel = "Clear Activity…"
+        let undoLabel = "Clear Undo/Redo…"
+        let activityWidth = fit_action(mut v, s.theme, activityLabel)
+        let undoWidth = fit_action(mut v, s.theme, undoLabel)
+        let titleWidth = fit_action(mut v, s.theme, "History")
+        let gap = gmstyle.space(.Related)
+        let wide = v.width() - 2.0 * gmstyle.space(.Group) >= titleWidth + activityWidth + undoWidth + 2.0 * gap
+        let row = if wide {
+            v.open_row("history-row", ui.Box { w: .Fill, gap, align: .Center })
+        } else {
+            v.open_col("history-row", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
+        }
+        let heading = v.open_col("history-heading", ui.Box { w: .Hug })
+        gmstyle.text(mut v, s.theme, "history-title", "History", .RowTitle)
+        v.end(move heading)
+        let actions = if wide {
+            v.open_row("history-actions", ui.Box { w: .Fill, gap, align: .Center })
+        } else {
+            v.open_col("history-actions", ui.Box { w: .Fill, gap: gmstyle.space(.Related) })
+        }
+        if wide { v.spacer("history-spacer", .Fill, .Fixed { pt: 0.0 }) }
         if available(s, c, ctx, .Activity) {
-            gmstyle.action(mut v, s.theme, "activity", "Clear Activity", gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Ask(.Activity)))
+            gmstyle.action(mut v, s.theme, "activity", activityLabel, gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Ask(.Activity)))
         } else { gmstyle.text(mut v, s.theme, "empty", "No Activity to clear.", .Status) }
-        gmstyle.action(mut v, s.theme, "undo", "Clear Undo/Redo", gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Ask(.Undo)))
+        gmstyle.action(mut v, s.theme, "undo", undoLabel, gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Ask(.Undo)))
+        v.end(move actions)
+        v.end(move row)
     }
 }
 
 priv fn artwork<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    gmstyle.text(mut v, s.theme, "artwork-title", "Artwork", .RowTitle)
     if s.active is .Some(request) && request.which == .Artwork {
+        gmstyle.text(mut v, s.theme, "artwork-title", "Artwork", .RowTitle)
         gmstyle.text(mut v, s.theme, "removing", "Removing unused artwork…", .Pending)
     } else if s.confirm is .Some(request) && request.which == .Artwork {
+        gmstyle.text(mut v, s.theme, "artwork-title", "Artwork", .RowTitle)
         gmstyle.text(mut v, s.theme, "ask", "Permanently remove unused artwork, including unattached uploads?", .Conflict)
         gmstyle.text(mut v, s.theme, "advice", "Save uploads to a map first. You can’t undo this removal.", .Text)
         v.col("artwork-confirm", ui.Box.col(s.theme.gap)) { mut row =>
@@ -192,8 +232,22 @@ priv fn artwork<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
                 gmstyle.Control { role: .Danger, w: .Fill }, send(.Confirm(.Artwork)))
         }
     } else if s.confirm.is_none() && available(s, c, ctx, .Artwork) {
-        gmstyle.action(mut v, s.theme, "artwork", "Remove unused artwork", gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Ask(.Artwork)))
+        let titleWidth = fit_action(mut v, s.theme, "Artwork")
+        let actionWidth = fit_action(mut v, s.theme, "Remove unused artwork…")
+        let wide = v.width() - 2.0 * gmstyle.space(.Group) >= titleWidth + actionWidth + gmstyle.space(.Related)
+        let row = if wide {
+            v.open_row("artwork-row", ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .Center })
+        } else {
+            v.open_col("artwork-row", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
+        }
+        let heading = v.open_col("artwork-heading", ui.Box { w: .Hug })
+        gmstyle.text(mut v, s.theme, "artwork-title", "Artwork", .RowTitle)
+        v.end(move heading)
+        if wide { v.spacer("artwork-spacer", .Fill, .Fixed { pt: 0.0 }) }
+        gmstyle.action(mut v, s.theme, "artwork", "Remove unused artwork…", gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Ask(.Artwork)))
+        v.end(move row)
     } else {
+        gmstyle.text(mut v, s.theme, "artwork-title", "Artwork", .RowTitle)
         gmstyle.text(mut v, s.theme, "locked", "Removal needs a current GM connection with no pending changes.", .Status)
     }
 }
@@ -245,18 +299,50 @@ pub fn settings<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
             reports(s.reports, s.theme, mut body, send)
         } else {
             if !s.notice.is_empty() { gmstyle.text(mut body, s.theme, "notice", s.notice, .Status) }
-            gmstyle.text(mut body, s.theme, "feedback-title", "Activity feedback", .Title)
-            feedback(s.theme, width, c, mut body, send)
-            gmstyle.text(mut body, s.theme, "feedback-info", "Highlight incoming edits without changing how the campaign syncs.", .Status)
-            gmstyle.text(mut body, s.theme, "access-title", "Private CLI access", .Title)
-            gmstyle.text(mut body, s.theme, "access-info", "Review which local tools can read or edit this campaign.", .Status)
-            gmstyle.action(mut body, s.theme, "access", "Manage CLI access",
-                gmstyle.Control { h: .Fixed(s.theme.control), disabled: !controls(c, ctx) || s.active.is_some() }, send(.Access(.Open)))
-            gmstyle.text(mut body, s.theme, "diagnostics-title", "Private diagnostics", .Title)
-            gmstyle.action(mut body, s.theme, "diagnostics", "Copy Diagnostics", gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Reports))
-            gmstyle.text(mut body, s.theme, "cleanup-title", "Campaign cleanup", .Title)
-            history(s, c, ctx, mut body, send)
-            artwork(s, c, ctx, mut body, send)
+            body.col("feedback-section", ui.Box.col(gmstyle.space(.Related))) { mut section =>
+                gmstyle.text(mut section, s.theme, "feedback-title", "Activity feedback", .PanelTitle)
+                feedback(s.theme, width, c, mut section, send)
+                gmstyle.text(mut section, s.theme, "feedback-info", "Highlights incoming edits without changing campaign sync.", .Status)
+            }
+            gmstyle.divider(mut body, s.theme, "feedback-rule")
+            body.col("private-section", ui.Box.col(gmstyle.space(.Related))) { mut section =>
+                gmstyle.text(mut section, s.theme, "private-title", "Private tools", .PanelTitle)
+                let accessAction = fit_action(mut section, s.theme, "Manage access")
+                let diagnosticAction = fit_action(mut section, s.theme, "Review")
+                let minimumCopy = settings_copy_minimum(s.theme)
+                let gap = gmstyle.space(.Group)
+                let accessWide = width >= accessAction + minimumCopy + gap
+                let access = if accessWide {
+                    section.open_row("access-row", ui.Box { w: .Fill, gap, align: .Center })
+                } else {
+                    section.open_col("access-row", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
+                }
+                section.col("access-copy", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) }) { mut copy =>
+                    gmstyle.text(mut copy, s.theme, "access-title", "CLI access", .RowTitle)
+                    gmstyle.text(mut copy, s.theme, "access-info", "Review local tools that can read or edit this campaign.", .Status)
+                }
+                gmstyle.action(mut section, s.theme, "access", "Manage access",
+                    gmstyle.Control { h: .Fixed(s.theme.control), disabled: !controls(c, ctx) || s.active.is_some() }, send(.Access(.Open)))
+                section.end(move access)
+                let diagnosticsWide = width >= diagnosticAction + minimumCopy + gap
+                let diagnostics = if diagnosticsWide {
+                    section.open_row("diagnostics-row", ui.Box { w: .Fill, gap, align: .Center })
+                } else {
+                    section.open_col("diagnostics-row", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
+                }
+                section.col("diagnostics-copy", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) }) { mut copy =>
+                    gmstyle.text(mut copy, s.theme, "diagnostics-title", "Diagnostics", .RowTitle)
+                    gmstyle.text(mut copy, s.theme, "diagnostics-info", "Private failure reports stay on this device.", .Status)
+                }
+                gmstyle.action(mut section, s.theme, "diagnostics", "Review", gmstyle.Control { h: .Fixed(s.theme.control) }, send(.Reports))
+                section.end(move diagnostics)
+            }
+            gmstyle.divider(mut body, s.theme, "private-rule")
+            body.col("cleanup-section", ui.Box.col(gmstyle.space(.Related))) { mut section =>
+                gmstyle.text(mut section, s.theme, "cleanup-title", "Campaign cleanup", .PanelTitle)
+                history(s, c, ctx, mut section, send)
+                artwork(s, c, ctx, mut section, send)
+            }
         }
     }
 }

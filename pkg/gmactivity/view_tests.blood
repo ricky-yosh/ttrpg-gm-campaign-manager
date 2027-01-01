@@ -18,6 +18,10 @@ priv fn settings_view(w: Window, mut v: ui.View<Msg>) {
     settings(w.state, w.c, w.ctx, mut v) { move msg => move msg }
 }
 
+priv fn same_center_y(a: ui.Rect, b: ui.Rect) -> bool {
+    std.f32.abs(a.y + a.h * 0.5 - (b.y + b.h * 0.5)) < 0.5
+}
+
 priv fn input(mut w: Window, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let effect = update(mut w.state, mut w.c, w.ctx, move msg) catch {
         contract.Problem { .. } => { w.rejected = true; return cmds }
@@ -78,20 +82,36 @@ test "Settings leads with clear native feedback switches and puts cleanup below 
     scene.prefer(.Instant)
     let shell = ui.FakeShell {}
     let root = ui.key("settings")
-    let cues = root.child("feedback").child("follow")
-    let motion = root.child("feedback").child("motion")
+    let section = root.child("feedback-section")
+    let cues = section.child("feedback").child("follow")
+    let motion = section.child("feedback").child("motion")
     let _ = scene.step_with(w, mut shell, ui.OutlineText {}, settings_view)
-    let .Some(feedback) = scene.rect_of(root.child("feedback-title")) else { fail stale() }
-    let .Some(access) = scene.rect_of(root.child("access-title")) else { fail stale() }
-    let .Some(diagnostics) = scene.rect_of(root.child("diagnostics-title")) else { fail stale() }
-    let .Some(cleanup) = scene.rect_of(root.child("cleanup-title")) else { fail stale() }
-    let .Some(history) = scene.rect_of(root.child("history-title")) else { fail stale() }
-    let .Some(clearActivity) = scene.rect_of(root.child("activity")) else { fail stale() }
+    let .Some(feedback) = scene.rect_of(section.child("feedback-title")) else { fail stale() }
+    let .Some(access) = scene.rect_of(root.child("private-section").child("access-row").child("access-copy").child("access-title")) else { fail stale() }
+    let .Some(diagnostics) = scene.rect_of(root.child("private-section").child("diagnostics-row").child("diagnostics-copy").child("diagnostics-title")) else { fail stale() }
+    let cleanupSection = root.child("cleanup-section")
+    let .Some(cleanup) = scene.rect_of(cleanupSection.child("cleanup-title")) else { fail stale() }
+    let historyRow = cleanupSection.child("history-row")
+    let .Some(history) = scene.rect_of(historyRow.child("history-heading").child("history-title")) else { fail stale() }
+    let .Some(clearActivity) = scene.rect_of(historyRow.child("history-actions").child("activity")) else { fail stale() }
+    let .Some(clearUndo) = scene.rect_of(historyRow.child("history-actions").child("undo")) else { fail stale() }
+    let artworkRow = cleanupSection.child("artwork-row")
+    let .Some(artwork) = scene.rect_of(artworkRow.child("artwork-heading").child("artwork-title")) else { fail stale() }
+    let .Some(removeArtwork) = scene.rect_of(artworkRow.child("artwork")) else { fail stale() }
     let .Some(cueBox) = scene.rect_of(cues) else { fail stale() }
     let .Some(motionBox) = scene.rect_of(motion) else { fail stale() }
-    assert cueBox.bottom() <= motionBox.y && motionBox.right() <= 340.0
+    assert (cueBox.bottom() <= motionBox.y || cueBox.right() <= motionBox.x) && motionBox.right() <= 340.0
+    assert cueBox.x == feedback.x && clearUndo.right() <= 340.0
     assert feedback.y < access.y && access.y < diagnostics.y && diagnostics.y < cleanup.y
-    assert cleanup.y < history.y && history.y < clearActivity.y
+    assert cleanup.y < history.y && clearActivity.right() <= 340.0 && removeArtwork.right() <= 340.0
+    if same_center_y(history, clearActivity) {
+        assert clearActivity.right() <= clearUndo.x
+    } else {
+        assert clearActivity.y > history.bottom() && clearUndo.y > clearActivity.bottom()
+    }
+    assert same_center_y(artwork, removeArtwork) || removeArtwork.y > artwork.bottom()
+    let .Some(clearRole) = scene.a11y.node(historyRow.child("history-actions").child("activity")) else { fail stale() }
+    assert clearRole.role is .Button
     for (id, name) in [(cues, "Activity cues"), (motion, "Reduce motion")] {
         let .Some(toggle) = scene.a11y.node(id) else { fail stale() }
         assert toggle.role is .Switch && (toggle.flags & ui.CHECKED) == 0
@@ -104,6 +124,83 @@ test "Settings leads with clear native feedback switches and puts cleanup below 
     assert enabled.role is .Switch && (enabled.flags & ui.CHECKED) != 0
     assert scene.a11y.speak(cues).contains("Activity cues") && scene.a11y.speak(cues).contains("On")
     assert w.c.follow && !w.rejected && scene.focused() == cues
+    scene.input_with(mut w, .Activate(historyRow.child("history-actions").child("activity")), settings_view, input)
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, settings_view)
+    let confirmation = cleanupSection.child("history.clearActivity")
+    let .Some(confirmNode) = scene.a11y.node(confirmation) else { fail stale() }
+    let .Some(confirmIndex) = scene.slab.shown.find(confirmation) else { fail stale() }
+    assert scene.slab.shown.style[confirmIndex].color == gmstyle.appearance(w.state.theme, .Danger).color
+    assert confirmNode.role is .Button
+    scene.input_with(mut w, .Activate(cleanupSection.child("cancel")), settings_view, input)
+    assert !w.rejected
+}
+
+test "wide Settings aligns cleanup review actions after their section labels" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    let scene = ui.Scene.open<Msg>(128, 680.0, 720.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, settings_view)
+    let cleanup = ui.key("settings").child("cleanup-section")
+    let history = cleanup.child("history-row")
+    let artwork = cleanup.child("artwork-row")
+    let .Some(historyTitle) = scene.rect_of(history.child("history-heading").child("history-title")) else { fail stale() }
+    let .Some(clearActivity) = scene.rect_of(history.child("history-actions").child("activity")) else { fail stale() }
+    let .Some(clearUndo) = scene.rect_of(history.child("history-actions").child("undo")) else { fail stale() }
+    let .Some(artworkTitle) = scene.rect_of(artwork.child("artwork-heading").child("artwork-title")) else { fail stale() }
+    let .Some(removeArtwork) = scene.rect_of(artwork.child("artwork")) else { fail stale() }
+    assert same_center_y(historyTitle, clearActivity) && same_center_y(clearActivity, clearUndo)
+    assert historyTitle.right() < clearActivity.x && clearActivity.right() <= clearUndo.x
+    assert same_center_y(artworkTitle, removeArtwork) && artworkTitle.right() < removeArtwork.x
+    assert clearUndo.right() <= 680.0 && removeArtwork.right() <= 680.0
+    let .Some(initialRole) = scene.a11y.node(history.child("history-actions").child("activity")) else { fail stale() }
+    assert initialRole.role is .Button
+}
+
+test "narrow Settings stacks cleanup review actions within the panel width" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    let scene = ui.Scene.open<Msg>(128, 220.0, 720.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, settings_view)
+    let cleanup = ui.key("settings").child("cleanup-section")
+    let history = cleanup.child("history-row")
+    let artwork = cleanup.child("artwork-row")
+    let .Some(historyTitle) = scene.rect_of(history.child("history-heading").child("history-title")) else { fail stale() }
+    let .Some(clearActivity) = scene.rect_of(history.child("history-actions").child("activity")) else { fail stale() }
+    let .Some(clearUndo) = scene.rect_of(history.child("history-actions").child("undo")) else { fail stale() }
+    let .Some(artworkTitle) = scene.rect_of(artwork.child("artwork-heading").child("artwork-title")) else { fail stale() }
+    let .Some(removeArtwork) = scene.rect_of(artwork.child("artwork")) else { fail stale() }
+    assert historyTitle.bottom() < clearActivity.y && clearActivity.bottom() < clearUndo.y
+    assert artworkTitle.bottom() < removeArtwork.y
+    assert clearActivity.right() <= 220.0 && clearUndo.right() <= 220.0 && removeArtwork.right() <= 220.0
+}
+
+test "private tool rows stack only when their copy would be too narrow" {
+    for width in [220.0f32, 340.0, 680.0] {
+        let scale = if width == 680.0 { 2.0 } else { 1.0 }
+        let w = Window { state: open(), c: fixture()?, ctx: context() }
+        configure(mut w.state, gmstyle.sea_glass(gmstyle.Preferences { scale }), width, 720.0 * scale)
+        let scene = ui.Scene.open<Msg>(128, width, 720.0 * scale)
+        defer scene.close()
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(w, mut shell, ui.OutlineText {}, settings_view)
+        let root = ui.key("settings").child("private-section")
+        let access = root.child("access-row")
+        let diagnostics = root.child("diagnostics-row")
+        let .Some(accessCopy) = scene.rect_of(access.child("access-copy")) else { fail stale() }
+        let .Some(accessAction) = scene.rect_of(access.child("access")) else { fail stale() }
+        let .Some(diagnosticsCopy) = scene.rect_of(diagnostics.child("diagnostics-copy")) else { fail stale() }
+        let .Some(diagnosticsAction) = scene.rect_of(diagnostics.child("diagnostics")) else { fail stale() }
+        if width == 220.0 {
+            assert !same_center_y(accessCopy, accessAction) && accessAction.y > accessCopy.bottom()
+            assert !same_center_y(diagnosticsCopy, diagnosticsAction) && diagnosticsAction.y > diagnosticsCopy.bottom()
+        } else {
+            assert same_center_y(accessCopy, accessAction) && accessCopy.right() < accessAction.x
+            assert same_center_y(diagnosticsCopy, diagnosticsAction) && diagnosticsCopy.right() < diagnosticsAction.x
+        }
+        assert accessAction.right() <= width && diagnosticsAction.right() <= width
+    }
 }
 
 test "pinned movement feedback uses reserved space only and hidden data cannot return after clear" {
