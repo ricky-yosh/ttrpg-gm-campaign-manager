@@ -449,3 +449,15 @@ test "every palette illustration has visible content and a transparent backgroun
         assert ink > 256 && ink < 4096
     }
 }
+
+test "sprite contact shadows stay below ink when the illustration turns" {
+    let pixels: Vec<u8> = Vec.filled(64 * 64 * 4, 0)
+    pixels[4 * (32 * 64 + 32) + 3] = 255
+    let part = structure.Part { kind: "illustration", x: 0, y: 0, width: 64, height: 64, color: "ffffff", sprite: 49 }
+    assert grounded_sprite(pixels.view_of(), part, 0, 32, 32).a == 65535
+    assert grounded_sprite(pixels.view_of(), part, 0, 32, 33).a > 0
+    assert grounded_sprite(pixels.view_of(), part, 0, 32, 31).a == 0
+    part.turns = 1
+    assert grounded_sprite(pixels.view_of(), part, 0, 31, 33).a > 0
+    assert grounded_sprite(pixels.view_of(), part, 0, 31, 31).a == 0
+}

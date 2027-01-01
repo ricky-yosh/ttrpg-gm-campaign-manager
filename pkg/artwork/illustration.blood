@@ -99,6 +99,16 @@ priv fn illustration_pixel(sprite: [u8], p: structure.Part, level: u64, x: u64, 
     rgba(sprite[at], sprite[at + 1], sprite[at + 2], sprite[at + 3])
 }
 
+priv fn grounded_sprite(sprite: [u8], p: structure.Part, level: u64, x: u64, y: u64) -> Linear {
+    let ink = illustration_pixel(sprite, p, level, x, y)
+    if ink.a == 65535 || y == 0 || p.height < 6 { return ink }
+    let reach = std.num.clamp(p.height / 20, 1, 4)
+    let contact = illustration_pixel(sprite, p, level, x, y - 1).a
+    let cast = if y >= reach { illustration_pixel(sprite, p, level, x, y - reach).a } else { 0 }
+    if contact == 0 && cast == 0 { return ink }
+    over(ink, scale(rgba(19, 30, 33, 76), (contact + cast) / 2))
+}
+
 priv fn mirrored_texture_pixel(sprite: [u8], x: u64, y: u64) -> Linear {
     let u = x % (SPRITE_SIDE * 2)
     let v = y % (SPRITE_SIDE * 2)
