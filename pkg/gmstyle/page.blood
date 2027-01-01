@@ -53,11 +53,11 @@ pub fn reveal_row<M>(mut scene: ui.Scene<M>, panel: ui.Id, target: ui.Id, previo
     let middle = view.y + view.h*0.5
     let .Some(range) = scene.scroll_range(view.x+view.w*0.5,middle) else { return false }
     if range.key != panel.bits || range.most <= 0.0 { return false }
-    let gap = std.f32.max(0.0,std.f32.min(row.h+6.0,(range.height-row.h)*0.5))
+    let gap = std.f32.max(0.0, std.f32.min(row.h + space(.Related), (range.height - row.h) * 0.5))
     let y = middle - range.height*0.5 + gap
     let bottom = middle + range.height*0.5 - gap
     let reverse = scene.rect_of(previous) is .Some(old) && old.y > row.y
-    let shift = if reverse { row.bottom() - (middle+range.height*0.5-2.0) }
+    let shift = if reverse { row.bottom() - (middle + range.height * 0.5 - ui.tokens.BORDER_FOCUS) }
         else if row.y < y { row.y-y } else { std.f32.max(0.0,row.bottom()-bottom) }
     if std.f32.abs(shift) < 0.5 || !scene.eph.scroll_by(panel,shift,range.most,scene.now_ns) { return false }
     scene.scroll_moved = true

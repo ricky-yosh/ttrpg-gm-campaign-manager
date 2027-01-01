@@ -65,7 +65,7 @@ priv fn rule<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) {
 priv fn narrow(s: State) -> bool { detail_width(s) < regular_detail_width(s) }
 
 priv fn actions<M>(s: State, key: str, mut v: ui.View<M>) -> ui.Group {
-    let box = ui.Box { gap: 4.0 }
+    let box = ui.Box { gap: gmstyle.space(.Tight) }
     if narrow(s) { v.open_col(key, box) } else { v.open_row(key, box) }
 }
 

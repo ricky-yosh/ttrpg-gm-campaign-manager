@@ -108,7 +108,7 @@ priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, width: f32, 
     if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Document) }
     if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Section) }
     if space < 140.0 * t.scale && v.measure_text(name, title.font) > space {
-        title.font = ui.Font.sized(gmstyle.appearance(t, .Reading).font.size_pt, title.font.face)
+        title.font = ui.Font { face: title.font.face, ..gmstyle.typeface(t, .Reading) }
     }
     if mark > 0.0 {
         if gmstyle.appearance(t, .Button).hover_bg is .Some(accent) {
