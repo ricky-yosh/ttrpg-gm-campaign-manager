@@ -686,7 +686,7 @@ test "a missing release still allows private inspection of the exact saved row w
     assert !dirty(f.s) && !busy(f.s) && selected(f.s).is_empty() && f.calls.is_empty() && f.c.drafts.is_empty()
 }
 
-test "library keeps actions beside their preset on a wide page and stacks them in a split" {
+test "library groups each preset with its actions and keeps the controls usable in a split" {
     let f = Fixture { c: connected()? }
     refresh(mut f.s, f.c, context())
     let row = ui.key("library").child(puzzle.classic().digest).index(0)
@@ -700,15 +700,41 @@ test "library keeps actions beside their preset on a wide page and stacks them i
         let .Some(setup) = scene.rect_of(row.child("new")) else { assert false; return }
         assert scene.a11y.speak(row.child("start")).contains("Classic")
         assert scene.a11y.speak(row.child("start")).contains("Start private game")
+        assert scene.a11y.speak(row.child("start")).contains("v1")
+        assert scene.a11y.speak(row.child("new")).contains("Customize")
+        let copy = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+        assert copy.contains("Nine Lanterns") && copy.contains("Light all nine lanterns")
+        assert !copy.contains("Nine Lanterns · v1")
+        assert start.w == setup.w
         assert start.h == setup.h && start.h == gmstyle.sea_glass(f.prefs).control
         assert scene.rect_of(ui.key("library").child("installed")).is_none()
         if width > 1000.0 {
-            assert name.x > 200.0 && setup.right() < width - 200.0
+            assert name.x > 200.0 && setup.right() < width - 160.0
             assert name.right() < start.x && start.right() < setup.x
+            assert start.y <= name.y && name.bottom() <= start.bottom()
         } else {
             assert name.bottom() < start.y && start.bottom() < setup.y
             assert start.x > 0.0 && setup.right() < width
         }
     }
+    assert f.calls.is_empty()
+}
+
+test "scaled puzzle presets stack within a narrow pane and retain full size controls" {
+    let f = Fixture { c: connected()?, prefs: gmstyle.Preferences { scale: 1.5 } }
+    refresh(mut f.s, f.c, context())
+    let scene = ui.Scene.open<Msg>(256, 460.0, 1000.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let row = ui.key("library").child(puzzle.classic().digest).index(0)
+    let .Some(name) = scene.rect_of(row.child("preset")) else { assert false; return }
+    let .Some(start) = scene.rect_of(row.child("start")) else { assert false; return }
+    let .Some(customize) = scene.rect_of(row.child("new")) else { assert false; return }
+    assert name.bottom() < start.y && start.bottom() < customize.y
+    assert start.x > 0.0 && customize.right() < 460.0
+    assert start.h == gmstyle.sea_glass(f.prefs).control
+    assert scene.a11y.speak(row.child("start")).contains("Classic")
+    assert scene.a11y.speak(row.child("new")).contains("Customize")
     assert f.calls.is_empty()
 }

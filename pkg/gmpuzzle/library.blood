@@ -5,13 +5,15 @@ priv fn presets<M>(s: Page, definitions: Vec<puzzle.Definition>, t: gmstyle.Them
     let classic = definitions[0].digest
     let narrow = pane.width < 380.0 * t.scale
     for d in definitions {
-        if d.digest != classic { gmstyle.divider(mut v, t, "rule-${d.digest}") }
-        let group = v.open_col(d.digest, ui.Box { w: .Fill, gap: t.gap })
+        if d.digest != classic {
+            gmstyle.divider(mut v, t, "rule-${d.digest}")
+        }
+        let group = v.open_col(d.digest, ui.Box { w: .Fill, gap: gmstyle.space(.Inset) })
         defer v.end(move group)
-        gmstyle.text(mut v, t, "release", "${d.title} · v${d.version}", .Brand)
-        if !s.setup.editing { gmstyle.text(mut v, t, "rules", d.instructions, .Status) }
+        gmstyle.text(mut v, t, "release", d.title, .PanelTitle)
+        if !s.setup.editing { gmstyle.text(mut v, t, "rules", d.instructions, .Reading) }
         for i in 0..d.settings.len() {
-            let box = ui.Box { w: .Fill, gap: t.gap, align: .Center }
+            let box = ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .Center }
             let row = if narrow { v.open_col_ix(i, box) } else { v.open_row_ix(i, box) }
             defer v.end(move row)
             let choice = puzzle.Launch { digest: d.digest.clone(), setting: i }
@@ -24,14 +26,14 @@ priv fn presets<M>(s: Page, definitions: Vec<puzzle.Definition>, t: gmstyle.Them
                 }, send(.Choose(choice)))
             } else {
                 let play = if d.digest == classic && i == 0 { Msg.Start } else { Msg.Launch(choice.clone()) }
-                gmstyle.text(mut v, t, "preset", name, .Text)
-                let w: ui.Sizing = if narrow { .Fill } else { .Hug }
+                gmstyle.text(mut v, t, "preset", name, .RowTitle)
+                let actionWidth: ui.Sizing = if narrow { .Fill } else { .Fixed(104.0 * t.scale) }
                 gmstyle.action(mut v, t, "start", "Play", gmstyle.Control {
-                    role: .Confirm, w, h: .Fixed(t.control), disabled: !enabled || pane.anotherGame,
+                    role: .Confirm, w: actionWidth, h: .Fixed(t.control), disabled: !enabled || pane.anotherGame,
                     name: "Start private game · $label",
                 }, send(play))
-                gmstyle.action(mut v, t, "new", "New setup", gmstyle.Control {
-                    w, h: .Fixed(t.control), disabled: !enabled, name: "New setup for $label",
+                gmstyle.action(mut v, t, "new", "Customize", gmstyle.Control {
+                    role: .Link, w: actionWidth, h: .Fixed(t.control), disabled: !enabled, name: "Customize $label",
                 }, send(.NewSetup(choice)))
             }
         }
@@ -41,7 +43,7 @@ priv fn presets<M>(s: Page, definitions: Vec<puzzle.Definition>, t: gmstyle.Them
 priv fn library<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabled: bool,
     mut v: ui.View<M>, send: |move Msg| -> M) {
     let definitions = puzzle.definitions()
-    gmstyle.text(mut v, t, "privacy", "Play privately or customize a setup. A game lasts up to 30 minutes or ${puzzle.TURNS} moves.", .Status)
+    gmstyle.text(mut v, t, "privacy", "Play privately or customize a setup for this campaign. Games last up to 30 minutes or ${puzzle.TURNS} moves.", .Status)
     if pane.anotherGame {
         gmstyle.text(mut v, t, "busy", "A private game is open in another editor. Finish it there before starting another.", .Pending)
     }
@@ -91,7 +93,7 @@ priv fn library<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabl
             w, h: .Fixed(t.control), disabled: !ready, name: "Edit ${setup.name}, $release",
         }, send(.OpenSetup(saved)))
     }
-    if found { gmstyle.section(mut v, t, "installed", "Installed puzzles") }
+    if found { gmstyle.section(mut v, t, "installed", "Puzzle library") }
     presets(s, definitions, t, pane, enabled, mut v, send)
 }
 
@@ -158,7 +160,7 @@ priv fn editor<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enable
         gmstyle.action(mut v, t, "discard", if unsaved { "Discard draft" } else { "Close" },
             gmstyle.Control { w, role: if unsaved { .Danger } else { .Button }, disabled: typing }, send(.DiscardSetup(choice)))
     }
-    gmstyle.section(mut v, t, "choose", "Choose a puzzle and preset")
+    gmstyle.section(mut v, t, "choose", "Browse puzzles and presets")
     presets(s, puzzle.definitions(), t, pane, enabled && !typing, mut v, send)
 }
 
