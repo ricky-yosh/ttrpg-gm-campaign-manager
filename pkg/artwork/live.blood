@@ -111,6 +111,9 @@ pub fn live_map(
         let t = parse<maps.Token>(row.body)?
         if t.map != id || t.hidden || !public_target(rows, t.target, mut layer.dependencies)? { fail denied() }
         let radius = std.num.min(m.width, m.height) / 80
+        if t.x < radius || t.y < radius || !allowed(b, t.x - radius, t.y - radius, radius * 2 + 1, radius * 2 + 1) {
+            fail denied()
+        }
         let position = TokenPosition { id: approvedToken.clone(), x: t.x, y: t.y, radius }
         b.tokens.push(position)
         if approvedToken == b.token {

@@ -54,8 +54,8 @@ test "token footprint eligibility rejects fog crossing beyond the revealed cente
     let center = maps.Point { x: 1, y: 1 }
     assert marker_uncovered(map, maps.Fog { map: "map:m", cells: "fff0" }, center)
     assert marker_footprint_uncovered(map, maps.Fog { map: "map:m", cells: "fff0" }, center, 1)
-    assert marker_uncovered(map, maps.Fog { map: "map:m", cells: "fbf0" }, center)
-    assert !marker_footprint_uncovered(map, maps.Fog { map: "map:m", cells: "fbf0" }, center, 1)
+    assert marker_uncovered(map, maps.Fog { map: "map:m", cells: "ffb0" }, center)
+    assert !marker_footprint_uncovered(map, maps.Fog { map: "map:m", cells: "ffb0" }, center, 1)
     assert !marker_footprint_uncovered(map, maps.Fog { map: "map:m", cells: "fff0" }, maps.Point { x: 0, y: 1 }, 1)
 }
 
