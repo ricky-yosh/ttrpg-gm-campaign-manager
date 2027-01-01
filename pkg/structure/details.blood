@@ -15,7 +15,6 @@ pub struct DetailSlot {
 }
 
 priv const DETAIL_FIRST_SPRITE: u64 = 195
-priv const DETAIL_LAST_SPRITE: u64 = 258
 priv const DETAIL_MAX_ITEMS: u64 = 1024
 priv const DETAIL_MAX_AXIS: u64 = 1048576
 priv const DETAIL_SIZE: u64 = 4
@@ -256,7 +255,7 @@ pub fn validate_details(scene: Scene) fails { contract.Problem } {
             !(slot.state == "managed" || slot.state == "customized" || slot.state == "suppressed") ||
             slot.x > DETAIL_MAX_AXIS || slot.y > DETAIL_MAX_AXIS || slot.size == 0 || slot.size > 128 ||
             !illustration_id(slot.sprite) || slot.turns > 3 { fail invalid() }
-        if slot.state == "managed" && (slot.sprite < DETAIL_FIRST_SPRITE || slot.sprite > DETAIL_LAST_SPRITE) { fail invalid() }
+        if slot.state == "managed" && (slot.sprite < DETAIL_FIRST_SPRITE || slot.sprite > LAST_ILLUSTRATION) { fail invalid() }
         if slot.state == "suppressed" {
             if scene.stamps.contains(id) { fail invalid() }
         } else {

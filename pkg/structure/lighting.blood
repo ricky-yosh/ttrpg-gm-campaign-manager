@@ -4,8 +4,10 @@ pub fn building_sprite(id: u64) -> bool {
     (id >= 17 && id <= 32) || (id >= 115 && id <= 194)
 }
 
+pub const LAST_ILLUSTRATION: u64 = 258
+
 pub fn illustration_id(id: u64) -> bool {
-    (id >= 1 && id <= 64) || (id >= 74 && id <= 105) || (id >= 115 && id <= 258)
+    (id >= 1 && id <= 64) || (id >= 74 && id <= 105) || (id >= 115 && id <= LAST_ILLUSTRATION)
 }
 
 priv fn validate_lighting(scene: Scene, dim: Dimensions) fails { contract.Problem } {

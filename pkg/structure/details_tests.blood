@@ -43,7 +43,7 @@ test "district details are deterministic private stamps within safe geometry" {
     assert !first.details.is_empty()
     validate_details(first)?
     for stamp in first.stamps.values_view() {
-        assert stamp.sprite >= DETAIL_FIRST_SPRITE && stamp.sprite <= DETAIL_LAST_SPRITE
+        assert stamp.sprite >= DETAIL_FIRST_SPRITE && stamp.sprite <= LAST_ILLUSTRATION
         assert !stamp.visible
         assert detail_in_bounds(detail_rect(stamp.x, stamp.y, stamp.size), dim)
         for group in first.groups.values_view() {
