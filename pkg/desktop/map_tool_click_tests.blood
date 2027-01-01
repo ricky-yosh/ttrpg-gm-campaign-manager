@@ -1,0 +1,29 @@
+namespace desktop;
+
+test "switching Pan and Move with Design open keeps the live frame and tool targets stable" {
+    let s = focus_fixture()?
+    s.hosts.preferences.reduced = false
+    s.authoring = true
+    s.table.current = frame_test()
+    let held = s.table.current.clone()
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Full)
+    let host = ui.FakeShell {}
+    let tools = layout_parent(s.active).child("workspace").child("map").child("panel").child("dock").child("tools")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert plans(s)
+    let before = scene.rect_of(tools) ?? fail mismatch()
+    for tool in ["Pan", "Move", "Pan", "Move"] {
+        let button = tools.child(tool).child("action")
+        let rect = scene.rect_of(button) ?? fail mismatch()
+        scene.input_with(mut s, .Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }, command_view, command_input)
+        assert scene.hovered() == button
+        activity_click(mut s, mut scene, button)?
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let node = scene.a11y.node(button) ?? fail mismatch()
+        assert (node.flags & ui.SELECTED) != 0
+        assert scene.rect_of(tools) == .Some(before) && s.table.current == held && s.press.is_none()
+    }
+}
