@@ -699,16 +699,16 @@ test "a Cancel fence still permits Pause and a pending Stop cannot arm a new ses
 }
 
 priv fn scaled_safety(s: State, mut v: ui.View<Msg>) {
-    let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true })
-    v.row("player", ui.Box.fill().with_gap(6.0)) { mut row =>
-        emergency(s, theme, true, mut row)
-    }
+    safety_bar(s, 36.0, mut v)
 }
 
 test "maximum text size keeps all three emergency actions accessible in a narrow private host" {
     let s = connected()?
     s.safe = true
     s.table.current = frame_test()
+    s.hosts.preferences = routing.Preferences { scale: 2.0, contrast: true, reduced: true }
+    resolve_theme(mut s.hosts, true)
+    assert session_height(layout_theme(s)) > 36.0
     let scene = ui.Scene.open<Msg>(256, 368.0, 36.0)
     defer scene.close()
     let host = ui.FakeShell {}
