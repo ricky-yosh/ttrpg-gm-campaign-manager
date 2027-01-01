@@ -275,15 +275,14 @@ priv fn cover(b: Basis, mut rgb: Vec<u8>) fails { contract.Problem } {
 }
 
 priv fn finish_frame(b: Basis, move rgb: Vec<u8>, origin: Option<maps.Point>) -> str fails { contract.Problem } {
-    let m = b.geometry
     for template in b.templates { draw_template(b, mut rgb, template)? }
     for token in b.tokens {
         if token.id == b.token { continue }
-        draw_token(b, mut rgb, token.x, token.y, token.radius)?
+        draw_token(b, mut rgb, token.x, token.y, token.radius)
     }
     if !b.token.is_empty() {
         if origin is .Some(p) { ruler(b, p, mut rgb)? }
-        draw_token(b, mut rgb, b.x, b.y, b.radius)?
+        draw_token(b, mut rgb, b.x, b.y, b.radius)
     }
     std.text.to_hex(rgb)
 }
@@ -347,7 +346,7 @@ priv fn draw_template(b: Basis, mut rgb: Vec<u8>, template: AttackTemplate) fail
     }
 }
 
-priv fn draw_token(b: Basis, mut rgb: Vec<u8>, x: u64, y: u64, radius: u64) fails { contract.Problem } {
+priv fn draw_token(b: Basis, mut rgb: Vec<u8>, x: u64, y: u64, radius: u64) {
     if !visible_footprint(b, maps.Point { x, y }) { return }
     for py in y - radius..=y + radius {
         for px in x - radius..=x + radius {

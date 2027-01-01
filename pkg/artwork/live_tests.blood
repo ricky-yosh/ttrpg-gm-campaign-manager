@@ -76,9 +76,9 @@ test "explicit attack templates overlay visible pixels and removal restores the 
     assert shared.exposed[0..24] != shared.pixels[0..24]
     let held = shared.basis
     let revealed = std.text.from_hex(shared.exposed)?
-    assert live_frame(held.clone(), revealed.clone(), .None)? == shared.pixels
+    assert live_frame(held, revealed, .None)? == shared.pixels
     held.templates.clear()
-    assert live_frame(held, revealed.clone(), .None)? == std.text.to_hex(revealed)
+    assert live_frame(held, revealed, .None)? == std.text.to_hex(revealed)
     let concealed = live_map(rows, "map:m", LiveSelection { templates: [AttackTemplate {
         id: "combat-template:2", kind: "line",
         start: maps.Sample { x: 0.0, y: 1.0 }, end: maps.Sample { x: 3.0, y: 1.0 },

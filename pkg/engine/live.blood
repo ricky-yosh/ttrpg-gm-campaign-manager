@@ -133,7 +133,7 @@ priv fn begin_motion(mut owner: Owner, data: wire.Session, request: presenter.Ge
     let image = presenter.basis(owner.display)
     if image.kind != "map" || image.scope.is_empty() { fail refused() }
     let basis = decode<artwork.Basis>(image.basis)?
-    authorize_live(owner, data, image, basis, request.tool, request.token.clone())?
+    authorize_live(owner, data, image, basis, request.tool, request.token)?
     let p = point(request, basis)?
     if request.tool == "move" {
         let position: Option<artwork.TokenPosition> = .None
@@ -214,7 +214,7 @@ priv fn process_motion(mut owner: Owner, session: wire.Session, request: present
         (request.number > 0 && request.number != g.number + 1) { fail stale_motion() }
     let number = request.number + 1
     presenter.check_motion(mut owner.display, request.gesture, number, now)?
-    authorize_live(owner, data, presenter.basis(owner.display), g.basis, request.tool, request.token.clone())?
+    authorize_live(owner, data, presenter.basis(owner.display), g.basis, request.tool, request.token)?
     let command = advance(mut g, request, finish, live_context(data), owner.state.rows)?
     if finish && command.is_empty() {
         presenter.cancel(mut owner.display, request.gesture, now)?

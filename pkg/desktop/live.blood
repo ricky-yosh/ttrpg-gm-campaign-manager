@@ -113,7 +113,7 @@ priv fn approved_move(mut s: State, raw: str) -> bool {
 priv fn live_move_effect(mut s: State, move effect: gmview.Effect) -> gmview.Effect {
     match move effect {
         .Call { method, params, key } if method == "token.move" => {
-            if approved_move(mut s, params.clone()) { .None }
+            if approved_move(mut s, params) { .None }
             else { .Call { method, params, key } }
         }
         other => other,

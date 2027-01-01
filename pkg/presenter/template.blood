@@ -1,6 +1,6 @@
 namespace presenter;
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct TemplatePoint {
     pub x: f64,
