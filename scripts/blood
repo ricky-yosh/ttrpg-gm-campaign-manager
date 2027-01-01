@@ -6,9 +6,9 @@ export BLOOD_TOOLCHAIN=local
 
 host=$(uname -sm)
 case "$host" in
-    'Darwin arm64') expected=41d0bdf92f24bcac8fc8d7a5343ba66173e81026de7a1d6474d62d566900e746 ;;
-    'Linux aarch64') expected=d3cb1e0eb6030b949aa1a714db9419c712630dd70b569e06d88d07408ccb9dd2 ;;
-    'Linux x86_64') expected=8a187e242f9b9b5d27f989d07b0d8561b0f81929a6eddbd29ea2a8506f18e81c ;;
+    'Darwin arm64') expected=44033b572b7569c08c8dcd0060e9caea32b3087c1a023f4374008405ca46f745 ;;
+    'Linux aarch64') expected=bc102e19af9e4e75fbeae26c6d768f95604e703a77a6a92b68fd2083e08a8001 ;;
+    'Linux x86_64') expected=354c673032d19a63b1b4e587e915705978249de7a9c5e10578d2940ddac41e4c ;;
     *) echo "No verified Blood build for $host" >&2; exit 1 ;;
 esac
 
@@ -21,7 +21,7 @@ for package in abi bsqlite color gpu image motion ui verify; do
 done
 compiler=${BLOOD_BIN:-"$root/build/blood/blood"}
 if [ -z "${BLOOD_BIN:-}" ] && [ ! -e "$compiler" ]; then
-    compiler="$HOME/.blood/toolchains/v0.0.28/blood"
+    compiler="$HOME/.blood/toolchains/v0.0.30/blood"
 fi
 case "$compiler" in
     */*) ;;
@@ -43,12 +43,12 @@ toolchain_digest() (
 )
 digest=$(toolchain_digest | /usr/bin/openssl dgst -sha256 -binary | od -An -v -tx1 | tr -d ' \n')
 if [ "$digest" != "$expected" ]; then
-    echo "Expected the official Blood 0.0.28 compiler and std-store for $host" >&2
+    echo "Expected the official Blood 0.0.30 compiler and std-store for $host" >&2
     exit 1
 fi
 actual=$("$compiler" --version)
 case "$actual" in
-    'blood 0.0.28 (store vintage #b6a0044a)'|'blood 0.0.28 (#'*', store vintage #b6a0044a)') ;;
+    'blood 0.0.30 (store vintage #0a10e4f8)'|'blood 0.0.30 (#'*', store vintage #0a10e4f8)') ;;
     *) echo "Unexpected Blood version for $host: $actual" >&2; exit 1 ;;
 esac
 
