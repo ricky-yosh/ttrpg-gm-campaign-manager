@@ -1,0 +1,36 @@
+namespace gmmap;
+
+test "Open selected follows saved pin targets to private records or map links" {
+    let f = fixture()?
+    f.c.cache.rows.insert("npc:ash", contract.Row { id: "npc:ash", version: "1", body: r#"{"name":"Ash"}"# })
+    f.c.cache.rows.insert("location:mill", contract.Row { id: "location:mill", version: "1", body: r#"{"name":"Mill","links":["map:inside"]}"# })
+    put(mut f.c.cache.rows, "map:inside", maps.MapRecord { name: "Mill Interior", width: 8, height: 8 })
+    put(mut f.c.cache.rows, "pin:p", maps.Pin { map: "map:m", x: 4, y: 4, target: "npc:ash" })
+    f.s.marker = "pin:p"
+    assert selected_target(f.s, f.c) == "npc:ash"
+    assert open_selected(f.s, f.c) is .Select("npc:ash")
+    put(mut f.c.cache.rows, "pin:p", maps.Pin { map: "map:m", x: 4, y: 4, target: "map:inside" })
+    assert selected_target(f.s, f.c) == "map:inside"
+    assert open_selected(f.s, f.c) is .ShowMap("map:inside")
+    put(mut f.c.cache.rows, "pin:p", maps.Pin { map: "map:m", x: 4, y: 4, target: "location:mill" })
+    assert selected_target(f.s, f.c) == "location:mill"
+    assert open_selected(f.s, f.c) is .Select("location:mill")
+}
+
+test "Open selected cannot follow missing, deleted, malformed or inaccessible targets" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "pin:p", maps.Pin { map: "map:m", x: 4, y: 4, target: "npc:ash" })
+    f.s.marker = "pin:p"
+    assert selected_target(f.s, f.c).is_empty()
+    assert open_selected(f.s, f.c) is .None
+    f.c.cache.rows.insert("npc:ash", contract.Row { id: "npc:ash", version: "1", body: r#"{"name":"Ash"}"# })
+    assert selected_target(f.s, f.c) == "npc:ash"
+    let deleted = contract.Row { id: "npc:ash", version: "2", body: "null" }
+    f.c.cache.rows.insert("npc:ash", deleted)
+    assert open_selected(f.s, f.c) is .None
+    f.c.cache.stale = true
+    assert selected_target(f.s, f.c).is_empty()
+    f.c.cache.stale = false
+    f.c.shielded = true
+    assert open_selected(f.s, f.c) is .None
+}

@@ -151,7 +151,7 @@ priv fn geometry(cache: Map<str, contract.Row>, id: str) -> MapRecord fails { co
 }
 
 priv fn pin_target(id: str) -> bool {
-    id.is_empty() || id.starts_with("npc:") || id.starts_with("faction:") ||
+    id.is_empty() || id.starts_with("map:") || id.starts_with("npc:") || id.starts_with("faction:") ||
         id.starts_with("location:") || id.starts_with("thread:") || id.starts_with("note:") ||
         id.starts_with("item:") || id.starts_with("session:") || id.starts_with("encounter:")
 }

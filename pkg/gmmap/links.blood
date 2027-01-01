@@ -1,0 +1,32 @@
+namespace gmmap;
+
+pub fn selected_target(s: State, c: client.State) -> str {
+    if s.marker.is_empty() || c.shielded || c.isolated || c.cache.stale { return "" }
+    let .Some(index) = find(s.board, s.marker) else { return "" }
+    let .Some(marker) = c.cache.rows.get_view(s.marker) else { return "" }
+    if marker.body == "null" || marker.version != s.board.markers[index].version { return "" }
+    let target = if s.marker.starts_with("pin:") {
+        let .Ok(pin) = try std.json.decode<maps.Pin>(marker.body) else { return "" }
+        pin.target
+    } else if s.marker.starts_with("token:") {
+        let .Ok(token) = try std.json.decode<maps.Token>(marker.body) else { return "" }
+        token.target
+    } else { "" }
+    if target.is_empty() { return "" }
+    if !(target.starts_with("map:") || target.starts_with("npc:") || target.starts_with("faction:") ||
+        target.starts_with("location:") || target.starts_with("thread:") || target.starts_with("note:") ||
+        target.starts_with("item:") || target.starts_with("session:") || target.starts_with("encounter:")) { return "" }
+    let .Some(row) = c.cache.rows.get_view(target) else { return "" }
+    if row.body == "null" { return "" }
+    target
+}
+
+pub fn open_selected(s: State, c: client.State) -> gmview.Effect {
+    let target = selected_target(s, c)
+    if target.is_empty() { return gmview.Effect.None }
+    if target.starts_with("map:") {
+        if target == selected(s) { return gmview.Effect.None }
+        return gmview.Effect.ShowMap(target)
+    }
+    gmview.Effect.Select(target)
+}

@@ -29,7 +29,7 @@ priv fn accepts(f: Form, c: client.State, editor: u64, target: Target, id: str) 
         .Actor => k == "npc" && kind(f.base.id) == "encounter"
         .Map => kind(f.base.id) == "encounter" && k == "map"
         .MarkerMap => marker(f) && f.base.body == "null" && k == "map"
-        .MarkerTarget => marker(f) && (k == "npc" || (kind(f.base.id) == "pin" && link_kind(k)))
+        .MarkerTarget => marker(f) && (k == "npc" || (kind(f.base.id) == "pin" && (k == "map" || link_kind(k))))
         .Token(actor) => {
             if k != "token" || f.map.is_empty() { return false }
             let .Ok(token) = try decode<maps.Token>(visible(c, editor, id)) else { return false }
