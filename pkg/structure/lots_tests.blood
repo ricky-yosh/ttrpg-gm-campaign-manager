@@ -64,6 +64,63 @@ test "district reports count water and preserved frontage slots" {
     assert report.protected == 1
 }
 
+test "district lots cover authored and generated runs without collisions" {
+    let scene = street_scene()
+    scene.roads.nodes.insert("south", roads.Node { site: roads.Point { x: 48, y: 8 } })
+    scene.roads.nodes.insert("north", roads.Node { site: roads.Point { x: 48, y: 52 } })
+    scene.roads.runs.insert("cross", roads.Run {
+        legs: [roads.Leg {
+            a: "south", b: "north", brush: "stone",
+            pieces: [roads.Piece {
+                id: "cross-road", kind: "road", start: roads.Point { x: 48, y: 8 }, last: roads.Point { x: 48, y: 52 },
+                vertical: true, width: 3, color: "908070",
+            }],
+        }],
+        access: roads.Pass { mode: "foot", supported: true }, visible: true,
+    })
+    scene.roads.nodes.insert("west-generated", roads.Node { site: roads.Point { x: 72, y: 8 } })
+    scene.roads.nodes.insert("east-generated", roads.Node { site: roads.Point { x: 72, y: 52 } })
+    scene.roads.runs.insert("generated", roads.Run {
+        legs: [roads.Leg {
+            a: "west-generated", b: "east-generated", brush: "stone",
+            pieces: [roads.Piece {
+                id: "generated-road", kind: "road", start: roads.Point { x: 72, y: 8 }, last: roads.Point { x: 72, y: 52 },
+                vertical: true, width: 3, color: "908070",
+            }],
+        }],
+        access: roads.Pass { mode: "foot", supported: true }, visible: true,
+    })
+    let street = Street {
+        id: "district", run: "main", runs: ["cross"], generatedRuns: ["generated"], spacing: 8, side: "both",
+        preset: "village", density: 100, size: 8, variation: 0, seed: 19,
+    }
+    let report = populate_lots(mut scene, street, Dimensions { width: 100, height: 60 }, Set.new(), false)?
+    assert report.placed > 0
+    let mainCount: u64 = 0
+    let crossCount: u64 = 0
+    let generatedCount: u64 = 0
+    for station in 0..64 {
+        if station % 8 != 0 { continue }
+        for side in ["left", "right"] {
+            if scene.groups.contains(frontage_candidate_id(street, station, side)) { mainCount += 1 }
+            if scene.groups.contains(frontage_candidate_id(street, station, "cross:$side")) { crossCount += 1 }
+            if scene.groups.contains(frontage_candidate_id(street, station, "generated:$side")) { generatedCount += 1 }
+        }
+    }
+    assert mainCount > 0 && crossCount > 0 && generatedCount > 0
+    let rects: Vec<Rect> = []
+    for group in scene.groups.values_view() {
+        rects.push(Rect { x: group.x, y: group.y, width: group.width, height: group.height })
+    }
+    for i in 0..rects.len() {
+        for j in i + 1..rects.len() {
+            assert !street_overlap(
+                rects[i], rects[j],
+            )
+        }
+    }
+}
+
 test "district lot request validates its zoning and footprint parameters" {
     let scene = street_scene()
     let dim = Dimensions { width: 100, height: 60 }
