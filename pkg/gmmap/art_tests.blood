@@ -189,3 +189,19 @@ test "J2-M.7 cancelling layer reorder by capture loss never emits a delayed edit
     assert art_action(mut f, .Drag { id: "layer:mill", event: start })? is .None
     assert f.s.pending.method.is_empty() && f.c.cache.cursor == 1
 }
+
+test "illustration rotations and replacements invalidate a region at the same location" {
+    let f = fixture()?
+    f.s.board.parts = [structure.Part {
+        kind: "illustration", sprite: 17, x: 1, y: 1, width: 4, height: 4, color: "ffffff",
+    }]
+    plan_regions(mut f.s)?
+    let initial = f.s.sheet.regions.get(0)?.signature
+    f.s.board.parts[0].turns = 1
+    plan_regions(mut f.s)?
+    let rotated = f.s.sheet.regions.get(0)?.signature
+    assert rotated != initial
+    f.s.board.parts[0].sprite = 18
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(0)?.signature != rotated
+}
