@@ -1,0 +1,270 @@
+namespace structure;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct DetailSlot {
+    pub id: str,
+    pub street: str,
+    pub group: str,
+    pub state: str = "managed",
+    pub x: u64 = 0,
+    pub y: u64 = 0,
+    pub size: u64 = 0,
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
+}
+
+priv const DETAIL_FIRST_SPRITE: u64 = 195
+priv const DETAIL_LAST_SPRITE: u64 = 210
+priv const DETAIL_MAX_ITEMS: u64 = 1024
+priv const DETAIL_MAX_AXIS: u64 = 1048576
+priv const DETAIL_SIZE: u64 = 4
+
+priv fn detail_overlap(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width &&
+        a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+priv fn detail_rect(x: u64, y: u64, size: u64) -> Rect {
+    Rect { x, y, width: size, height: size }
+}
+
+priv fn detail_in_bounds(rect: Rect, dim: Dimensions) -> bool {
+    rect.width > 0 && rect.height > 0 && rect.x < dim.width && rect.y < dim.height &&
+        rect.width <= dim.width - rect.x && rect.height <= dim.height - rect.y
+}
+
+priv fn detail_hash(value: str) -> u64 {
+    let hash: u64 = 0
+    for index in 0..value.len() {
+        hash += value.byte(index).to_u64() * (index + 1)
+    }
+    hash
+}
+
+priv fn detail_id(street: str, group: str) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${street}/${group}")))
+    "detail-${digest[0..24]}"
+}
+
+priv fn detail_water_nearby(scene: Scene, group: Group) -> bool {
+    let margin: u64 = 24
+    let left = group.x - std.num.min(group.x, margin)
+    let top = group.y - std.num.min(group.y, margin)
+    let right = group.x + group.width + margin
+    let bottom = group.y + group.height + margin
+    let area = Rect { x: left, y: top, width: right - left, height: bottom - top }
+    for form in scene.landforms.values_view() {
+        if is_water(form) && land_intersects(form, area) { return true }
+    }
+    false
+}
+
+priv fn detail_sprite_options(street: Street, group: Group, waterNearby: bool) -> Vec<u64> {
+    if street.zone == "agricultural" || street.preset == "farming" || group.sprite >= 163 && group.sprite <= 178 {
+        return [195, 197, 202, 204, 205, 207]
+    }
+    if street.preset == "fishing" {
+        if waterNearby { return [197, 199, 201, 202, 208, 209] }
+        return [197, 199, 200, 201, 202, 203]
+    }
+    if street.zone == "commercial" || street.zone == "industrial" || street.preset == "market" ||
+        group.sprite >= 131 && group.sprite <= 146 {
+        return [199, 200, 201, 202, 203, 210]
+    }
+    if street.zone == "military" || street.preset == "fortified" || group.sprite >= 179 && group.sprite <= 186 {
+        return [195, 196, 203, 206, 210]
+    }
+    if street.preset == "ruins" || group.sprite >= 187 && group.sprite <= 194 {
+        return [196, 197, 203, 206, 210]
+    }
+    if street.zone == "religious" || group.sprite >= 155 && group.sprite <= 162 {
+        return [196, 197, 198, 203, 206, 207]
+    }
+    [195, 196, 197, 203, 204, 207]
+}
+
+priv fn detail_sprite(street: Street, group: Group, waterNearby: bool) -> u64 {
+    let options = detail_sprite_options(street, group, waterNearby)
+    options[detail_hash("${street.id}/${group.id}") % options.len()]
+}
+
+priv fn detail_turns(group: Group) -> u64 {
+    detail_hash("turn/${group.id}") % 4
+}
+
+priv fn detail_candidate(group: Group, size: u64, direction: u64) -> Option<Rect> {
+    if group.width < size || group.height < size { return .None }
+    let centeredX = group.x + (group.width - size) / 2
+    let centeredY = group.y + (group.height - size) / 2
+    if direction == 0 {
+        if group.y >= size + 1 { return .Some(detail_rect(centeredX, group.y - size - 1, size)) }
+    } else if direction == 1 {
+        if group.x + group.width < DETAIL_MAX_AXIS - size - 1 {
+            return .Some(detail_rect(group.x + group.width + 1, centeredY, size))
+        }
+    } else if direction == 2 {
+        if group.y + group.height < DETAIL_MAX_AXIS - size - 1 {
+            return .Some(detail_rect(centeredX, group.y + group.height + 1, size))
+        }
+    } else if group.x >= size + 1 {
+        return .Some(detail_rect(group.x - size - 1, centeredY, size))
+    }
+    .None
+}
+
+priv fn detail_candidate_clear(scene: Scene, roadsParts: Vec<roads.Part>, points: Vec<roads.Point>, candidate: Rect, id: str, prior: Vec<Rect>, dim: Dimensions) -> bool {
+    if !detail_in_bounds(candidate, dim) || !lot_inside(points, candidate, 0) { return false }
+    for group in scene.groups.values_view() {
+        if detail_overlap(candidate, Rect { x: group.x, y: group.y, width: group.width, height: group.height }) { return false }
+    }
+    for patch in scene.patches.values_view() {
+        if detail_overlap(candidate, Rect { x: patch.x, y: patch.y, width: patch.width, height: patch.height }) { return false }
+    }
+    for site in scene.sites.values_view() {
+        for area in site.exclude {
+            if detail_overlap(candidate, area) { return false }
+        }
+    }
+    for stamp in scene.stamps.values_view() {
+        if stamp.id != id && detail_overlap(candidate, detail_rect(stamp.x, stamp.y, stamp.size)) { return false }
+    }
+    for rect in prior {
+        if detail_overlap(candidate, rect) { return false }
+    }
+    for part in roadsParts {
+        if detail_overlap(candidate, Rect { x: part.x, y: part.y, width: part.width, height: part.height }) { return false }
+    }
+    for landform in scene.landforms.values_view() {
+        if is_water(landform) && land_intersects(landform, candidate) { return false }
+        if (landform.relief == "cliff" || landform.relief == "mountain" && landform.elevation >= 6 ||
+            landform.relief == "slope" && landform.elevation >= 7) && land_intersects(landform, candidate) { return false }
+    }
+    true
+}
+
+pub fn mark_detail_deleted(mut scene: Scene, id: str) {
+    let .Some(existing) = scene.details.get_view(id) else { return }
+    let slot = existing.to_owned()
+    slot.state = "suppressed"
+    scene.details.insert(id.clone(), move slot)
+}
+
+pub fn mark_detail_edited(mut scene: Scene, id: str) {
+    let .Some(existing) = scene.details.get_view(id) else { return }
+    let slot = existing.to_owned()
+    if slot.state != "suppressed" { slot.state = "customized" }
+    scene.details.insert(id.clone(), move slot)
+}
+
+priv fn remove_managed_details(mut scene: Scene, streetId: str) {
+    let ids: Vec<str> = []
+    for id in scene.details.keys_view() {
+        let .Some(slot) = scene.details.get_view(id) else { continue }
+        if slot.street == streetId && slot.state == "managed" { ids.push(id.clone()) }
+    }
+    for id in ids {
+        if scene.stamps.get_view(id) is .Some(stamp) && stamp.id == id { let _ = scene.stamps.remove(id) }
+        let _ = scene.details.remove(id)
+    }
+}
+
+pub fn regenerate_details(mut scene: Scene, streetId: str, buildingIds: Vec<str>, dim: Dimensions) fails { contract.Problem } {
+    if !slug(streetId) || buildingIds.len() > 256 || scene.details.len() > DETAIL_MAX_ITEMS { fail invalid() }
+    let .Some(frontage) = scene.frontages.get_view(streetId) else {
+        remove_managed_details(mut scene, streetId)
+        return
+    }
+    if !frontage.street.details {
+        remove_managed_details(mut scene, streetId)
+        return
+    }
+    let points = frontage.street.points
+    let roadsParts = roads.parts(scene.roads)?
+    let seen: Set<str> = Set.new()
+    for groupId in buildingIds {
+        if !seen.insert(groupId.clone()) { fail invalid() }
+        let .Some(group) = scene.groups.get_view(groupId) else { fail invalid() }
+        if !slug(group.id) || group.id != groupId || group.width == 0 || group.height == 0 ||
+            !detail_in_bounds(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, dim) { fail invalid() }
+    }
+    let oldIds: Vec<str> = []
+    for id in scene.details.keys_view() {
+        let .Some(slot) = scene.details.get_view(id) else { fail invalid() }
+        if slot.street == streetId { oldIds.push(id.clone()) }
+    }
+    for id in oldIds {
+        let .Some(slot) = scene.details.get_view(id) else { continue }
+        if slot.state == "managed" {
+            if scene.stamps.get_view(id) is .Some(stamp) && stamp.id == id { let _ = scene.stamps.remove(id) }
+            let _ = scene.details.remove(id)
+        }
+    }
+    let prior: Vec<Rect> = []
+    for id in buildingIds {
+        let group = scene.groups.get(id) ?? fail invalid()
+        let id = detail_id(streetId, id)
+        if scene.details.get_view(id) is .Some(slotView) {
+            let slot = slotView.to_owned()
+            if slot.street != streetId || slot.group != group.id || (slot.state != "customized" && slot.state != "suppressed") { fail invalid() }
+            if slot.state == "suppressed" { continue }
+            let .Some(stamp) = scene.stamps.get_view(id) else { fail invalid() }
+            let saved = stamp.to_owned()
+            if saved.id != id || !detail_in_bounds(detail_rect(saved.x, saved.y, saved.size), dim) ||
+                !illustration_id(saved.sprite) || saved.turns > 3 { fail invalid() }
+            slot.x = saved.x
+            slot.y = saved.y
+            slot.size = saved.size
+            slot.sprite = saved.sprite
+            slot.turns = saved.turns
+            scene.details.insert(id.clone(), move slot)
+            prior.push(detail_rect(saved.x, saved.y, saved.size))
+            continue
+        }
+        if scene.stamps.contains(id) { continue }
+        let size = std.num.min(DETAIL_SIZE, std.num.min(group.width, group.height))
+        let start = detail_hash(group.id) % 4
+        let candidate: Option<Rect> = .None
+        for step in 0..4 {
+            let direction = (start + step) % 4
+            let .Some(rect) = detail_candidate(group, size, direction) else { continue }
+            if detail_candidate_clear(scene, roadsParts, points, rect, id, prior, dim) {
+                candidate = .Some(rect)
+                break
+            }
+        }
+        let .Some(rect) = candidate else { continue }
+        let stamp = Stamp {
+            id: id.clone(), sprite: detail_sprite(frontage.street, group, detail_water_nearby(scene, group)), x: rect.x, y: rect.y,
+            size, turns: detail_turns(group), visible: false,
+        }
+        scene.stamps.insert(id.clone(), stamp.clone())
+        scene.details.insert(id.clone(), DetailSlot {
+            id: id.clone(), street: streetId.clone(), group: group.id.clone(),
+            x: rect.x, y: rect.y, size, sprite: stamp.sprite, turns: stamp.turns,
+        })
+        prior.push(rect)
+    }
+    if scene.details.len() > DETAIL_MAX_ITEMS { fail excess() }
+}
+
+pub fn validate_details(scene: Scene) fails { contract.Problem } {
+    if scene.details.len() > DETAIL_MAX_ITEMS { fail excess() }
+    for id in scene.details.keys_view() {
+        let .Some(slot) = scene.details.get_view(id) else { fail invalid() }
+        if !slug(id) || id != slot.id || !slug(slot.street) || !slug(slot.group) ||
+            !(slot.state == "managed" || slot.state == "customized" || slot.state == "suppressed") ||
+            slot.x > DETAIL_MAX_AXIS || slot.y > DETAIL_MAX_AXIS || slot.size == 0 || slot.size > 128 ||
+            !illustration_id(slot.sprite) || slot.turns > 3 { fail invalid() }
+        if slot.state == "managed" && (slot.sprite < DETAIL_FIRST_SPRITE || slot.sprite > DETAIL_LAST_SPRITE) { fail invalid() }
+        if slot.state == "suppressed" {
+            if scene.stamps.contains(id) { fail invalid() }
+        } else {
+            let .Some(stamp) = scene.stamps.get_view(id) else { fail invalid() }
+            if stamp.id != id || !illustration_id(stamp.sprite) || stamp.turns > 3 || stamp.size == 0 || stamp.size > 128 ||
+                stamp.x > DETAIL_MAX_AXIS || stamp.y > DETAIL_MAX_AXIS { fail invalid() }
+            if slot.state == "managed" && (stamp.x != slot.x || stamp.y != slot.y || stamp.size != slot.size ||
+                stamp.sprite != slot.sprite || stamp.turns != slot.turns) { fail invalid() }
+        }
+    }
+}

@@ -170,9 +170,15 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>, preview: bool 
             if scene.lights.remove(decode<str>(raw)?).is_none() { fail invalid() }
         } else if action == "atmosphere" {
             scene.atmosphere = decode<str>(raw)?
+        } else if action == "district" {
+            let street = decode<Street>(raw)?
+            if street.preset.is_empty() { fail invalid() }
+            if scene.frontages.get_view(street.id) is .Some(previous) && previous.street.preset.is_empty() { fail invalid() }
+            let _ = district_regenerate(mut scene, street, dim.width, dim.height)?
         } else if action == "asset" || action == "street" {
             let asset = if action == "street" {
                 let street = decode<Street>(raw)?
+                if !street.preset.is_empty() { fail invalid() }
                 let template = street_asset(street)?
                 attach_frontage(mut scene, street, dim)?
                 template
@@ -193,9 +199,11 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>, preview: bool 
         } else if action == "stamp" {
             let stamp = decode<Stamp>(raw)?
             if !slug(stamp.id) { fail invalid() }
+            mark_detail_edited(mut scene, stamp.id)
             scene.stamps.insert(stamp.id.clone(), move stamp)
         } else if action == "removeStamp" {
             let id = decode<str>(raw)?
+            mark_detail_deleted(mut scene, id)
             if scene.stamps.remove(id).is_none() { fail invalid() }
         } else if action == "road" {
             let op = decode<roads.Op>(raw)?
@@ -215,6 +223,19 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>, preview: bool 
     let art = layout(scene, dim, false)?
     scene.roads = roads.refit(scene.roads, dim.width, dim.height, art.doors)?
     refresh_frontages(mut scene, dim)?
+    let sizes: Set<u64> = Set.new()
+    for group in scene.groups.values_view() {
+        if group.width >= 8 && group.width <= 32 && group.asset == lot_asset_id(group.width) && !live(cache, group.asset) &&
+            !working.contains(group.asset) { sizes.insert(group.width) }
+    }
+    for size in 8..33 {
+        if !sizes.contains(size) { continue }
+        let asset = lot_asset(size)?
+        validate_asset(asset)?
+        let row = contract.Row { id: asset.id.clone(), body: std.json.encode(asset) }
+        puts.push(contract.Put { id: row.id.clone(), body: row.body.clone() })
+        working.insert(asset.id, move row)
+    }
     let body = std.json.encode(scene)
     if body.len() > 262144 { fail excess() }
     if preview || body != original {

@@ -94,7 +94,7 @@ priv fn check_site(site: Site, dim: Dimensions, cache: Map<str, contract.Row>) f
 }
 
 priv fn check_group(g: Group, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
-    if g.turns > 3 || g.sprite != 0 && (g.sprite < 17 || g.sprite > 32) { fail invalid() }
+    if g.turns > 3 || g.sprite != 0 && !building_sprite(g.sprite) { fail invalid() }
     if !slug(g.id) || !ref_id(g.asset, "asset:") || !in_bounds(g.x, g.y, g.width, g.height, dim) { fail invalid() }
     let source = load<Asset>(cache, g.asset)?
     if source.version != g.sourceVersion || source.width != g.width || source.height != g.height { fail invalid() }
@@ -130,6 +130,8 @@ priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.R
         check_site(site, dim, cache)?
     }
     validate_landscape(scene.landforms, dim)?
+    validate_districts(scene, dim)?
+    validate_details(scene)?
     validate_lighting(scene, dim)?
     let _ = mountain_parts(scene.landforms, dim.width, dim.height)?
     for id in scene.patches.keys_view() {

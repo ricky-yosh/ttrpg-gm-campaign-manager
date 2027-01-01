@@ -1,0 +1,123 @@
+namespace structure;
+
+priv fn detail_test_scene() -> (Scene, Vec<str>, Dimensions) {
+    let scene = street_scene()
+    let street = Street {
+        id: "district", run: "main", spacing: 8, side: "both", preset: "village",
+        details: true,
+        points: [
+            roads.Point { x: 0, y: 0 }, roads.Point { x: 99, y: 0 },
+            roads.Point { x: 99, y: 59 }, roads.Point { x: 0, y: 59 },
+        ],
+    }
+    scene.frontages.insert("district", Frontage {
+        street,
+        roadSnapshot: "snapshot",
+        width: 100,
+        height: 60,
+    })
+    let groupIds: Vec<str> = []
+    let buildings: Vec<(str, u64, u64)> = [("north", 18, 4), ("market", 48, 4)]
+    for (id, x, y) in buildings {
+        scene.groups.insert(id.clone(), Group {
+            id: id.clone(),
+            asset: "asset:district",
+            sourceVersion: "1",
+            width: 8,
+            height: 8,
+            x,
+            y,
+            parts: [Piece { id: "wall", kind: "wall", x: 0, y: 0, width: 8, height: 8, color: "887766" }],
+        })
+        groupIds.push(id.clone())
+    }
+    (scene, groupIds, Dimensions { width: 100, height: 60 })
+}
+
+test "district details are deterministic private stamps within safe geometry" {
+    let (first, buildingIds, dim) = detail_test_scene()
+    let second = first.clone()
+    regenerate_details(mut first, "district", buildingIds, dim)?
+    regenerate_details(mut second, "district", buildingIds, dim)?
+    assert std.json.encode(first.stamps) == std.json.encode(second.stamps)
+    assert !first.details.is_empty()
+    validate_details(first)?
+    for stamp in first.stamps.values_view() {
+        assert stamp.sprite >= DETAIL_FIRST_SPRITE && stamp.sprite <= DETAIL_LAST_SPRITE
+        assert !stamp.visible
+        assert detail_in_bounds(detail_rect(stamp.x, stamp.y, stamp.size), dim)
+        for group in first.groups.values_view() {
+            assert !detail_overlap(detail_rect(stamp.x, stamp.y, stamp.size),
+                Rect { x: group.x, y: group.y, width: group.width, height: group.height })
+        }
+    }
+}
+
+test "manual detail moves and deletions survive district regeneration" {
+    let (scene, buildingIds, dim) = detail_test_scene()
+    regenerate_details(mut scene, "district", buildingIds, dim)?
+    assert scene.details.len() == 2
+    let ids = scene.details.keys_view().to_vec()
+    let movedId = ids[0].clone()
+    let deletedId = ids[1].clone()
+    let moved = scene.stamps.get(movedId)?
+    moved.x = 82
+    moved.y = 42
+    moved.visible = true
+    mark_detail_edited(mut scene, movedId)
+    scene.stamps.insert(movedId.clone(), move moved)
+    mark_detail_deleted(mut scene, deletedId)
+    let _ = scene.stamps.remove(deletedId)
+    regenerate_details(mut scene, "district", buildingIds, dim)?
+    let saved = scene.stamps.get(movedId)?
+    assert saved.x == 82 && saved.y == 42 && saved.visible
+    assert scene.details.get(deletedId)?.state == "suppressed"
+    assert !scene.stamps.contains(deletedId)
+    validate_details(scene)?
+}
+
+test "disabled district details clear managed stamps and metadata" {
+    let (scene, buildingIds, dim) = detail_test_scene()
+    regenerate_details(mut scene, "district", buildingIds, dim)?
+    assert !scene.details.is_empty()
+    let .Some(current) = scene.frontages.get_view("district") else { fail invalid() }
+    let frontage = current.to_owned()
+    frontage.street.details = false
+    scene.frontages.insert("district", move frontage)
+    regenerate_details(mut scene, "district", buildingIds, dim)?
+    assert scene.stamps.is_empty()
+    assert scene.details.is_empty()
+}
+
+test "district detail choices follow zoning and nearby water" {
+    let group = Group {
+        id: "example",
+        asset: "asset:district",
+        sourceVersion: "1",
+        width: 8,
+        height: 8,
+        x: 30,
+        y: 10,
+        parts: [Piece { id: "wall", kind: "wall", x: 0, y: 0, width: 8, height: 8, color: "887766" }],
+        sprite: 131,
+    }
+    let market = detail_sprite_options(Street { id: "market", run: "main", spacing: 8, side: "both", zone: "commercial" }, group, false)
+    assert market.any { sprite => sprite == 199 }
+    assert market.all { sprite => sprite != 208 && sprite != 209 }
+    let farm = detail_sprite_options(Street { id: "farm", run: "main", spacing: 8, side: "both", preset: "farming" }, group, false)
+    assert farm.any { sprite => sprite == 205 } && farm.any { sprite => sprite == 204 }
+    let fishing = Street { id: "shore", run: "main", spacing: 8, side: "both", preset: "fishing" }
+    let landlocked = detail_sprite_options(fishing, group, false)
+    assert landlocked.all { sprite => sprite != 208 && sprite != 209 }
+    let (scene, _, _) = detail_test_scene()
+    scene.landforms.insert("lake", Landform {
+        id: "lake", material: "deep",
+        points: [
+            roads.Point { x: 20, y: 8 }, roads.Point { x: 40, y: 8 },
+            roads.Point { x: 40, y: 28 }, roads.Point { x: 20, y: 28 },
+        ],
+    })
+    assert detail_water_nearby(scene, group)
+    let waterside = detail_sprite_options(fishing, group, true)
+    assert waterside.any { sprite => sprite == 208 } && waterside.any { sprite => sprite == 209 }
+}

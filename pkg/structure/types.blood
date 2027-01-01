@@ -149,6 +149,7 @@ pub struct Scene {
     pub sites: Map<str, Site> = Map.new(),
     pub patches: Map<str, Patch> = Map.new(),
     pub stamps: Map<str, Stamp> = Map.new(),
+    pub details: Map<str, DetailSlot> = Map.new(),
     pub frontages: Map<str, Frontage> = Map.new(),
     pub forests: Map<str, Forest> = Map.new(),
     pub atmosphere: str = "day",

@@ -1,0 +1,86 @@
+namespace structure;
+
+test "district preview is repeatable and regeneration attaches a new street" {
+    let scene = street_scene()
+    let street = Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "market",
+        zone: "commercial", density: 100, size: 12, variation: 20, seed: 44,
+    }
+    let first = district_preview(scene, street, 100, 60)?
+    let second = district_preview(scene, street, 100, 60)?
+    assert first.placed > 0 && first.placed == second.placed && first.blocked == second.blocked &&
+        first.water == second.water && first.steep == second.steep && first.protected == second.protected && first.capped == second.capped
+    let generated = district_regenerate(mut scene, street, 100, 60)?
+    assert generated.placed == first.placed && generated.blocked == first.blocked && generated.water == first.water &&
+        generated.steep == first.steep && generated.protected == first.protected && generated.capped == first.capped
+    assert scene.frontages.contains("market")
+    assert scene.groups.len() == generated.placed
+}
+
+test "district regeneration preserves protected states and revealed building parts" {
+    let scene = street_scene()
+    let initial = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    district_regenerate(mut scene, initial, 100, 60)?
+    let ids = scene.groups.keys_view().to_vec()
+    assert ids.len() > 3
+    let pinnedId = ids[0].clone()
+    let customizedId = ids[1].clone()
+    let suppressedId = ids[2].clone()
+    let visibleId = ids[3].clone()
+    let pinnedGroup = scene.groups.get(pinnedId)?
+    pin_frontage_group(mut scene, pinnedId)
+    let customized = scene.groups.get(customizedId)?
+    customized.visible.push("roof")
+    customized.sprite = 32
+    scene.groups.insert(customizedId.clone(), move customized)
+    customize_frontage_group(mut scene, customizedId)
+    suppress_frontage_group(mut scene, suppressedId)
+    let _ = scene.groups.remove(suppressedId)
+    let visible = scene.groups.get(visibleId)?
+    visible.visible.push("roof")
+    scene.groups.insert(visibleId.clone(), move visible)
+    let visibleGroup = scene.groups.get(visibleId)?
+    let visibleBefore = visibleGroup.visible.clone()
+    let next = Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "village",
+        zone: "residential", density: 100, size: 14, variation: 10, seed: 5,
+    }
+    district_regenerate(mut scene, next, 100, 60)?
+    assert std.json.encode(scene.groups.get(pinnedId)?) == std.json.encode(pinnedGroup)
+    assert frontage_state(scene, pinnedId) == "pinned"
+    assert frontage_state(scene, customizedId) == "customized"
+    assert frontage_state(scene, suppressedId) == "suppressed"
+    assert !scene.groups.contains(suppressedId)
+    assert scene.groups.get(customizedId)?.sprite == 32
+    assert scene.groups.get(customizedId)?.visible.contains("roof")
+    assert scene.groups.get(visibleId)?.visible == visibleBefore
+}
+
+test "saved districts reject invalid bounded generator settings" {
+    let scene = street_scene()
+    district_regenerate(mut scene, Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "market",
+        zone: "commercial", density: 100, size: 12,
+    }, 100, 60)?
+    let .Some(view) = scene.frontages.get_view("market") else { fail invalid() }
+    let frontage = view.to_owned()
+    frontage.street.density = 101
+    scene.frontages.insert("market", move frontage)
+    assert (try validate_districts(scene, Dimensions { width: 100, height: 60 })).is_err()
+}
+
+test "open district is persisted as a reconfigurable empty keep clear" {
+    let scene = street_scene()
+    let open = Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "hamlet",
+        zone: "open", density: 100, size: 12,
+    }
+    let report = district_regenerate(mut scene, open, 100, 60)?
+    assert report.placed == 0
+    assert scene.groups.is_empty() && scene.frontages.contains("market")
+    let residential = Street {
+        id: "market", run: "main", spacing: 8, side: "both", preset: "village",
+        zone: "residential", density: 100, size: 12,
+    }
+    assert district_regenerate(mut scene, residential, 100, 60)?.placed > 0
+}
