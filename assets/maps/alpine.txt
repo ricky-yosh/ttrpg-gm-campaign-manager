@@ -1,0 +1,16 @@
+campfire
+lantern
+brazier
+amethyst crystal
+torch
+skylight
+sapphire crystal
+bonfire
+waterfall
+mountain pass
+stone stairs
+ravine
+cave entrance
+boulder cluster
+fallen timber
+rock ledge
