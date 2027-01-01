@@ -71,18 +71,21 @@ priv fn show_map(mut s: State, port: Port, id: str) fails { contract.Problem } {
         if !gmmap.available(s.c, id) || !gmlayout.activate(mut s.layout, destination) { fail blocked() }
         materialize(mut s)
     }
-    let alreadySelected = gmmap.selected(s.board) == id
+    let sourceMap = gmmap.selected(s.board)
+    let alreadySelected = sourceMap == id
     let original = gmmap.bookmark(s.board)
     gmmap.select(mut s.board, s.c, id)?
     let here = ticket(s, host, s.active)
     let returnTo = ReturnTo {
         origin, destination:here, space:s.space, pane, focus,
-        binding:target, previousTab:previous, board:original, sessionBar:session_bar(s),
+        binding:target, previousTab:previous, board:original, targetMap:id.clone(), sessionBar:session_bar(s),
     }
-    let currentBack = s.back is .Some(old) && old.destination == here && (host != 1 || old.space == s.space)
+    let currentBack = s.back is .Some(old) && old.destination == here && old.targetMap == sourceMap &&
+        (host != 1 || old.space == s.space)
     if currentBack && !alreadySelected {
         let .Some(old) = s.back.take() else { return }
         let history = s.backHistory.get(s.active) ?? []
+        if history.len() >= 64 { let _ = history.remove(0) catch { std.NotFound { .. } => () } }
         history.push(old)
         s.backHistory.insert(s.active, move history)
         s.back = .Some(move returnTo)
@@ -146,6 +149,7 @@ priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
         (source != destination && (!layout_access(s, source) || !s.editors.contains(source) ||
             gmlayout.binding(s.layout, source) != previous.binding)) {
         s.notice = "The original editor is unavailable."
+        let _ = s.backHistory.remove(destination)
         return
     }
     let restored = gmmap.restore_shell(mut s.board, s.c, previous.board, previous.sessionBar)
