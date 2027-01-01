@@ -1,0 +1,58 @@
+namespace gmmap;
+
+priv fn mark_regions_ready(mut s: State) {
+    let indices = s.sheet.regions.keys_view().to_vec()
+    for index in indices {
+        let cell = s.sheet.regions.get(index) catch { NotFound {} => continue }
+        if cell.texture.is_none() {
+            cell.texture = ui.ImageId { raw: (index + 1).to_u32() }
+            s.sheet.regions.insert(index, move cell)
+        }
+    }
+}
+
+test "dense settlement pan replans stay bounded and reuse unchanged visible regions" {
+    let f = fixture()?
+    f.s.board.map = maps.MapRecord {
+        name: "Settlement", width: 4096, height: 2048, fogWidth: 64, fogHeight: 32,
+    }
+    f.s.board.parts = []
+    for i in 0..120 {
+        let column = i % 12
+        let row = i / 12
+        f.s.board.parts.push(structure.Part {
+            kind: if i % 3 == 0 { "tree" } else { "roof" },
+            x: 1984 + column * 8,
+            y: 960 + row * 8,
+            width: 12,
+            height: 12,
+            color: if i % 2 == 0 { "397d92" } else { "995522" },
+            sprite: i % 16,
+        })
+    }
+    f.s.camera = Camera { w: 256.0, h: 256.0, zoom: 16.0 }
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.len() == 4 && f.s.sheet.todo.len() == 4
+    let visible = f.s.sheet.regions.keys_view().to_vec()
+    for index in visible { assert index < 1024 }
+    let overlap = 7 * 32 + 16
+    assert f.s.sheet.regions.contains(overlap)
+    let signature = f.s.sheet.regions.get(overlap)?.signature
+    let before = std.enc.hex_32(std.crypto.sha256(std.json.encode(signature)))
+    mark_regions_ready(mut f.s)
+    for i in 0..250 {
+        f.s.camera.dx = if i % 2 == 0 { -128.0 } else { 0.0 }
+        plan_regions(mut f.s)?
+        assert f.s.sheet.regions.len() <= 4 && f.s.sheet.todo.len() <= 2
+        assert f.s.sheet.regions.get(overlap)?.texture == ui.ImageId { raw: (overlap + 1).to_u32() }
+        mark_regions_ready(mut f.s)
+    }
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.len() == 4 && f.s.sheet.todo.len() <= 2
+    mark_regions_ready(mut f.s)
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.len() == 4 && f.s.sheet.todo.is_empty()
+    assert f.s.sheet.regions.get(overlap)?.texture == ui.ImageId { raw: (overlap + 1).to_u32() }
+    assert f.s.sheet.regions.get(overlap)?.signature == signature
+    assert std.enc.hex_32(std.crypto.sha256(std.json.encode(f.s.sheet.regions.get(overlap)?.signature))) == before
+}
