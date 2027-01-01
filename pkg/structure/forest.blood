@@ -9,6 +9,23 @@ pub struct Forest {
     pub density: u64,
     pub visible: bool = false,
     pub clearings: Vec<Clearing> = [],
+    pub preset: str = "mixed",
+    pub treeSize: u64 = 7,
+    pub variation: u64 = 40,
+    pub overrides: Map<str, TreeOverride> = Map.new(),
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct TreeOverride {
+    pub slot: str,
+    pub removed: bool = false,
+    pub locked: bool = false,
+    pub x: u64 = 0,
+    pub y: u64 = 0,
+    pub size: u64 = 0,
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
 }
 
 @derive(std.Json)
@@ -133,6 +150,9 @@ priv fn forest_canopy_inside(points: Vec<roads.Point>, x: u64, y: u64, size: u64
 
 priv fn forest_validate(forest: Forest, width: u64, height: u64) fails { contract.Problem } {
     if !slug(forest.id) || forest.density == 0 || forest.density > 100 ||
+        !(forest.preset == "mixed" || forest.preset == "evergreen" || forest.preset == "deciduous" || forest.preset == "autumn") ||
+        forest.treeSize < 2 || forest.treeSize > 256 || forest.variation > 100 ||
+        forest.overrides.len() > FOREST_MAX_CANDIDATES ||
         forest.points.len() < 3 || forest.points.len() > FOREST_MAX_VERTICES {
         fail invalid()
     }
@@ -147,6 +167,13 @@ priv fn forest_validate(forest: Forest, width: u64, height: u64) fails { contrac
         previous = i
     }
     if area == 0 { fail invalid() }
+    for key in forest.overrides.keys_view() {
+        let .Some(override) = forest.overrides.get_view(key) else { fail invalid() }
+        if key != override.slot || key.is_empty() || override.sprite > 16 || override.turns > 3 || override.size > 256 ||
+            (override.locked && override.size < 2) ||
+            (override.size > 0 && (override.x >= width || override.y >= height ||
+            override.size > width - override.x || override.size > height - override.y)) { fail invalid() }
+    }
     if forest.clearings.len() > FOREST_MAX_CLEARINGS { fail excess() }
     let tracePoints: u64 = 0
     for clearing in forest.clearings {
@@ -233,18 +260,6 @@ priv fn forest_segment_intersects_rect(start: roads.Point, end: roads.Point, rec
     true
 }
 
-priv fn forest_cell_count(length: u64, cell: u64) -> u64 {
-    (length + cell - 1) / cell
-}
-
-priv fn forest_cell_size(width: u64, height: u64) -> u64 {
-    let cell = FOREST_CELL_SPACING
-    while forest_cell_count(width, cell) * forest_cell_count(height, cell) > FOREST_MAX_CANDIDATES {
-        cell += 1
-    }
-    cell
-}
-
 priv fn forest_obstacles(scene: Scene, width: u64, height: u64) -> Vec<ForestRect> fails { contract.Problem } {
     let obstacles: Vec<ForestRect> = []
     for road in roads.parts(scene.roads)? {
@@ -266,6 +281,13 @@ priv fn forest_obstacles(scene: Scene, width: u64, height: u64) -> Vec<ForestRec
             obstacles.push(ForestRect { x: area.x, y: area.y, width: area.width, height: area.height })
             if obstacles.len() > FOREST_MAX_OBSTACLES { fail excess() }
         }
+    }
+    for stamp in scene.stamps.values_view() {
+        if stamp.sprite < 17 || stamp.sprite > 32 { continue }
+        if stamp.size == 0 || stamp.x > width || stamp.y > height ||
+            stamp.size > width - stamp.x || stamp.size > height - stamp.y { fail invalid() }
+        obstacles.push(ForestRect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size })
+        if obstacles.len() > FOREST_MAX_OBSTACLES { fail excess() }
     }
     obstacles
 }
@@ -292,9 +314,59 @@ priv fn forest_blocked(candidate: ForestRect, index: ForestSpatialIndex, mut che
     false
 }
 
-priv fn forest_color(mut rng: std.rand.Rng) -> str {
-    let palette: [str; 3] = ["246b35", "2f7d3c", "3b8b45"]
-    palette[rng.below(palette.len())].clone()
+priv fn forest_slot(column: u64, row: u64) -> str {
+    "${column}/${row}"
+}
+
+priv fn forest_palette(preset: str) -> [str; 3] {
+    if preset == "evergreen" { return ["24583a", "2e7043", "3b8151"] }
+    if preset == "deciduous" { return ["4e7837", "688e42", "829d4c"] }
+    if preset == "autumn" { return ["a94f28", "c06d2e", "d09a3e"] }
+    ["246b35", "2f7d3c", "3b8b45"]
+}
+
+priv fn forest_sprite(preset: str, mut rng: std.rand.Rng) -> u64 {
+    let evergreen: [u64] = [2, 8, 16]
+    let deciduous: [u64] = [1, 3, 4, 5, 13, 14]
+    let autumn: [u64] = [6, 7, 14]
+    if preset == "evergreen" { return evergreen[rng.below(evergreen.len())] }
+    if preset == "deciduous" { return deciduous[rng.below(deciduous.len())] }
+    if preset == "autumn" { return autumn[rng.below(autumn.len())] }
+    1 + rng.below(16)
+}
+
+priv fn forest_size(forest: Forest, mut rng: std.rand.Rng) -> u64 {
+    let spread = forest.treeSize * forest.variation / 100
+    let minimum = std.num.max(2, forest.treeSize - std.num.min(spread, forest.treeSize - 2))
+    let maximum = std.num.min(256, forest.treeSize + spread)
+    minimum + rng.below(maximum - minimum + 1)
+}
+
+priv fn forest_cluster(forest: Forest, column: u64, row: u64) -> u64 {
+    let coarse = (column / 8) * 104729 + (row / 8) * 13007
+    let hash = (coarse + forest.seed % 9973) * 48271 % 2147483647
+    75 + hash % 51
+}
+
+priv fn forest_tree(forest: Forest, slot: str, x: u64, y: u64, size: u64, mut rng: std.rand.Rng) -> Part {
+    let palette = forest_palette(forest.preset)
+    Part {
+        x, y, width: size, height: size, color: palette[rng.below(palette.len())].clone(),
+        kind: "tree", sprite: forest_sprite(forest.preset, mut rng),
+        owner: forest.id.clone(), slot: slot.clone(), turns: rng.below(4),
+    }
+}
+
+priv fn forest_override_part(forest: Forest, override: TreeOverride, defaultX: u64, defaultY: u64,
+    defaultSize: u64, mut rng: std.rand.Rng) -> Part fails { contract.Problem } {
+    let x = if override.size == 0 { defaultX } else { override.x }
+    let y = if override.size == 0 { defaultY } else { override.y }
+    let size = if override.size == 0 { defaultSize } else { override.size }
+    if size < 2 || size > 256 || override.sprite > 16 || override.turns > 3 { fail invalid() }
+    let part = forest_tree(forest, override.slot, x, y, size, mut rng)
+    if override.sprite > 0 { part.sprite = override.sprite }
+    part.turns = override.turns
+    part
 }
 
 priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSpatialIndex, mut candidates: u64, mut checks: u64) -> Vec<Part> fails { contract.Problem } {
@@ -309,37 +381,60 @@ priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSp
         max_x = std.num.max(max_x, point.x)
         max_y = std.num.max(max_y, point.y)
     }
-    let cell = forest_cell_size(max_x - min_x + 1, max_y - min_y + 1)
     let parts: Vec<Part> = []
-    let forest_candidate: u64 = 0
-    for row in 0..forest_cell_count(max_y - min_y + 1, cell) {
-        for column in 0..forest_cell_count(max_x - min_x + 1, cell) {
+    let first_column = min_x / FOREST_CELL_SPACING
+    let last_column = max_x / FOREST_CELL_SPACING
+    let first_row = min_y / FOREST_CELL_SPACING
+    let last_row = max_y / FOREST_CELL_SPACING
+    for row in first_row..=last_row {
+        for column in first_column..=last_column {
             candidates += 1
-            forest_candidate += 1
             if candidates > FOREST_MAX_CANDIDATES { fail excess() }
-            let rng = std.rand.seeded(forest.seed ^ forest_candidate)
-            let size = 5 + rng.below(5)
-            let base_x = min_x + column * cell
-            let base_y = min_y + row * cell
-            let available_x = max_x - base_x + 1
-            let available_y = max_y - base_y + 1
-            if available_x < size || available_y < size { continue }
-            let max_offset_x = std.num.min(cell - size, available_x - size)
-            let max_offset_y = std.num.min(cell - size, available_y - size)
-            let x = base_x + rng.below(max_offset_x + 1)
-            let y = base_y + rng.below(max_offset_y + 1)
-            if !forest_canopy_inside(forest.points, x, y, size) || rng.below(100) >= forest.density { continue }
+            let slot = forest_slot(column, row)
+            let rng = std.rand.seeded(forest.seed ^ (column * 73856093) ^ (row * 19349663))
+            let size = forest_size(forest, mut rng)
+            let x = column * FOREST_CELL_SPACING + rng.below(FOREST_CELL_SPACING)
+            let y = row * FOREST_CELL_SPACING + rng.below(FOREST_CELL_SPACING)
+            let .Some(override) = forest.overrides.get_view(slot) else {
+                if !forest_canopy_inside(forest.points, x, y, size) ||
+                    rng.below(100) >= std.num.min(100, forest.density * forest_cluster(forest, column, row) / 100) { continue }
+                if x < 2 || y < 2 || x + size > width || y + size > height { continue }
+                if forest_blocked(forest_tree_rect(x, y, size), index, mut checks)? { continue }
+                let tree = forest_tree_rect(x, y, size)
+                let cleared = for clearing in forest.clearings {
+                    if forest_clearing_hits(clearing, tree) { break true }
+                } else { false }
+                if cleared { continue }
+                parts.push(forest_tree(forest, slot, x, y, size, mut rng))
+                continue
+            }
+            if override.removed { continue }
+            let x = if override.size == 0 { x } else { override.x }
+            let y = if override.size == 0 { y } else { override.y }
+            let size = if override.size == 0 { size } else { override.size }
+            if override.locked {
+                parts.push(forest_override_part(forest, override.to_owned(), x, y, size, mut rng)?)
+                continue
+            }
+            if !forest_canopy_inside(forest.points, x, y, size) ||
+                rng.below(100) >= std.num.min(100, forest.density * forest_cluster(forest, column, row) / 100) { continue }
             if x < 2 || y < 2 || x + size > width || y + size > height { continue }
             if forest_blocked(forest_tree_rect(x, y, size), index, mut checks)? { continue }
             let tree = forest_tree_rect(x, y, size)
-            let cleared = false
-            for clearing in forest.clearings {
-                if forest_clearing_hits(clearing, tree) { cleared = true; break }
-            }
+            let cleared = for clearing in forest.clearings {
+                if forest_clearing_hits(clearing, tree) { break true }
+            } else { false }
             if cleared { continue }
-            parts.push(Part { x, y, width: size, height: size, color: forest_color(mut rng), kind: "tree" })
+            parts.push(forest_override_part(forest, override.to_owned(), x, y, size, mut rng)?)
             if parts.len() > FOREST_MAX_CANDIDATES { fail excess() }
         }
+    }
+    for key in forest.overrides.keys_view() {
+        let .Some(override) = forest.overrides.get_view(key) else { fail invalid() }
+        if !override.locked || override.removed || (parts.any { part => part.slot == key }) { continue }
+        let rng = std.rand.seeded(forest.seed ^ key.len())
+        parts.push(forest_override_part(forest, override.to_owned(), 0, 0, forest.treeSize, mut rng)?)
+        if parts.len() > FOREST_MAX_CANDIDATES { fail excess() }
     }
     parts
 }

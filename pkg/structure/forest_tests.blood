@@ -25,7 +25,93 @@ test "forest placement is deterministic and stays within its polygon" {
     assert first.len() > 0
     for part in first {
         assert part.kind == "tree" && part.width >= 5 && part.width <= 9 && part.height == part.width
+        assert part.owner == "northwood" && !part.slot.is_empty() && part.sprite >= 1 && part.sprite <= 16
         assert part.x >= 8 && part.y >= 8 && part.x + part.width <= 185 && part.y + part.height <= 185
+    }
+}
+
+test "world grid slots stay stable through forest edits and new forests" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let changed = Forest {
+        id: forest.id.clone(), seed: forest.seed, density: forest.density,
+        points: [
+            roads.Point { x: 8, y: 8 }, roads.Point { x: 184, y: 8 },
+            roads.Point { x: 184, y: 184 }, roads.Point { x: 8, y: 184 },
+            roads.Point { x: 12, y: 100 },
+        ],
+    }
+    let changed_map: Map<str, Forest> = Map.new()
+    changed_map.insert("northwood", changed)
+    let revised = forest_layer(changed_map, [], 192, 192)?
+    for part in base {
+        for next in revised {
+            if next.slot == part.slot {
+                assert next.x == part.x && next.y == part.y && next.sprite == part.sprite
+            }
+        }
+    }
+    let extra = Forest { id: "southwood", seed: 99, density: 100, points: forest.points.clone() }
+    let expanded = forest_map()
+    expanded.insert("southwood", extra)
+    let combined = forest_layer(expanded, [], 192, 192)?
+    for part in base { assert combined.contains(part) }
+}
+
+test "tree overrides remove, customize, lock, and reset stable slots" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let chosen = base[0]
+    let edited = forest.clone()
+    edited.overrides.insert(chosen.slot.clone(), TreeOverride {
+        slot: chosen.slot.clone(), removed: true,
+    })
+    let removed = Map<str, Forest>.new()
+    removed.insert(edited.id.clone(), edited.clone())
+    let removedParts = forest_layer(removed, [], 192, 192)?
+    assert !removedParts.any { part => part.slot == chosen.slot }
+
+    edited.overrides.insert(chosen.slot.clone(), TreeOverride {
+        slot: chosen.slot.clone(), locked: true, x: 60, y: 60, size: 18, sprite: 13, turns: 2,
+    })
+    let customized = Map<str, Forest>.new()
+    customized.insert(edited.id.clone(), edited.clone())
+    let locked = forest_layer(customized, [Rect { x: 60, y: 60, width: 20, height: 20 }], 192, 192)?
+    let found = false
+    for tree in locked {
+        if tree.slot == chosen.slot {
+            found = true
+            assert tree.x == 60 && tree.y == 60 && tree.width == 18 && tree.sprite == 13 && tree.turns == 2
+        }
+    }
+    assert found
+
+    let _ = edited.overrides.remove(chosen.slot)
+    let reset = Map<str, Forest>.new()
+    reset.insert(edited.id.clone(), edited)
+    assert forest_layer(reset, [], 192, 192)?.contains(chosen)
+}
+
+test "forest presets bound sprite families and validate settings" {
+    let forest = Forest {
+        id: "autumn", seed: 12, density: 100, preset: "autumn", treeSize: 20, variation: 25,
+        points: forest_fixture().points.clone(),
+    }
+    let forests = Map<str, Forest>.new()
+    forests.insert("autumn", forest.clone())
+    let parts = forest_layer(forests, [], 192, 192)?
+    assert !parts.is_empty()
+    for part in parts { assert (part.sprite == 6 || part.sprite == 7 || part.sprite == 14) && part.width >= 15 && part.width <= 25 }
+    let bad = Map<str, Forest>.new()
+    bad.insert("autumn", Forest { id: "autumn", seed: 12, density: 100, preset: "birch", points: forest.points })
+    assert (try forest_layer(bad, [], 192, 192)).is_err()
+
+    let evergreen = Map<str, Forest>.new()
+    evergreen.insert("northwood", Forest {
+        id: "northwood", seed: 18, density: 100, preset: "evergreen", points: forest_fixture().points.clone(),
+    })
+    for part in forest_layer(evergreen, [], 192, 192)? {
+        assert part.sprite == 2 || part.sprite == 8 || part.sprite == 16
     }
 }
 
