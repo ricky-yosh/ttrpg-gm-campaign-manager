@@ -50,13 +50,14 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     let t = s.theme
     let save = if s.form.deleting { "Save deletion" } else { "Save" }
     let role: gmstyle.Role = if s.form.deleting { .Danger } else { .Confirm }
-    let group = action_width(mut v, t, .Selected, "✓ Include in group")
+    let group = gmstyle.switch_width(mut v, t, "Include in group")
     let gap = gmstyle.space(.Tight)
-    let fixed = action_width(mut v, t, role, save) + action_width(mut v, t, .Danger, "Discard draft") + 2.0 * gap
+    let saveWidth = std.f32.max(action_width(mut v, t, .Confirm, "Save"), action_width(mut v, t, .Danger, "Save deletion"))
+    let fixed = saveWidth + action_width(mut v, t, .Danger, "Discard draft") + 2.0 * gap
     let pair = std.f32.max(action_width(mut v, t, .Button, "Resolve conflict"),
         action_width(mut v, t, .Command, "Hide comparison"))
     let width = detail_width(s)
-    let required = fixed + pair + (if c.isolated { 0.0 } else { group + gap })
+    let required = fixed + pair + (if c.isolated { 0.0 } else { gap + group })
     let line = width >= required
     let height = status_height(s, !line)
     let area = v.open_scroll("status", ui.Box { h: .Fixed { pt: height }, gap })
@@ -119,11 +120,9 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }, send(.Discard))
     if !c.isolated {
         let checked = s.group.contains(id)
-        let rail = ui.kit.COMPACT_SWITCH.w + gmstyle.space(.Related)
-        let short = !line && (width - gap) * 0.5 < v.measure_text("Include in group", gmstyle.typeface(t, .List)) + rail
-        let label = if short { "Group" } else { "Include in group" }
-        gmstyle.switch_control(mut v, t, "group", label, checked, if line { .Inline } else { .Quiet }, send(.Include))
-        if short { v.describe(0, "Include in group") }
+        let label = if line { "Include in group" } else { "Group" }
+        gmstyle.switch_control(mut v, t, "group", label, checked, if line { .Fixed(group) } else { .Fill }, send(.Include))
+        if !line { v.describe_label("Include in group") }
     }
 }
 

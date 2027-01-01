@@ -132,7 +132,7 @@ test "Quiet controls inherit their surface while pressed, destructive and disabl
 
 priv fn preference_view(s: Sample, mut v: ui.View<u64>) {
     v.col("panel", ui.Box.fill().with_style(style(mut v, s.theme, .Panel))) { mut row =>
-        switch_control(mut row, s.theme, "motion", "Reduce motion", s.selected, .Quiet, 42)
+        check(mut row, s.theme, "motion", "Reduce motion", s.selected, 42)
     }
 }
 

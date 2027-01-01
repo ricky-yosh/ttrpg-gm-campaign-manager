@@ -100,7 +100,10 @@ test "Settings leads with clear native feedback switches and puts cleanup below 
     let .Some(removeArtwork) = scene.rect_of(artworkRow.child("artwork")) else { fail stale() }
     let .Some(cueBox) = scene.rect_of(cues) else { fail stale() }
     let .Some(motionBox) = scene.rect_of(motion) else { fail stale() }
-    assert (cueBox.bottom() <= motionBox.y || cueBox.right() <= motionBox.x) && motionBox.right() <= 340.0
+    assert cueBox.bottom() <= motionBox.y && motionBox.right() <= 340.0
+    let .Some(cueRail) = scene.rect_of(cues.child("track")) else { fail stale() }
+    let .Some(motionRail) = scene.rect_of(motion.child("track")) else { fail stale() }
+    assert cueRail.x == motionRail.x && cueRail.right() == cueBox.right() && motionRail.right() == motionBox.right()
     assert cueBox.x == feedback.x && clearUndo.right() <= 340.0
     assert feedback.y < access.y && access.y < diagnostics.y && diagnostics.y < cleanup.y
     assert cleanup.y < history.y && clearActivity.right() <= 340.0 && removeArtwork.right() <= 340.0
