@@ -1,0 +1,16 @@
+District Fence
+Garden Wall
+District Well
+Fountain
+District Market Stall
+Barrels
+Crates
+District Wagon
+Street Lantern
+Garden
+Crop Rows
+Courtyard
+Path
+Dock
+Fish Nets
+Rubble

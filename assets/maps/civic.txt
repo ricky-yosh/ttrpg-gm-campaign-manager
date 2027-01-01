@@ -1,0 +1,16 @@
+Town Hall
+Civic Guildhall
+Courthouse
+Council House
+Archive
+Market Exchange
+Watch Hall
+Post House
+Abbey
+Stone Chapel
+Cathedral
+Monastery
+Shrine
+Basilica
+Temple
+Bell Tower
