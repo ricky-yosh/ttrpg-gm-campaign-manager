@@ -24,6 +24,7 @@ priv fn hint(s: State, c: client.State) -> str {
         if !reason.is_empty() { return reason }
     }
     if !s.status.is_empty() { return s.status.clone() }
+    if s.selecting { return "Select scenery · Hover to highlight · Escape returns to Author" }
     if !s.pending.method.is_empty() { return "Waiting for the saved artwork." }
     if !s.sheet.error.is_empty() { return "Artwork unavailable. Open Layers to retry." }
     if loading_layers(s) { return "Loading artwork…" }
@@ -460,7 +461,8 @@ priv fn canvas<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View
             if e.kind is .Move | .Leave && hover_target(s, c, e) != s.hoveredMarker { return .Send(send(.Input(move e))) }
             if e.kind is .Blur | .Cancel && !s.hoveredMarker.is_empty() { return .Send(send(.Input(move e))) }
         }
-        let hover = (s.tool is .Paint | .Erase) && (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel))
+        let hover = s.selecting || ((s.tool is .Paint | .Erase) &&
+            (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel)))
         let tracking = s.gesture.active || s.measure.active || s.spaceHeld
         if s.access == .Ready && (accepts(e, tracking) || hover) { .Send(send(.Input(move e))) } else { .Pass }
     }

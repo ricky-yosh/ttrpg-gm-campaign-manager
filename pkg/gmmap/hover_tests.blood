@@ -1,5 +1,36 @@
 namespace gmmap;
 
+test "selection mode privately highlights scenery, forwards author drags and Escape clears hover" {
+    let f = fixture()?
+    set_selection_mode(mut f.s, true)
+    assert f.s.tool == .Author && f.s.buildMode && selection_mode(f.s)
+    let t = transform(f.s.camera, f.s.board.map)
+    let x = (t.x + t.scale * 4.0).to_f32()
+    let y = (t.y + t.scale * 4.0).to_f32()
+    let scene = ui.Scene.open<Msg>(1024, f.s.width, f.s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let .Some(canvas) = scene.rect_of(ui.key("panel").child("canvas")) else { fail invalid() }
+    x += canvas.x
+    y += canvas.y
+    event(mut scene, mut f, .Move { x, y })
+    assert hover_point(f.s) is .Some(maps.Point { x: 4, y: 4 })
+    let part = structure.Part { kind: "tree", x: 30, y: 30, width: 8, height: 8, color: "447733" }
+    set_selection_hover(mut f.s, .Some(part.clone()))
+    assert f.s.hoveredScenery == .Some(part)
+    event(mut scene, mut f, .Down { x, y })
+    assert f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Key { key: .Escape })
+    assert f.s.tool == .Author && !selection_mode(f.s) && f.s.hoverPoint is .None && f.s.hoveredScenery is .None
+    set_selection_mode(mut f.s, true)
+    event(mut scene, mut f, .Down { x, y })
+    event(mut scene, mut f, .Move { x: x + t.scale.to_f32(), y: y + t.scale.to_f32() })
+    event(mut scene, mut f, .Up { x: x + t.scale.to_f32(), y: y + t.scale.to_f32() })
+    let path = drawn(mut f.s)
+    assert path.len() >= 2 && f.calls.is_empty()
+}
+
 test "J2-M.8 idle brush coalesces a private tile-edge preview, leaves cleanly and never enters the next stroke" {
     for zoomed in [false, true] {
         let f = meadow()?

@@ -78,6 +78,9 @@ pub struct State {
     markerActions: bool = false,
     marker: str = "",
     hoveredMarker: str = "",
+    selecting: bool = false,
+    hoverPoint: Option<maps.Point> = .None,
+    hoveredScenery: Option<structure.Part> = .None,
     missedMarker: bool = false,
     gesture: Gesture = Gesture {},
     author: Option<Vec<structure.Part>> = .None,
@@ -113,6 +116,26 @@ pub struct State {
 pub fn open() -> State { State {} }
 pub fn open_for(editor: u64) -> State { State { editor } }
 pub fn selected(s: State) -> str { s.board.id.clone() }
+
+pub fn set_selection_mode(mut s: State, active: bool) {
+    if s.selecting == active { return }
+    if active {
+        cancel(mut s)
+        s.tool = .Author
+        s.buildMode = true
+    } else {
+        s.hoverPoint = .None
+        s.hoveredScenery = .None
+    }
+    s.selecting = active
+}
+
+pub fn selection_mode(s: State) -> bool { s.selecting }
+pub fn hover_point(s: State) -> Option<maps.Point> { s.hoverPoint }
+
+pub fn set_selection_hover(mut s: State, part: Option<structure.Part>) {
+    s.hoveredScenery = if s.selecting { part.clone() } else { .None }
+}
 
 @derive(std.Eq)
 pub struct Bookmark {
@@ -161,6 +184,9 @@ priv fn release_capture(mut s: State) {
 pub fn cancel(mut s: State) {
     s.layers.form = Form {}
     release_capture(mut s)
+    s.selecting = false
+    s.hoverPoint = .None
+    s.hoveredScenery = .None
 }
 pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
