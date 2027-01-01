@@ -62,6 +62,18 @@ test "dense road preview and released geometry use the same bounded path" {
     assert preview.is_some()
 }
 
+test "road preview exposes snapped junction markers" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Draw road"))?
+    fill(mut s.draft, "Brush", "stone")
+    let result = drag_preview_result(s, c, road_context(), [
+        maps.Point { x: 3, y: 21 }, maps.Point { x: 11, y: 19 },
+    ])
+    assert result.snaps == [maps.Point { x: 2, y: 20 }, maps.Point { x: 10, y: 20 }]
+}
+
 test "road endpoint snapping selects the nearest non-door junctions within eight pixels" {
     let scene = structure.Scene { map: "map:m", roads: road_network()? }
     let s = open()

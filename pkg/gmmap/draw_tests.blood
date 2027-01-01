@@ -155,6 +155,18 @@ test "author preview and released gesture use the same spatially sampled path" {
     assert released[released.len() / 2].x >= 23 && released[released.len() / 2].x <= 25
 }
 
+test "road snap feedback renders explicit junction markers" {
+    let f = fixture()?
+    f.s.tool = .Author
+    snap_selection(mut f.s, [maps.Point { x: 2, y: 2 }, maps.Point { x: 5, y: 5 }])
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let markers = ui.key("panel").child("canvas").child("figures").child("road_snap_markers")
+    assert scene.rect_of(markers).is_some()
+}
+
 test "native UI routes a captured token drag to one move on release and cancels on blur" {
     let f = fixture()?
     let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)

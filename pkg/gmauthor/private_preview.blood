@@ -45,6 +45,22 @@ pub struct DragPreviewOutcome {
     pub preview: PreviewOutcome,
     pub scenery: Vec<structure.Part>,
     pub handles: Vec<maps.Point>,
+    pub snaps: Vec<maps.Point>,
+}
+
+priv fn snapped_road_points(s: State, c: client.State) -> Vec<maps.Point> {
+    let result: Vec<maps.Point> = []
+    if s.draft.tool != "Draw road" || text(s.draft, "Snap") != "yes" { return result }
+    let .Some(scene) = (try working_scene(s, c)).ok() else { return result }
+    for field in ["Start node", "End node"] {
+        let id = text(s.draft, field)
+        if id.is_empty() { continue }
+        let .Some(node) = scene.roads.nodes.get_view(id) else { continue }
+        if result.is_empty() || result[result.len() - 1] != maps.Point { x: node.site.x, y: node.site.y } {
+            result.push(maps.Point { x: node.site.x, y: node.site.y })
+        }
+    }
+    result
 }
 
 pub fn preview_problem_message(problem: contract.Problem) -> str {
@@ -140,6 +156,7 @@ pub fn drag_preview_result(s: State, c: client.State, ctx: gmview.Context, point
     if points.is_empty() {
         return DragPreviewOutcome {
             preview: canvas_preview_result(s, c), scenery: selected_scenery(s), handles: boundary_handles(s),
+            snaps: [],
         }
     }
     let temporary = s.clone()
@@ -147,11 +164,11 @@ pub fn drag_preview_result(s: State, c: client.State, ctx: gmview.Context, point
         contract.Problem { kind, .. } => return DragPreviewOutcome {
             preview: PreviewOutcome { parts: canvas_preview_result(s, c).parts,
                 problem: .Some(contract.Problem { kind }) },
-            scenery: selected_scenery(s), handles: boundary_handles(s),
+            scenery: selected_scenery(s), handles: boundary_handles(s), snaps: [],
         }
     }
     DragPreviewOutcome {
         preview: canvas_preview_result(temporary, c), scenery: selected_scenery(temporary),
-        handles: boundary_handles(temporary),
+        handles: boundary_handles(temporary), snaps: snapped_road_points(temporary, c),
     }
 }

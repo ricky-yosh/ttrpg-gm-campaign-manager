@@ -7,6 +7,7 @@ priv fn update_drag_preview(mut s: State) {
         s.dragPreviewPath.clear()
         gmmap.transient_overlay(mut s.board, .None)
         gmmap.boundary_selection(mut s.board, [], false)
+        gmmap.snap_selection(mut s.board, [])
         gmmap.scenery_selection(mut s.board, [])
         gmmap.district_proposal(mut s.board, [])
         gmmap.district_road(mut s.board, [])
@@ -18,6 +19,7 @@ priv fn update_drag_preview(mut s: State) {
         s.dragPreviewPath.clear()
         gmmap.transient_overlay(mut s.board, .None)
         gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
+        gmmap.snap_selection(mut s.board, [])
         gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
         s.dragPreviewSerial = gmmap.transient_serial(s.board)
         return
@@ -30,6 +32,7 @@ priv fn update_drag_preview(mut s: State) {
     gmauthor.record_preview_problem(mut s.author, result.preview.problem)
     if result.preview.parts.is_some() { gmmap.transient_overlay(mut s.board, result.preview.parts) }
     gmmap.boundary_selection(mut s.board, result.handles, gmauthor.boundary_closed(s.author))
+    gmmap.snap_selection(mut s.board, result.snaps)
     gmmap.scenery_selection(mut s.board, result.scenery)
     s.dragPreviewSerial = gmmap.transient_serial(s.board)
 }

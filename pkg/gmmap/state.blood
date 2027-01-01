@@ -85,6 +85,7 @@ pub struct State {
     gesture: Gesture = Gesture {},
     author: Option<Vec<structure.Part>> = .None,
     transientAuthor: Option<Vec<structure.Part>> = .None,
+    snapMarkers: Vec<maps.Point> = [],
     transientSerial: u64 = 0,
     handles: Vec<maps.Point> = [],
     closedBoundary: bool = false,
@@ -262,6 +263,10 @@ pub fn transient_serial(s: State) -> u64 { s.transientSerial }
 pub fn boundary_selection(mut s: State, move points: Vec<maps.Point>, closed: bool) {
     s.handles = move points
     s.closedBoundary = closed
+}
+
+pub fn snap_selection(mut s: State, move points: Vec<maps.Point>) {
+    s.snapMarkers = move points
 }
 
 pub fn scenery_selection(mut s: State, pieces: Vec<structure.Part>) {
