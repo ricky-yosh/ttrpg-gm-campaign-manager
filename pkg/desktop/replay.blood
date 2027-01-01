@@ -85,7 +85,7 @@ priv fn show_map(mut s: State, port: Port, id: str) fails { contract.Problem } {
     if currentBack && !alreadySelected {
         let .Some(old) = s.back.take() else { return }
         let history = s.backHistory.get(s.active) ?? []
-        if history.len() >= 64 { let _ = history.remove(0) catch { std.NotFound { .. } => () } }
+        if history.len() >= 64 { let _ = history.remove(0) catch { std.NotFound { .. } => fail blocked() } }
         history.push(old)
         s.backHistory.insert(s.active, move history)
         s.back = .Some(move returnTo)
