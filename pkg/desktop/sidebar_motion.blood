@@ -1,6 +1,12 @@
 namespace desktop;
 
 priv fn sidebar_motion_enabled(s: State, t: gmstyle.Theme) -> bool {
+    for pane in s.layout.tree.panes {
+        if pane.active != 0 && in_workspace(s, pane.active) {
+            if pane.active == s.active && s.tab == .Map { return false }
+            if s.editors.get_view(pane.active) is .Some(editor) && editor.tab == .Map { return false }
+        }
+    }
     !t.prefs.reduced && !panel(s) && s.arrange.sidebar == 0 && s.arrange.activity == 0 &&
         s.arrange.resize.id == 0 && s.arrange.preview.is_none()
 }
