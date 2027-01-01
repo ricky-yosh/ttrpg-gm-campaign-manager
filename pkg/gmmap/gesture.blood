@@ -49,11 +49,7 @@ priv fn trace(mut path: Vec<maps.Point>, p: maps.Sample) {
     let point = maps.Point { x: p.x.to_u64(), y: p.y.to_u64() }
     if !path.is_empty() && path[path.len() - 1] == point { return }
     if path.len() >= 32 {
-        let shorter: Vec<maps.Point> = []
-        for i in 0..path.len() {
-            if i % 2 == 0 { shorter.push(path[i]) }
-        }
-        path = move shorter
+        path = sampled_author_points(path, 31)
     }
     path.push(point)
 }

@@ -45,10 +45,32 @@ priv fn bounded_road_points(points: Vec<maps.Point>, maximum: u64) -> Vec<maps.P
     if points.is_empty() || maximum == 0 { return result }
     let count = std.num.min(points.len(), maximum)
     if count == 1 { result.push(points[0]); return result }
-    for index in 0..count {
-        let point = points[index * (points.len() - 1) / (count - 1)]
-        if result.is_empty() || result[result.len() - 1] != point { result.push(point) }
+    let cumulative: Vec<u64> = [0]
+    for index in 1..points.len() {
+        let before = points[index - 1]
+        let point = points[index]
+        let dx = if point.x >= before.x { point.x - before.x } else { before.x - point.x }
+        let dy = if point.y >= before.y { point.y - before.y } else { before.y - point.y }
+        cumulative.push(cumulative[cumulative.len() - 1] + dx + dy)
     }
+    let total = cumulative[cumulative.len() - 1]
+    if total == 0 { result.push(points[0]); return result }
+    result.push(points[0])
+    let previous = 0u64
+    for target in 1..count - 1 {
+        let targetDistance = total * target / (count - 1)
+        let chosen = previous + 1
+        let best = total
+        for index in previous + 1..points.len() - 1 {
+            let distance = if cumulative[index] > targetDistance {
+                cumulative[index] - targetDistance
+            } else { targetDistance - cumulative[index] }
+            if distance < best { chosen = index; best = distance }
+        }
+        if chosen > previous && points[chosen] != result[result.len() - 1] { result.push(points[chosen]) }
+        previous = chosen
+    }
+    if points[points.len() - 1] != result[result.len() - 1] { result.push(points[points.len() - 1]) }
     result
 }
 

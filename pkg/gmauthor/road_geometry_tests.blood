@@ -31,6 +31,37 @@ test "road capture sampling keeps endpoints and respects a small action budget" 
     assert bounded_road_points(points, 0).is_empty()
 }
 
+test "dense road captures are spatially thinned and preserve the exact endpoints" {
+    let points: Vec<maps.Point> = []
+    for index in 0..100 {
+        points.push(maps.Point { x: index, y: if index < 50 { 4 } else { 40 } })
+    }
+    let sampled = bounded_road_points(points, 8)
+    assert sampled.len() == 8
+    assert sampled[0] == maps.Point { x: 0, y: 4 }
+    assert sampled[sampled.len() - 1] == maps.Point { x: 99, y: 40 }
+    assert sampled[4].x >= 48 && sampled[4].x <= 51
+}
+
+test "dense road preview and released geometry use the same bounded path" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Draw road"))?
+    fill(mut s.draft, "Shape", "straight")
+    fill(mut s.draft, "Brush", "stone")
+    let captured: Vec<maps.Point> = []
+    for index in 0..100 {
+        captured.push(maps.Point { x: index, y: 40 + index % 3 })
+    }
+    let sampled = bounded_road_points(captured.clone(), 32)
+    stroke(mut s, c, road_context(), captured.clone())?
+    assert s.draft.points == sampled && sampled.len() == 32
+    assert sampled[0] == captured[0] && sampled[sampled.len() - 1] == captured[captured.len() - 1]
+    let preview = canvas_preview_with_stroke(open(), c, road_context(), captured)
+    assert preview.is_some()
+}
+
 test "road endpoint snapping selects the nearest non-door junctions within eight pixels" {
     let scene = structure.Scene { map: "map:m", roads: road_network()? }
     let s = open()

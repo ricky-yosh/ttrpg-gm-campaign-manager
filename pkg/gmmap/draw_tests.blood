@@ -138,6 +138,23 @@ test "author gesture snapshots stay within the stroke point budget" {
     assert path.len() <= 32 && path[path.len() - 1] == maps.Point { x: 32, y: 33 }
 }
 
+test "author preview and released gesture use the same spatially sampled path" {
+    let f = fixture()?
+    f.s.tool = .Author
+    f.s.gesture.active = true
+    for index in 0..48 {
+        f.s.gesture.points.push(maps.Point { x: index, y: if index < 24 { 2 } else { 18 } })
+    }
+    f.s.gesture.cursor = maps.Sample { x: 47.0, y: 19.0 }
+    let preview = author_path(f.s) ?? fail invalid()
+    let released = f.s.gesture.points.clone()
+    trace(mut released, f.s.gesture.cursor)
+    assert preview == released && released.len() == 32
+    assert released[0] == maps.Point { x: 0, y: 2 }
+    assert released[released.len() - 1] == maps.Point { x: 47, y: 19 }
+    assert released[released.len() / 2].x >= 23 && released[released.len() / 2].x <= 25
+}
+
 test "native UI routes a captured token drag to one move on release and cancels on blur" {
     let f = fixture()?
     let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)

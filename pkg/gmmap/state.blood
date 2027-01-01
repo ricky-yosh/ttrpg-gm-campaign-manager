@@ -201,17 +201,46 @@ pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
 
 pub fn author_path(s: State) -> Option<Vec<maps.Point>> {
     if !s.gesture.active || s.tool != .Author || s.gesture.points.is_empty() { return .None }
-    let points = s.gesture.points.clone()
+    let points = if s.gesture.points.len() > 31 { sampled_author_points(s.gesture.points, 31) }
+        else { s.gesture.points.clone() }
     let cursor = maps.Point { x: s.gesture.cursor.x.to_u64(), y: s.gesture.cursor.y.to_u64() }
     if points[points.len() - 1] == cursor { return .Some(points) }
-    let next: Vec<maps.Point> = []
-    if points.len() >= 32 {
-        for index in 0..points.len() {
-            if index % 2 == 0 { next.push(points[index]) }
+    points.push(cursor)
+    .Some(move points)
+}
+
+priv fn sampled_author_points(points: Vec<maps.Point>, maximum: u64) -> Vec<maps.Point> {
+    let sampled: Vec<maps.Point> = []
+    if points.is_empty() || maximum == 0 { return sampled }
+    let count = std.num.min(points.len(), maximum)
+    if count == 1 { sampled.push(points[0]); return sampled }
+    let cumulative: Vec<u64> = [0]
+    for index in 1..points.len() {
+        let before = points[index - 1]
+        let point = points[index]
+        let dx = if point.x >= before.x { point.x - before.x } else { before.x - point.x }
+        let dy = if point.y >= before.y { point.y - before.y } else { before.y - point.y }
+        cumulative.push(cumulative[cumulative.len() - 1] + dx + dy)
+    }
+    let total = cumulative[cumulative.len() - 1]
+    if total == 0 { sampled.push(points[0]); return sampled }
+    sampled.push(points[0])
+    let previous = 0u64
+    for target in 1..count - 1 {
+        let targetDistance = total * target / (count - 1)
+        let chosen = previous + 1
+        let best = total
+        for index in previous + 1..points.len() - 1 {
+            let distance = if cumulative[index] > targetDistance {
+                cumulative[index] - targetDistance
+            } else { targetDistance - cumulative[index] }
+            if distance < best { chosen = index; best = distance }
         }
-    } else { next = move points }
-    if next.is_empty() || next[next.len() - 1] != cursor { next.push(cursor) }
-    .Some(move next)
+        if chosen > previous && points[chosen] != sampled[sampled.len() - 1] { sampled.push(points[chosen]) }
+        previous = chosen
+    }
+    if points[points.len() - 1] != sampled[sampled.len() - 1] { sampled.push(points[points.len() - 1]) }
+    sampled
 }
 
 priv fn clear_transient_overlay(mut s: State) {
