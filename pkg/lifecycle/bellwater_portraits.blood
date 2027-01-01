@@ -1,0 +1,97 @@
+namespace lifecycle
+
+priv fn keeper_mask(x: i64, y: i64) -> [u8; 3] {
+    let dx = bellwater_abs(x-80)
+    let ridge = 98-dx/3
+    let edge = 41 - std.num.max(0,y-105)/2
+    if dx > edge || y < 53+dx/3 || y > 149-dx/2 { return [11,26,35] }
+    if bellwater_abs(y-ridge) < 5 && dx > 6 && dx < 33 {
+        if bellwater_abs(y-ridge) < 2 && dx < 25 { return [183,245,202] }
+        return [9,25,31]
+    }
+    if bellwater_abs(x-78+(y%21)/3) < 2 && y < 118 { return [20,40,42] }
+    if dx < 13 && y > 116 && dx%5 < 2 { return [19,40,43] }
+    if dx >= edge-3 || y < 58+dx/3 || bellwater_abs(y-ridge+8) <= 1 { return [190,143,79] }
+    if dx <= (y-88)/4 && y < 116 { return [173,190,159] }
+    if x > 80 || y > ridge && dx > 21 { return [65,93,91] }
+    if y < 80 || dx < 13 { return [157,175,146] }
+    [110,141,128]
+}
+
+priv fn bellwater_face(x: i64, y: i64, who: u64) -> [u8; 3] {
+    let dx = bellwater_abs(x-80)
+    let brow = 85 - dx/5 + (if who == 0 { 2 } else { 0 })
+    let eye = bellwater_abs(dx-17)
+    let mouth = 119 + (if who == 2 { -dx/4 } else { dx/7 })
+    let shadow = x > 86 + (y-88)/4 || dx > 31 || y < 72-x/9
+    if eye <= 11 && y >= brow && y <= brow+3 { return [53,36,36] }
+    if eye < 10 && bellwater_abs(y-92) <= 3-eye/4 {
+        if dx == 16 && y == 91 { return [255,237,179] }
+        if eye < 4 || y < 91 { return [21,36,39] }
+        return [246,205,145]
+    }
+    if dx <= 10 && bellwater_abs(y-mouth) < 2 { return [96,45,38] }
+    if who == 0 && ((dx < 16 && y == 73) || (eye <= 8 && y == 99+eye/4)) { return [149,78,56] }
+    if who == 1 && dx > 8 && y > 98 && y < 107 && (x*7+y*17)%31 == 0 { return [137,69,48] }
+    if x >= 74 && x <= 84 && y > 90 && y <= 109 {
+        if y > 106 || x > 79 { return [143,75,56] }
+        return [255,194,122]
+    }
+    if y > 101 && y < 111 && eye < 11 { return if shadow { [146,70,50] } else { [213,117,74] } }
+    if who == 2 { return if shadow { [111,55,49] } else { [182,98,60] } }
+    if shadow { return [162,88,65] }
+    if x < 56 { return [255,208,137] }
+    [230,153,97]
+}
+
+priv fn bellwater_portrait(x: i64, y: i64, who: u64) -> [u8; 3] {
+    let dx = bellwater_abs(x-80)
+    let grain = (x*47 + y*71 + x*y*13)%29
+    let hood = who >= 2
+    let mask = who == 3
+    let peak = 17 + dx*dx/83
+    let fringe = if who == 1 { 56+bellwater_abs(x-99)/3+(x%11) } else if who == 0 { 53+bellwater_abs(x-61)/2 } else { 65+(x-80)/4+(x%13)/3 }
+    let hair = bellwater_ellipse(x,y,80,74,45,51) || who == 0 && bellwater_ellipse(x,y,115,46,24,26)
+    let coat = y > 139+dx*dx/135
+    let rim = y-peak
+    if hood && rim >= 0 && dx < 48+(y-70)/6 && y < 154+dx/3 {
+        if rim < 4 || dx == 46+(y-70)/6 { return if mask { [112,162,142] } else { [245,169,77] } }
+        if rim < 23 || dx > 34+(y-70)/9 {
+            if mask { return if dx > 40 { [24,55,60] } else { [34,73,77] } }
+            return if x < 80 { [48,116,105] } else { [22,67,70] }
+        }
+        if mask { return keeper_mask(x,y) }
+    }
+    if !hood && hair && (y < fringe || dx > 33 && y < 96) {
+        let strand = (x+y/3)%11
+        if who == 0 { return if strand < 2 || x < 44 { [213,185,145] } else if x < 83 { [101,95,84] } else { [54,56,57] } }
+        return if strand < 3 { [225,129,53] } else if x < 83 { [157,72,35] } else { [91,48,38] }
+    }
+    if !mask && dx < 37 && y >= 40 && y <= 139 - dx*dx/42 {
+        return bellwater_face(x,y,who)
+    }
+    if !hood && dx >= 36 && dx <= 42 && y >= 90 && y <= 109 { return [175,93,61] }
+    if who == 0 && bellwater_ellipse(x,y,40,111,3,6) { return [253,194,86] }
+    if y > 149 && bellwater_abs(x-102)+bellwater_abs(y-176) <= 10 { return [243,180,81] }
+    if coat || y > 105 && dx < 23 {
+        if y < 146 && dx < 23 { return [105,56,43] }
+        if y < 157+dx/4 || bellwater_abs(y-162-dx/4) <= 2 {
+            return if mask { [63,106,104] } else if who == 0 { [153,65,40] } else { [204,135,56] }
+        }
+        if bellwater_abs(dx-26-(y-163)/2) < 3 { return [171,116,67] }
+        if mask { return if (y+dx/3)%14 < 3 { [73,106,100] } else { [30,55,63] } }
+        return if x < 72 { [37,76,78] } else { [21,47,58] }
+    }
+    if who == 1 && x == 135 && y < 110 { return [123,91,49] }
+    if who == 1 && x >= 122 && x <= 148 && y >= 108 && y <= 150 {
+        if y < 116 || y > 145 || x%10 == 3 { return [96,62,37] }
+        return if y > 124 { [255,221,121] } else { [238,149,58] }
+    }
+    if bellwater_ellipse(x,y,80,90,70,70) {
+        if !bellwater_ellipse(x,y,80,90,68,68) { return [204,163,96] }
+        if mask { return [41,87,90] }
+        return if grain < 5 { [184,115,64] } else { [213,146,79] }
+    }
+    if grain == 1 && (x+y)%9 == 0 { return [158,171,138] }
+    if y < 130 { [17,43,56] } else { [11,31,43] }
+}

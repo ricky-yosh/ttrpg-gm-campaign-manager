@@ -31,13 +31,18 @@ priv fn edit(method: str) -> Spec {
         field("name", REQUIRED_TEXT), optional("text", TEXT), optional("links", array(ID)),
         optional("publicLabel", TEXT), optional("publicDescription", TEXT),
     ]
-    let npc = prep.clone()
-    npc.push(optional("portrait", DIGEST))
-    npc.push(optional("publicPortrait", DIGEST))
+    let illustrated = prep.clone()
+    illustrated.push(optional("portrait", DIGEST))
+    illustrated.push(optional("publicPortrait", DIGEST))
+    let session = illustrated.clone()
+    session.push(optional("journal", r#"{"type":"string","description":"Private session journal. Never included in shareable fields."}"#))
+    let npc = illustrated.clone()
     npc.push(optional("publicAlias", TEXT))
     let linked: Vec<str> = [
         record("npc", npc),
-        record("faction|location|item|thread|session", prep),
+        record("faction|location", illustrated),
+        record("item|thread", prep),
+        record("session", session),
         record("note", [field("session", typed_id("session")), field("text", TEXT), optional("links", array(ID))]),
         record("encounter", [
             field("name", REQUIRED_TEXT), optional("map", TEXT),

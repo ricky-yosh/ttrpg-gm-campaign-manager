@@ -8,28 +8,34 @@ priv const DEMO_TOKEN_SENTINEL_WEST: str = "token:drowned-sentinel-west"
 priv const DEMO_TOKEN_SENTINEL_EAST: str = "token:drowned-sentinel-east"
 priv const DEMO_TOKEN_ADVERSARY: str = "token:bell-under-ford"
 
-priv fn bellwater_cast() -> Vec<contract.Put> {
+priv fn bellwater_cast(art: DemoArtwork) -> Vec<contract.Put> {
     let companion = model.Prep {
         name: "Lyra Reed",
-        text: "Lyra is the ferryman’s apprentice, stranded on the near bank with a coil of rope and a stubborn calm. She knows a safe path through the reeds and will help the party reach the tollhouse, but she refuses to leave anyone behind. When the bell sounds, she grips the rope and watches the current for a sign of where it will turn next.",
-        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+        text: "Lyra Reed is the ferryman’s apprentice and the newest Fordkeeper. Stranded on the near bank with a coil of rope, she wants to get the tollhouse crew to safety and keep the ford open for the village. She knows a safe path through the reeds, but refuses to leave anyone behind. She suspects the drowned sentinels are former Fordkeepers and will try to break their bell rhythm before harming them. She is frightened of the submerged shrine, yet carries the keeper’s first verse and hopes it can end the haunting.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER, "faction:fordkeepers", "location:submerged-shrine"],
+        portrait: art.lyra.clone(),
     }
     let west_sentinel = model.Prep {
         name: "Drowned Sentinel with the Split Mask",
-        text: "East of the bridge, a waterlogged sentinel stands with a river-stone mask split down the middle. Reeds trail from its sleeves. It guards the tollhouse path, but pauses if warned or met with a retreat.",
-        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+        text: "Once a Fordkeeper sworn to the drowned watch, this waterlogged sentinel stands east of the bridge with a river-stone mask split down the middle. Reeds trail from its sleeves. Its last order was to keep intruders from the submerged shrine, and it obeys even though it remembers the villagers it once protected. It tests intruders with a warning advance and pauses if they retreat or speak its old watchword.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "location:submerged-shrine"],
+        portrait: art.sentinel.clone(),
+        statblock: .Some(bellwater_sentinel_stats()),
         publicLabel: "Drowned Sentinel",
     }
     let east_sentinel = model.Prep {
         name: "Drowned Sentinel with the Dragging Step",
-        text: "East of the bridge, another sentinel drags one leg through the shallows. It answers the split-mask sentinel’s bell-note after a pause. Breaking their rhythm may open a path to the tollhouse.",
-        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+        text: "A former Fordkeeper drowned on watch, this sentinel drags one leg through the shallows. It wants to answer the keeper’s call and return to the submerged shrine, but a remnant of its living oath makes it hesitate. It follows the split-mask sentinel’s bell-note after a pause. Breaking their rhythm or reminding it whom the watch protected may open a path to the tollhouse.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "location:submerged-shrine"],
+        portrait: art.sentinel.clone(),
+        statblock: .Some(bellwater_sentinel_stats()),
         publicLabel: "Drowned Sentinel",
     }
     let adversary = model.Prep {
         name: "The Bell Beneath the Ford",
-        text: "The presence below the river is an old keeper bound to the drowned bell, not a mindless monster. It can only reach the surface through the tollhouse’s submerged foundation. It wants the lantern room opened and will use the sentinels to delay anyone approaching it. The bell’s rhythm falters when the lock is solved or when someone answers its call with the keeper’s complete verse.",
-        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+        text: "The presence below the river is the last keeper of the Drowned Watch, bound to the bell beneath the Fordkeeper shrine. It is lucid, grieving, and desperate to open the lantern room so it can finish the warning it began before the flood. It uses the sentinels to delay intruders, but would rather bargain with anyone who knows the keeper’s verse. Its bell rhythm falters when the tollhouse lock is solved or the complete verse is spoken; then it can explain that the drowned watch was trying to contain a dangerous current, not summon it.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "faction:fordkeepers", "location:submerged-shrine"],
+        statblock: .Some(bellwater_adversary_stats()),
     }
     let west_token = maps.Token {
         map: DEMO_MAP, x: 528, y: 208, target: DEMO_NPC_SENTINEL_WEST,

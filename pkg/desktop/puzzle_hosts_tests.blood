@@ -485,8 +485,21 @@ priv fn close_field(mut s: State, puzzle: bool) -> ui.Id fails { contract.Proble
         return puzzle_scope(editor).child("setup").child("name")
     }
     gmforms.select(mut s.forms, s.c, "session:s")?
-    layout_parent(editor).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
+    let field = layout_parent(editor).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("page").child("prose").child("name").child("line/0")
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+    let attempts = 0u64
+    while scene.rect_of(field).is_none() && attempts < 2 {
+        let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .Document)?
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+        attempts += 1
+    }
+    if scene.rect_of(field).is_none() { fail mismatch() }
+    field
 }
 
 test "close decisions expire on a same-field edit and canceled IME but survive unrelated typing" {

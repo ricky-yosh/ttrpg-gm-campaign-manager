@@ -56,6 +56,14 @@ test "Q61 portrait sources bind private GM data, one approved asset and a curren
         connected(mut owner, data)?
         assert portrait_candidate(owner, gm, name, false)?.pixels == std.enc.hex_str(artwork.portrait("P6\n1 1\n255\nabc","Mara")?.rgb)
         assert portrait_candidate(owner, gm, alias, false)?.pixels == std.enc.hex_str(artwork.portrait("P6\n1 1\n255\nabc","Fox")?.rgb)
+        for other in ["faction:masked", "location:masked", "session:masked"] {
+            owner.state.rows.insert(other.clone(), contract.Row { id: other.clone(), version: "1", body: std.json.encode(npc) })
+            let banner = presenter.Stage { source: other.clone(), ..image.clone() }
+            let output = portrait_candidate(owner, gm, banner, false)?
+            assert output.kind == "portrait" && output.portrait == "image" && output.media.contains(hash)
+            assert output.dependencies.get(other)? == "1"
+            assert (try portrait_candidate(owner, gm, presenter.Stage { portrait: "name", ..banner.clone() }, false)).is_err()
+        }
         for bad in [
             presenter.Stage { source: "item:masked", ..alias.clone() },
             presenter.Stage { version: "", ..alias.clone() },

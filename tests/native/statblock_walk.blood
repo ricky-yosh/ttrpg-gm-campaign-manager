@@ -77,7 +77,7 @@ priv fn statblock_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sy
     let id = "npc:ash"
     let ash = named("Ash")
     let (before,_,_) = t.seed(obj().put(id,ash).put("npc:river",named("River")),[])
-    visible_steps(mut t,"stat-start",["stat-draft"])
+    visible_steps(mut t,"stat-start",["stat-read","stat-draft"])
     assert t.state() == before
 
     visible_steps(mut t,"stat-save",["stat-saved","stat-changed"])

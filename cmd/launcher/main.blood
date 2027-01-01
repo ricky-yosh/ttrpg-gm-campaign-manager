@@ -330,7 +330,7 @@ priv fn welcome(s: State, mut v: ui.View<Msg>) {
     v.col("demo", ui.Box { gap: gmstyle.space(.Related) }) { mut demo =>
         gmstyle.text(mut demo, t, "title", "Sample campaign", .PanelTitle)
         if !compact {
-            gmstyle.text(mut demo, t, "copy", "Explore a prepared session, map and puzzles in your own private copy.", .Text)
+            gmstyle.text(mut demo, t, "copy", "Explore three linked sessions, journals, maps and puzzles in a private copy.", .Text)
         }
         gmstyle.action(mut demo, t, "try", if compact { "Try demo" } else { "Try the Bellwater Ford demo" }, gmstyle.Control {
             role: .Command, name: "Create a private copy of the Bellwater Ford demo", h: .Fixed(t.control),

@@ -8,7 +8,7 @@ test "Sea Glass document headings resolve to a registered host family on the pri
         let t = sea_glass(Preferences {})
         let face = appearance(t, .Document).font.face
         assert face == ui.FACE_USER && face == appearance(t, .Section).font.face
-        assert sh.font(face, document_family(), ui.FACE_BOLD)
+        assert sh.font(face, document_family(), ui.FACE_REGULAR)
     }
 }
 
@@ -23,8 +23,8 @@ test "Sea Glass reading measure follows local room, type scale and state indepen
         let normal = appearance(t,role)
         let roomy = appearance(full,role)
         assert normal.font == appearance(compact,role).font && normal.font == appearance(low,role).font
-        assert normal.font.size_pt < appearance(middle,role).font.size_pt
-        assert appearance(middle,role).font.size_pt < roomy.font.size_pt
+        assert normal.font == appearance(middle,role).font
+        assert appearance(middle,role).font == roomy.font
         assert roomy.font.face == normal.font.face && roomy.color == normal.color
         assert appearance(large,role).font.size_pt == roomy.font.size_pt * 2.0
     }
@@ -57,7 +57,7 @@ test "Chrome, reading text and symbols keep a common rhythm at enlarged sizes" {
         assert icon_size(t.control) == t.control * 0.5 + nativeInset
         assert typeface(t, .Brand) == typeface(t, .PanelTitle)
         for (role, size, pitch) in [(Role.Button, 13.0f32, 16.0f32), (.Text, 14.0, 20.0),
-            (.Reading, 16.0, 24.0), (.Title, 20.0, 28.0), (.Document, 28.0, 36.0)] {
+            (.Reading, 16.0, 24.0), (.Title, 20.0, 28.0), (.Document, 32.0, 40.0)] {
             let font = typeface(t, role)
             assert font.size_pt == size * scale && font.line_height == pitch * scale
         }
@@ -72,7 +72,7 @@ test "Document sizes stay on named steps while a pane is resized" {
         let chapter = typeface(page, .Section)
         let copy = typeface(page, .Reading)
         let link = typeface(page, .Link)
-        assert doc.size_pt == (if width < 900.0 { 28.0 } else if width < 1260.0 { 36.0 } else { 44.0 })
+        assert doc.size_pt == 32.0 && doc.line_height == 40.0
         assert doc.size_pt > chapter.size_pt && chapter.size_pt > copy.size_pt && copy.size_pt > link.size_pt
         for role in [Role.Document, .Section, .Reading, .Entry, .Link, .Caption, .Button, .Field] {
             let font = typeface(page, role)

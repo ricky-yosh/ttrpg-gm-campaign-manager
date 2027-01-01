@@ -147,7 +147,9 @@ test "J2-L.8 Show on Map reuses one destination, preserves another workspace and
             replay_view(mut s, mut scene, mut host, mut runner)
             assert s.active == origin && gmlayout.active(s.layout) == origin
             assert s.tab == (if notes { Pane.Map } else { Pane.Records })
-            assert scene.focused() == field && scene.scroll_of(body) == scroll && scene.rect_of(field) == before
+            assert scene.focused() == field
+            assert scene.scroll_of(body) == scroll
+            assert scene.rect_of(field) == before
             assert scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
             assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
             assert client.input(s.c, origin) == input && s.c.drafts == drafts && s.c.cache.cursor == 4
@@ -311,7 +313,7 @@ test "J2-L.8 Back restores measured scroll and directional selection after nativ
         assert runner.next(mut s, shell, draw, on)
         let .Some(index) = runner.find_slot(1) else { fail mismatch() }
         let body = layout_parent(source).child("workspace").child("forms").child("records").child("session:s").child("body")
-        let field = body.child("text").child("line/5")
+        let field = body.child("page").child("prose").child("text").child("line/5")
         let host = ui.FakeShell {}
         let slot = runner.take_slot(index)
         let .Some(w) = move slot else { fail mismatch() }

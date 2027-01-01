@@ -11,19 +11,21 @@ priv fn linked_save_walk() -> Vec<WalkPhase> {
     let tie = root.child("affiliation:river")
     let session = root.child("session:twelve")
     let dawn = root.child("session:dawn")
-    let links = session.child("body")
-    let draft = note.child("body").child("link/item:gm1").child("record").child("action")
+    let dawnMode = dawn.child("identity").child("tools").child("mode")
+    let sessionMode = session.child("identity").child("tools").child("mode")
+    let links = session.child("body").child("page").child("references")
+    let draft = note.child("body").child("page").child("references").child("link/item:gm1").child("record").child("action")
     [
         WalkPhase { name:"group-note", actions:[
-            .Until(1), .Click(filter), .Type("session:dawn"), .Click(list.child("session:dawn").child("action")),
-            .Click(dawn.child("body").child("text").child("line/0")), .Type("Follow the tracks."),
+            .Until(1), .Click(filter), .Type("session:dawn"), .Click(list.child("session:dawn").child("action")), .Click(dawnMode),
+            .Click(dawn.child("body").child("page").child("prose").child("text").child("line/0")), .Type("Follow the tracks."),
             .Capture("group-excluded"),
             .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("story").child("item")),
             .Click(item.child("body").child("name").child("line/0")), .Type("Brass compass"),
             .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("story").child("note")),
             .Click(note.child("body").child("session")), .Click(nav.child("picker").child("session:twelve").child("action")),
-            .Click(note.child("body").child("text").child("line/0")), .Type("Guard the ford."),
-            .Click(note.child("body").child("link")), .Click(filter), .Type("item:gm1"),
+            .Click(note.child("body").child("page").child("prose").child("text").child("line/0")), .Type("Guard the ford."),
+            .Click(note.child("body").child("page").child("references").child("link")), .Click(filter), .Type("item:gm1"),
             .Click(picker.child("item:gm1").child("action")),
             .Click(note.child("status").child("actions").child("group")), .Capture("group-note"),
             .Click(nav.child("save-group")), .Capture("group-incomplete"),
@@ -43,7 +45,7 @@ priv fn linked_save_walk() -> Vec<WalkPhase> {
             .Capture("group-roster"),
         ] },
         WalkPhase { name:"group-rename", actions:[
-            .Until(3), .Click(filter), .Type("session:twelve"), .Click(list.child("session:twelve").child("action")),
+            .Until(3), .Click(filter), .Type("session:twelve"), .Click(list.child("session:twelve").child("action")), .Click(sessionMode),
             .Capture("group-links"),
             .Click(links.child("link/npc:river").child("record").child("action")), .Capture("group-person"),
             .Click(root.child("npc:river").child("return-link")), .Capture("group-back"),
@@ -94,7 +96,7 @@ priv fn group_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } 
             scene.control(body.child("member/npc:ash").child("action")).is_some() { fail issue("probe.group-roster") }
     }
     if name == "group-links" || name.starts_with("group-back") {
-        let body = root.child("session:twelve").child("body")
+        let body = root.child("session:twelve").child("body").child("page").child("references")
         for target in ["npc:river","faction:watch","location:mill","item:key","thread:debt"] {
             let button = body.child("link/$target").child("record").child("action")
             if scene.control(button).is_none() { fail issue("probe.group-link") }
@@ -149,17 +151,19 @@ priv fn linked_frame(s: State, sample: WalkObservation) -> bool {
 priv fn map_note_walk() -> Vec<WalkPhase> {
     let root = records_root()
     let note = root.child("note:ferry")
-    let text = note.child("body").child("text").child("line/0")
+    let text = note.child("body").child("page").child("prose").child("text").child("line/0")
+    let mode = note.child("identity").child("tools").child("mode")
+    let editText = text
     let toggle = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("notes")
     [
         WalkPhase { name:"notebook-start", actions:[
-            .Until(1), .Click(root.child("browser").child("index").child("note:ferry").child("action")),
-            .Click(text), .Key('a',1), .Type("Cross the ford."), .Key(63234,2), .Capture("notebook-records"),
+            .Until(1), .Click(root.child("browser").child("index").child("note:ferry").child("action")), .Click(mode),
+            .Click(editText), .Key('a',1), .Type("Cross the ford."), .Key(63234,2), .Capture("notebook-records"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Capture("notebook-map"),
             .Click(toggle), .Capture("notebook-side"),
         ] },
         WalkPhase { name:"notebook-write", actions:[
-            .Click(text), .Key('a',1), .Key(63235,0), .Type(" Wait"), .Capture("notebook-typing"),
+            .Click(editText), .Key('a',1), .Key(63235,0), .Type(" Wait"), .Capture("notebook-typing"),
             .Resize(960,660), .Capture("notebook-small"), .Resize(1380,840), .Capture("notebook-wide"),
             .Type("!"), .Capture("notebook-end"), .Click(toggle), .Capture("notebook-hidden"),
             .Key('k',1), .Type("Records"), .Key(13,0), .Capture("notebook-return"),
@@ -173,7 +177,7 @@ priv fn map_note_walk() -> Vec<WalkPhase> {
 
 priv fn map_note_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let note = records_root().child("note:ferry")
-    let text = note.child("body").child("text").child("line/0")
+    let text = note.child("body").child("page").child("prose").child("text").child("line/0")
     let hidden = name == "notebook-map" || name == "notebook-hidden"
     if scene.control(text).is_some() == hidden || scene.a11y.node(text).is_some() == hidden {
         fail issue("probe.note-mount-$name")

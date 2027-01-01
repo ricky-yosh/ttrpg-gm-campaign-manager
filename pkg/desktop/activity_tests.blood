@@ -129,7 +129,19 @@ priv fn activity_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeS
 
 priv fn activity_record_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, body: ui.Id, id: str)
     -> ui.Id fails { contract.Problem } {
-    let field = body.child("text").child("line/5")
+    if !notes(s) && scene.control(body.child("text").child("line/5")).is_none() {
+        let record = layout_parent(s.active).child("workspace").child("forms").child("records").child(id)
+        let mode = if id.starts_with("session:") { record.child("identity").child("tools").child("mode") }
+            else { body.child("mode") }
+        scene.input_with(mut s, .Activate(mode), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    }
+    assert gmforms.selected(s.forms) == id
+    let field = if notes(s) { body.child("text").child("line/5") }
+        else if id.starts_with("session:") { body.child("page").child("prose").child("text").child("line/5") }
+        else { body.child("text").child("line/5") }
+    assert scene.rect_of(body).is_some()
+    assert scene.rect_of(field).is_some()
     let .Some(view) = scene.rect_of(body) else { fail mismatch() }
     let .Some(target) = scene.rect_of(field) else { fail mismatch() }
     let dy = target.y - view.y - 12.0

@@ -1,6 +1,6 @@
 namespace model
 
-test "Q61 legacy Prep bytes remain stable, portrait fields are private NPC metadata" {
+test "Q61 legacy Prep bytes remain stable and image fields are approved on supported prep records" {
     let legacy = r#"{"name":"A","text":"","links":[],"publicLabel":"","publicDescription":"","visibility":"private","shared":[]}"#
     assert std.json.encode(decode<Prep>(legacy)?) == legacy
     let hash = std.text.repeat("a", 64)
@@ -8,7 +8,13 @@ test "Q61 legacy Prep bytes remain stable, portrait fields are private NPC metad
     let row = contract.Row { id: "npc:one", body: std.json.encode(first), version: "1" }
     assert read(row)?.body == row.body
     assert references(row)?.is_empty()
-    for other in ["item", "session", "location", "faction", "thread"] {
+    let banner = Prep { name: "Place", portrait: hash.clone(), publicPortrait: hash.clone() }
+    for supported in ["session", "location", "faction"] {
+        let bannerRow = contract.Row { id: "$supported:one", body: std.json.encode(banner) }
+        let approved = decode<Prep>(read(bannerRow)?.body)?
+        assert approved.portrait == hash && approved.publicPortrait == hash
+    }
+    for other in ["item", "thread"] {
         assert (try read(contract.Row { id: "$other:one", ..row.clone() })).is_err()
     }
     for bad in [
@@ -19,6 +25,16 @@ test "Q61 legacy Prep bytes remain stable, portrait fields are private NPC metad
         Prep { shared: ["portrait"], ..first.clone() },
     ] {
         assert (try read(contract.Row { body: std.json.encode(bad), ..row.clone() })).is_err()
+    }
+}
+
+test "Q61 image eligibility tracks the approved asset for locations factions and sessions" {
+    let cache: Map<str, contract.Row> = Map.new()
+    let hash = std.text.repeat("a", 64)
+    let value = Prep { name: "Place", portrait: hash.clone(), publicPortrait: hash.clone() }
+    for id in ["location:one", "faction:one", "session:one"] {
+        let request = batch([put(id, std.json.encode(value))], [id.clone()], "0")
+        assert portrait_eligibility(cache, request)?
     }
 }
 

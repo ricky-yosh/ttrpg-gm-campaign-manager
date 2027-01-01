@@ -29,6 +29,9 @@ test "J2-U.4 canceled Prep Dock returns a conflicting draft to World after a CLI
         let slot = runner.take_slot(index)
         let .Some(w) = move slot else { fail mismatch() }
         let field = mara_body(copy).child("text").child("line/0")
+        w.session.scene.input_with(mut s, .Activate(mara_body(copy).child("mode")), replay_side, command_input)
+        let initial = ui.FakeShell {}
+        let _ = w.session.scene.step_with(s, mut initial, ui.OutlineText {}, replay_side)
         w.session.scene.input_with(mut s, .Focus(field), replay_side, command_input)
         w.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, replay_side, command_input)
         w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)

@@ -54,6 +54,8 @@ pub enum Msg {
     Caption(bool)
     Read(str)
     Document
+    SessionPane(str)
+    LinkedJournal(str)
     Visibility(bool)
     Share(str)
     Delete
@@ -72,6 +74,7 @@ priv struct SavedRecord {
 }
 
 pub struct State {
+    pub mapNotes: bool = false,
     pub directoryKind: str = "",
     priv form: Form = Form {},
     priv importing: Option<PortraitEdit> = .None,

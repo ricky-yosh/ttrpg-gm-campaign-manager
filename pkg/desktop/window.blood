@@ -248,7 +248,7 @@ priv fn window(mut channel: ipc.Client, mut link: gmdata.Link, title: str)
     let s = initial(std.sys.Env.var("HOME") ?? "/", vault.nonce())
     s.campaignTitle = title.clone()
     let r = ui.app.Runner.open<u64, Msg>()
-    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
+    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_REGULAR)
     defer r.close()
     defer { routing.close() }
     defer {

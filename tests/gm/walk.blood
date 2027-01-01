@@ -37,9 +37,11 @@ priv fn private_walk() -> Vec<WalkPhase> {
     let index = records.child("browser").child("index")
     let npc = records.child("npc:n7")
     let actions = npc.child("status").child("actions")
+    let npcMode = npc.child("body").child("mode")
+    let sessionMode = records.child("session:twelve").child("identity").child("tools").child("mode")
     let panel = activity_parent(1).child("activity")
     let status = ui.key("root").child("status")
-    let note = records.child("session:twelve").child("body").child("text").child("line/0")
+    let note = records.child("session:twelve").child("body").child("page").child("prose").child("text").child("line/0")
     let group = panel.child("group").index(2)
     let show = group.child("show")
     [
@@ -59,6 +61,7 @@ priv fn private_walk() -> Vec<WalkPhase> {
             .Capture("map"),
             .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
             .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve").child("action")),
+            .Click(sessionMode),
             .Click(cue_id()), .Type("Agent Activity"), .Capture("search"), .Key(13,0), .Capture("activity"),
             .Key('k',1), .Type("Agent Activity"), .Key(13,0), .Capture("again"),
             .Click(activity_parent(1).child("actors").child("options").child("action")),
@@ -82,6 +85,7 @@ priv fn private_walk() -> Vec<WalkPhase> {
             .Click(show), .Capture("replay"),
             .Click(group.child("back")), .Capture("back"),
             .Click(activity_parent(1).child("header").child("actions").child("close")), .Click(index.child("npc:n7").child("action")),
+            .Click(npcMode),
             .Click(npc.child("body").child("text").child("line/0")), .Key('a',1), .Type("East Ferry"),
             .Capture("npc-draft"),
         ] },
@@ -444,7 +448,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             if shown {
                 let .Some(panel) = scene.rect_of(card) else { fail issue("probe.link-card") }
                 let .Some(link) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
-                let note = gmforms.link_body(s.forms).child("text").child("line/0")
+                let note = gmforms.link_body(s.forms).child("page").child("prose").child("text").child("line/0")
                 let .Some(line) = scene.rect_of(note) else { fail issue("probe.link-note") }
                 for field in [link,line] {
                     if panel.x < field.right() && panel.right() > field.x &&

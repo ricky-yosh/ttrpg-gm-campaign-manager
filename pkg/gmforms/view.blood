@@ -25,7 +25,7 @@ priv fn join_action<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, notes: boo
 
 priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
     let .Some(items) = s.form.fields.get_view(key) else { return }
-    let notes = key == "text"
+    let notes = key == "text" || key == "journal"
     let t = if notes { page_type(s) } else { s.theme.clone() }
     let multiple = items.len() > 1
     let page = notes && session_page(s)
@@ -84,12 +84,13 @@ priv fn edit_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move 
     reading(s, "text", "notes", mut v, send)
 }
 
-priv fn directory_action<M>(t: gmstyle.Theme, width: f32, mut v: ui.View<M>, send: |move Msg| -> M) -> f32 {
+priv fn directory_action<M>(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<M>, send: |move Msg| -> M) -> f32 {
     let link = gmstyle.appearance(t, .Link)
-    let back = if width < 228.0 * t.scale { "‹" } else { "‹ Records" }
+    let destination = if s.directoryKind.is_empty() { "Records" } else { directory_title(s.directoryKind) }
+    let back = if width < 228.0 * t.scale { "‹" } else { "‹ $destination" }
     let size = v.measure_text(back, link.font) + link.pad.left + link.pad.right + t.gap
     gmstyle.action(mut v, t, "directory", back,
-        gmstyle.Control { role: .Link, name: "Back to Records" }, send(.Directory))
+        gmstyle.Control { role: .Link, name: "Back to $destination" }, send(.Directory))
     size
 }
 
@@ -105,11 +106,12 @@ priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, width: f32, 
     let space = width
     if page {
         let tools = v.open_row("tools", ui.Box { h:.Fixed { pt:t.control }, align:.Center, gap:t.gap })
-        let _ = directory_action(t,width,mut v,send)
+        let _ = directory_action(s,t,width,mut v,send)
         v.spacer("space",.Fill,.Hug)
+        if inline_session_panes(s) { session_panes(s,mut v,send) }
         if can_read(s.form) { read_action(s,mut v,send) }
         v.end(move tools)
-    } else if directory { space -= directory_action(t,width,mut v,send) }
+    } else if directory { space -= directory_action(s,t,width,mut v,send) }
     let title = gmstyle.appearance(page_type(s), .Document)
     if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Document) }
     if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Section) }
@@ -160,6 +162,9 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
     let inline = npc && portrait_header(s)
     if inline { portrait_fields(s,c,title,mark,mut v,send) }
     else { heading(s,title,mark,single,detail_width(s),mut v,send) }
+    if !npc && !session_page(s) && s.form.page != .Read {
+        artwork_fields(s,c,title,mark,mut v,send)
+    }
     link_navigation(s, c, mut v, send)
     let dirty = client.draft(c, s.editor, id).is_some()
     let stale = stale_links(s, c, id)
@@ -179,6 +184,10 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
                 read_action(s, mut v, send)
                 if npc && s.form.page == .Read {
                     if dossier(s) { npc_dossier(s, c, mut v, send) } else { read_prose(s, c, mut v, send) }
+                    return
+                }
+                if prep_kind(k) && s.form.page == .Read {
+                    read_prose(s, c, mut v, send)
                     return
                 }
                 if k == "encounter" && s.form.page == .Read {

@@ -25,6 +25,7 @@ pub fn media(path: str, row: contract.Row, mut sizes: Map<str, u64>) needs { vau
 
 priv fn required(path: str, row: contract.Row, mut sizes: Map<str, u64>, flat: bool) needs { vault.Native } fails { contract.Problem } {
     if row.body == "null" { return }
+    let kind = model.kind(row.id)?
     if row.id.starts_with("map:") {
         let map = decode<maps.MapRecord>(row.body)?
         if map.image.is_empty() { return }
@@ -42,7 +43,7 @@ priv fn required(path: str, row: contract.Row, mut sizes: Map<str, u64>, flat: b
         let bytes = vault.read(path, tile.digest)?
         maps.validate_tile(tile, bytes)?
         sizes.insert(tile.digest, bytes.len())
-    } else if row.id.starts_with("npc:") {
+    } else if model.supports_portrait(kind) {
         let portrait = decode<model.Prep>(row.body)?.portrait
         if portrait.is_empty() { return }
         let bytes = vault.read(path, portrait)?
@@ -83,7 +84,8 @@ priv fn historical(path: str, row: contract.Row, mut sizes: Map<str, u64>, flat:
     needs { vault.Native } fails { contract.Problem } {
     if flat { native_v1(row)? }
     let _ = model.links(row) catch { _ => fail corrupt() }
-    if row.id.starts_with("tile:") || row.id.starts_with("source:") {
+    let kind = model.kind(row.id)?
+    if row.id.starts_with("tile:") || row.id.starts_with("source:") || model.supports_portrait(kind) {
         required(path, row, mut sizes, flat) catch { _ => fail corrupt() }
     }
 }

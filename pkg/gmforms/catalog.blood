@@ -193,11 +193,8 @@ priv fn directory_heading<M>(s: State, c: client.State, width: f32, table: bool,
     let t = s.theme
     let role = if table { gmstyle.Role.Confirm } else { gmstyle.Role.Command }
     let command = gmstyle.appearance(t, role)
-    let create = if s.directoryKind == "npc" { "New NPC" }
-        else if s.directoryKind == "note" { "New note" }
-        else { "New record" }
-    let title = if s.placement.is_some() { "Place token" }
-        else if s.directoryKind == "npc" { "NPCs" } else if s.directoryKind == "note" { "Notes" } else { "Records" }
+    let create = directory_create_label(s.directoryKind)
+    let title = if s.placement.is_some() { "Place token" } else { directory_title(s.directoryKind) }
     let showCreate = s.placement.is_some() || s.directoryKind.is_empty() || directory_has_entries(s, c, s.directoryKind)
     let button = if showCreate { v.measure_text(create, command.font) + command.pad.left + command.pad.right + t.gap } else { 0.0 }
     let heading = if table { gmstyle.Role.Title } else { gmstyle.Role.PanelTitle }
@@ -207,9 +204,41 @@ priv fn directory_heading<M>(s: State, c: client.State, width: f32, table: bool,
     defer v.end(move header)
     gmstyle.text(mut v, t, "title", title, heading)
     if showCreate {
-        let msg = if s.directoryKind == "npc" { Msg.New("npc") } else if s.directoryKind == "note" { Msg.New("note") } else { Msg.Menu }
+        let msg = if s.directoryKind.is_empty() { Msg.Menu } else { Msg.New(s.directoryKind.clone()) }
         gmstyle.action(mut v, t, "new", create, gmstyle.Control { role, disabled }, send(move msg))
     }
+}
+
+priv fn directory_create_label(recordKind: str) -> str {
+    if recordKind.is_empty() { return "New record" }
+    if recordKind == "npc" { return "New NPC" }
+    if recordKind == "note" { return "New note" }
+    if recordKind == "session" { return "New session" }
+    if recordKind == "faction" { return "New faction" }
+    if recordKind == "location" { return "New location" }
+    if recordKind == "encounter" { return "New encounter" }
+    "New record"
+}
+
+priv fn directory_title(recordKind: str) -> str {
+    if recordKind.is_empty() { return "All records" }
+    if recordKind == "npc" { return "NPCs" }
+    if recordKind == "note" { return "Notes" }
+    if recordKind == "session" { return "Sessions" }
+    if recordKind == "faction" { return "Factions" }
+    if recordKind == "location" { return "Locations" }
+    if recordKind == "encounter" { return "Encounters" }
+    "All records"
+}
+
+priv fn directory_empty_text(recordKind: str) -> str {
+    if recordKind == "session" { return "Sessions organize each game night and its notes." }
+    if recordKind == "faction" { return "Factions track the groups shaping your campaign." }
+    if recordKind == "location" { return "Locations keep important places together." }
+    if recordKind == "encounter" { return "Encounters help prepare and run a challenge." }
+    if recordKind == "npc" { return "NPCs keep track of the people in your campaign." }
+    if recordKind == "note" { return "Private notes keep campaign details together for the GM." }
+    "Create a record to start building your campaign."
 }
 
 priv fn fresh_landing<M>(t: gmstyle.Theme, inner: f32, freshHome: bool, disabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -443,12 +472,9 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
             gmstyle.action(mut v, t, "clear-filter", "Clear filter", gmstyle.Control { role: .Link, w: .Fill }, send(.ClearFilter))
         } else if s.picker.is_some() {
             gmstyle.text(mut v, t, "empty", "No matching records are available yet.", .Status)
-        } else if s.directoryKind == "npc" {
-            gmstyle.text(mut v, t, "empty", "NPCs keep track of the people in your campaign.", .Status)
-            gmstyle.action(mut v, t, "empty-new", "New NPC", gmstyle.Control { role: .Confirm, w: .Fill }, send(.New("npc")))
-        } else if s.directoryKind == "note" {
-            gmstyle.text(mut v, t, "empty", "Private notes keep campaign details together for the GM.", .Status)
-            gmstyle.action(mut v, t, "empty-new", "New note", gmstyle.Control { role: .Confirm, w: .Fill }, send(.New("note")))
+        } else if !s.directoryKind.is_empty() {
+            gmstyle.text(mut v, t, "empty", directory_empty_text(s.directoryKind), .Status)
+            gmstyle.action(mut v, t, "empty-new", directory_create_label(s.directoryKind), gmstyle.Control { role: .Confirm, w: .Fill, disabled }, send(.New(s.directoryKind.clone())))
         } else {
             fresh_landing(page, inner, freshHome, disabled, mut v, send)
         }

@@ -2,9 +2,12 @@ namespace desktop;
 
 priv fn type_before_move(mut s: State, mut scene: ui.Scene<Msg>, mut sh: ui.FakeShell) -> ui.Id {
     let editor = s.active
-    let field = layout_parent(editor).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
+    let record = layout_parent(editor).child("workspace").child("forms").child("records").child("session:s")
+    let body = record.child("body")
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    scene.input_with(mut s,.Activate(record.child("identity").child("tools").child("mode")),command_view,command_input)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    let field = body.child("page").child("prose").child("name").child("line/0")
     scene.input_with(mut s,.Focus(field),command_view,command_input)
     scene.input_with(mut s,.Commit { text:"AB", composed:false },command_view,command_input)
     scene.input_with(mut s,.Key { key:.Left, mods:ui.Mods { shift:true } },command_view,command_input)

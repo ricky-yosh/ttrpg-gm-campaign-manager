@@ -54,6 +54,7 @@ priv struct Form {
     hidden: bool = true,
     caption: bool = false,
     page: PageMode = .Fields,
+    sessionPane: str = "plan",
     reading: Vec<str> = [],
     anchor: Option<ReadingPoint> = .None,
     people: Vec<Person> = [],
@@ -82,6 +83,9 @@ priv fn load_previous(base: contract.Row, body: str, previous: Form) -> Form fai
     if !kinds().contains(k) { fail invalid() }
     if map_kind(k) { return load_map(base, body)? }
     let fresh = body == "null"
+    if k == "session" || k == "note" || prep_kind(k) {
+        f.page = if fresh || base.body == "null" { .Edit } else { .Read }
+    }
     if k == "affiliation" {
         let tie = if fresh { model.Affiliation { npc: "", faction: "", kind: "unclassified" } }
             else { decode<model.Affiliation>(body)? }
@@ -113,12 +117,14 @@ priv fn load_previous(base: contract.Row, body: str, previous: Form) -> Form fai
         let prep = if fresh { model.Prep { name: "" } } else { decode<model.Prep>(body)? }
         f.fields.insert("name", lines(prep.name))
         f.fields.insert("text", lines(prep.text))
+        if k == "session" { f.fields.insert("journal", lines(prep.journal)) }
         f.fields.insert("publicLabel", lines(prep.publicLabel))
         f.fields.insert("publicDescription", lines(prep.publicDescription))
         if k == "npc" {
             f.fields.insert("publicAlias", lines(prep.publicAlias))
             f.stats.source = prep.statblock
-            if f.stats.source.is_some() { f.page = .Read }
+        }
+        if artwork_record(base.id) {
             f.portrait = prep.portrait
             f.publicPortrait = prep.publicPortrait
         }
@@ -156,8 +162,11 @@ priv fn encode(f: Form) -> str {
     std.json.encode(model.Prep {
         name: value(f, "name"), text: value(f, "text"), links: f.links.clone(),
         publicLabel: value(f, "publicLabel"), publicDescription: value(f, "publicDescription"),
+        journal: if k == "session" { value(f, "journal") } else { "" },
         statblock: stat_value(f),
-        portrait: f.portrait.clone(), publicPortrait: f.publicPortrait.clone(), publicAlias: value(f, "publicAlias"),
+        portrait: if artwork_record(f.base.id) { f.portrait.clone() } else { "" },
+        publicPortrait: if artwork_record(f.base.id) { f.publicPortrait.clone() } else { "" },
+        publicAlias: value(f, "publicAlias"),
         visibility: f.visibility.clone(), shared: f.shared.clone(),
     })
 }

@@ -87,7 +87,9 @@ test "J2-U.3 Rune keeps independent scoped field identities and transfers scroll
     a.s = open_for(9)
     refresh(mut a.s, a.c, context())
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     local(mut a, type_text("text", "Line one\nLine two\nLine three"))?
+    local(mut a, .Directory)?
     let old = focused(a.s, a.c)
     assert old == field_id(a.s, "session:s", "text", 2)
     let theme = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
@@ -103,6 +105,7 @@ test "J2-U.3 Rune keeps independent scoped field identities and transfers scroll
     capture_scroll(mut a.s, mut a.c, scene)
     let saved = client.input(a.c, 9)
     assert saved.scroll == 48
+    local(mut a, .Directory)?
     configure(mut a.s, theme, 560.0, 300.0)
     let hidden = ui.Scene.open<Msg>(256, 560.0, 300.0)
     defer hidden.close()
@@ -127,6 +130,7 @@ test "J2-U.1 a directional caret survives a scene transfer and IME while a sibli
     a.s = open_for(4)
     refresh(mut a.s, a.c, context())
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     let sibling = open_for(9)
     select(mut sibling, a.c, "session:s")?
     let _ = update(mut sibling, mut a.c, context(), type_text("text", "Other"))?
@@ -180,6 +184,7 @@ test "J2-U.6 scoped IME capture isolates hidden and sibling editors and Cmd-S fo
     a.s = open_for(4)
     refresh(mut a.s, a.c, context())
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     let sibling = open_for(9)
     select(mut sibling, a.c, "session:s")?
     r#scope(mut sibling, ui.key("other").child("forms"))
@@ -216,6 +221,7 @@ test "J2-U.6 linked guard changes during IME demand review before the first comm
     a.s = open_for(4)
     refresh(mut a.s, a.c, context())
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     let scene = ui.Scene.open<Msg>(256, 600.0, 540.0)
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)

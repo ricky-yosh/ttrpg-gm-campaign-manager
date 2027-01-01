@@ -1,0 +1,21 @@
+namespace catalog;
+
+test "journal is advertised only on session record writes" {
+    let entry = std.json.decode<Description>(describe("campaign.edit")?)?
+    let choices = std.json.Cursor.new(entry.params).field("properties")?.field("rows")?
+        .field("items")?.field("oneOf")?
+    let session = false
+    let ordinary = false
+    while choices.next_elem()? is .Some(choice) {
+        let fields = choice.field("properties")?
+        let pattern = fields.field("id")?.field("pattern")?.as_str()?
+        let body = fields.field("body")?.field("anyOf")?.index(0)?.field("properties")?
+        if pattern.contains("session") {
+            session = body.field("journal")?.field("description")?.as_str()?.contains("Private")
+        }
+        if pattern.contains("item") || pattern.contains("thread") {
+            ordinary = (try body.field("journal")).is_err()
+        }
+    }
+    assert session && ordinary
+}

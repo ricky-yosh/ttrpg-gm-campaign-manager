@@ -9,11 +9,13 @@ priv fn revise_walk(method: str) -> Vec<WalkPhase> {
         else if method == "window.link-unlink" { "link-unlink" } else { "link-delete" }
     let records = records_root()
     let body = records.child("session:twelve").child("body")
-    let link = body.child("link/npc:mara").child("record").child("action")
+    let mode = records.child("session:twelve").child("identity").child("tools").child("mode")
+    let text = body.child("page").child("prose").child("text").child("line/0")
+    let link = body.child("page").child("references").child("link/npc:mara").child("record").child("action")
     [
         WalkPhase { name:name.clone(), actions:[
-            .Until(1), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
-            .Click(body.child("text").child("line/0")), .Type("Wait here"), .Capture("$name-note"),
+            .Until(1), .Click(records.child("browser").child("index").child("session:twelve").child("action")), .Click(mode),
+            .Click(text), .Type("Wait here"), .Capture("$name-note"),
             .Hover(link), .Capture("$name-card"),
         ] },
         WalkPhase { name:"link-changed", actions:[
@@ -33,7 +35,7 @@ priv fn revise_frame(s: State, sample: WalkObservation) -> bool {
     let typed = name.ends_with("-typed")
     let body = records_root().child("session:twelve").child("body")
     let .Some(draft) = client.draft(s.c,4,"session:twelve") else { return false }
-    if !s.typing || sample.focus != body.child("text").child("line/0").bits || !sample.windowFocused ||
+    if !s.typing || sample.focus != body.child("page").child("prose").child("text").child("line/0").bits || !sample.windowFocused ||
         gmforms.selected(s.forms) != "session:twelve" || s.tab != .Records || s.active != 4 ||
         sample.draftCount != 1 || sample.player != "stopped" || s.c.cache.cursor != (if before { 1 } else { 2 }) ||
         draft.base.version != "1" || draft.incoming.is_some() != (!before && !renamed) ||
@@ -42,7 +44,7 @@ priv fn revise_frame(s: State, sample: WalkObservation) -> bool {
     if draft.incoming is .Some(row) && (row.version != "2" || row.body.contains("npc:mara")) { return false }
     if revise_card(name) {
         let title = if before { "Mara Venn" } else { "Mara River" }
-        return gmforms.card_node(s.forms) == body.child("link/npc:mara").child("record").child("action") &&
+        return gmforms.card_node(s.forms) == body.child("page").child("references").child("link/npc:mara").child("record").child("action") &&
             gmforms.card_text(s.forms,s.c) == "GM only · NPC\n$title\nMiller"
     }
     !gmforms.has_preview(s.forms) && gmforms.card_text(s.forms,s.c).is_empty()
@@ -50,7 +52,7 @@ priv fn revise_frame(s: State, sample: WalkObservation) -> bool {
 
 priv fn revise_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let body = records_root().child("session:twelve").child("body")
-    let trigger = body.child("link/npc:mara").child("record").child("action")
+    let trigger = body.child("page").child("references").child("link/npc:mara").child("record").child("action")
     let card = ui.key("root").child("arrangement").child("link-layer").child("card")
     let text = scene.a11y.speak(trigger)
     if scene.rect_of(card).is_some() != revise_card(name) { fail issue("probe.summary-$name") }

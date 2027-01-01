@@ -1,5 +1,12 @@
 namespace desktop;
 
+priv fn edit_session_field(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, editor: u64, id: str) -> ui.Id {
+    let record = layout_parent(editor).child("workspace").child("forms").child("records").child(id)
+    scene.input_with(mut s, .Activate(record.child("identity").child("tools").child("mode")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    record.child("body").child("page").child("prose").child("name").child("line/0")
+}
+
 test "a named workspace keeps one keyboard action above both sidebar modes" {
     let s = chrome_fixture(940.0, 600.0, 1.5)?
     let cmds = ui.Cmds.new<Msg>()
@@ -77,7 +84,7 @@ test "mounted tabs retain the saved title and editor kind while private document
     assert style.font.size_pt > 0.0 && scene.a11y.node(grip) is .Some(tool) && (tool.flags & ui.SELECTABLE) == 0
     let name = scene.a11y.speak(tab)
     let savedMap = scene.a11y.speak(map)
-    assert name.contains("Inn") && name.contains("Records") && name.contains("selected")
+    assert name.contains("Inn") && name.contains("All records") && name.contains("selected")
     let face = shown_style(scene, tab)?
     assert face.bg == .Some(ui.Color.clear()) && face.hover_bg != face.pressed_bg
     assert face.hover_bg == face.bg && face.focus_for == tab
@@ -89,8 +96,8 @@ test "mounted tabs retain the saved title and editor kind while private document
     assert box.x - strip.x < 8.0 && close.x >= box.right() && close.x - box.right() < 8.0
     assert plus.x >= close.right() && plus.x - close.right() < 8.0
     let editor = s.active
-    let field = layout_parent(editor).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
+    let field = edit_session_field(mut s, mut scene, mut host, editor, "session:s")
+    assert scene.rect_of(field).is_some() && scene.control(field).is_some()
     scene.input_with(mut s, .Focus(field), command_view, command_input)
     scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
@@ -104,7 +111,7 @@ test "mounted tabs retain the saved title and editor kind while private document
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let stale = scene.a11y.speak(tab)
-    assert stale.contains("Records") && stale.contains("Unsaved") && !stale.contains("Inn") && !stale.contains("private")
+    assert stale.contains("All records") && stale.contains("Unsaved") && !stale.contains("Inn") && !stale.contains("private")
     assert !scene.a11y.speak(map).contains("Mill")
     assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
 }
@@ -230,9 +237,8 @@ test "only the active wide tab offers direct close and protects an edited docume
     let close = list.child("close-${row.id}").child("action")
     let other = heading.index(gmlayout.pane(s.layout, board.editor)).child("tabs")
         .child("close-${board.id}").child("action")
-    let field = layout_parent(row.editor).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let field = edit_session_field(mut s, mut scene, mut host, row.editor, "session:s")
     let .Some(button) = scene.rect_of(close) else { fail mismatch() }
     let .Some(kept) = scene.rect_of(layout_parent(board.editor)) else { fail mismatch() }
     assert scene.control(close).is_some() && scene.control(other).is_none()
@@ -313,9 +319,8 @@ test "a direct close cannot follow a remount, changed epoch, new pane selection 
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let before = tab_close_target(s, row.editor)
-    let field = layout_parent(row.editor).child("workspace").child("forms").child("records")
-        .child("session:s").child("body").child("name").child("line/0")
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+    let field = edit_session_field(mut s, mut scene, mut sh, row.editor, "session:s")
     scene.input_with(mut s, .Focus(field), command_view, command_input)
     scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
@@ -575,8 +580,7 @@ test "close scopes a parked draft and a group to the chosen editor without borro
             scene.invalidate()
             let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
             if id == "session:s" && !group { continue }
-            let field = layout_parent(editor).child("workspace").child("forms").child("records")
-                .child(id).child("body").child("name").child("line/0")
+            let field = edit_session_field(mut s, mut scene, mut sh, editor, id.clone())
             assert scene.rect_of(field).is_some()
             scene.input_with(mut s, .Focus(field), command_view, command_input)
             scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
@@ -634,9 +638,8 @@ test "UX-59 docked close centers one decision, shields pane tools and leaves Sto
         let arrangement = ui.key("root").child("arrangement")
         let pane = gmlayout.pane(s.layout, editor)
         let tools = arrangement.child("heading").index(pane).child("tabs").child("tools").child("action")
-        let field = layout_parent(editor).child("workspace").child("forms").child("records")
-            .child("session:s").child("body").child("name").child("line/0")
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let field = edit_session_field(mut s, mut scene, mut host, editor, "session:s")
         scene.input_with(mut s, .Focus(field), command_view, command_input)
         scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)

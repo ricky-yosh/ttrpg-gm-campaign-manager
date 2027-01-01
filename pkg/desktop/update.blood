@@ -41,7 +41,7 @@ priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     } else if name == "Review map proposals" {
         open_map_plans(mut s, mut cmds)
         command_feedback_set(mut s, if plans(s) { "Opened map proposals." } else { "Map proposals are unavailable." })
-    } else if name is "Records" | "NPCs" | "Notes" | "Map" | "Puzzles" | "Presenter" {
+    } else if name is "Records" | "All records" | "Sessions" | "NPCs" | "Factions" | "Locations" | "Notes" | "Map" | "Encounters" | "Puzzles" | "Presenter" {
         let target = palette_label(name)
         let current = current_destination(s) == target
         visit_destination(mut s, target, .Command, mut cmds)

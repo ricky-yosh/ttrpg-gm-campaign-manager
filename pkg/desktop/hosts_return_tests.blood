@@ -66,6 +66,10 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
             let .Some(w) = move slot else { fail mismatch() }
             let pin = gmactivity.focus_id(activity_parent(s.space))
             let field = mara_body(copy).child("text").child("line/0")
+            let mode = mara_body(copy).child("mode")
+            w.session.scene.input_with(mut s, .Activate(mode), replay_side, command_input)
+            let host = ui.FakeShell {}
+            let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, replay_side)
             assert w.session.scene.control(pin).is_some() && w.session.scene.control(field).is_some()
             w.session.scene.input_with(mut s, .Focus(field), replay_side, command_input)
             w.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, replay_side, command_input)
@@ -255,7 +259,12 @@ test "J2-U.6 composing in the original search defers an already queued detach" {
         let first = runner.take_slot(index)
         let .Some(main) = move first else { fail mismatch() }
         let field = layout_parent(id).child("workspace").child("forms").child("records")
-            .child("session:s").child("body").child("text").child("line/0")
+            .child("session:s").child("body").child("page").child("prose").child("text").child("line/0")
+        let mode = layout_parent(id).child("workspace").child("forms").child("records")
+            .child("session:s").child("identity").child("tools").child("mode")
+        main.session.scene.input_with(mut s, .Activate(mode), command_view, command_input)
+        let host = ui.FakeShell {}
+        let _ = main.session.scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         main.session.scene.input_with(mut s, .Focus(field), command_view, command_input)
         main.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, command_view, command_input)
         main.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, command_view, command_input)

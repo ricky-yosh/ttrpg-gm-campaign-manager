@@ -17,6 +17,8 @@ priv fn workspace_walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name:"space-start", actions:[
             .Until(1), .Resize(1180,760), .Click(records_root().child("browser").child("index").child("session:twelve").child("action")),
+            .Capture("space-note-read"),
+            .Click(records_root().child("session:twelve").child("identity").child("tools").child("mode")),
             .Click(note), .Type("Return to the mill."), .Key('a',1), .Capture("space-note"),
             .Click(title), .Capture("space-title-nav"), .Key(27,0),
             .Key('k',1), .Type("New workspace"), .Key(13,0), .Capture("space-create"),
@@ -67,6 +69,11 @@ priv fn workspace_frame(s: State, sample: WalkObservation) -> bool {
     let name = sample.frame
     let t = s.layout.tree
     let input = client.input(s.c,4)
+    if name == "space-note-read" {
+        return sample.windowFocused && sample.player == "stopped" && sample.revision == 1 &&
+            sample.draftCount == 0 && s.active == 4 && s.tab == .Records &&
+            gmforms.selected(s.forms) == "session:twelve"
+    }
     if !sample.windowFocused || sample.player != "stopped" || sample.revision != 1 ||
         sample.draftCount != 1 || !s.table.current.stage.is_empty() || s.table.inspect.is_some() ||
         s.press.is_some() || s.writing || s.privateCall.is_some() || s.ordinary.is_some() ||
@@ -106,6 +113,13 @@ priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contr
     let nav = root.child("workspaces").child("navigation")
     let sidebar = root.child("nav-frame").child("navigation").child("destinations")
     let list = root.child("choices").child("list")
+    if name == "space-note-read" {
+        let mode = records_root().child("session:twelve").child("identity").child("tools").child("mode")
+        let field = workspace_note()
+        if accessible(scene,mode) != "Edit session" || scene.control(mode).is_none() ||
+            scene.control(field).is_some() { fail issue("probe.session-read") }
+        return
+    }
     if name.starts_with("space-drag-") || name.starts_with("space-dock-") {
         drag_tab_scene(s,scene,name)?
         return
@@ -146,9 +160,11 @@ priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contr
         fail issue("probe.body-$name")
     }
     let maps = sidebar.child("Maps").child("action")
-    let records = sidebar.child("Records").child("action")
+    let records = sidebar.child("All records").child("action")
     if scene.control(maps).is_none() || scene.control(records).is_none() ||
-        !scene.a11y.speak(maps).contains("Maps") { fail issue("probe.sidebar-$name") }
+        !scene.a11y.speak(maps).contains("Maps") || !scene.a11y.speak(records).contains("All records") {
+        fail issue("probe.sidebar-$name")
+    }
     let .Some(side) = scene.rect_of(sidebar) else { fail issue("probe.sidebar-bounds") }
     if side.right() > body.x { fail issue("probe.sidebar-overlap") }
     if t.spaces.len() == 1 {
@@ -234,7 +250,10 @@ priv fn nested_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem }
     }
     if name == "space-nest-size" || name == "space-nest-choose" {
         let id = menu.child(if name == "space-nest-size" { "more" } else { "Records" })
-        if scene.control(id).is_none() || scene.control(inner).is_some() { fail issue("probe.menu-$name") }
+        if scene.control(id).is_none() || scene.control(inner).is_some() ||
+            (name == "space-nest-choose" && !scene.a11y.speak(id).contains("Records")) {
+            fail issue("probe.menu-$name")
+        }
         return
     }
     if name == "space-nest-notes" {
@@ -319,7 +338,7 @@ priv fn workspace_field(scene: ui.Scene<Msg>, target: ui.Id, end: u64, name: str
 }
 
 priv fn workspace_note() -> ui.Id {
-    records_root().child("session:twelve").child("body").child("text").child("line/0")
+    records_root().child("session:twelve").child("body").child("page").child("prose").child("text").child("line/0")
 }
 
 priv fn workspace_search(editor: u64) -> ui.Id {

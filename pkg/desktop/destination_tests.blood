@@ -47,6 +47,24 @@ test "destination commands create one tab per kind and preserve parallel editor 
     assert directory_caption(s, map) == "Map" && directory_caption(s, puzzle) == "Puzzles"
 }
 
+test "named record destinations create and reuse independent scoped tabs" {
+    let s = destination_fixture()?
+    let cmds = ui.Cmds.new<Msg>()
+    for (name, directory) in [("Sessions", "session"), ("NPCs", "npc"), ("Factions", "faction"),
+        ("Locations", "location"), ("Notes", "note"), ("Encounters", "encounter")] {
+        open_destination(mut s, name, mut cmds)
+        let editor = gmlayout.active(s.layout)
+        assert gmlayout.binding(s.layout, editor).directory == directory
+        assert current_destination(s) == name && s.forms.directoryKind == directory
+        let count = gmlayout.editors(s.layout).len()
+        open_destination(mut s, name, mut cmds)
+        assert gmlayout.active(s.layout) == editor && gmlayout.editors(s.layout).len() == count
+    }
+    open_destination(mut s, "All records", mut cmds)
+    assert gmlayout.binding(s.layout, gmlayout.active(s.layout)).directory.is_empty()
+    assert current_destination(s) == "All records"
+}
+
 test "Settings opens in a dedicated window and repeat activation preserves its focus return" {
     let s = destination_fixture()?
     s.ctrl.trusted = true
@@ -57,7 +75,7 @@ test "Settings opens in a dedicated window and repeat activation preserves its f
     let active = s.active
     let editors = gmlayout.editors(s.layout).len()
     open_destination(mut s, "Settings", mut cmds)
-    assert s.auxiliary.settings.open && current_destination(s) == "Records"
+    assert s.auxiliary.settings.open && current_destination(s) == "All records"
     assert s.tab != .Settings && s.active == active && gmlayout.editors(s.layout).len() == editors
     let origin = s.auxiliary.settings.origin
     s.focus = ui.key("settings-test").child("later")

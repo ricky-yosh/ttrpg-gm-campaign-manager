@@ -58,15 +58,28 @@ priv fn sidebar_adjust(s: State, delta: f32) -> u64 {
 }
 
 priv fn sidebar_names() -> Vec<str> {
-    ["Records", "NPCs", "Maps", "Notes", "Puzzles", "Presenter", "Activity", "Settings"]
+    ["Sessions", "Notes", "NPCs", "Factions", "Locations", "Maps", "Encounters", "Puzzles", "Presenter", "All records", "Activity", "Settings"]
+}
+
+priv fn sidebar_section(name: str) -> str {
+    match name {
+        "Sessions" => "Campaign"
+        "NPCs" => "World"
+        "Encounters" => "Play"
+        _ => ""
+    }
 }
 
 priv fn sidebar_symbol(name: str) -> str {
     match name {
-        "Records" => "book"
+        "Records" | "Sessions" => "book"
+        "All records" => "books.vertical"
         "NPCs" => "person.2"
+        "Factions" => "person.3"
+        "Locations" => "mappin.and.ellipse"
         "Maps" => "map"
         "Notes" => "note.text"
+        "Encounters" => "figure.fencing"
         "Puzzles" => "puzzlepiece"
         "Presenter" => "display"
         "Activity" => "clock.arrow.circlepath"
@@ -98,8 +111,15 @@ priv fn campaign_sidebar(s: State, theme: gmstyle.Theme, area: gmlayout.Rect, mu
     let list = v.open_scroll("destinations", ui.Box { w: .Fill, h: .Fill, gap: gmstyle.space(.Tight), pad: ui.Insets.all(gmstyle.space(.Tight)) })
     let current = current_destination(s)
     for name in sidebar_names() {
-        if name == "Presenter" || name == "Settings" {
-            gmstyle.divider(mut v, t, "rule-$name")
+        let section = sidebar_section(name)
+        if name == "All records" { gmstyle.divider(mut v, t, "utilities") }
+        if !section.is_empty() {
+            if name != "Sessions" { gmstyle.divider(mut v, t, "rule-$name") }
+            if wide {
+                let heading = v.open_row("section-$section", ui.Box { h:.Fixed { pt:gmstyle.space(.Section) * t.scale }, align:.Center, pad:ui.Insets.xy(gmstyle.space(.Group),0.0) })
+                gmstyle.text(mut v, t, "label", section, .Caption)
+                v.end(move heading)
+            }
         }
         let chosen = if name == "Activity" { panel(s) } else { name == current }
         let mark = sidebar_symbol(name)

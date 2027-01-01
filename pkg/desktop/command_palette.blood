@@ -35,7 +35,7 @@ priv fn palette_names(s: State, query: str, detached: bool) -> Vec<str> {
     let choices: Vec<str> = []
     if detached { choices.push("Agent Activity") }
     else {
-        for name in ["Agent Activity", "Records", "NPCs", "Map", "Notes", "Puzzles", "Presenter", "Settings", "Review map proposals",
+        for name in ["Agent Activity", "All records", "Sessions", "NPCs", "Factions", "Locations", "Map", "Notes", "Encounters", "Puzzles", "Presenter", "Settings", "Review map proposals",
             "Maximize", "Restore Layout", "Focus mode", "New workspace", "Workspace navigation", "New tab",
             "Move tab", "Move pane", "Split right", "Split below", "Detach tab", "Close tab"] { choices.push(name.clone()) }
         if record_inbox_available(s) { choices.push("Review record proposals") }
@@ -168,7 +168,7 @@ priv fn palette_symbol(name: str) -> str {
         "Agent Activity" => sidebar_symbol("Activity")
         "Review record proposals" => sidebar_symbol("Records")
         "Maps" | "Review map proposals" => sidebar_symbol("Maps")
-        "Records" | "NPCs" | "Notes" | "Puzzles" | "Presenter" | "Settings" => sidebar_symbol(name)
+        "Records" | "All records" | "Sessions" | "NPCs" | "Factions" | "Locations" | "Notes" | "Encounters" | "Puzzles" | "Presenter" | "Settings" => sidebar_symbol(name)
         "Maximize" => "arrow.up.left.and.arrow.down.right"
         "Restore Layout" => "arrow.down.right.and.arrow.up.left"
         "Focus mode" => "viewfinder"

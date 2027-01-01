@@ -59,7 +59,7 @@ test "offline demo creation installs a playable private graph and refuses to rep
             _ => fail corrupt()
         }
         assert session.name == "The Bell Below"
-        assert session.links == ["npc:mara-vale", "npc:orin-pike", "map:bellwater-ford", "encounter:bellwater-watch"]
+        assert session.links == ["npc:mara-vale", "npc:orin-pike", "map:bellwater-ford", "encounter:bellwater-watch", "session:missing-ferryman", "session:beneath-tollhouse"]
         let note = std.json.decode<model.Note>(demo_body(first, "note:first-night")?) catch {
             _ => fail corrupt()
         }
@@ -143,5 +143,41 @@ test "offline demo creation installs a playable private graph and refuses to rep
         let fresh = inspect(freshPath)?
         assert fresh.campaign != first.campaign && fresh.epoch != first.epoch
         assert fresh.rows == first.rows && fresh.journal.is_empty() && fresh.offers.is_empty()
+        verify_demo_journals(first)?
+        verify_demo_art(path,first)?
+        let savedPath = tmp.join("demo-backup.campaign")?
+        let restoredPath = tmp.join("demo-restored.campaign")?
+        backup(path,savedPath)?
+        restore(savedPath,restoredPath)?
+        let reopened = inspect(restoredPath)?
+        assert reopened.rows == first.rows && reopened.epoch != first.epoch
+        verify_demo_art(restoredPath,reopened)?
     }
+}
+
+priv fn verify_demo_art(path: str, state: storage.State) needs { vault.Native } fails { contract.Problem } {
+    let digests: Set<str> = Set.new()
+    for id in [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_NPC_COMPANION, DEMO_NPC_SENTINEL_WEST,
+        "location:bellwater-ford", "location:tollhouse", "faction:fordkeepers", "faction:drowned-watch"] {
+        let record = demo_prep(demo_body(state,id)?)?
+        assert record.visibility == "private" && record.shared.is_empty() && record.publicPortrait.is_empty()
+        assert digests.insert(record.portrait.clone())
+        let source = artwork.inspect(vault.read(path,record.portrait)?)?
+        assert source.channels == 4
+        if id.starts_with("npc:") { assert source.width == 160 && source.height == 200 }
+        else if id.starts_with("location:") { assert source.width == 480 && source.height == 216 }
+        else { assert source.width == 320 && source.height == 160 }
+    }
+}
+
+priv fn verify_demo_journals(state: storage.State) fails { contract.Problem } {
+    let previous = demo_prep(demo_body(state,"session:missing-ferryman")?)?
+    let current = demo_prep(demo_body(state,DEMO_SESSION)?)?
+    let next = demo_prep(demo_body(state,"session:beneath-tollhouse")?)?
+    assert !previous.text.is_empty() && !previous.journal.is_empty() && previous.journal != previous.text
+    assert current.links.contains("session:missing-ferryman") && !current.journal.is_empty()
+    assert next.links.contains(DEMO_SESSION) && next.journal.is_empty() && !next.text.is_empty()
+    assert demo_prep(demo_body(state,DEMO_NPC_MARA)?)?.links.contains("faction:fordkeepers")
+    assert demo_prep(demo_body(state,"location:tollhouse")?)?.links.contains(DEMO_INTERIOR)
+    assert demo_prep(demo_body(state,"location:submerged-shrine")?)?.links.contains("faction:drowned-watch")
 }

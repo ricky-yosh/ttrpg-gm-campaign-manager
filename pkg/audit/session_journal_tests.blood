@@ -1,0 +1,10 @@
+namespace audit;
+
+test "session journal remains private when plan fields are shared" {
+    let row = contract.Row { id: "session:s", version: "3",
+        body: r#"{"name":"Night","text":"Plan","journal":"Private recap","visibility":"shared","shared":["text"]}"# }
+    let access = classify(row, Map.new(), Map.new())?
+    assert access.object == "shared"
+    assert access.fields.get("text")? == "shared"
+    assert access.fields.get("journal")? == "private"
+}

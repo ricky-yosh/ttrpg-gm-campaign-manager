@@ -31,11 +31,12 @@ test "J2-C.3 Notes focus and hover share a frame, then replay or snapshot preser
         s.focused = true
         bind_editor(mut s)
         materialize(mut s)
+        let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .Document)?
         let .Some(host) = host_at(s.hosts, 1) else { fail mismatch() }
         let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
         defer scene.close()
         let window = ui.Window.headless(ui.tokens.Theme.Dark)
-        let field = gmforms.link_body(s.forms).child("text").child("line/0")
+        let field = gmforms.link_body(s.forms).child("page").child("prose").child("text").child("line/0")
         let target = gmforms.preview_links(s.forms)[0].node
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
         scene.input_with(mut s, .Focus(field), command_view, command_input)

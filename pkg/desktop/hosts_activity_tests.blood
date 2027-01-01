@@ -104,6 +104,8 @@ test "J2-U.8 a mounted sibling Save and rewatch retain the detached Mara selecti
         let host = ui.FakeShell {}
         let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
         let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        side.input_with(mut s, .Activate(mara_body(copy).child("mode")), replay_side, command_input)
+        let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
         let field = mara_body(copy).child("text").child("line/5")
         let .Some(view) = side.rect_of(mara_body(copy)) else { fail mismatch() }
         let .Some(line) = side.rect_of(field) else { fail mismatch() }
@@ -120,6 +122,8 @@ test "J2-U.8 a mounted sibling Save and rewatch retain the detached Mara selecti
         let original = draft.to_owned()
         assert frozen.anchor == 19 && frozen.caret == 18 && frozen.scroll > 0
         assert original.local.contains("At the millSide雪X") && original.incoming.is_none()
+        root.input_with(mut s, .Activate(mara_body(main).child("mode")), command_view, command_input)
+        let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
         let primary = mara_body(main).child("text").child("line/0")
         root.input_with(mut s, .Focus(primary), command_view, command_input)
         root.input_with(mut s, .Commit { text:"Main", composed:false }, command_view, command_input)
@@ -243,6 +247,8 @@ test "J2-U.8 a private host explicitly invokes its home Activity and returns to 
         let .Some(area) = side.rect_of(body) else { fail mismatch() }
         let .Some(panel) = side.rect_of(list) else { fail mismatch() }
         assert area.right() <= panel.x && panel.right() <= 820.0 && panel.h > 0.0
+        side.input_with(mut s, .Activate(body.child("mode")), replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
         let field = body.child("text").child("line/5")
         let .Some(line) = side.rect_of(field) else { fail mismatch() }
         side.input_with(mut s, .Wheel { x:area.x + 8.0, y:area.y + 8.0, dy:line.y-area.y-8.0 },
@@ -331,6 +337,8 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             defer scene.close()
             scene.prefer(.Instant)
             let host = ui.FakeShell {}
+            side_view(mut s, mut scene, mut host, mut runner)
+            scene.input_with(mut s, .Activate(mara_body(copy).child("mode")), replay_side, command_input)
             side_view(mut s, mut scene, mut host, mut runner)
             let .Some(trigger) = scene.rect_of(cue_id()) else { fail mismatch() }
             assert trigger.w > 0.0 && trigger.h > 0.0 && trigger.x >= 0.0 && trigger.right() <= w
@@ -522,6 +530,8 @@ test "J2-U.8 replay twice from each Mara editor while a sibling conflict is unre
             let host = ui.FakeShell {}
             replay_view(mut s,mut root,mut host,mut runner)
             side_view(mut s,mut side,mut host,mut runner)
+            side.input_with(mut s, .Activate(mara_body(copy).child("mode")), replay_side, command_input)
+            side_view(mut s,mut side,mut host,mut runner)
             let field = mara_body(copy).child("text").child("line/0")
             side.input_with(mut s,.Focus(field),replay_side,command_input)
             side.input_with(mut s,.Commit { text:"Side雪X",composed:false },replay_side,command_input)
@@ -531,6 +541,8 @@ test "J2-U.8 replay twice from each Mara editor while a sibling conflict is unre
             let pending = client.input(s.c,copy)
             assert pending.anchor == 19 && pending.caret == 18
             let home = mara_body(main)
+            root.input_with(mut s, .Activate(home.child("mode")), command_view, command_input)
+            replay_view(mut s,mut root,mut host,mut runner)
             root.input_with(mut s,.Focus(home.child("text").child("line/0")),command_view,command_input)
             root.input_with(mut s,.Commit { text:"Main",composed:false },command_view,command_input)
             replay_view(mut s,mut root,mut host,mut runner)

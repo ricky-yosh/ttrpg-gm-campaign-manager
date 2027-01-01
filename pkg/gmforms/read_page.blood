@@ -2,7 +2,7 @@ namespace gmforms;
 
 priv fn session_page(s: State) -> bool {
     let k = kind(s.form.base.id)
-    s.form.page != .Fields && (k == "session" || k == "note")
+    !s.mapNotes && s.form.page != .Fields && (k == "session" || k == "note")
 }
 
 priv fn reading_page(s: State) -> bool {
@@ -18,6 +18,7 @@ priv fn page_type(s: State) -> gmstyle.Theme {
 }
 
 priv fn spread(s: State) -> bool {
+    if kind(s.form.base.id) == "session" && s.form.sessionPane == "split" { return false }
     session_page(s) && detail_width(s) >= 780.0*s.theme.scale &&
         (!s.form.links.is_empty() || s.catalog.incoming.get_view(selected(s)).is_some())
 }
@@ -34,6 +35,82 @@ priv fn page_references(s: State) -> ui.Id {
     if session_page(s) && !s.form.deleting { body.child("page").child("references") } else { body }
 }
 
+priv fn session_journal<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let journal = value(s.form, "journal")
+    if reading_page(s) {
+        if journal.is_empty() {
+            gmstyle.action(mut v, s.theme, "start-journal", "Write journal entry", gmstyle.Control { role:.Command }, send(.Document))
+        } else {
+            gmstyle.text(mut v, page_type(s), "journal-heading", "Session journal", .Section)
+            let .Some(lines) = s.form.fields.get_view("journal") else { return }
+            read_field_lines(page_type(s),"journal",lines.to_owned(),mut v)
+        }
+    } else {
+        input(s, "journal", "Private journal", mut v, send)
+    }
+}
+
+priv fn linked_journals<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    for target in s.form.links {
+        if !target.starts_with("session:") || target == selected(s) { continue }
+        let .Some(row) = c.cache.rows.get_view(target) else { continue }
+        if row.body == "null" { continue }
+        let prep = std.json.decode<model.Prep>(row.body) catch { std.json.Bad { .. } => continue }
+        if prep.journal.is_empty() { continue }
+        let expanded = s.form.reading.contains(target)
+        let action = if expanded { "Hide journal" } else { "Read journal" }
+        gmstyle.action(mut v, s.theme, "journal-reference-heading/$target", "$action · ${label(s,c,target)}",
+            gmstyle.Control { role:.Link }, send(.LinkedJournal(target.clone())))
+        if expanded { read_field_lines(page_type(s),"journal-reference/$target",lines(prep.journal),mut v) }
+    }
+}
+
+priv fn inline_session_panes(s: State) -> bool {
+    kind(s.form.base.id) == "session" && detail_width(s) >= 480.0 * s.theme.scale
+}
+
+priv fn session_panes<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let controls = v.open_row("session-panes", ui.Box { w:.Hug, h:.Fixed { pt:s.theme.control }, align:.Center, gap:gmstyle.space(.Tight) })
+    defer v.end(move controls)
+    for pane in ["plan", "journal", "split"] {
+        let title = if pane == "plan" { "Plan" } else if pane == "journal" { "Journal" } else { "Split" }
+        gmstyle.action(mut v, s.theme, pane, title,
+            gmstyle.Control { role: if s.form.sessionPane == pane { .Confirm } else { .Link } }, send(.SessionPane(pane.clone())))
+    }
+}
+
+priv fn plan_content<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if reading_page(s) {
+        gmstyle.text(mut v,page_type(s),"plan-heading","Session plan",.Section)
+        read_notes(s,page_type(s),mut v)
+    } else {
+        input(s,"text","Session plan",mut v,send)
+        reading(s,"text","plan",mut v,send)
+    }
+}
+
+priv fn session_content<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let split = s.form.sessionPane == "split"
+    if split && detail_width(s) >= 780.0*s.theme.scale {
+        let pair = v.open_row("plan-journal", ui.Box { gap:gmstyle.space(.Section) })
+        defer v.end(move pair)
+        let plan = v.open_col("plan-pane", ui.Box { w:.Fill, gap:gmstyle.space(.Section) })
+        plan_content(s,c,mut v,send)
+        v.end(move plan)
+        let journal = v.open_col("journal-pane", ui.Box { w:.Fill, gap:gmstyle.space(.Section) })
+        session_journal(s,mut v,send)
+        v.end(move journal)
+    } else if s.form.sessionPane == "journal" {
+        session_journal(s,mut v,send)
+    } else if split {
+        plan_content(s,c,mut v,send)
+        session_journal(s,mut v,send)
+    } else {
+        plan_content(s,c,mut v,send)
+    }
+    linked_journals(s,c,mut v,send)
+}
+
 priv fn draw_page<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let gap = gmstyle.page_gap(page_type(s))
     let across = spread(s)
@@ -43,7 +120,18 @@ priv fn draw_page<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move M
         else { v.open_col("page",ui.Box { gap:section }) }
     defer v.end(move flow)
     let prose = v.open_col("prose",ui.Box { gap:section })
-    if reading_page(s) { read_prose(s,c,mut v,send) }
+    if kind(s.form.base.id) == "session" {
+        if !inline_session_panes(s) { session_panes(s,mut v,send) }
+        if reading_page(s) { artwork_read(s,c,mut v,send) }
+        else {
+            if !s.form.portrait.is_empty() { artwork_fields(s,c,display_title(s,c,selected(s)),0.0,mut v,send) }
+            input(s,"name","Name",mut v,send)
+        }
+        session_content(s,c,mut v,send)
+        if !reading_page(s) && s.form.portrait.is_empty() { artwork_fields(s,c,display_title(s,c,selected(s)),0.0,mut v,send) }
+    } else if reading_page(s) {
+        read_prose(s,c,mut v,send)
+    }
     else {
         input(s, "name", "Name", mut v, send)
         edit_notes(s, c, mut v, send)

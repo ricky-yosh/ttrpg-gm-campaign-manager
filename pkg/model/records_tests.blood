@@ -26,6 +26,17 @@ test "typed prep accepts defaults but rejects unknown fields and invalid kind-sp
     assert (try check_links(["npc:中"])).is_err()
 }
 
+test "session journal is durable and private while other prep kinds reject it" {
+    let legacy = decode<Prep>(r#"{"name":"Old session","text":"Plan"}"#)?
+    assert legacy.journal.is_empty()
+    let session = read(contract.Row { id: "session:s", body: r#"{"name":"Night","text":"Plan","journal":"Private recap","visibility":"shared","shared":["text"]}"# })?
+    let saved = decode<Prep>(session.body)?
+    assert saved.text == "Plan" && saved.journal == "Private recap"
+    assert !session.body.contains("\"journal\":\"\"")
+    assert (try read(contract.Row { id: "npc:n", body: r#"{"name":"N","journal":"Private recap"}"# })).is_err()
+    assert (try read(contract.Row { id: "session:s", body: r#"{"name":"N","journal":"Secret","visibility":"shared","shared":["journal"]}"# })).is_err()
+}
+
 test "participants containing private GM statistics cannot be shared as one field" {
     let body = r#"{"name":"Ford","turn":0,"participants":[{"actor":"npc:n","stats":"GM"}],"visibility":"shared","shared":["participants"]}"#
     assert (try encounter(body)).is_err()

@@ -25,3 +25,13 @@ test "inspection reads the active directory and never discloses drafts, moves fo
     s.ctrl.trusted = false
     assert workspace_answer(s, query).summary.is_none()
 }
+
+test "workspace summary preserves named record destination scopes" {
+    let s = activity_desk(1120.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    for (name, text) in [("Sessions", "sessions"), ("Factions", "factions"), ("Locations", "locations"), ("Encounters", "encounters")] {
+        open_destination(mut s, name, mut cmds)
+        let .Some(summary) = workspace_answer(s, contract.WorkspaceQuery { ticket: "0123456789abcdef0123456789abcdef" }).summary else { fail mismatch() }
+        assert contract.workspace_text(summary).contains("$text active")
+    }
+}

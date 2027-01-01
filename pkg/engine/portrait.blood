@@ -22,7 +22,9 @@ priv fn portrait_candidate(owner: Owner, session: wire.Session, request: present
     let data = linked_data(owner, session)?
     let id = request.source
     let denied = contract.Problem { kind: "access.denied" }
-    if !id.starts_with("npc:") || !request.scope.is_empty() || !request.art.is_empty() || request.omitImage {
+    let kind = model.kind(id)?
+    if !model.supports_portrait(kind) ||
+        !request.scope.is_empty() || !request.art.is_empty() || request.omitImage {
         fail denied
     }
     let field = portrait_access(data, id, request.version, request.portrait)?
@@ -39,6 +41,7 @@ priv fn portrait_candidate(owner: Owner, session: wire.Session, request: present
         "alias" => npc.publicAlias.clone()
         _ => ""
     }
+    if kind != "npc" && request.portrait != "image" { fail denied }
     if !field.is_empty() && caption.trim().is_empty() { fail denied }
     let art = artwork.portrait(vault.read(owner.path, npc.portrait)?, caption)?
     let output = presenter.Candidate {

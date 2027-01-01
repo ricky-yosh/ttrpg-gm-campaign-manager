@@ -1,7 +1,7 @@
 namespace contract;
 
 @derive(Copy, std.Json, std.Eq)
-pub enum WorkspaceDestination { None, Records, NPCs, Notes, Map, Puzzle, Table, Settings }
+pub enum WorkspaceDestination { None, Records, Sessions, NPCs, Factions, Locations, Notes, Encounters, Map, Puzzle, Table, Settings }
 
 @derive(Copy, std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
@@ -70,8 +70,12 @@ priv fn destination_text(destination: WorkspaceDestination) -> str {
     match destination {
         .None => "empty"
         .Records => "records"
+        .Sessions => "sessions"
         .NPCs => "npcs"
+        .Factions => "factions"
+        .Locations => "locations"
         .Notes => "notes"
+        .Encounters => "encounters"
         .Map => "map"
         .Puzzle => "puzzle"
         .Table => "table"

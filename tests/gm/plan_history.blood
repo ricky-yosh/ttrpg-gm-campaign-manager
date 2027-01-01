@@ -24,14 +24,15 @@ priv fn plan_button(scene: ui.Scene<Msg>, label: str) -> ui.Id fails { contract.
 
 priv fn plan_walk() -> Vec<WalkPhase> {
     let records = records_root()
-    let note = records.child("session:twelve").child("body").child("text").child("line/0")
+    let note = records.child("session:twelve").child("body").child("page").child("prose").child("text").child("line/0")
+    let sessionMode = records.child("session:twelve").child("identity").child("tools").child("mode")
     let status = ui.key("root").child("status")
     let plans = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("plans")
     let confirm = status.child("confirm")
     let cancel = status.child("cancel")
     [
         WalkPhase { name:"plan-open", actions:[
-            .Until(2), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
+            .Until(2), .Click(records.child("browser").child("index").child("session:twelve").child("action")), .Click(sessionMode),
             .Click(note), .Key(63275,0), .Type(PLAN_NOTE_APPEND), .Capture("plan-draft"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(plans), .Capture("plan-offers"),
             .PlanButton("Plans 1"), .Capture("plan-list"),

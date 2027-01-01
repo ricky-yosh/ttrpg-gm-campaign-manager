@@ -133,13 +133,14 @@ test "J2-C.2 Tab from dirty Notes reaches the private linked record and Escape k
     s.focused = true
     bind_editor(mut s)
     materialize(mut s)
+    let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .Document)?
     let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
     defer scene.close()
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
     let origin = ticket(s, 1, s.active)
     let target = gmforms.preview_links(s.forms)[0].node
-    let field = gmforms.link_body(s.forms).child("text").child("line/0")
+    let field = gmforms.link_body(s.forms).child("page").child("prose").child("text").child("line/0")
     assert scene.rect_of(field).is_some()
     scene.input_with(mut s, .Focus(field), command_view, command_input)
     scene.input_with(mut s, .Commit { text: "Dawn", composed: false }, command_view, command_input)
@@ -174,7 +175,7 @@ test "J2-C.2 Tab from dirty Notes reaches the private linked record and Escape k
         let card = ui.key("root").child("arrangement").child("link-layer").child("card")
         assert scene.rect_of(card).is_some() && scene.a11y.speak(target).contains("Private miller")
         let .Some(panel) = scene.rect_of(card) else { assert false; return }
-        let .Some(notes) = scene.rect_of(gmforms.link_body(s.forms).child("text")) else { assert false; return }
+        let .Some(notes) = scene.rect_of(gmforms.link_body(s.forms).child("page").child("prose").child("text")) else { assert false; return }
         let .Some(link) = scene.rect_of(target) else { assert false; return }
         assert clipped(panel, notes).w == 0.0 && clipped(panel, link).w == 0.0
         assert scene.focused() == target && scene.focus_visible() && s.c.drafts == saved

@@ -28,7 +28,7 @@ test "sidebar collapse reflows keyed editor frames with native spring motion and
     let nav = root.child("nav-frame")
     let place = root.child("place").index(s.active)
     let editor = place.child("editor")
-    let records = nav.child("navigation").child("destinations").child("Records").child("action")
+    let records = nav.child("navigation").child("destinations").child("All records").child("action")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
     let .Some(initialNav) = scene.rect_of(nav) else { fail mismatch() }
     let initialWidth = initialNav.w

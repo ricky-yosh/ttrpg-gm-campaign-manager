@@ -1,11 +1,16 @@
 namespace gmforms;
 
+priv fn prep_open_edit(mut a: Fixture, id: str) fails { contract.Problem } {
+    local(mut a, .Open(id.clone()))?
+    if a.s.form.page == .Read { local(mut a, .Document)? }
+}
+
 test "J1-G.2 Save checks only the selected links and names the missing draft without losing input" {
     let a = fixture()?
     local(mut a, .New("item"))?
     local(mut a, type_text("name", "Brass key"))?
     let item = selected(a.s)
-    local(mut a, .Open("session:s"))?
+    prep_open_edit(mut a, "session:s")?
     local(mut a, type_text("text", "Use the key at dusk."))?
     pick(mut a, .Link, item)?
     local(mut a, .Include)?
@@ -21,14 +26,14 @@ test "J1-G.2 Save checks only the selected links and names the missing draft wit
 
 test "J1-G.2 unlink and deletion must be in one group even if both drafts exist" {
     let a = fixture()?
-    local(mut a, .Open("session:s"))?
+    prep_open_edit(mut a, "session:s")?
     local(mut a, .Unlink("npc:ash"))?
-    local(mut a, .Open("npc:ash"))?
+    prep_open_edit(mut a, "npc:ash")?
     local(mut a, .Delete)?
     local(mut a, .Include)?
     let .Err(problem) = try command(mut a, .Save) else { fail invalid() }
     assert problem.affected == ["npc:ash", "session:s"]
-    local(mut a, .Open("session:s"))?
+    prep_open_edit(mut a, "session:s")?
     local(mut a, .Include)?
     let edit = command(mut a, .SaveGroup)?
     assert edit.rows.len() == 2 && edit.rows[0].body == "null"
@@ -60,14 +65,14 @@ test "J1-G.3 Map Notes can reopen a new parked note with the same text and caret
     scene.input_with(mut a, .Commit { text: "!", composed: false }, map_notes, scene_update)
     assert value(a.s.form, "text") == "Private ferry note!s"
     assert !a.sent && row(a.c, id).body == "null"
-    local(mut a, .Open("session:s"))?
+    prep_open_edit(mut a, "session:s")?
     local(mut a, .Open(id.clone()))?
     assert decode<model.Note>(command(mut a, .Save)?.rows[0].body)?.text == "Private ferry note!s"
 }
 
 test "D31 Session reading and editing preserve private links, the original selection and the unsent draft" {
     let a = fixture()?
-    local(mut a, .Open("session:s"))?
+    prep_open_edit(mut a, "session:s")?
     local(mut a, type_text("text", "Ferry\n雪"))?
     let scene = ui.Scene.open<Msg>(512, 760.0, 590.0)
     scene.prefer(.Instant)
@@ -75,13 +80,13 @@ test "D31 Session reading and editing preserve private links, the original selec
     let host = ui.FakeShell {}
     let body = records_root().child("session:s").child("body")
     let mode = records_root().child("session:s").child("identity").child("tools").child("mode")
-    let text = body.child("text").child("line/0")
+    let text = body.child("page").child("prose").child("text").child("line/0")
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     scene.input_with(mut a, .Focus(text), scene_draw, scene_update)
     scene.input_with(mut a, .Key { key: .Left }, scene_draw, scene_update)
     let draft = a.c.drafts.clone()
     let previous = a.s.form.fields.get("text")?[0].selection
-    scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
+    scene.input_with(mut a, .Activate(mode), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(mode).contains("Edit session") && scene.rect_of(text).is_none()
     assert scene.a11y.speak(body.child("page").child("prose").child("notes")).contains("Ferry")
@@ -94,6 +99,46 @@ test "D31 Session reading and editing preserve private links, the original selec
     let selection = a.s.form.fields.get("text")?[0].selection
     assert selection.anchor == previous.anchor && selection.caret == previous.caret
     assert decode<model.Prep>(command(mut a, .Save)?.rows[0].body)?.text == "Ferry\n雪"
+}
+
+test "existing faction prep opens readably and toggles back to its private linked draft" {
+    for id in ["npc:ash", "faction:oak", "location:river", "item:key", "thread:ford"] {
+        let body = std.json.encode(model.Prep { name: id.clone() })
+        let saved = load(contract.Row { id: id.clone(), version: "1", body: body.clone() }, body)?
+        assert saved.page == .Read
+        let freshId = "${id}-fresh"
+        let fresh = load(contract.Row { id: freshId.clone(), body: "null" }, "null")?
+        assert fresh.page == .Edit
+    }
+    let a = fixture()?
+    feed(mut a, "faction:oak", std.json.encode(model.Prep {
+        name: "Oak Circle", text: "Ferry tolls are collected at dusk.", links: ["npc:ash"],
+    }))?
+    local(mut a, .Open("faction:oak"))?
+    assert a.s.form.page == .Read
+    let scene = ui.Scene.open<Msg>(512, 720.0, 640.0)
+    scene.prefer(.Instant)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let body = records_root().child("faction:oak").child("body")
+    let mode = body.child("mode")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(mode).contains("Edit faction")
+    assert scene.a11y.speak(body.child("notes")).contains("Ferry tolls")
+    assert scene.rect_of(body.child("name").child("line/0")).is_none()
+    assert scene.rect_of(body.child("public-divider")).is_none()
+    assert scene.rect_of(body.child("link/npc:ash").child("record").child("action")).is_some()
+    assert scene.rect_of(body.child("link/npc:ash").child("unlink")).is_none()
+    scene.input_with(mut a, .Activate(mode), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(body.child("name").child("line/0")).is_some()
+    local(mut a, type_text("text", "Unsent faction detail"))?
+    let draft = a.c.drafts.clone()
+    scene.input_with(mut a, .Activate(mode), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(body.child("notes")).contains("Unsent faction detail")
+    assert scene.rect_of(body.child("text").child("line/0")).is_none()
+    assert a.c.drafts == draft && a.s.form.page == .Read
 }
 
 test "J1-G.4 compact initiative advances once and keeps pending conditions with the original actor" {
@@ -179,7 +224,7 @@ test "J1-G.4 an excluded token repair cannot authorize a conflicting encounter a
 
 test "Q19 a compact directory or picker cannot claim a hidden name highlight" {
     let a = fixture()?
-    local(mut a, .Open("npc:ash"))?
+    prep_open_edit(mut a, "npc:ash")?
     configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences {}), 315.0, 440.0)
     assert view(a.s, a.c).fields.contains("npc:ash")
     local(mut a, .Directory)?
@@ -204,7 +249,7 @@ test "J1-G.2 link a complete prep group with membership and a private note while
         links.push(selected(a.s))
         local(mut a, .Include)?
     }
-    local(mut a, .Open("session:s"))?
+    prep_open_edit(mut a, "session:s")?
     for id in links { pick(mut a, .Link, id)? }
     local(mut a, .Include)?
     local(mut a, .New("affiliation"))?
@@ -237,7 +282,7 @@ test "A renamed NPC updates saved affiliation labels without admitting a nonmemb
     feed(mut a, "affiliation:tie", std.json.encode(model.Affiliation {
         npc: "npc:ash", faction: "faction:oak", kind: "friendly", role: "Captain",
     }))?
-    local(mut a, .Open("faction:oak"))?
+    prep_open_edit(mut a, "faction:oak")?
     local(mut a, type_text("name", "Draft "))?
     assert !entry_label(a.s, a.c, "affiliation:tie", "ash").is_empty()
     feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Willow" }))?
@@ -258,11 +303,13 @@ test "Q18 compose in one editor without exposing a parked note or losing text to
     let id = selected(a.s)
     assert directory_ids(a.s, a.c).contains(id) && !directory_ids(other, a.c).contains(id)
     assert (try select(mut other, a.c, id)).is_err()
-    local(mut a, .Open("session:s"))?
+    prep_open_edit(mut a, "session:s")?
     client.set_input(mut a.c, 0, client.Editor { composition: "雪", focus: "session:s/text/0" })
     assert (try local(mut a, .Document)).is_err()
     assert a.s.form.page != .Read && client.composing(a.c, 0)
     select(mut other, a.c, "session:s")?
+    assert other.form.page == .Read
+    assert update(mut other, mut a.c, context(), .Document)? is .None
     assert update(mut other, mut a.c, context(), .Document)? is .None
     assert other.form.page == .Read && a.s.form.page != .Read
     assert client.composing(a.c, 0) && !a.sent
@@ -270,7 +317,7 @@ test "Q18 compose in one editor without exposing a parked note or losing text to
 
 test "UX-29 session reading groups separated hard lines without editing private text" {
     let a = fixture()?
-    local(mut a,.Open("session:s"))?
+    prep_open_edit(mut a,"session:s")?
     let text = "At the mill\nMara waited by the wheel.\n\nWhat changed\nShe heard a cart.\n  \nNext session\nReturn after dark."
     local(mut a,type_text("text",text))?
     let scene = ui.Scene.open<Msg>(768,464.0,930.0)
@@ -282,19 +329,19 @@ test "UX-29 session reading groups separated hard lines without editing private 
     let body = records_root().child("session:s").child("body")
     let mode = records_root().child("session:s").child("identity").child("tools").child("mode")
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
-    let field = body.child("text").child("line/1")
+    let field = body.child("page").child("prose").child("text").child("line/1")
     scene.input_with(mut a,.Focus(field),scene_draw,scene_update)
     scene.input_with(mut a,.Key { key: .Left },scene_draw,scene_update)
     let caret = a.s.form.fields.get("text")?[1].selection
     let draft = a.c.drafts.clone()
-    scene.input_with(mut a,.Activate(body.child("mode")),scene_draw,scene_update)
+    scene.input_with(mut a,.Activate(mode),scene_draw,scene_update)
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
     let .Some(action) = scene.slab.shown.find(mode) else { fail invalid() }
     assert scene.slab.shown.style[action].bg == gmstyle.appearance(t,.Command).bg
     assert scene.slab.shown.style[action].color == gmstyle.appearance(t,.Command).color
     assert scene.a11y.speak(mode).contains("Edit session")
     let prose = body.child("page").child("prose")
-    assert scene.a11y.speak(prose.child("section")).contains("Private notes")
+    assert scene.a11y.speak(prose.child("plan-heading")).contains("Session plan")
     assert scene.a11y.node(prose.child("public")).is_none() && scene.a11y.node(body.child("public")).is_none()
     for i in [0u64,3,6] {
         let title = prose.child(if i == 0 { "notes" } else { "notes/$i" })
@@ -322,7 +369,7 @@ test "UX-29 session reading groups separated hard lines without editing private 
         assert style.bg == gmstyle.appearance(t,.Panel).bg && style.border_w == 0.0
         assert style.hover_bg == gmstyle.appearance(t,.Inset).bg && style.focus_for == key
         assert scene.slab.shown.style[row].font == gmstyle.appearance(t,.Reading).font
-        assert scene.a11y.speak(key).contains("Private notes")
+        assert scene.a11y.speak(key).contains("Session plan")
     }
     let blank = editor.child("line/2")
     let .Some(gap) = scene.slab.shown.find(blank) else { fail invalid() }
@@ -342,7 +389,7 @@ test "UX-29 session reading groups separated hard lines without editing private 
 
 test "UX-29 a scrolled session keeps its reading position across reflow without chasing subsequent scroll" {
     let a = fixture()?
-    local(mut a,.Open("session:s"))?
+    prep_open_edit(mut a,"session:s")?
     let text = ""
     for n in 0..8 {
         if n != 0 { text.push("\n\n") }
@@ -419,7 +466,7 @@ test "D31a session read keeps one typed reference and the same prose through a c
 
 priv fn reading_width(scale: f32) fails { contract.Problem } {
     let a = fixture()?
-    local(mut a,.Open("session:s"))?
+    prep_open_edit(mut a,"session:s")?
     let text = "At the mill\nAsh was standing in the doorway.\n\nWhat changed\nThe wheel stopped."
     local(mut a,type_text("text",text))?
     let draft = a.c.drafts.clone()
@@ -464,7 +511,7 @@ priv fn reading_width(scale: f32) fails { contract.Problem } {
 
 test "D31a private reading uses the full page hierarchy on a wide pane without resizing its neighbors" {
     let a = fixture()?
-    local(mut a,.Open("session:s"))?
+    prep_open_edit(mut a,"session:s")?
     local(mut a,type_text("name","The Midnight Crossing"))?
     local(mut a,type_text("text","At the mill\nMara watched the wheel.\n\nNext session\nAsk about the ferry."))?
     local(mut a,.Document)?
@@ -486,21 +533,21 @@ test "D31a private reading uses the full page hierarchy on a wide pane without r
         scene.invalidate()
         let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
         let .Some(name) = scene.slab.shown.find(title) else { fail invalid() }
-        let .Some(lead) = scene.slab.shown.find(prose.child("notes")) else { fail invalid() }
+        let .Some(lead) = scene.slab.shown.find(prose.child("plan-heading")) else { fail invalid() }
         let .Some(line) = scene.slab.shown.find(prose.child("notes/1")) else { fail invalid() }
         let .Some(refLabel) = scene.slab.shown.find(label) else { fail invalid() }
         let .Some(row) = scene.rect_of(link) else { fail invalid() }
         let .Some(area) = scene.rect_of(body) else { fail invalid() }
         assert scene.a11y.node(title) is .Some(doc) && doc.role is .Heading
-        assert scene.a11y.node(prose.child("notes")) is .Some(paragraph) && paragraph.role is .Label
+        assert scene.a11y.speak(prose.child("plan-heading")).contains("Session plan")
         let size = scene.slab.shown.style[name].font
         let heading = scene.slab.shown.style[lead].font
         let text = scene.slab.shown.style[line].font
         let ink = scene.slab.shown.style[refLabel].font
         if width > 1000.0 {
-            assert size.size_pt >= 44.0 && size.face == ui.FACE_USER
-            assert heading.size_pt >= 30.0 && heading.face == size.face
-            assert text.size_pt >= 20.0 && text.size_pt < heading.size_pt && ink.size_pt >= 18.0
+            assert size.size_pt == 32.0 && size.face == ui.FACE_USER
+            assert heading.size_pt == 20.0 && heading.face == size.face
+            assert text.size_pt == 16.0 && text.size_pt < heading.size_pt && ink.size_pt == 14.0
             assert scene.a11y.speak(title).contains("The Midnight Crossing")
         } else {
             assert text == gmstyle.appearance(t,.Reading).font && heading == gmstyle.appearance(t,.Section).font
@@ -512,7 +559,7 @@ test "D31a private reading uses the full page hierarchy on a wide pane without r
 
 test "D31b switching to Edit keeps the same private page and scoped controls" {
     let a = fixture()?
-    local(mut a,.Open("session:s"))?
+    prep_open_edit(mut a,"session:s")?
     local(mut a,type_text("name","The Midnight Crossing"))?
     local(mut a,type_text("text","At the mill\nCheck before dawn."))?
     let draft = a.c.drafts.clone()
@@ -521,7 +568,7 @@ test "D31b switching to Edit keeps the same private page and scoped controls" {
     let title = file.child("identity").child("title").child("heading")
     let body = file.child("body")
     let field = body.child("page").child("prose").child("text").child("line/1")
-    let notes = body.child("page").child("prose").child("notes")
+    let notes = body.child("page").child("prose").child("plan-heading")
     let root = records_root().child("browser")
     let scene = ui.Scene.open<Msg>(1536,1500.0,880.0)
     defer scene.close()
@@ -530,8 +577,8 @@ test "D31b switching to Edit keeps the same private page and scoped controls" {
     let t = gmstyle.sea_glass(gmstyle.Preferences { reduced:true })
     configure(mut a.s,t,1500.0,880.0)
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
-    assert scene.control(body.child("mode")).is_some()
-    scene.input_with(mut a,.Activate(body.child("mode")),scene_draw,scene_update)
+    assert scene.control(mode).is_some()
+    scene.input_with(mut a,.Activate(mode),scene_draw,scene_update)
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
     let .Some(top) = scene.rect_of(title) else { fail invalid() }
     let .Some(page) = scene.rect_of(body) else { fail invalid() }
@@ -585,7 +632,7 @@ test "D31b switching to Edit keeps the same private page and scoped controls" {
 test "D31b preserve the page and marked text through a late link, Delete and Cancel" {
     for width in [450.0f32,1500.0] {
         let a = fixture()?
-        local(mut a,.Open("session:s"))?
+        prep_open_edit(mut a,"session:s")?
         local(mut a,type_text("text","Before dawn."))?
         local(mut a,.Document)?
         local(mut a,.Document)?
