@@ -21,6 +21,7 @@ test "optional map measurement calibration preserves legacy maps and validates p
         distancePerGrid: 5.0, distanceUnit: "ft" }
     validate(fixture(calibrated, Fog { map: "map:m" }))?
     assert distance_label(calibrated, 4.0) == "10 ft"
+    assert distance_label(calibrated, 1.41421356) == "3.54 ft"
     for bad in [
         r#"{"name":"Bridge","width":4,"height":4,"distancePerGrid":5}"#,
         r#"{"name":"Bridge","width":4,"height":4,"distanceUnit":"ft"}"#,

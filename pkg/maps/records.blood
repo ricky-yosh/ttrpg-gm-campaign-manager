@@ -116,7 +116,7 @@ priv fn check_geometry(m: MapRecord) fails { contract.Problem } {
         fail limit()
     }
     if !std.f64.is_finite(m.distancePerGrid) || m.distancePerGrid < 0.0 ||
-        (m.distancePerGrid == 0.0) != m.distanceUnit.is_empty() || m.distanceUnit.trim().len() > 32 {
+        (m.distancePerGrid == 0.0) != m.distanceUnit.is_empty() || m.distanceUnit != m.distanceUnit.trim() || m.distanceUnit.len() > 32 {
         fail invalid()
     }
     if !m.image.is_empty() {
@@ -127,9 +127,10 @@ priv fn check_geometry(m: MapRecord) fails { contract.Problem } {
     }
 }
 
-priv fn distance_text(distance: f64) -> str {
-    if std.f64.is_finite(distance) && distance >= 0.0 && distance <= 1000000000000000.0 &&
-        distance == distance.to_u64().to_f64() {
+priv fn distance_text(value: f64) -> str {
+    if !std.f64.is_finite(value) || value < 0.0 || value > 1000000000000000.0 { return "${value}" }
+    let distance = (value * 100.0 + 0.5).to_u64().to_f64() / 100.0
+    if distance == distance.to_u64().to_f64() {
         return "${distance.to_u64()}"
     }
     "${distance}"
