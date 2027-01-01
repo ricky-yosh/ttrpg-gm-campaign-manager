@@ -1,0 +1,18 @@
+namespace desktop;
+
+test "map toolbar identifies staged content as private while the player display stays live" {
+    let s = focus_fixture()?
+    s.table.current = frame_test()
+    s.table.current.stage = gmmap.selected(s.board)
+    s.table.next = tested_picture(2)
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let next = ui.key("root").child("player").child("inspect")
+    assert scene.control(next).is_some()
+    assert player_label(s.table) == "Live · Frame 1"
+    let label = std.text.lower(scene.a11y.speak(next))
+    assert label.contains("private")
+}
