@@ -71,6 +71,23 @@ test "sidebar width is bounded and legacy trees decode at the default width" {
     assert legacy.sidebarWidth == 208 && legacy.edge == .Top && legacy.expanded
 }
 
+test "record directory scopes survive binding serialization and reject unknown scopes" {
+    let s = open()
+    for directory in ["session", "npc", "faction", "location", "note", "encounter"] {
+        bind(mut s, 4, .Records, "")
+        let b = Binding { kind: .Records, directory: directory.clone() }
+        assert add(mut s, 2, b.clone())
+        assert binding(s, active(s)) == b && valid(s.tree)
+        let restored = std.json.decode<Tree>(std.json.encode(s.tree))?
+        assert restored == s.tree && valid(restored)
+        let editor = active(s)
+        assert close(mut s, editor)
+    }
+    let prior = s.tree.clone()
+    assert !add(mut s, 2, Binding { kind: .Records, directory: "unknown" })
+    assert s.tree == prior
+}
+
 test "maximizing and focus preserve exact split geometry and the saved tree during resize" {
     let s = nested()
     let old = s.tree.clone()
