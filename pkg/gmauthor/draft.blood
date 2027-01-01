@@ -211,6 +211,7 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
             for point in d.points { plot.points.push(roads.Point { x: point.x, y: point.y }) }
             append(mut step, "forest", plot)?
         }
+        "Raise" | "Lower" | "Mountain" | "Cliff" | "Plateau" | "Slope" | "Pass" |
         "River" | "Lake" | "Coast" | "Terrain" | "Edit boundary" => {
             let kind = if d.tool == "Edit boundary" { text(d, "Boundary kind") } else { d.tool.clone() }
             let id = if d.tool == "Edit boundary" { required(d, "Boundary owner")? } else { required(d, "Landform")? }
@@ -227,8 +228,10 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
                 return step
             }
             let material = if d.tool == "Edit boundary" { text(d, "Boundary material") } else { text(d, "Material") }
-            let width = if kind == "River" { number(d, "Width")? } else { 0 }
-            if d.points.len() < 2 { fail invalid() }
+            let width = if boundary_has_width(kind) { number(d, "Width")? } else { 0 }
+            let relief = if relief_tool(kind) { std.text.lower(kind) } else { "" }
+            let point_count = if width > 0 { 2 } else { 3 }
+            if d.points.len() < point_count { fail invalid() }
             let captured = if kind == "River" && d.tool != "Edit boundary" { curve_points(d.points)? } else { d.points.clone() }
             let points: Vec<roads.Point> = []
             for point in captured { points.push(roads.Point { x: point.x, y: point.y }) }
@@ -248,7 +251,14 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
                     if corner != points[points.len() - 1] && corner != start { points.push(corner) }
                 }
             }
-            let form = structure.Landform { id: id.clone(), material, points, width, visible: yes(d, "Public") }
+            let form = structure.Landform {
+                id: id.clone(), material, points, width, relief,
+                elevation: if relief.is_empty() { 0 } else { number(d, "Elevation")? },
+                density: if kind == "Mountain" { number(d, "Density")? } else { 60 },
+                roughness: if kind == "Mountain" { number(d, "Roughness")? } else { 50 },
+                seed: if kind == "Mountain" { number(d, "Seed")? } else { 1 },
+                visible: yes(d, "Public"),
+            }
             append(mut step, "landform", form)?
         }
         "Clear trees" => {
@@ -259,6 +269,22 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
         }
         "Remove forest" => append(mut step, "removeForest", required(d, "Forest")?)?
         "Remove landform" => append(mut step, "removeLandform", required(d, "Landform")?)?
+        "Sun" => {
+            let sun: Option<structure.Sun> = .Some(structure.Sun {
+                direction: number(d, "Direction")?, altitude: number(d, "Altitude")?,
+                ambient: number(d, "Ambient")?, warmth: signed(d, "Warmth")?,
+                softness: number(d, "Softness")?, visible: yes(d, "Public"),
+            })
+            append(mut step, "sun", sun)?
+        }
+        "Light" => {
+            if d.points.is_empty() { fail invalid() }
+            append(mut step, "light", structure.Light {
+                id: required(d, "Light")?, x: number(d, "X")?, y: number(d, "Y")?,
+                radius: number(d, "Radius")?, intensity: number(d, "Intensity")?, color: required(d, "Color")?,
+                sprite: fixture_sprite(text(d, "Fixture")), flicker: yes(d, "Flicker"), visible: yes(d, "Public"),
+            })?
+        }
         "Atmosphere" => append(mut step, "atmosphere", required(d, "Weather")?)?
         "Roadside homes" => append(mut step, "street", structure.Street {
             id: required(d, "Street")?, run: required(d, "Run")?, spacing: number(d, "Spacing")?, side: required(d, "Side")?,

@@ -99,7 +99,11 @@ priv fn restore_boundary(mut s: State, c: client.State) fails { contract.Problem
             for point in plot.points { s.draft.points.push(maps.Point { x: point.x, y: point.y }) }
         }
     } else if scene.landforms.get_view(id) is .Some(form) {
-        fill(mut s.draft, "Boundary kind", if form.width > 0 { "River" } else { "Landform" })
+        fill(mut s.draft, "Boundary kind", boundary_title(form))
+        fill(mut s.draft, "Elevation", "${form.elevation}")
+        fill(mut s.draft, "Density", "${form.density}")
+        fill(mut s.draft, "Roughness", "${form.roughness}")
+        fill(mut s.draft, "Seed", "${form.seed}")
         fill(mut s.draft, "Boundary material", form.material.clone())
         fill(mut s.draft, "Width", "${form.width}")
         fill(mut s.draft, "Public", if form.visible { "yes" } else { "no" })
@@ -111,6 +115,7 @@ priv fn restore_boundary(mut s: State, c: client.State) fails { contract.Problem
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
     refresh(mut s, c, ctx)
     s.notice = ""
+    let reliefSuggestion = msg is .ReliefSuggestion(_)
     let forestBoundary = msg is .EditForestBoundary(_)
     match msg {
         .Page(name) => {
@@ -141,6 +146,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.pieceStart = 0
             if name != "Visibility" { fill(mut s.draft, "Public", "no") }
             s.draft.points.clear()
+            start_environment(mut s, c, name)?
             if name != "Illustration" { s.selectedStamp = "" }
         }
         .Edit { id, change } => {
@@ -157,7 +163,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
         }
         .Sprite(sprite) => {
-            if sprite < 1 || sprite > 64 { fail invalid() }
+            if !structure.illustration_id(sprite) { fail invalid() }
             s.draft.page = "Sites"
             s.draft.tool = "Illustration"
             s.selectedSprite = sprite
@@ -206,11 +212,29 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.selectedStamp = ""
             s.notice = "Illustration removal added to private draft"
         }
-        .Bridge(index) => {
+        .EditLight(id) => {
+            let scene = working_scene(s, c)?
+            let .Some(lamp) = scene.lights.get_view(id) else { fail stale() }
+            s.draft.tool = "Light"
+            s.draft.points = [maps.Point { x: lamp.x, y: lamp.y }]
+            fill_light(mut s.draft, lamp)
+        }
+        .RemoveLight(id) => {
+            let step = Step { label: "Remove light · $id" }
+            append(mut step, "removeLight", id)?
+            queue_environment(mut s, c, move step)?
+        }
+        .ResetSun => {
+            let step = Step { label: "Reset sun" }
+            let empty: Option<structure.Sun> = .None
+            append(mut step, "sun", empty)?
+            queue_environment(mut s, c, move step)?
+        }
+        .Bridge(index) | .ReliefSuggestion(index) => {
             let scene = working_scene(s, c)?
             let .Some(row) = s.current else { fail stale() }
             let map = decode<maps.MapRecord>(row.body)?
-            let suggestions = structure.bridge_suggestions(scene, map.width, map.height)?
+            let suggestions = if reliefSuggestion { structure.relief_suggestions(scene, map.width, map.height)? } else { structure.bridge_suggestions(scene, map.width, map.height)? }
             if index >= suggestions.len() { fail stale() }
             let stamp = suggestions[index].clone()
             if scene.stamps.contains(stamp.id) { fail stale() }
@@ -284,12 +308,13 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Pick { group, part } => pick(mut s, group, part)?
         .Queue => {
             let tool = s.draft.tool.clone()
-            if tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || tool == "Edit boundary" {
+            if relief_tool(tool) || tool == "Sun" || tool == "Light" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || tool == "Edit boundary" {
                 let candidate = s.clone()
                 queue(mut candidate)?
                 let _ = working_scene(candidate, c)?
                 candidate.draft.tool = ""
                 s.draft = move candidate.draft
+                s.notice = candidate.notice.clone()
             } else { queue(mut s)? }
         }
         .Drop => {

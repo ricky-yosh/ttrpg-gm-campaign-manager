@@ -18,7 +18,9 @@ priv fn working_scene(s: State, c: client.State) -> structure.Scene fails { cont
 
 priv fn sketch(s: State, c: client.State) -> Vec<structure.Part> fails { contract.Problem } {
     let request = queued_proposal(s)
-    if !s.draft.points.is_empty() && (s.draft.tool == "Curve road" || s.draft.tool == "Forest" || s.draft.tool == "Draw road" || s.draft.tool == "River" || s.draft.tool == "Lake" || s.draft.tool == "Coast" || s.draft.tool == "Terrain") {
+    let has_live_geometry = !s.draft.points.is_empty() && (s.draft.tool == "Curve road" || s.draft.tool == "Forest" || s.draft.tool == "Draw road" || s.draft.tool == "River" || s.draft.tool == "Lake" || s.draft.tool == "Coast" || s.draft.tool == "Terrain" || relief_tool(s.draft.tool) || s.draft.tool == "Light")
+    let has_live_environment = s.draft.changed && s.draft.tool == "Sun"
+    if has_live_geometry || has_live_environment {
         let step = make_step(s)?
         for op in step.actions { request.operations.push(op.clone()) }
     }
@@ -31,13 +33,13 @@ pub fn boundary_handles(s: State) -> Vec<maps.Point> {
 }
 
 pub fn boundary_closed(s: State) -> bool {
-    s.draft.tool == "Edit boundary" && text(s.draft, "Boundary kind") != "River"
+    s.draft.tool == "Edit boundary" && !boundary_has_width(text(s.draft, "Boundary kind"))
 }
 
 pub fn canvas_preview(s: State, c: client.State) -> Option<Vec<structure.Part>> {
     if s.draft.page != "Sites" && s.draft.page != "Roads" { return preview(s) }
     if s.pending.is_some() || behind(s) || !client.ready(c) ||
-        s.draft.steps.is_empty() && s.draft.points.is_empty() { return .None }
+        s.draft.steps.is_empty() && s.draft.points.is_empty() && !(s.draft.changed && (s.draft.tool == "Sun" || s.draft.tool == "Light")) { return .None }
     (try sketch(s, c)).ok()
 }
 

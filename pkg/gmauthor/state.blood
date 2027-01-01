@@ -115,6 +115,10 @@ pub enum Msg {
     ResizeStamp(bool)
     DeleteStamp
     Bridge(u64)
+    ReliefSuggestion(u64)
+    EditLight(str)
+    RemoveLight(str)
+    ResetSun
 }
 
 pub fn open() -> State { State {} }

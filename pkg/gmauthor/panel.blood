@@ -29,14 +29,14 @@ priv fn tool_rows(page: str) -> Vec<ToolRow> {
             ToolRow { tools: ["Select scenery"] },
         ]
         "Sites" => [
-            ToolRow { heading: "Landscape", tools: ["River", "Lake"] },
-            ToolRow { tools: ["Coast", "Terrain", "Forest"] },
-            ToolRow { tools: ["Remove forest", "Remove landform"] },
-            ToolRow { tools: ["Atmosphere"] },
-            ToolRow { tools: ["Illustration"] },
-            ToolRow { heading: "Site tools", tools: ["Find assets", "Set plot"] },
-            ToolRow { tools: ["Patch scan"] },
-            ToolRow { tools: ["Select scenery"] },
+            ToolRow { heading: "Terrain", tools: ["Terrain", "Raise", "Lower"] },
+            ToolRow { tools: ["Mountain", "Cliff", "Plateau"] },
+            ToolRow { tools: ["Slope", "Pass", "Remove landform"] },
+            ToolRow { heading: "Water", tools: ["River", "Lake", "Coast"] },
+            ToolRow { heading: "Nature", tools: ["Forest", "Remove forest", "Clear trees"] },
+            ToolRow { heading: "Construction", tools: ["Find assets", "Set plot", "Patch scan"] },
+            ToolRow { heading: "Objects", tools: ["Illustration", "Select scenery"] },
+            ToolRow { heading: "Environment", tools: ["Sun", "Light", "Atmosphere"] },
         ]
         _ => []
     }
@@ -69,11 +69,17 @@ priv fn fields(tool: str) -> Vec<str> {
         "River" => ["Landform","Material","Width","Public"]
         "Coast" => ["Landform","Material","Sea edge","Public"]
         "Lake" | "Terrain" => ["Landform","Material","Public"]
+        "Raise" | "Lower" => ["Landform","Material","Elevation","Public"]
+        "Mountain" => ["Landform","Material","Elevation","Density","Roughness","Seed","Public"]
+        "Cliff" | "Pass" => ["Landform","Material","Elevation","Width","Public"]
+        "Plateau" | "Slope" => ["Landform","Material","Elevation","Public"]
         "Remove landform" => ["Landform"]
         "Clear trees" => ["Forest","Radius"]
         "Remove forest" => ["Forest"]
-        "Edit boundary" => ["Boundary owner","Boundary material","Width","Public"]
+        "Edit boundary" => ["Boundary owner","Boundary kind","Boundary material","Elevation","Density","Roughness","Seed","Width","Public"]
         "Atmosphere" => ["Weather"]
+        "Sun" => ["Direction","Altitude","Ambient","Warmth","Softness","Public"]
+        "Light" => ["Light","Fixture","Radius","Intensity","Color","Flicker","Public"]
         "Roadside homes" => ["Street","Run","Spacing","Side"]
         "Curve road" => ["Run","Brush","Homes","Public"]
         "Draw road" => ["Run","Brush","Nodes","Start node","End node","Level","Passage","Supported","Locked","Order","Public"]
@@ -111,9 +117,17 @@ priv fn hint(tool: str) -> str {
         "Lake" => "Trace the shoreline or drag a rectangle."
         "Coast" => "Trace the shore. Water fills toward the selected map edge."
         "Terrain" => "Trace a region or drag a rectangle."
+        "Raise" | "Lower" => "Trace the terrain region whose elevation should change."
+        "Mountain" => "Trace a mountain region. Seed controls reproducible terrain variation."
+        "Cliff" => "Draw an open cliff edge. Width is measured in map pixels."
+        "Plateau" => "Trace an elevated region with a broad, level top."
+        "Slope" => "Trace the terrain region to raise or lower gradually."
+        "Pass" => "Draw an open route through elevated terrain. Width is measured in map pixels."
         "Remove landform" => "Choose a landform below to remove it from the private draft."
         "Remove forest" => "Choose a forest above to remove it from the private draft."
         "Atmosphere" => "Review the lighting or weather before applying it."
+        "Sun" => "Set directional daylight for the private draft."
+        "Light" => "Place a fixture or edit a selected light in the private draft."
         "Roadside homes" => "Choose a road ID and name this street. Homes become individually editable buildings."
         "Curve road" => "Draw a path. Leave Brush blank for stone. Homes face the road and stay private."
         "Draw road" | "Reroute" => "Draw on the map with Author, or list junction IDs separated by commas."
@@ -132,16 +146,21 @@ priv fn options(id: str) -> Vec<str> {
         "Side" => ["both","left","right"]
         "Weather" => ["day","dusk","night","rain","snow"]
         "Forest preset" => ["mixed","evergreen","deciduous","autumn"]
-        "Material" => ["grass","earth","sand","stone","marsh","shallow","deep","bank","woodland"]
-        "Boundary material" => ["grass","earth","sand","stone","marsh","shallow","deep","bank","woodland"]
+        "Material" | "Boundary material" => ["grass","earth","sand","stone","marsh","shallow","deep","bank","woodland","scree","granite","snow","alpine","cliff","ash","moss","slate","ice"]
+        "Boundary kind" => ["Landform","River","Raise","Lower","Mountain","Cliff","Plateau","Slope","Pass","Forest"]
+        "Fixture" => ["campfire","lantern","brazier","crystal","torch","window","blue crystal","bonfire"]
         "Part kind" => ["wall","floor","roof","window","door","steps","mark"]
-        "Public" | "Uncertain" | "Supported" | "Locked" | "Blend" => ["no","yes"]
+        "Public" | "Uncertain" | "Supported" | "Locked" | "Blend" | "Flicker" => ["no","yes"]
         "Provenance" => ["manual","tracing"]
         "Passage" => ["unknown","foot","cart","stairs","blocked"]
         "Detail" => ["lamp","sign","mark"]
         "Facing" | "Sea edge" => ["north","east","south","west"]
         _ => []
     }
+}
+
+priv fn boundary_has_width(kind: str) -> bool {
+    kind == "River" || kind == "Cliff" || kind == "Pass"
 }
 
 priv fn cut(value: str) -> str {
@@ -209,15 +228,21 @@ priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui
     let id = names[at]
     let group = v.scope_id()
     let waterway = d.tool == "River" || d.tool == "Lake" || d.tool == "Coast" || d.tool == "Edit boundary" && text(d, "Boundary kind") == "River"
-    let choices: Vec<str> = if (id == "Material" || id == "Boundary material") && waterway { ["shallow","deep"] } else { options(id) }
+    let material = id == "Material" || id == "Boundary material"
+    let elevated = relief_tool(d.tool) || d.tool == "Edit boundary" && relief_tool(text(d, "Boundary kind"))
+    let choices: Vec<str> = if material && waterway { ["shallow","deep"] }
+        else if material && elevated { options(id).filter { value => value != "shallow" && value != "deep" } }
+        else { options(id) }
     let label = match id {
         "Run" => if d.tool == "Draw road" || d.tool == "Curve road" { "New road ID" } else { "Road ID" }
         "Brush" => if d.tool == "Sample road" || d.tool == "New brush" { "New brush ID" } else { "Brush ID" }
         "Density" => "Tree density (%)"
         "Forest preset" => "Tree palette"
+        "Warmth" => "Warmth (−100 to 100)"
         "Spacing" => "Distance between homes"
         "Forest" => "Forest name"
         "Landform" => "Landform name"
+        "Light" => "Light ID"
         "Street" => "Street name"
         "Node" => "Junction ID"
         "Nodes" => "Junction IDs"
@@ -302,6 +327,7 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
         }
         if d.page == "Sites" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
             for conflict in structure.water_conflicts(scene) { caption(mut v, t, conflict) }
+            for conflict in structure.relief_conflicts(scene) { caption(mut v, t, "Locked scenery overlaps relief · $conflict") }
             if s.current is .Some(row) {
                 let map = (try decode<maps.MapRecord>(row.body)).ok()
                 if map is .Some(dimensions) {
@@ -311,7 +337,17 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
                         button(mut v, t, "bridge-$index", "Add bridge · ${stamp.x}, ${stamp.y} · ${structure.sprite_name(stamp.sprite)}",
                             send(.Bridge(index)))
                     }
+                    let relief = structure.relief_suggestions(scene, dimensions.width, dimensions.height) ?? []
+                    for index in 0..relief.len() {
+                        let stamp = relief[index]
+                        button(mut v, t, "relief-$index", "Add ${structure.sprite_name(stamp.sprite)} · ${stamp.x}, ${stamp.y}",
+                            send(.ReliefSuggestion(index)))
+                    }
                 }
+            }
+            for id in scene.lights.keys_view() {
+                button(mut v, t, "edit-light-$id", cut("Edit light · $id"), send(.EditLight(id.clone())))
+                button(mut v, t, "remove-light-$id", cut("Remove light · $id"), send(.RemoveLight(id.clone())))
             }
             for id in scene.forests.keys_view() {
                 button(mut v, t, "forest-$id", cut("Edit forest · $id"), send(.EditForest(id.clone())))
@@ -321,7 +357,7 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
             }
             for id in scene.landforms.keys_view() {
                 let .Some(form) = scene.landforms.get_view(id) else { continue }
-                let kind = if form.width > 0 { "River" } else { "Landform" }
+                let kind = boundary_title(form)
                 button(mut v, t, "edit-landform-$id", cut("Edit $kind · $id"), send(.EditLandform(id.clone())))
                 button(mut v, t, "remove-landform-$id", cut("Remove landform · $id"), send(.RemoveLandform(id.clone())))
             }
@@ -356,7 +392,8 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
             caption(mut v, t, "Selected boundary · ${text(d, id)}")
             continue
         }
-        if d.tool == "Edit boundary" && (id == "Boundary material" && text(d, "Boundary kind") == "Forest" || id == "Width" && text(d, "Boundary kind") != "River") { continue }
+        let boundaryKind = text(d, "Boundary kind")
+        if d.tool == "Edit boundary" && (id == "Boundary material" && boundaryKind == "Forest" || id == "Width" && !boundary_has_width(boundaryKind) || (id == "Density" || id == "Roughness" || id == "Seed") && boundaryKind != "Mountain" || id == "Elevation" && !relief_tool(boundaryKind)) { continue }
         if d.tool == "Forest" && (id == "Tree size" || id == "Variation" || id == "Density") {
             let label = match id {
                 "Tree size" => "Tree size · ${text(d, id)}",
@@ -374,12 +411,12 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
             }
             continue
         }
-        if (d.tool == "River" || d.tool == "Edit boundary" && text(d, "Boundary kind") == "River") && id == "Width" {
-            let label = "River width · ${text(d, id)} px"
-            gmstyle.text(mut v, t, "river-width", label, .RowTitle)
-            let value = contract.version(text(d, id)) ?? 24
+        if slider_range(d.tool, id) is .Some(range) {
+            let label = slider_label(d.tool, id, text(d, id))
+            gmstyle.text(mut v, t, "range-$id", label, .RowTitle)
+            let value = contract.version(text(d, id)) ?? range.0
             v.scope("slider-$id", { move n: u64 => send(.Choose { id: id.clone(), value: "${n}" }) }) { mut child =>
-                gmstyle.integer_slider(mut child, t, "track", label, value, 2, 512, 192.0 * t.scale)
+                gmstyle.integer_slider(mut child, t, "track", label, value, range.0, range.1, 192.0 * t.scale)
             }
             continue
         }
@@ -387,6 +424,7 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
         if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
         input(d, names, at, t, mut v, send)
     }
+    if d.tool == "Sun" { button(mut v, t, "reset-sun", "Reset sun", send(.ResetSun)) }
     if d.tool == "Clear trees" { return }
     if d.tool == "Protect piece" || d.tool == "Omit piece" { pieces(s, t, mut v, send) }
     if d.tool == "Check route" { route(s, t, mut v) }

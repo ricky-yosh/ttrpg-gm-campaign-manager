@@ -151,13 +151,17 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         place_art(mut s, first, last)?
         return
     }
-    if (tool == "Forest" || tool == "Terrain" || tool == "Lake") && points.len() == 2 {
+    if tool == "Light" {
+        fill(mut s.draft, "X", "${last.x}")
+        fill(mut s.draft, "Y", "${last.y}")
+        s.draft.points = [last]
+    } else if (tool == "Forest" || tool == "Terrain" || tool == "Lake" || relief_tool(tool) && tool != "Cliff" && tool != "Pass") && points.len() == 2 {
         if first.x == last.x || first.y == last.y { fail invalid() }
         s.draft.points = [first, maps.Point { x: last.x, y: first.y }, last, maps.Point { x: first.x, y: last.y }]
-    } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" {
+    } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || relief_tool(tool) {
         if points.len() < 2 { fail invalid() }
         s.draft.points = points.clone()
-        if (tool == "Lake" || tool == "Terrain" || tool == "Coast") && first == last { let _ = s.draft.points.pop() ?? fail invalid() }
+        if (tool == "Lake" || tool == "Terrain" || tool == "Coast" || relief_tool(tool) && !boundary_has_width(tool)) && first == last { let _ = s.draft.points.pop() ?? fail invalid() }
     } else {
         let area = tool == "Patch scan" || tool == "New building" || tool == "Flat stamp" ||
             tool == "Set plot" || tool == "Keep clear" || tool == "Add part"

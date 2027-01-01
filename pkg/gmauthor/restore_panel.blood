@@ -11,6 +11,15 @@ priv fn restore_panel<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |m
                 send(.RestoreScenery { owner: forest.id.clone(), slot: slot.clone() }))
         }
     }
+    for form in scene.landforms.values_view() {
+        for slot in form.overrides.keys_view() {
+            let .Some(override) = form.overrides.get_view(slot) else { continue }
+            if !override.removed { continue }
+            button(mut v, t, "restore-peak-${form.id}-${slot}",
+                "Restore peak · ${form.id} · $slot",
+                send(.RestoreScenery { owner: form.id.clone(), slot: slot.clone() }))
+        }
+    }
     for frontage in scene.frontages.values_view() {
         for slot in frontage.slots.values_view() {
             if slot.state != "suppressed" { continue }

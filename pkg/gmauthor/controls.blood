@@ -1,0 +1,34 @@
+namespace gmauthor;
+
+pub fn slider_range(tool: str, field: str) -> Option<(u64, u64)> {
+    match (tool, field) {
+        ("River", "Width") | ("Edit boundary", "Width") => .Some((2, 512))
+        ("Cliff" | "Pass", "Width") => .Some((2, 512))
+        ("Raise" | "Lower" | "Mountain" | "Cliff" | "Plateau" | "Slope" | "Pass" | "Edit boundary", "Elevation") => .Some((1, 8))
+        ("Mountain", "Density") => .Some((1, 100))
+        ("Mountain", "Roughness") => .Some((0, 100))
+        ("Sun", "Direction") => .Some((0, 359))
+        ("Sun", "Altitude") => .Some((1, 90))
+        ("Sun", "Ambient") => .Some((0, 150))
+        ("Sun", "Softness") => .Some((0, 100))
+        ("Light", "Radius") => .Some((2, 512))
+        ("Light", "Intensity") => .Some((1, 100))
+        _ => .None
+    }
+}
+
+pub fn slider_label(tool: str, field: str, value: str) -> str {
+    let unit = match field {
+        "Width" | "Radius" => " px"
+        "Density" | "Roughness" | "Softness" | "Ambient" => "%"
+        "Direction" => "°"
+        "Altitude" => "°"
+        "Intensity" => "%"
+        _ => ""
+    }
+    let subject = if field == "Width" && tool == "River" { "River width" }
+        else if field == "Width" && tool == "Cliff" { "Cliff width" }
+        else if field == "Width" && tool == "Pass" { "Pass width" }
+        else { field.clone() }
+    "$subject · $value$unit"
+}

@@ -49,10 +49,16 @@ priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Ve
     for form in next.landforms.values_view() {
         if old.landforms.get_view(form.id) is .Some(previous) && std.json.encode(previous) == std.json.encode(form) { continue }
         let audience = if form.visible { "eligible for players" } else { "private" }
-        let shape = if form.width > 0 { "river · ${form.width}px" } else { "region" }
-        lines.push("${form.id} · ${form.material} $shape · ${form.points.len()} points · $audience")
+        let shape = if form.width > 0 && !form.relief.is_empty() { "· ${form.width}px" } else if form.width > 0 { "river · ${form.width}px" } else { "region" }
+        let relief = if form.relief.is_empty() { "" } else { " · ${form.relief} · elevation ${form.elevation}" }
+        lines.push("${form.id} · ${form.material} $shape$relief · ${form.points.len()} points · $audience")
+        if form.relief == "mountain" {
+            lines.push("Density ${form.density}% · roughness ${form.roughness}% · seed ${form.seed}")
+            if old.landforms.get_view(form.id) is .Some(before) { changed(before.overrides, form.overrides, "peak", mut lines) }
+        }
     }
     for id in structure.water_conflicts(next) { lines.push("Locked scenery overlaps water · $id") }
+    for id in structure.relief_conflicts(next) { lines.push("Locked scenery overlaps relief · $id") }
     changed(old.stamps, next.stamps, "illustration", mut lines)
     for stamp in next.stamps.values_view() {
         if old.stamps.get_view(stamp.id) is .Some(previous) && std.json.encode(previous) == std.json.encode(stamp) { continue }
@@ -75,6 +81,20 @@ priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Ve
         lines.push("${patch.width}×${patch.height} · #${patch.color}")
     }
     if next.atmosphere != old.atmosphere { lines.push("Atmosphere · ${next.atmosphere}") }
+    if next.sun != old.sun {
+        if next.sun is .Some(sun) {
+            let audience = if sun.visible { "eligible for players" } else { "private" }
+            lines.push("Sun · direction ${sun.direction}° · altitude ${sun.altitude}° · ambient ${sun.ambient}% · warmth ${sun.warmth} · softness ${sun.softness}% · $audience")
+        } else { lines.push("Reset sun") }
+    }
+    for id in old.lights.keys_view() {
+        if !next.lights.contains(id) { lines.push("Remove light $id") }
+    }
+    for light in next.lights.values_view() {
+        if old.lights.get_view(light.id) is .Some(before) && before == light { continue }
+        let audience = if light.visible { "eligible for players" } else { "private" }
+        lines.push("${structure.sprite_name(light.sprite)} · ${light.id} · ${light.x},${light.y} · ${light.radius}px · ${light.intensity}% · #${light.color} · flicker ${light.flicker} · $audience")
+    }
     for id in old.forests.keys_view() {
         if !next.forests.contains(id) { lines.push("Remove forest $id") }
     }
