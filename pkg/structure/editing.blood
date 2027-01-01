@@ -220,6 +220,19 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>, preview: bool 
             edit_group(mut scene, working, action, raw)?
         }
     }
+    finish_scene(move scene, dim, cache, move working, move puts, original, preview)?
+}
+
+pub fn initial_scene(scene: Scene, width: u64, height: u64) -> Vec<contract.Put> fails { contract.Problem } {
+    if !ref_id(scene.map, "map:") || !dimension(width) || !dimension(height) { fail invalid() }
+    finish_scene(scene.clone(), Dimensions { width, height }, Map.new(), Map.new(), [], "", false)?
+}
+
+priv fn finish_scene(
+    move scene: Scene, dim: Dimensions, cache: Map<str, contract.Row>, move working: Map<str, contract.Row>,
+    move puts: Vec<contract.Put>, original: str, preview: bool,
+) -> Vec<contract.Put> fails { contract.Problem } {
+    let id = scene_id(scene.map)
     let art = layout(scene, dim, false)?
     scene.roads = roads.refit(scene.roads, dim.width, dim.height, art.doors)?
     refresh_frontages(mut scene, dim)?

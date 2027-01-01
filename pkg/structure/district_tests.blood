@@ -111,3 +111,18 @@ test "district preview and regeneration share network plans and reject edited ge
     assert (try district_regenerate(mut scene, street, 100, 60)).is_err()
     assert scene.roads.runs.get(generatedRunId)?.visible
 }
+
+test "initial district records carry their house templates and validate on their own map" {
+    let scene = street_scene()
+    let street = Street { id: "square", run: "main", spacing: 12, side: "both", preset: "market", size: 12, density: 100 }
+    assert district_regenerate(mut scene, street, 100, 60)?.placed > 0
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert(scene.map.clone(), contract.Row { id: scene.map.clone(), version: "1", body: r#"{"width":100,"height":60}"# })
+    for put in initial_scene(scene, 100, 60)? {
+        rows.insert(put.id.clone(), contract.Row { id: put.id.clone(), version: "1", body: put.body.clone() })
+    }
+    validate(rows)?
+    assert attached(rows, scene.map)
+    for group in scene.groups.values_view() { assert rows.contains(group.asset) }
+    assert (try initial_scene(scene, 1, 1)).is_err()
+}
