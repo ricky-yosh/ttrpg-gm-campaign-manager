@@ -1,0 +1,53 @@
+namespace lifecycle
+
+priv fn bellwater_story_records(art: DemoArtwork) -> Vec<contract.Put> {
+    let fordkeepers = model.Prep {
+        name: "The Fordkeepers",
+        text: "The Fordkeepers maintain the tollhouse, ferry chain and warning lanterns. Their public purpose is to keep Bellwater open through flood season. Their old covenant with the drowned watch is kept secret even from new apprentices: the bell below was meant to call the flood away, and one keeper was bound to remain below whenever it rang.",
+        links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, "location:tollhouse", "location:submerged-shrine", DEMO_SESSION, "session:beneath-tollhouse"],
+        portrait: art.keepers.clone(),
+    }
+    let drowned_watch = model.Prep {
+        name: "The Drowned Watch",
+        text: "The Drowned Watch are the wardens who vanished when the lower shrine flooded. They now guard the bell’s silence and mistake living travelers for trespassers. Their oldest vow is to let no keeper leave the shrine while the river runs backward. They are not mindless: the right verse, a remembered name or proof that the covenant has ended may persuade them to stand down.",
+        links: [DEMO_NPC_ORIN, "npc:drowned-sentinel-west", "npc:drowned-sentinel-east", "location:submerged-shrine", DEMO_SESSION, "session:beneath-tollhouse"],
+        portrait: art.watch.clone(),
+    }
+    let ford = model.Prep {
+        name: "Bellwater Ford",
+        text: "A broad, stony crossing where the river runs shallow in ordinary seasons. At dusk the current reverses and the old milestones emerge, pointing toward a shrine swallowed beneath the east bank. Mara wants the ford open; the Fordkeepers want the bell quiet.",
+        links: [DEMO_MAP, DEMO_NPC_MARA, "faction:fordkeepers", "location:tollhouse", "session:missing-ferryman", DEMO_SESSION],
+        portrait: art.fordBanner.clone(),
+    }
+    let tollhouse = model.Prep {
+        name: "The Tollhouse",
+        text: "A timber tollhouse on the east porch, built over an older stone stair. Its lantern room carries the Fordkeepers’ signal, and the brass lock below controls the floodgate. Orin is trapped between the two mechanisms while water rises through the lower hall.",
+        links: [DEMO_INTERIOR, DEMO_NPC_ORIN, "item:brass-dials", "item:keeper-slate", "faction:fordkeepers", "location:submerged-shrine"],
+        portrait: art.tollhouseBanner.clone(),
+    }
+    let shrine = model.Prep {
+        name: "The Submerged Shrine",
+        text: "The shrine lies under the tollhouse stair, its bell suspended over a flooded chamber. The Drowned Watch hold the threshold. In the missing ferryman’s journal, a sketch of the four dial marks places the bell above the wave, crescent and star; the margin says the lock is a covenant, not merely a gate.",
+        links: [DEMO_INTERIOR, "item:brass-dials", "faction:drowned-watch", DEMO_NPC_ORIN, "session:missing-ferryman", "session:beneath-tollhouse"],
+    }
+    let missing = model.Prep {
+        name: "The Missing Ferryman",
+        text: "A night before the bell began to ring, the ferryman vanished on a routine crossing. Mara’s plan was to wait for the watch to change, follow the milestone line and retrieve the ferry ledger before the tide turned. She now asks the party to search the east bank and find Orin first.",
+        journal: "What happened: the party crossed at low water and found the ferry ledger tucked beneath a milestone. The last entry names Mara’s missing brother as a keeper who volunteered to remain below. The plan to wait for the watch change was never carried out; the current turned early, and the Drowned Watch appeared on the far bank.",
+        links: [DEMO_NPC_MARA, "faction:fordkeepers", "location:bellwater-ford", "location:submerged-shrine", DEMO_NOTE, DEMO_SESSION],
+    }
+    let beneath = model.Prep {
+        name: "Beneath the Tollhouse",
+        text: "Upcoming session. Follow the stair below the lantern room into the submerged shrine. The Drowned Watch will demand that the old covenant be honored. The party can restore the lantern sequence, bargain with the wardens, or choose who will carry the bell’s burden. Bring forward the names found in the ferryman’s ledger and whatever the party decided about Bellwater Lock.",
+        links: [DEMO_SESSION, "session:missing-ferryman", DEMO_NPC_ORIN, "faction:drowned-watch", "location:submerged-shrine", "item:brass-dials"],
+    }
+    [
+        demo_row("faction:fordkeepers", std.json.encode(fordkeepers)),
+        demo_row("faction:drowned-watch", std.json.encode(drowned_watch)),
+        demo_row("location:bellwater-ford", std.json.encode(ford)),
+        demo_row("location:tollhouse", std.json.encode(tollhouse)),
+        demo_row("location:submerged-shrine", std.json.encode(shrine)),
+        demo_row("session:missing-ferryman", std.json.encode(missing)),
+        demo_row("session:beneath-tollhouse", std.json.encode(beneath)),
+    ]
+}

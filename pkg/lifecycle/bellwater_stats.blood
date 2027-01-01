@@ -1,0 +1,75 @@
+namespace lifecycle
+
+priv fn bellwater_sentinel_stats() -> model.Statblock {
+    let block = model.new_statblock()
+    block.values.insert("size", "Medium")
+    block.values.insert("type", "Undead")
+    block.values.insert("alignment", "Lawful Neutral")
+    block.values.insert("ac", "15 (waterlogged armor)")
+    block.values.insert("hp", "45 (6d8 + 18)")
+    block.values.insert("speed", "30 ft., swim 30 ft.")
+    block.values.insert("initiative", "+1 (11)")
+    block.values.insert("str", "16")
+    block.values.insert("dex", "12")
+    block.values.insert("con", "16")
+    block.values.insert("int", "8")
+    block.values.insert("wis", "12")
+    block.values.insert("cha", "10")
+    block.values.insert("saves", "Con +5")
+    block.values.insert("skills", "Athletics +5, Perception +3")
+    block.values.insert("vulnerabilities", "Radiant")
+    block.values.insert("resistances", "Cold")
+    block.values.insert("immunities", "Poison")
+    block.values.insert("conditionImmunities", "Exhaustion, Poisoned")
+    block.values.insert("senses", "Darkvision 60 ft.; passive Perception 13")
+    block.values.insert("languages", "Understands Common and Primordial but cannot speak")
+    block.values.insert("challenge", "2 (450 XP)")
+    block.values.insert("proficiency", "+2")
+    block.features = [
+        model.Feature { group: "Traits", name: "Hold the Ford", description: "The sentinel has Advantage on saving throws against being moved or knocked Prone while standing in water. Its speed is not reduced by nonmagical difficult terrain made of mud or shallow water." },
+        model.Feature { group: "Traits", name: "Drowned Persistence", description: "When reduced to 0 Hit Points outside the submerged shrine, the sentinel collapses and is incapacitated instead of being destroyed. It rises with 1 Hit Point when the bell next rings, unless the bell’s rhythm has been broken." },
+        model.Feature { group: "Actions", name: "Multiattack", description: "The sentinel makes two Rusted Glaive attacks." },
+        model.Feature { group: "Actions", name: "Rusted Glaive", description: "Melee Attack Roll: +5, reach 5 ft. Hit: 8 (1d10 + 3) Slashing damage plus 2 (1d4) Cold damage. If the target is Large or smaller, it must succeed on a DC 13 Strength saving throw or be pushed 5 feet." },
+        model.Feature { group: "Actions", name: "Bell-Note (Recharge 5–6)", description: "The sentinel sounds a hollow note. Each enemy within 15 feet that can hear it must make a DC 13 Wisdom saving throw. On a failure, the creature cannot take Reactions until the start of the sentinel’s next turn, and the other sentinel can move up to half its Speed as a Reaction." },
+        model.Feature { group: "Reactions", name: "Interposing Guard", description: "Trigger: A creature the sentinel can see makes an attack roll against another sentinel within 5 feet of it. Response: The sentinel imposes Disadvantage on that attack roll." },
+    ]
+    block
+}
+
+priv fn bellwater_adversary_stats() -> model.Statblock {
+    let block = model.new_statblock()
+    block.values.insert("size", "Large")
+    block.values.insert("type", "Undead")
+    block.values.insert("alignment", "Lawful Neutral")
+    block.values.insert("ac", "16 (spectral wards)")
+    block.values.insert("hp", "110 (13d10 + 39)")
+    block.values.insert("speed", "0 ft., fly 40 ft. (hover), swim 40 ft.")
+    block.values.insert("initiative", "+2 (12)")
+    block.values.insert("str", "18")
+    block.values.insert("dex", "14")
+    block.values.insert("con", "16")
+    block.values.insert("int", "13")
+    block.values.insert("wis", "16")
+    block.values.insert("cha", "18")
+    block.values.insert("saves", "Wis +6, Cha +7")
+    block.values.insert("skills", "History +4, Perception +6, Persuasion +7")
+    block.values.insert("vulnerabilities", "Radiant")
+    block.values.insert("resistances", "Cold; Bludgeoning, Piercing, and Slashing from nonmagical attacks")
+    block.values.insert("immunities", "Necrotic, Poison")
+    block.values.insert("conditionImmunities", "Charmed, Exhaustion, Grappled, Paralyzed, Poisoned, Prone, Restrained")
+    block.values.insert("senses", "Darkvision 120 ft.; passive Perception 16")
+    block.values.insert("languages", "Common, Primordial")
+    block.values.insert("challenge", "5 (1,800 XP)")
+    block.values.insert("proficiency", "+3")
+    block.features = [
+        model.Feature { group: "Traits", name: "Incorporeal Movement", description: "The keeper can move through creatures and objects as if they were Difficult Terrain. It takes 5 (1d10) Force damage if it ends its turn inside an object." },
+        model.Feature { group: "Traits", name: "Bound to the Bell", description: "The keeper cannot willingly move more than 60 feet from the drowned bell. While the tollhouse lock remains unsolved and the complete verse unanswered, the keeper has Advantage on saving throws against being Turned." },
+        model.Feature { group: "Traits", name: "Keeper’s Grief", description: "A creature that speaks the keeper’s complete verse within 30 feet of the bell causes the keeper to lose its next Reaction and suppresses its Bell-Rung Return until the end of the next round. Solving the tollhouse lock ends this trait and the keeper willingly parleyed instead of fighting." },
+        model.Feature { group: "Actions", name: "Multiattack", description: "The keeper makes two Drowned Hand attacks." },
+        model.Feature { group: "Actions", name: "Drowned Hand", description: "Melee Attack Roll: +7, reach 10 ft. Hit: 13 (2d8 + 4) Necrotic damage. The target must succeed on a DC 15 Strength saving throw or be pulled up to 10 feet toward the keeper." },
+        model.Feature { group: "Actions", name: "Undertow (Recharge 5–6)", description: "The keeper pulls water into a 20-foot cone. Each creature in that area must make a DC 15 Strength saving throw. On a failure, a creature takes 18 (4d8) Cold damage and is pulled up to 15 feet; on a success, it takes half as much damage and is not pulled. A creature standing on dry ground has Advantage on the save." },
+        model.Feature { group: "Bonus actions", name: "Ring the Drowned Bell", description: "The keeper sounds the bell. Up to two drowned sentinels it can see within 60 feet can each move up to half their Speed as a Reaction. A sentinel that already used its Reaction cannot do so." },
+        model.Feature { group: "Reactions", name: "Bell-Rung Return", description: "When a sentinel within 60 feet is reduced to 0 Hit Points, the keeper can expend its Reaction to cause that sentinel to collapse and rise with 1 Hit Point at the start of its next turn. This reaction is suppressed while the keeper’s grief is answered or the lock is solved." },
+    ]
+    block
+}

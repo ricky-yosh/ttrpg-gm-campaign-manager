@@ -59,7 +59,7 @@ test "offline demo creation installs a playable private graph and refuses to rep
             _ => fail corrupt()
         }
         assert session.name == "The Bell Below"
-        assert session.links == ["npc:mara-vale", "npc:orin-pike", "map:bellwater-ford", "encounter:bellwater-watch"]
+        assert session.links == ["npc:mara-vale", "npc:orin-pike", "map:bellwater-ford", "encounter:bellwater-watch", "session:missing-ferryman", "session:beneath-tollhouse"]
         let note = std.json.decode<model.Note>(demo_body(first, "note:first-night")?) catch {
             _ => fail corrupt()
         }

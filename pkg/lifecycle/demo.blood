@@ -56,12 +56,12 @@ priv fn tollhouse_records(image: str) -> Vec<contract.Put> fails { contract.Prob
     let gate = maps.Pin { map: DEMO_INTERIOR, x: 312, y: 216, label: "Bellwater Lock", target: "item:brass-dials" }
     let lantern = maps.Pin { map: DEMO_INTERIOR, x: 480, y: 112, label: "Lanterns", target: "item:keeper-slate" }
     let dials = model.Prep {
-        name: "Four brass dials", links: [DEMO_NPC_MARA, DEMO_NPC_ORIN],
-        text: "A wave laps at the lowest dial. Each dial bears a bell, wave, crescent and star. Ask Orin for the end of Mara’s verse, then open Bellwater Lock in Puzzles. When the bars rise, the bell falls silent.",
+        name: "Four brass dials", links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_INTERIOR, "location:submerged-shrine", DEMO_SESSION],
+        text: "Bellwater Lock: a wave laps at the lowest dial. Each bears a bell, wave, crescent or star. Mara knows the first phrase and Orin the last. The lock was built to hold the floodgate shut, though the drowned register says its fourth dial also binds the bell below. If the bars rise, listen for whether the bell answers.",
     }
     let slate = model.Prep {
-        name: "The keeper’s slate", links: [DEMO_INTERIOR, DEMO_SESSION],
-        text: "Nine lanterns hang above a slate. Four corner flames are burning. Open The Tollhouse Lantern Sequence in Puzzles. When every flame burns, the water recedes and Orin leads everyone home.",
+        name: "The keeper’s slate", links: [DEMO_INTERIOR, DEMO_SESSION, DEMO_NPC_ORIN, "faction:fordkeepers", "location:tollhouse"],
+        text: "The Tollhouse Lantern Sequence: nine lanterns hang above a slate. Four corner flames remain lit, the keepers’ signal that the shrine is sealed. Orin can explain the safe sequence. Restoring every flame should lower the water, but the slate’s worn margin warns: a light can be offered or extinguished; neither choice is free.",
     }
     [
         demo_row(DEMO_INTERIOR, std.json.encode(floor)),
@@ -75,18 +75,28 @@ priv fn tollhouse_records(image: str) -> Vec<contract.Put> fails { contract.Prob
 }
 
 priv struct DemoArtwork {
+    mara: str = "",
+    orin: str = "",
+    lyra: str = "",
+    sentinel: str = "",
+    fordBanner: str = "",
+    tollhouseBanner: str = "",
+    keepers: str = "",
+    watch: str = "",
     ford: str,
     tollhouse: str,
 }
 
 priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State fails { contract.Problem } {
     let mara = model.Prep {
-        name: "Mara Vale", text: "Mara knows the ford better than anyone. Last night she heard the drowned bell ring and watched a wave climb upstream. She remembers the first line of the keeper’s verse. “The bell calls the wave.”",
-        links: [DEMO_SESSION, DEMO_MAP, DEMO_NOTE],
+        name: "Mara Vale", text: "Mara is a practical ferryman who knows every shelf of stone beneath the ford. She wants the crossing safe before the spring market, but fears that raising the old bell will wake what the keepers buried. She remembers the first line of the keeper’s verse: “The bell calls the wave.” Her public promise is to keep travelers moving; privately, she is searching for her brother’s name in the drowned register.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_NOTE, "faction:fordkeepers", "location:bellwater-ford", "session:missing-ferryman"],
+        portrait: art.mara.clone(),
     }
     let orin = model.Prep {
-        name: "Orin Pike", text: "The young keeper is trapped outside the lantern room. He remembers the last line of the verse etched into its lock. “A crescent follows, then the last star.”",
-        links: [DEMO_SESSION, DEMO_INTERIOR, "item:brass-dials"],
+        name: "Orin Pike", text: "Orin is the youngest keeper and the only one who still tends the tollhouse lamps. He wants to protect the ford without repeating the old warding rite, which he believes cost his mentor their life. He remembers the last line etched into the lock: “A crescent follows, then the last star.” His public duty is to guide travelers through the flood; privately, he hopes the submerged shrine can be sealed without another sacrifice.",
+        links: [DEMO_SESSION, DEMO_INTERIOR, "item:brass-dials", "faction:fordkeepers", "location:tollhouse", "location:submerged-shrine"],
+        portrait: art.orin.clone(),
     }
     let map = maps.MapRecord {
         name: "Bellwater Ford", width: BELLWATER_WIDTH, height: BELLWATER_HEIGHT,
@@ -95,12 +105,13 @@ priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State
     }
     let session = model.Prep {
         name: "The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nMeet Mara Vale and learn the first half of the verse. On Bellwater Ford, place Lyra Reed beside Mara. Will they risk the bridge or wade across with Lyra’s rope?\n\nReveal the far bank. Two drowned sentinels bar the path. Answer their call with Mara’s verse to pass, or open The Bell’s Watchers to play out the confrontation.\n\nDouble-click the Tollhouse pin on the east porch. Ask Orin for the rest of the verse, solve Bellwater Lock in Puzzles, then light the lanterns before the river takes the ford.",
-        links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER],
+        links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER, "session:missing-ferryman", "session:beneath-tollhouse"],
+        journal: "Opening log — Dusk. The bell rang once beneath the ford. The river reversed around the old milestones, and Mara found the ferry rope cut clean through. Orin has not answered the lantern signal. The party is at the west bank with the road already under water.",
     }
     let note = model.Note {
         session: DEMO_SESSION,
-        text: "Mara can move 30 ft this turn. Measure six squares east from her starting point. With Lyra’s rope she reaches dry ground. Without it, the current carries her one square north.\n\nThe sentinels strike on alternating beats. Can a 10 ft radius catch both? Aim a cone from the bridge to drive them back. Keep the old keeper secret until someone asks who is ringing the bell.",
-        links: [DEMO_NPC_MARA, DEMO_MAP],
+        text: "Mara can move 30 ft this turn. Measure six squares east from her starting point. With Lyra’s rope she reaches dry ground. Without it, the current carries her one square north.\n\nThe sentinels strike on alternating beats. Can a 10 ft radius catch both? Aim a cone from the bridge to drive them back. Keep the old keeper secret until someone asks who is ringing the bell.\n\nMara wants a safe crossing and is looking for her brother’s name; Orin wants to end the rite without asking anyone to replace him below. The Drowned Watch defend their vow, not treasure. Let their reactions reflect whether the party honors the dead, repeats the keeper’s verse, or forces the lock. Carry the ferry ledger clue into Beneath the Tollhouse if the party finds it.",
+        links: [DEMO_NPC_MARA, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "session:missing-ferryman", "session:beneath-tollhouse"],
     }
     let mara_token = maps.Token {
         map: DEMO_MAP, x: 304, y: 272, target: DEMO_NPC_MARA, label: "Mara", hidden: true,
@@ -133,8 +144,9 @@ priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State
         demo_row(DEMO_LOCK, std.json.encode(combination)),
         demo_row(DEMO_PUZZLE, std.json.encode(sequence)),
     ]
-    puts.append_cloned(bellwater_cast())
+    puts.append_cloned(bellwater_cast(art))
     puts.append_cloned(tollhouse_records(art.tollhouse)?)
+    puts.append_cloned(bellwater_story_records(art))
     let expected = model.guards(puts, Map.new())?
     let request = contract.Edit {
         campaign: campaign.clone(), epoch: epoch.clone(), key: "demo-initial-content", actor: "human", expected, rows: puts,
@@ -157,6 +169,14 @@ pub fn create_demo(path: str) -> DemoIdentity needs { std.sys.Fs, std.sys.Random
     errdefer { let _ = try vault.discard(stage) }
     let manifest = vault.Manifest { format: 2, campaign: campaign.clone(), database: "campaign.db" }
     let art = DemoArtwork {
+        mara: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,0)))?,
+        orin: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,1)))?,
+        lyra: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,2)))?,
+        sentinel: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,3)))?,
+        fordBanner: vault.put(stage, bellwater_image(480, 216, |x,y| bellwater_landscape(x,y,false)))?,
+        tollhouseBanner: vault.put(stage, bellwater_image(480, 216, |x,y| bellwater_landscape(x,y,true)))?,
+        keepers: vault.put(stage, bellwater_image(320, 160, |x,y| bellwater_emblem(x,y,false)))?,
+        watch: vault.put(stage, bellwater_image(320, 160, |x,y| bellwater_emblem(x,y,true)))?,
         ford: vault.put(stage, bellwater_map_art())?,
         tollhouse: vault.put(stage, tollhouse_map_art())?,
     }
