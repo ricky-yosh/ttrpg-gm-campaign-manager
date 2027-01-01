@@ -196,8 +196,9 @@ priv fn directory_heading<M>(s: State, c: client.State, width: f32, table: bool,
     let create = if s.directoryKind == "npc" { "New NPC" }
         else if s.directoryKind == "note" { "New note" }
         else { "New record" }
-    let title = if s.directoryKind == "npc" { "NPCs" } else if s.directoryKind == "note" { "Notes" } else { "Records" }
-    let showCreate = s.directoryKind.is_empty() || directory_has_entries(s, c, s.directoryKind)
+    let title = if s.placement.is_some() { "Place token" }
+        else if s.directoryKind == "npc" { "NPCs" } else if s.directoryKind == "note" { "Notes" } else { "Records" }
+    let showCreate = s.placement.is_some() || s.directoryKind.is_empty() || directory_has_entries(s, c, s.directoryKind)
     let button = if showCreate { v.measure_text(create, command.font) + command.pad.left + command.pad.right + t.gap } else { 0.0 }
     let heading = if table { gmstyle.Role.Title } else { gmstyle.Role.PanelTitle }
     let stack = width < v.measure_text(title, gmstyle.appearance(t, heading).font) + button
@@ -405,6 +406,7 @@ priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, se
     let names: Set<str> = Set.new()
     let repeated: Set<str> = Set.new()
     for id in ids {
+        if s.placement.is_some() && (c.cache.rows.get_view(id) is .None || row(c, id).body == "null") { continue }
         if s.picker is .Some(target) && !accepts(s.form, c, s.editor, target, id) { continue }
         if s.picker.is_none() && !s.directoryKind.is_empty() && kind(id) != s.directoryKind { continue }
         let name = entry_label(s, c, id, search)

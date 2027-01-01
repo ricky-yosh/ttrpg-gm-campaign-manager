@@ -1,7 +1,9 @@
 namespace lifecycle
 
-priv const BELLWATER_WIDTH: u64 = 768
-priv const BELLWATER_HEIGHT: u64 = 512
+priv const BELLWATER_WIDTH: u64 = 960
+priv const BELLWATER_HEIGHT: u64 = 640
+priv const BELLWATER_GRID_PIXELS: u64 = 32
+priv const BELLWATER_FEET_PER_GRID_SQUARE: u64 = 5
 
 priv fn bellwater_abs(value: i64) -> i64 {
     if value < 0 { -value } else { value }
@@ -28,7 +30,13 @@ priv fn bellwater_tree(x: i64, y: i64) -> bool {
     bellwater_ellipse(x, y, 62, 419, 30, 31) || bellwater_ellipse(x, y, 105, 438, 35, 30) ||
     bellwater_ellipse(x, y, 145, 456, 26, 25) || bellwater_ellipse(x, y, 668, 374, 34, 32) ||
     bellwater_ellipse(x, y, 708, 392, 33, 35) || bellwater_ellipse(x, y, 654, 419, 33, 31) ||
-    bellwater_ellipse(x, y, 700, 449, 35, 30) || bellwater_ellipse(x, y, 619, 463, 25, 24)
+    bellwater_ellipse(x, y, 700, 449, 35, 30) || bellwater_ellipse(x, y, 619, 463, 25, 24) ||
+    bellwater_ellipse(x, y, 811, 71, 35, 29) || bellwater_ellipse(x, y, 854, 89, 38, 33) ||
+    bellwater_ellipse(x, y, 900, 61, 33, 31) || bellwater_ellipse(x, y, 916, 114, 35, 36) ||
+    bellwater_ellipse(x, y, 815, 390, 33, 31) || bellwater_ellipse(x, y, 854, 412, 37, 33) ||
+    bellwater_ellipse(x, y, 916, 390, 33, 34) || bellwater_ellipse(x, y, 886, 451, 38, 31) ||
+    bellwater_ellipse(x, y, 817, 561, 36, 31) || bellwater_ellipse(x, y, 864, 585, 36, 31) ||
+    bellwater_ellipse(x, y, 926, 553, 32, 35)
 }
 
 priv fn bellwater_map_pixel(x: i64, y: i64) -> [u8; 3] {
@@ -41,8 +49,12 @@ priv fn bellwater_map_pixel(x: i64, y: i64) -> [u8; 3] {
     let ford = y >= 255 && y <= 285 && x >= 287 && x <= 443
     let west_road = y >= 207 && y <= 280 && x >= 280 + (280 - y) / 3 && x <= 345 + (280 - y) / 3
     let east_road = y >= 105 && y <= 216 && x >= 459 + (207 - y) / 2 && x <= 490 + (207 - y) / 2
-    let south_road = y >= 211 && y <= 351 && x >= 449 - (y - 211) / 2 && x <= 470 - (y - 211) / 2
+    let south_road = y >= 211 && y <= 575 && x >= 449 - (y - 211) / 2 && x <= 470 - (y - 211) / 2
     let cottage_road = y >= 126 && y <= 260 && x >= 218 + (y - 126) / 3 && x <= 246 + (y - 126) / 3
+    let east_lane = (y >= 139 && y <= 162 && x >= 480 && x <= 790) ||
+        (x >= 777 && x <= 801 && y >= 150 && y <= 243)
+    let south_lane = (y >= 450 && y <= 470 && x >= 310 && x <= 515) ||
+        (x >= 493 && x <= 515 && y >= 459 && y <= 545)
     let west_wall = x >= 132 && x <= 228 && y >= 78 && y <= 146
     let east_wall = x >= 518 && x <= 630 && y >= 72 && y <= 142
     let west_shadow = x >= 142 && x <= 229 && y >= 87 && y <= 145
@@ -83,6 +95,16 @@ priv fn bellwater_map_pixel(x: i64, y: i64) -> [u8; 3] {
         bellwater_ellipse(x, y, 225, 284, 6, 4) || bellwater_ellipse(x, y, 484, 176, 6, 4)
     let fence = (y >= 321 && y <= 326 && x >= 510 && x <= 566) ||
         ((x - 510) % 12 < 3 && y >= 315 && y <= 330 && x >= 510 && x <= 566)
+    let waystone_ring = bellwater_ellipse(x, y, 722, 505, 45, 39)
+    let waystone_inner = bellwater_ellipse(x, y, 722, 505, 28, 23)
+    let waystone_stone = waystone_ring && !waystone_inner &&
+        ((x + y * 3) % 13 < 8 || bellwater_ellipse(x, y, 722, 466, 9, 8) ||
+         bellwater_ellipse(x, y, 764, 500, 8, 10) || bellwater_ellipse(x, y, 723, 543, 9, 8) ||
+         bellwater_ellipse(x, y, 680, 506, 8, 10))
+    let east_well_outer = bellwater_ellipse(x, y, 824, 222, 25, 22)
+    let east_well = bellwater_ellipse(x, y, 824, 222, 15, 13)
+    let well_roof = x >= 810 && x <= 838 && y >= 190 && y <= 197
+    let well_post = ((x >= 812 && x <= 815) || (x >= 833 && x <= 836)) && y >= 193 && y <= 220
     let glint = (y >= 43 && y <= 45 && x >= 445 && x <= 471) || (y >= 93 && y <= 95 && x >= 448 && x <= 469) ||
         (y >= 146 && y <= 148 && x >= 428 && x <= 450) || (y >= 239 && y <= 241 && x >= 370 && x <= 393) ||
         (y >= 309 && y <= 311 && x >= 324 && x <= 348) || (y >= 389 && y <= 391 && x >= 278 && x <= 301) ||
@@ -90,6 +112,12 @@ priv fn bellwater_map_pixel(x: i64, y: i64) -> [u8; 3] {
     if lantern && (x - 602) * (x - 602) + (y - 91) * (y - 91) < 130 { [246, 205, 126] }
     else if glint && water { [173, 205, 194] }
     else if west_chimney || east_chimney { if x % 4 == 0 { [106, 70, 55] } else { [128, 79, 59] } }
+    else if well_roof { if (x + y) % 7 < 2 { [119, 69, 51] } else { [151, 91, 62] } }
+    else if well_post { [103, 76, 51] }
+    else if east_well { [49, 85, 91] }
+    else if east_well_outer { [180, 164, 128] }
+    else if waystone_stone { if (x + y) % 3 == 0 { [125, 130, 111] } else { [157, 157, 129] } }
+    else if waystone_inner { if grain < 90 { [101, 126, 83] } else { [131, 145, 92] } }
     else if west_ridge || east_ridge { [102, 55, 46] }
     else if west_shingle && west_roof || east_shingle && east_roof { [126, 70, 58] }
     else if west_roof && x < 180 || east_roof && x < 575 { [159, 94, 71] }
@@ -113,7 +141,7 @@ priv fn bellwater_map_pixel(x: i64, y: i64) -> [u8; 3] {
     else if west_shadow || east_shadow { [113, 93, 68] }
     else if west_wall || east_wall { [210, 195, 159] }
     else if shore { if across % 7 < 3 { [172, 157, 113] } else { [137, 147, 104] } }
-    else if west_road || east_road || south_road || cottage_road { if grain < 45 { [197, 170, 125] } else { [179, 146, 103] } }
+    else if west_road || east_road || south_road || cottage_road || east_lane || south_lane { if grain < 45 { [197, 170, 125] } else { [179, 146, 103] } }
     else if rock { [139, 143, 117] }
     else if grass_tuft { if grain < 90 { [87, 117, 76] } else { [144, 155, 103] } }
     else if flower { [221, 202, 145] }

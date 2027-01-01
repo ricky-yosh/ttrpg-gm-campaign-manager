@@ -1,0 +1,49 @@
+namespace gmmap;
+
+priv fn map_link(c: client.State, locationId: str) -> str {
+    let .Some(location) = c.cache.rows.get_view(locationId) else { return "" }
+    if location.body == "null" { return "" }
+    let .Ok(place) = try std.json.decode<model.Prep>(location.body) else { return "" }
+    let target = ""
+    for link in place.links {
+        if !link.starts_with("map:") { continue }
+        if !target.is_empty() { return "" }
+        let .Some(row) = c.cache.rows.get_view(link) else { return "" }
+        if row.body == "null" { return "" }
+        target = link.clone()
+    }
+    target
+}
+
+priv fn scene_for_map(c: client.State, id: str) -> Option<structure.Scene> {
+    if !id.starts_with("map:") || id.len() <= 4 { return .None }
+    let sceneId = "scene:${id[4..id.len()]}"
+    let .Some(row) = c.cache.rows.get_view(sceneId) else { return .None }
+    if row.body == "null" { return .None }
+    let .Ok(scene) = try std.json.decode<structure.Scene>(row.body) else { return .None }
+    if scene.map != id { return .None }
+    .Some(move scene)
+}
+
+priv fn interior_at(s: State, c: client.State, p: maps.Sample) -> str {
+    let .Some(scene) = scene_for_map(c, s.board.id) else { return "" }
+    let destination = ""
+    for group in scene.groups.values_view() {
+        for door in group.halls.keys_view() {
+            let .Ok(part) = try structure.door_bounds(c.cache.rows, s.board.id, group, door) else { return "" }
+            if p.x < part.x.to_f64() || p.x >= (part.x + part.width).to_f64() ||
+                p.y < part.y.to_f64() || p.y >= (part.y + part.height).to_f64() { continue }
+            let .Some(location) = group.halls.get_view(door) else { return "" }
+            let map = map_link(c, location)
+            if map.is_empty() || !available(c, map) || !destination.is_empty() { return "" }
+            destination = map
+        }
+    }
+    destination
+}
+
+priv fn open_interior(s: State, c: client.State, p: maps.Sample) -> gmview.Effect {
+    let destination = interior_at(s, c, p)
+    if destination.is_empty() || destination == s.board.id { return gmview.Effect.None }
+    gmview.Effect.ShowMap(destination)
+}

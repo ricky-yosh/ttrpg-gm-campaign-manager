@@ -99,7 +99,9 @@ priv fn fog_label<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform,
     if area.w <= 0.0 || area.h <= 0.0 { return ui.Rect.zero() }
     let (dark,light) = gmstyle.map_outline(s.theme)
     let scope = if s.gesture.presenting { "Live" } else { "Private" }
-    let text = if s.tool == .Reveal { "$scope reveal" } else { "$scope conceal" }
+    let action = if s.tool == .Reveal { "reveal" } else { "conceal" }
+    let span = s.radius * 2 + 1
+    let text = "$scope $action · $span × $span cells"
     let inset = gmstyle.space(.Group) * s.theme.scale
     let font = gmstyle.appearance(s.theme,.Caption).font
     let width = v.measure_text(text,font) + 2.0 * inset

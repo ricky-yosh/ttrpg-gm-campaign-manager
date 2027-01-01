@@ -67,3 +67,26 @@ test "fog sliders and presets stay visible and accessible in regular and compact
         assert scene.rect_of(colors.child("umber")).is_some()
     }
 }
+
+test "fog controls label the active operation and its brush footprint" {
+    let f = fixture()?
+    f.s.tool = .Reveal
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let selection = ui.key("panel").child("options").child("selection")
+    let modes = selection.child("fog-modes")
+    let reveal = modes.child("mode-Reveal")
+    let conceal = modes.child("mode-Conceal")
+    let footprint = selection.child("fog-actions").child("radius")
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.rect_of(reveal).is_some() && scene.rect_of(conceal).is_some()
+    assert scene.a11y.speak(reveal).contains("Reveal fog")
+    assert scene.a11y.speak(footprint).contains("Brush footprint · 1 × 1 cells")
+    f.s.tool = .Conceal
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(conceal).contains("Conceal fog")
+    assert scene.control(conceal).is_some()
+}

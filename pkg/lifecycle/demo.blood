@@ -4,6 +4,7 @@ priv const DEMO_SESSION: str = "session:the-bell-below"
 priv const DEMO_NPC_MARA: str = "npc:mara-vale"
 priv const DEMO_NPC_ORIN: str = "npc:orin-pike"
 priv const DEMO_MAP: str = "map:bellwater-ford"
+priv const DEMO_INTERIOR: str = "map:tollhouse"
 priv const DEMO_TOKEN_MARA: str = "token:mara"
 priv const DEMO_TOKEN_ORIN: str = "token:orin"
 priv const DEMO_ENCOUNTER: str = "encounter:bellwater-watch"
@@ -27,40 +28,85 @@ priv fn demo_row(id: str, body: str) -> contract.Put {
     contract.Put { id: id.clone(), body: body.clone() }
 }
 
-priv fn demo_state(campaign: str, epoch: str, image: str) -> storage.State fails { contract.Problem } {
+priv fn ford_fog(map: maps.MapRecord) -> maps.Fog fails { contract.Problem } {
+    let explored: Vec<Vec<u64>> = []
+    for row in 0..map.fogHeight {
+        let y = row * 16 + 8
+        let edge = if y >= 192 && y < 224 { 480u64 }
+            else if y >= 256 && y < 288 { 448u64 }
+            else { (bellwater_river_x(y.to_i64()) - 48).to_u64() }
+        explored.push([row, 0, edge / 16])
+    }
+    maps.bounds(map, DEMO_MAP, explored)?
+}
+
+priv fn tollhouse_records(image: str) -> Vec<contract.Put> fails { contract.Problem } {
+    let floor = maps.MapRecord {
+        name: "Tollhouse", width: TOLLHOUSE_WIDTH, height: TOLLHOUSE_HEIGHT,
+        image: image.clone(), gridSize: 32, snap: true, distancePerGrid: 5.0, distanceUnit: "ft",
+        fogWidth: TOLLHOUSE_WIDTH / 16, fogHeight: TOLLHOUSE_HEIGHT / 16,
+    }
+    let rooms: Vec<Vec<u64>> = []
+    for row in 0..floor.fogHeight {
+        let throughGate = row >= 12 && row < 16
+        rooms.push([row, 0, if throughGate { 20u64 } else { 17u64 }])
+    }
+    let entry = maps.bounds(floor, DEMO_INTERIOR, rooms)?
+    let entrance = maps.Pin { map: DEMO_MAP, x: 520, y: 112, label: "Tollhouse", target: DEMO_INTERIOR }
+    let gate = maps.Pin { map: DEMO_INTERIOR, x: 312, y: 216, label: "Bellwater Lock", target: "item:brass-dials" }
+    let lantern = maps.Pin { map: DEMO_INTERIOR, x: 480, y: 112, label: "Lanterns", target: "item:keeper-slate" }
+    let dials = model.Prep {
+        name: "Four brass dials", links: [DEMO_NPC_MARA, DEMO_NPC_ORIN],
+        text: "A wave laps at the lowest dial. Each dial bears a bell, wave, crescent and star. Ask Orin for the end of Mara’s verse, then open Bellwater Lock in Puzzles. When the bars rise, the bell falls silent.",
+    }
+    let slate = model.Prep {
+        name: "The keeper’s slate", links: [DEMO_INTERIOR, DEMO_SESSION],
+        text: "Nine lanterns hang above a slate. Four corner flames are burning. Open The Tollhouse Lantern Sequence in Puzzles. When every flame burns, the water recedes and Orin leads everyone home.",
+    }
+    [
+        demo_row(DEMO_INTERIOR, std.json.encode(floor)),
+        demo_row("fog:tollhouse", std.json.encode(entry)),
+        demo_row("pin:tollhouse", std.json.encode(entrance)),
+        demo_row("pin:brass-dials", std.json.encode(gate)),
+        demo_row("pin:lanterns", std.json.encode(lantern)),
+        demo_row("item:brass-dials", std.json.encode(dials)),
+        demo_row("item:keeper-slate", std.json.encode(slate)),
+    ]
+}
+
+priv struct DemoArtwork {
+    ford: str,
+    tollhouse: str,
+}
+
+priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State fails { contract.Problem } {
     let mara = model.Prep {
         name: "Mara Vale", text: "Mara knows the ford better than anyone. Last night she heard the drowned bell ring and watched a wave climb upstream. She remembers the first line of the keeper’s verse. “The bell calls the wave.”",
         links: [DEMO_SESSION, DEMO_MAP, DEMO_NOTE],
     }
     let orin = model.Prep {
         name: "Orin Pike", text: "The young keeper is trapped outside the lantern room. He remembers the last line of the verse etched into its lock. “A crescent follows, then the last star.”",
-        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+        links: [DEMO_SESSION, DEMO_INTERIOR, "item:brass-dials"],
     }
     let map = maps.MapRecord {
         name: "Bellwater Ford", width: BELLWATER_WIDTH, height: BELLWATER_HEIGHT,
-        image: image.clone(), gridSize: 64, snap: true,
+        image: art.ford.clone(), gridSize: 32, snap: true, distancePerGrid: 5.0, distanceUnit: "ft",
+        fogWidth: BELLWATER_WIDTH / 16, fogHeight: BELLWATER_HEIGHT / 16,
     }
     let session = model.Prep {
-        name: "The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nOpen Mara Vale in Linked records to learn her half of the verse. Move Mara across Bellwater Ford and ask Orin for the rest. In Puzzles, open Bellwater Lock and use their clues to turn the four dials.",
+        name: "The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nMeet Mara Vale and learn the first half of the verse. On Bellwater Ford, place Lyra Reed beside Mara. Will they risk the bridge or wade across with Lyra’s rope?\n\nReveal the far bank. Two drowned sentinels bar the path. Answer their call with Mara’s verse to pass, or open The Bell’s Watchers to play out the confrontation.\n\nDouble-click the Tollhouse pin on the east porch. Ask Orin for the rest of the verse, solve Bellwater Lock in Puzzles, then light the lanterns before the river takes the ford.",
         links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER],
     }
     let note = model.Note {
         session: DEMO_SESSION,
-        text: "Opening beat: the bell sounds once from below the ford. Give the table the river, the sound, and Mara's request; let the players decide how to approach the tollhouse.",
+        text: "Mara can move 30 ft this turn. Measure six squares east from her starting point. With Lyra’s rope she reaches dry ground. Without it, the current carries her one square north.\n\nThe sentinels strike on alternating beats. Can a 10 ft radius catch both? Aim a cone from the bridge to drive them back. Keep the old keeper secret until someone asks who is ringing the bell.",
         links: [DEMO_NPC_MARA, DEMO_MAP],
     }
     let mara_token = maps.Token {
         map: DEMO_MAP, x: 304, y: 272, target: DEMO_NPC_MARA, label: "Mara", hidden: true,
     }
     let orin_token = maps.Token {
-        map: DEMO_MAP, x: 608, y: 152, target: DEMO_NPC_ORIN, label: "Orin", hidden: true,
-    }
-    let encounter = model.Encounter {
-        name: "The Keeper at the Ford", map: DEMO_MAP, turn: 0,
-        participants: [
-            model.Participant { actor: DEMO_NPC_ORIN, token: DEMO_TOKEN_ORIN, conditions: ["frightened"] },
-            model.Participant { actor: DEMO_NPC_MARA, token: DEMO_TOKEN_MARA },
-        ],
+        map: DEMO_INTERIOR, x: 208, y: 208, target: DEMO_NPC_ORIN, label: "Orin", hidden: true,
     }
     let lanterns = demo_definition("nine-lanterns")?
     let lock = demo_definition("toll-lock")?
@@ -79,14 +125,16 @@ priv fn demo_state(campaign: str, epoch: str, image: str) -> storage.State fails
         demo_row(DEMO_NPC_MARA, std.json.encode(mara)),
         demo_row(DEMO_NPC_ORIN, std.json.encode(orin)),
         demo_row(DEMO_MAP, std.json.encode(map)),
+        demo_row("fog:bellwater-ford", std.json.encode(ford_fog(map)?)),
         demo_row(DEMO_SESSION, std.json.encode(session)),
         demo_row(DEMO_NOTE, std.json.encode(note)),
         demo_row(DEMO_TOKEN_MARA, std.json.encode(mara_token)),
         demo_row(DEMO_TOKEN_ORIN, std.json.encode(orin_token)),
-        demo_row(DEMO_ENCOUNTER, std.json.encode(encounter)),
         demo_row(DEMO_LOCK, std.json.encode(combination)),
         demo_row(DEMO_PUZZLE, std.json.encode(sequence)),
     ]
+    puts.append_cloned(bellwater_cast())
+    puts.append_cloned(tollhouse_records(art.tollhouse)?)
     let expected = model.guards(puts, Map.new())?
     let request = contract.Edit {
         campaign: campaign.clone(), epoch: epoch.clone(), key: "demo-initial-content", actor: "human", expected, rows: puts,
@@ -108,8 +156,11 @@ pub fn create_demo(path: str) -> DemoIdentity needs { std.sys.Fs, std.sys.Random
     let stage = vault.create(path, campaign)?
     errdefer { let _ = try vault.discard(stage) }
     let manifest = vault.Manifest { format: 2, campaign: campaign.clone(), database: "campaign.db" }
-    let digest = vault.put(stage, bellwater_map_art())?
-    let state = demo_state(campaign, "demo-seed", digest)?
+    let art = DemoArtwork {
+        ford: vault.put(stage, bellwater_map_art())?,
+        tollhouse: vault.put(stage, tollhouse_map_art())?,
+    }
+    let state = demo_state(campaign, "demo-seed", art)?
     vault.prepare_restore(stage, manifest)?
     storage.restore("$stage/campaign.db", state, epoch)?
     let _ = check_copy(stage, campaign, epoch, 2)?

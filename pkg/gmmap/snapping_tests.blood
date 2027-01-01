@@ -1,0 +1,38 @@
+namespace gmmap;
+
+test "snap toggle saves one version guarded map update and preserves map settings" {
+    let f = fixture()?
+    let effect = toggle_snap(mut f.s, mut f.c, f.ctx)?
+    let .Save(edit) = effect else { fail invalid() }
+    assert edit.key == f.ctx.key && edit.expected.get("map:m")? == "1"
+    assert edit.expected.get_view("linksmap:m").is_some()
+    let _ = model.edit(std.json.encode(edit), f.c.cache.rows)?
+    assert edit.rows.len() == 1 && edit.rows[0].id == "map:m"
+    let next = decode<maps.MapRecord>(edit.rows[0].body)?
+    assert !next.snap && next.name == f.s.board.map.name && next.width == f.s.board.map.width
+    assert next.gridSize == f.s.board.map.gridSize && f.c.cache.rows.get("map:m")?.version == "1"
+}
+
+test "snap toggle refuses attached structure and a conflicting map draft" {
+    let attached = fixture()?
+    put(mut attached.c.cache.rows, "scene:m", structure.Scene { map: "map:m" })
+    assert toggle_snap(mut attached.s, mut attached.c, attached.ctx)? is .None
+    assert attached.s.status.contains("locked")
+    assert attached.c.cache.cursor == 1 && attached.c.drafts.is_empty()
+
+    let draft = fixture()?
+    client.edit(mut draft.c, "map:m", "local map draft")?
+    let before = draft.c.drafts.clone()
+    assert (try toggle_snap(mut draft.s, mut draft.c, draft.ctx)).is_err()
+    assert draft.c.drafts == before && draft.c.cache.cursor == 1
+}
+
+test "placement point shares map preview snapping and rejects off map samples" {
+    let map = maps.MapRecord {
+        name: "Bridge", width: 16, height: 16, originX: 1, originY: 1, gridSize: 4, snap: true,
+    }
+    assert maps.placement_point(map, maps.Sample { x: 5.0, y: 6.0 }) == .Some(maps.Point { x: 7, y: 7 })
+    assert maps.placement_point(map, maps.Sample { x: 16.0, y: 4.0 }).is_none()
+    map.snap = false
+    assert maps.placement_point(map, maps.Sample { x: 5.9, y: 6.9 }) == .Some(maps.Point { x: 5, y: 6 })
+}

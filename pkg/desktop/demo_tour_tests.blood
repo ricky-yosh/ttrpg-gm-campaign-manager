@@ -41,10 +41,7 @@ test "optional demo tour stays scoped and recovers when hidden or on another cam
     tour_action(mut s.tour, .Skip, "demo", "epoch-1", false)
     assert !s.tour.active && !s.tour.finished
     tour_action(mut s.tour, .Start, "demo", "epoch-1", false)
-    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
-    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
-    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
-    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    for _ in 0..8 { tour_action(mut s.tour, .Next, "demo", "epoch-1", false) }
     assert !s.tour.active && s.tour.finished
     tour_action(mut s.tour, .Restart, "demo", "epoch-1", false)
     assert s.tour.active && !s.tour.finished && s.tour.step == .Session
@@ -57,12 +54,43 @@ test "tour anchors follow the session actions and Back returns through each step
     tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
     assert s.tour.step == .Npc && tour_anchor(s.tour) == .SessionLink
     tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
-    assert s.tour.step == .Map && tour_anchor(s.tour) == .MapMove
+    assert s.tour.step == .MapNavigate && tour_anchor(s.tour) == .MapMove
     tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
     assert s.tour.step == .Npc
-    tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
-    tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
+    for (step, anchor) in [(TourStep.MapNavigate, TourAnchor.MapMove), (.MapPlace, .MapAdd),
+        (.MapFog, .MapReveal), (.MapMeasure, .MapMeasure), (.MapEntrance, .MapCanvas), (.Presenter, .Presenter)] {
+        tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+        assert s.tour.step == step && tour_anchor(s.tour) == anchor
+    }
+    for step in [TourStep.MapEntrance, .MapMeasure, .MapFog, .MapPlace, .MapNavigate, .Npc, .Session] {
+        tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
+        assert s.tour.step == step
+    }
     assert s.tour.step == .Session
+}
+
+test "Bellwater steps target native map controls and teach each private action" {
+    assert tour_anchor(DemoTour { step: .MapNavigate }) == .MapMove
+    assert tour_anchor(DemoTour { step: .MapPlace }) == .MapAdd
+    assert tour_anchor(DemoTour { step: .MapFog }) == .MapReveal
+    assert tour_anchor(DemoTour { step: .MapMeasure }) == .MapMeasure
+    assert tour_anchor(DemoTour { step: .MapEntrance }) == .MapCanvas
+    let navigation = step_detail(DemoTour { step: .MapNavigate, arrived: true })
+    assert navigation.contains("Space-drag") && navigation.contains("Ctrl or Command") && navigation.contains("Snap to grid")
+    let placement = step_detail(DemoTour { step: .MapPlace, arrived: true })
+    assert placement.contains("Add token") && placement.contains("Lyra Reed") && placement.contains("beside Mara")
+    let fog = step_detail(DemoTour { step: .MapFog, arrived: true })
+    assert fog.contains("Reveal") && fog.contains("private")
+    let measure = step_detail(DemoTour { step: .MapMeasure, arrived: true })
+    assert measure.contains("Line") && measure.contains("six squares east") && measure.contains("30 ft")
+    assert measure.contains("10 ft Radius") && measure.contains("Cone")
+    let entrance = step_detail(DemoTour { step: .MapEntrance })
+    assert entrance.contains("Move") && entrance.contains("Tollhouse entrance pin")
+    let inside = step_detail(DemoTour { step: .MapEntrance, arrived: true })
+    assert entrance.contains("Double-click") && inside.contains("Orin") && inside.contains("Back")
+    let presenter = step_detail(DemoTour { step: .Presenter, arrived: true })
+    assert presenter.contains("Up Next") && presenter.contains("Pause") && presenter.contains("last confirmed frame")
+    assert presenter.contains("never starts or publishes")
 }
 
 test "tour placement stays in the viewport and clears the anchor when room allows" {
@@ -177,10 +205,11 @@ test "the mounted walkthrough tracks usable controls and keyboard focus without 
     let drafts = s.c.drafts.clone()
     let rev = s.c.cache.cursor
     scene.input_with(mut s, .Activate(start), command_view, command_input)
-    for step in [TourStep.Session, .Npc, .Map, .Presenter] {
+    for step in [TourStep.Session, .Npc, .MapNavigate, .MapPlace, .MapFog, .MapMeasure, .MapEntrance, .Presenter] {
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert s.tour.active && s.tour.step == step
-        assert track_tour(mut s, mut scene) && s.tour.target.is_some()
+        let _ = track_tour(mut s, mut scene)
+        assert s.tour.target.is_some()
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let .Some(control) = scene.rect_of(tour_control(s, scene)) else { fail mismatch() }
@@ -239,8 +268,7 @@ test "tour anchors point at the instructed read, linked record, and presenter re
     let .Some(mara) = gmforms.preview_links(s.forms).find { link => link.target == GUIDE_NPC } else { fail mismatch() }
     assert link == mara.node && scene.control(link).is_some()
 
-    advance_tour(mut s, .Next, mut cmds)
-    advance_tour(mut s, .Next, mut cmds)
+    for _ in 0..6 { advance_tour(mut s, .Next, mut cmds) }
     navigate(mut s, .Table)
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
@@ -305,4 +333,45 @@ test "the walkthrough leaves the real Mara link usable and follows a private ret
     scene.input_with(mut s, .Activate(back), command_view, command_input)
     assert gmforms.selected(s.forms) == GUIDE_SESSION && s.tour.active
     assert s.c.drafts.is_empty() && s.c.cache.cursor == 1 && s.press.is_none() && s.table.current == stopped()
+}
+
+test "Bellwater walkthrough follows mounted map tools and the entrance without publishing" {
+    let s = demo_desk()?
+    s.c.cache.rows.insert("pin:tollhouse", contract.Row { id: "pin:tollhouse", version: "1",
+        body: std.json.encode(maps.Pin { map: GUIDE_MAP, label: "Tollhouse", x: 320, y: 240 }) })
+    gmmap.select(mut s.board, s.c, GUIDE_MAP)?
+    navigate(mut s, .Map)
+    refresh(mut s)
+    s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+    s.tour.active = true
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let panel = layout_parent(s.active).child("workspace").child("map").child("panel")
+    for (step, tool) in [(TourStep.MapNavigate, "Move"), (.MapPlace, "Add token"), (.MapFog, "Reveal"),
+        (.MapMeasure, "Measure"), (.MapEntrance, "Tollhouse")] {
+        s.tour.step = step
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let anchor = tour_control(s, scene)
+        assert tour_destination_open(s) == (step != .MapEntrance) && tour_target(s, scene).is_some()
+        if step == .MapEntrance {
+            assert anchor == panel.child("canvas").child("figures").child("pin:tollhouse").child("label")
+        } else {
+            assert anchor == panel.child("dock").child("tools").child(tool).child("action")
+            assert scene.control(anchor).is_some()
+        }
+        assert s.press.is_none() && s.table.current == stopped() && s.c.drafts.is_empty()
+    }
+    s.c.cache.rows.insert(GUIDE_INTERIOR.clone(), contract.Row { id: GUIDE_INTERIOR.clone(), version: "1",
+        body: r#"{"name":"Tollhouse","width":640,"height":448}"# })
+    s.c.cache.rows.insert("token:orin", contract.Row { id: "token:orin", version: "1",
+        body: std.json.encode(maps.Token { map: GUIDE_INTERIOR, label: "Orin", x: 208, y: 208 }) })
+    gmmap.select(mut s.board, s.c, GUIDE_INTERIOR)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert tour_destination_open(s)
+    assert tour_control(s, scene) == panel.child("canvas").child("figures").child("token:orin").child("label")
+    assert s.press.is_none() && s.table.current == stopped()
 }

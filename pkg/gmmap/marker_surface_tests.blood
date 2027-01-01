@@ -1,0 +1,32 @@
+namespace gmmap;
+
+test "marker visibility distinguishes private markers from player eligible markers" {
+    let pin = Marker { id: "pin:p", version: "1", point: maps.Point { x: 0, y: 0 }, name: "Pin", hidden: true }
+    let token = Marker { id: "token:t", version: "1", point: maps.Point { x: 0, y: 0 }, name: "Token", hidden: false }
+    assert marker_visibility(pin) == "GM only"
+    assert marker_visibility(token) == "Eligible for player view"
+}
+
+test "a hidden token is absent from live marker capture" {
+    let f = fixture()?
+    f.s.marker = "token:t"
+    let .Some(i) = find(f.s.board, f.s.marker) else { fail invalid() }
+    f.s.board.markers[i].hidden = true
+    assert live_token(f.s).is_empty()
+    f.s.board.markers[i].hidden = false
+    assert live_token(f.s) == "token:t"
+}
+
+test "private visibility controls distinguish fog and unpublished NPCs from GM-only flags" {
+    let f = fixture()?
+    f.s.marker = "token:t"
+    let .Some(a) = selected_marker(f.s) else { fail invalid() }
+    a.hidden = false
+    assert visibility_reason(f.s, f.c, a) == "Hidden by fog"
+    f.s.board.cells.cells = "ffff"
+    put(mut f.c.cache.rows, "token:t", maps.Token { map: "map:m", x: 1, y: 1, target: "npc:ash" })
+    put(mut f.c.cache.rows, "npc:ash", model.Prep { name: "Ash" })
+    assert visibility_reason(f.s, f.c, a) == "Private record"
+    put(mut f.c.cache.rows, "npc:ash", model.Prep { name: "Ash", publicLabel: "Guard" })
+    assert visibility_reason(f.s, f.c, a) == "Eligible for player view"
+}

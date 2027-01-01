@@ -100,6 +100,16 @@ priv fn open_pixel(m: maps.MapRecord, fog: maps.Fog, x: u64, y: u64) -> bool {
     true
 }
 
+pub fn marker_uncovered(m: maps.MapRecord, fog: maps.Fog, point: maps.Point) -> bool {
+    point.x < m.width && point.y < m.height && open_pixel(m, fog, point.x, point.y)
+}
+
+pub fn target_publishable(rows: Map<str, contract.Row>, target: str) -> bool {
+    let dependencies: Map<str, str> = Map.new()
+    let .Ok(allowed) = try public_target(rows, target, mut dependencies) else { return false }
+    allowed
+}
+
 priv fn dot(mut image: Raster, mark: Marker, visible: [u8]) {
     let radius = std.num.min(image.width, image.height) / 256
     let x0 = std.num.max(mark.x, radius) - radius

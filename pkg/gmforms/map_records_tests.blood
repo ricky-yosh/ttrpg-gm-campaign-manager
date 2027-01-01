@@ -68,6 +68,23 @@ test "J1 blank map, linked encounter, pin and NPC token save as one private grou
     client.submit(mut a.c, edit)?
 }
 
+test "map calibration saves and reopens as independent measurement values" {
+    let a = fixture()?
+    local(mut a, .New("map"))?
+    local(mut a, type_text("name", "Measured map"))?
+    replace_text(mut a, "distancePerGrid", "5.5")?
+    replace_text(mut a, "distanceUnit", "ft")?
+    let saved = command(mut a, .Save)?
+    let calibrated = decode<maps.MapRecord>(saved.rows[0].body)?
+    assert calibrated.distancePerGrid == 5.5 && calibrated.distanceUnit == "ft"
+    feed(mut a, saved.rows[0].id, saved.rows[0].body)?
+    select(mut a.s, a.c, saved.rows[0].id)?
+    assert value(a.s.form, "distancePerGrid") == "5.5"
+    assert value(a.s.form, "distanceUnit") == "ft"
+    replace_text(mut a, "distanceUnit", "")?
+    assert (try command(mut a, .Save)).is_err()
+}
+
 priv fn from_map(mut a: Fixture, mut board: gmmap.State, move msg: gmmap.Msg) fails { contract.Problem } {
     let .Select(id) = gmmap.update(mut board, mut a.c, context(), move msg)? else { fail invalid() }
     select(mut a.s, a.c, id)?
@@ -150,4 +167,16 @@ test "J2 pin rebase preserves concurrent moves and concealment while keeping edi
     local(mut a, .Rebase(5))?
     let moved = decode<maps.Pin>(command(mut a, .Save)?.rows[0].body)?
     assert moved.x == 7 && moved.y == 31 && moved.hidden && moved.label == "Ferry"
+}
+
+
+test "location forms can link to an existing interior map" {
+    let a = fixture()?
+    feed(mut a, "map:inside", std.json.encode(maps.MapRecord { name: "Mill Interior", width: 8, height: 8 }))?
+    feed(mut a, "location:mill", std.json.encode(model.Prep { name: "Mill" }))?
+    local(mut a, .Open("location:mill"))?
+    pick(mut a, .Link, "map:inside")?
+    assert a.s.form.links == ["map:inside"]
+    let saved = command(mut a, .Save)?
+    assert decode<model.Prep>(saved.rows[0].body)?.links == ["map:inside"]
 }

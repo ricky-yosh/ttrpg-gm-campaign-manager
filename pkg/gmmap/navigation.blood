@@ -1,0 +1,52 @@
+namespace gmmap;
+
+priv fn zoom_at(mut s: State, x: f32, y: f32, dy: f32) {
+    let before = transform(s.camera, s.board.map)
+    let anchor = sample(before, x, y)
+    let amount = std.f64.clamp(1.0 - dy.to_f64() * 0.002, 0.5, 2.0)
+    let old = s.camera.zoom
+    s.camera.zoom = std.f64.clamp(old * amount, 1.0, 128.0)
+    let ratio = s.camera.zoom / old
+    s.camera.dx *= ratio
+    s.camera.dy *= ratio
+    let after = transform(s.camera, s.board.map)
+    pan(mut s.camera, s.board.map,
+        x.to_f64() - (after.x + anchor.x * after.scale),
+        y.to_f64() - (after.y + anchor.y * after.scale))
+}
+
+priv fn wheel(mut s: State, e: ui.InputEvent, dx: f32, dy: f32) {
+    if e.mods.cmd || e.mods.ctrl {
+        zoom_at(mut s, e.x, e.y, dy)
+    } else {
+        pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
+    }
+}
+
+priv fn begin_navigation(mut s: State, x: f32, y: f32) {
+    let gesture = Gesture {
+        active: true, navigation: true, pointerX: x, pointerY: y, startX: x, startY: y,
+    }
+    gesture.origin = sample(transform(s.camera, s.board.map), x, y)
+    s.gesture = move gesture
+}
+
+priv fn move_navigation(mut s: State, x: f32, y: f32) {
+    let dx = x - s.gesture.pointerX
+    let dy = y - s.gesture.pointerY
+    if !s.gesture.moved {
+        let fromStartX = x - s.gesture.startX
+        let fromStartY = y - s.gesture.startY
+        if fromStartX * fromStartX + fromStartY * fromStartY < 16.0 { return }
+        s.gesture.moved = true
+        pan(mut s.camera, s.board.map, fromStartX.to_f64(), fromStartY.to_f64())
+    } else {
+        pan(mut s.camera, s.board.map, dx.to_f64(), dy.to_f64())
+    }
+    s.gesture.pointerX = x
+    s.gesture.pointerY = y
+}
+
+priv fn end_navigation(mut s: State) {
+    s.gesture.active = false
+}

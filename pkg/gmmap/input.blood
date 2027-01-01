@@ -15,6 +15,7 @@ priv fn focus_marker(mut s: State, next: bool) {
     if s.board.markers.is_empty() { return }
     let i = cycle(find(s.board, s.marker) ?? 0, s.board.markers.len(), next)
     s.marker = s.board.markers[i].id.clone()
+    s.markerActions = true
 }
 
 priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> gmview.Effect fails { contract.Problem } {
@@ -71,30 +72,89 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         if e.kind is .Key { key: .Escape, .. } | .Cancel { cancel(mut s) }
         return .None
     }
+    if e.kind is .Key { key: .Space, .. } {
+        if s.tool is .Move | .Pan | .Add | .Measure {
+            s.spaceHeld = true
+            return .None
+        }
+        return key(mut s, c, ctx, .Space)?
+    }
+    if e.kind is .KeyUp { key: .Space } {
+        if !s.spaceHeld { return .None }
+        s.spaceHeld = false
+        if s.gesture.navigation {
+            end_navigation(mut s)
+            return .None
+        }
+        if s.tool is .Add | .Measure { return .None }
+        return key(mut s, c, ctx, .Space)?
+    }
     if !s.gesture.active && s.tool == .Move && e.kind is .Move | .Leave {
         s.hoveredMarker = hover_target(s, c, e)
         if !s.hoveredMarker.is_empty() { s.missedMarker = false }
         return .None
     }
     if over_control(s, c, e) {
-        if !s.gesture.keyboard { release_capture(mut s) }
-        return .None
+        let token_drag = s.gesture.active && s.gesture.id.starts_with("token:")
+        if token_drag && e.kind is .Move {
+            return .None
+        } else if token_drag && e.kind is .Up { button: .Left } {
+            cancel(mut s)
+            return .None
+        } else {
+            if !s.gesture.keyboard { release_capture(mut s) }
+            return .None
+        }
+    }
+    if s.tool is .Measure | .Add && !s.spaceHeld &&
+        !(e.kind is .Wheel | .KeyUp { .. } | .Key { key: .Space, .. }) {
+        return auxiliary_input(mut s, c, ctx, e)?
     }
     let t = transform(s.camera, s.board.map)
     let p = sample(t, e.x, e.y)
     match e.kind {
+        .Down { button: .Left, .. } if s.spaceHeld => begin_navigation(mut s, e.x, e.y)
+        .Down { button: .Left, clicks } if clicks >= 2 && s.tool == .Move => {
+            if hit(s.board, p, t) is .Some(index) {
+                s.marker = s.board.markers[index].id.clone()
+                s.markerActions = true
+                if !selected_target(s, c).is_empty() { return open_selected(s, c) }
+            } else {
+                let interior = open_interior(s, c, p)
+                if interior is .ShowMap(_) { return interior }
+            }
+            begin(mut s, c, ctx, p, false)?
+            if s.gesture.active && s.tool == .Move {
+                s.gesture.startX = e.x
+                s.gesture.startY = e.y
+            }
+        }
         .Move if !s.gesture.active && (s.tool is .Paint | .Erase) => {
             hover_brush(mut s, c, ctx, p)
         }
         .Leave => leave_brush(mut s)
         .Down { button: .Left, .. } if point_mode(s) => add_point(mut s, c, ctx, p)?
-        .Down { button: .Left, .. } => begin(mut s, c, ctx, p, false)?
+        .Down { button: .Left, .. } => {
+            begin(mut s, c, ctx, p, false)?
+            if s.gesture.active && s.tool == .Move {
+                s.gesture.startX = e.x
+                s.gesture.startY = e.y
+            }
+        }
+        .Move if s.gesture.active && s.gesture.navigation => move_navigation(mut s, e.x, e.y)
         .Move if s.gesture.active && !s.gesture.keyboard => {
             if s.tool == .Pan {
                 let dx = (p.x - s.gesture.origin.x) * t.scale
                 let dy = (p.y - s.gesture.origin.y) * t.scale
                 pan(mut s.camera, s.board.map, dx, dy)
                 s.gesture.origin = sample(transform(s.camera, s.board.map), e.x, e.y)
+            } else if s.tool == .Move {
+                let dx = e.x - s.gesture.startX
+                let dy = e.y - s.gesture.startY
+                if dx * dx + dy * dy >= 16.0 {
+                    s.gesture.moved = true
+                    preview(mut s.gesture, p, s.tool)?
+                }
             } else if map_tool(s.tool) {
                 sample_art(mut s, p)?
             } else if s.tool != .Author || inside(s.board.map, p) {
@@ -106,17 +166,24 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
                 cancel(mut s)
                 return .None
             }
+            if s.gesture.navigation {
+                end_navigation(mut s)
+                return .None
+            }
             return release(mut s, c, ctx, p)?
         }
         .Wheel { dx, dy, .. } if !s.gesture.active => {
             s.hoveredMarker = ""
             s.missedMarker = false
             leave_brush(mut s)
-            pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
+            wheel(mut s, e, dx, dy)
         }
         .Key { key: k, .. } => return key(mut s, c, ctx, k)?
         .Blur if point_mode(s) => leave_brush(mut s)
-        .Cancel | .Blur => cancel(mut s)
+        .Cancel | .Blur => {
+            s.spaceHeld = false
+            cancel(mut s)
+        }
         _ => ()
     }
     .None
@@ -131,7 +198,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         return .None
     }
     match move msg {
-        .Art(action) => return art_update(mut s, c, ctx, move action) catch {
+        .Art(action) => return art_update(mut s, c, ctx, action.clone()) catch {
             e => {
                 if s.gesture.active || s.layers.form.method.is_empty() { cancel(mut s) }
                 s.status = art_reason(e.kind)
@@ -212,6 +279,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             fit(mut s.camera)
         }
         .Grid => s.grid = !s.grid
+        .Snap => return toggle_snap(mut s, mut c, ctx)?
+        .OpenSelected if s.access == .Ready => return open_selected(s, c)
+        .Shape(shape) if s.tool == .Measure => s.measure.kind = shape
         .Radius(more) => {
             cancel(mut s)
             if more && s.radius < 64 { s.radius += 1 }

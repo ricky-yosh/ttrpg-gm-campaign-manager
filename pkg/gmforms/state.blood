@@ -101,6 +101,13 @@ pub struct State {
     priv scope: ui.Id = default_scope(),
     priv scroll: Map<str, f32> = Map.new(),
     priv composingAt: Option<u64> = .None,
+    priv placement: Option<MapPlacement> = .None,
+}
+
+priv struct MapPlacement {
+    map: str,
+    x: u64,
+    y: u64,
 }
 
 priv fn default_scope() -> ui.Id { ui.key("root").child("workspace").child("forms") }
@@ -112,6 +119,22 @@ pub fn shortcuts(mut s: State, enabled: bool) { s.shortcuts = enabled }
 pub fn scope(mut s: State, id: ui.Id) { s.scope = id }
 pub fn selected(s: State) -> str { s.form.base.id.clone() }
 pub fn take_focus(mut s: State) -> Option<ui.Id> { s.focus.take() }
+
+pub fn place_token(mut s: State, mut c: client.State, map: str, x: u64, y: u64) fails { contract.Problem } {
+    if s.access != .Ready || c.shielded || c.isolated || !client.ready(c) || !map.starts_with("map:") { fail invalid() }
+    let .Some(row) = c.cache.rows.get_view(map) else { fail invalid() }
+    if row.body == "null" { fail invalid() }
+    let record = decode<maps.MapRecord>(row.body)?
+    if x >= record.width || y >= record.height { fail invalid() }
+    s.placement = .Some(MapPlacement { map: map.clone(), x, y })
+    s.directory = true
+    s.directoryKind = "npc"
+    s.newMenu = false
+    s.picker = .None
+    s.form = Form {}
+    s.group.clear()
+    s.saved = .None
+}
 
 priv fn browse(mut s: State) {
     s.newMenu = false

@@ -1,6 +1,6 @@
 namespace gmmap;
 
-priv const TOOL_SIZE: f32 = 36.0
+priv const TOOL_SIZE: f32 = 32.0
 priv const ZOOM_SIZE: f32 = 32.0
 priv const GAP: f32 = 4.0
 priv const PAD: f32 = 4.0
@@ -63,11 +63,18 @@ priv fn sheet_rect(s: State) -> ui.Rect {
     if popup(s) {
         let anchor = tools.right() - (PAD + TOOL_SIZE * 0.5) * scale + width * 0.5
         right = if s.vertical { tools.right() + 16.0 * scale + width } else { std.f32.min(right, anchor) }
-        let basic = on_bar(s) == 6 && zoom_pad(s) && s.tool == .Move && s.marker.is_empty() && s.ids.len() <= 1
+        let basic = on_bar(s) == 8 && zoom_pad(s) && s.tool == .Move && s.marker.is_empty() && s.ids.len() <= 1
         let short: f32 = if s.layers.layer.is_empty() { 204.0 } else { 234.0 }
         height = std.f32.min(height, (if basic { short } else { 406.0 }) * scale)
     }
     ui.Rect.new(right - width, bottom - height, width, height)
+}
+
+priv fn contextual(s: State, c: client.State) -> bool {
+    !s.quietCanvas && s.access == .Ready && client.ready(c) && !c.isolated && !c.shielded &&
+        !s.board.id.is_empty() && !s.gesture.keyboard && !waiting_for_map(s) && s.status.is_empty() &&
+        s.author.is_none() && (s.tool is .Add | .Measure | .Reveal | .Conceal ||
+            (s.tool == .Move && s.markerActions && !s.marker.is_empty() && !s.gesture.active))
 }
 
 priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
@@ -75,14 +82,15 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     if private {
         if has_inspector(s) { return ui.Rect.zero() }
         let idle = !s.gesture.keyboard && s.author.is_none() && s.status.is_empty()
-        if idle && client.ready(c) && !waiting_for_map(s) { return ui.Rect.zero() }
+        if idle && client.ready(c) && !waiting_for_map(s) && !contextual(s, c) { return ui.Rect.zero() }
     }
     let scale = s.theme.scale
     let pad = INSET * scale
     let zoom = zoom_rect(s)
     let left = if zoom.w > 0.0 && zoom.y == pad { zoom.right() + pad } else { pad }
-    let width = std.f32.min(sheet_width(s), s.width - pad - left)
-    let height: f32 = if width < 224.0 * scale { 108.0 } else { 68.0 }
+    let width = std.f32.min(352.0 * scale, s.width - pad - left)
+    let height: f32 = if width < 224.0 * scale { 112.0 }
+        else if contextual(s, c) && s.tool == .Move { 48.0 } else { 96.0 }
     let top = if s.quietCanvas { s.height - pad - height * scale } else { pad }
     ui.Rect.new(s.width - pad - width, top, width, height * scale)
 }

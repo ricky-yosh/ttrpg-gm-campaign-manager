@@ -88,6 +88,10 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
         let edge = if a.hidden { color } else { ui.Color.srgb(255, 255, 255, 1.0) }
         badge(mut v, t, p, token, ink, edge, 9.0)
     }
+    for i in 0..s.board.markers.len() {
+        let a = s.board.markers[i]
+        if a.hidden { private_marker_icon(mut v, a.id, marker_position(s.board, t, i), s.camera) }
+    }
     if !s.gesture.active { return }
     let ink = ui.Color.srgb(26, 183, 148, 0.75)
     if s.tool == .Move {
@@ -101,7 +105,30 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
     }
 }
 
+priv fn private_marker_icon<M>(mut v: ui.View<M>, id: str, at: ui.Rect, c: Camera) {
+    let bounds = private_marker_bounds(at, c)
+    if bounds.w == 0.0 { return }
+    let badge = v.open_col("private-marker/$id", ui.Box {
+        w: .Fixed { pt: bounds.right() }, h: .Fixed { pt: bounds.bottom() }, align: .End, justify: .End,
+    })
+    gmstyle.symbol(mut v, "icon", "eye.slash", bounds.w, ui.Color.srgb(34, 40, 55, 1.0))
+    v.describe(0, "GM only")
+    v.end(move badge)
+}
+
+priv fn private_marker_bounds(at: ui.Rect, c: Camera) -> ui.Rect {
+    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h { return ui.Rect.zero() }
+    let side = 16.0
+    let right = std.f32.clamp(at.x + 26.0, side, c.w)
+    let bottom = std.f32.clamp(at.y - 4.0, side, c.h)
+    ui.Rect.new(right - side, bottom - side, side, side)
+}
+
 priv fn marker_caption(a: Marker) -> str {
+    a.name.clone()
+}
+
+priv fn marker_accessible_caption(a: Marker) -> str {
     if a.hidden { "GM only · ${a.name}" } else { a.name.clone() }
 }
 
@@ -184,7 +211,10 @@ priv fn marker_labels<M>(mut v: ui.View<M>, s: State, t: Transform, stamp: ui.Re
     let g = CaptionGrid { pitch,cols,rows,cells:Vec.filled<u8>(cols*rows,0) }
     let labels = Vec.filled<ui.Rect>(n,ui.Rect.zero())
     for i in 0..n {
-        let _ = occupy(mut g,badge_box(marker_position(s.board,t,i),12.0),true)
+        let a = s.board.markers[i]
+        let at = marker_position(s.board,t,i)
+        let _ = occupy(mut g,badge_box(at,12.0),true)
+        if a.hidden { let _ = occupy(mut g,private_marker_bounds(at,s.camera),true) }
     }
     let selected = find(s.board,s.marker) ?? 0
     let font = gmstyle.appearance(s.theme, .Caption).font
@@ -198,7 +228,7 @@ priv fn marker_labels<M>(mut v: ui.View<M>, s: State, t: Transform, stamp: ui.Re
     labels
 }
 
-priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, text: str, style: ui.StyleId, paper: bool) {
+priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, text: str, spoken: str, style: ui.StyleId, paper: bool) {
     if at.w == 0.0 { return }
     let (dark,light) = gmstyle.map_outline(t)
     let ink = if paper { light } else { dark }
@@ -210,7 +240,7 @@ priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, t
         let _ = v.paint_rect(ui.PaintRect { at, fill: ink.with_alpha(0.95), radius: t.metrics.radius.to_f32(),
             border_w: if paper { 1.0 } else { 0.0 }, border_color: dark })
         v.text_box("label", shown, .Fixed { pt: at.w }, .Fixed { pt: at.h }, style)
-        if text != shown { v.describe_label(text) }
+        v.describe_label(spoken)
     }
 }
 
@@ -245,6 +275,14 @@ priv fn comparison_box(at: ui.Rect, c: Camera, w: f32, h: f32, anchor: f32, avoi
     for y in [anchor,at.y+16.0,at.y-16.0-h] {
         let candidate = ui.Rect.new(x,y,w,h)
         if comparison_space(candidate,c,avoid) { return candidate }
+    }
+    for offset in [32.0f32, 48.0, 64.0] {
+        for y in [middle, middle + h + 4.0, middle - h - 4.0] {
+            for edge in [at.x + offset, at.x - offset - w] {
+                let candidate = ui.Rect.new(edge, y, w, h)
+                if comparison_space(candidate, c, avoid) { return candidate }
+            }
+        }
     }
     ui.Rect.zero()
 }
@@ -285,8 +323,8 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, l
         color: .Some(dark), font,
         pad: ui.Insets.xy(s.theme.gap, gmstyle.space(.Tight)),
     })
-    caption(mut v, s.theme, avoid[4], "before", "Before", original, true)
-    caption(mut v, s.theme, after, "after", "After", style, false)
+    caption(mut v, s.theme, avoid[4], "before", "Before", "Before", original, true)
+    caption(mut v, s.theme, after, "after", "After", "After", style, false)
     v.end(move ghost)
 }
 
@@ -318,7 +356,9 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     let stamp = fog_cursor(mut v, s, t)
     mark(mut v, s, t)
     let fogLabel = fog_label(mut v, s, c, t, stamp)
-    let labels = if measurement(s) is .Some(span) && span.pixels != 0 {
+    let labels = if s.tool == .Measure && s.measure.start.is_some() {
+        draw_measure(mut v, s, c, t)
+    } else if measurement(s) is .Some(span) && span.pixels != 0 {
         ruler(mut v, s, c, t, span)
     } else { marker_labels(mut v,s,t,stamp) }
     let (_,light) = gmstyle.map_outline(s.theme)
@@ -331,14 +371,14 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
         let a = s.board.markers[i]
         let name = marker_caption(a)
         if labels[i].w > 0.0 {
-            caption(mut v,s.theme,labels[i],a.id,name,style,false)
+            caption(mut v,s.theme,labels[i],a.id,name,marker_accessible_caption(a),style,false)
         } else {
             let at = marker_position(s.board,t,i)
             if at.x < 0.0 || at.y < 0.0 || at.x >= camera.w || at.y >= camera.h { continue }
             let badge = badge_box(at,9.0)
             v.stack(a.id, anchored(badge)) { mut v =>
                 v.spacer("label",.Fixed { pt:badge.w },.Fixed { pt:badge.h })
-                v.describe_label(name)
+                v.describe_label(marker_accessible_caption(a))
             }
         }
     }

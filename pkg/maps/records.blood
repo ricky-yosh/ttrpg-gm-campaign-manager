@@ -11,6 +11,8 @@ pub struct MapRecord {
     pub originX: u64 = 0,
     pub originY: u64 = 0,
     pub gridSize: u64 = 1,
+    pub distancePerGrid: f64 = 0.0,
+    pub distanceUnit: str = "",
     pub snap: bool = false,
     pub fogWidth: u64 = 256,
     pub fogHeight: u64 = 256,
@@ -113,12 +115,32 @@ priv fn check_geometry(m: MapRecord) fails { contract.Problem } {
         m.fogWidth > 4096 || m.fogHeight > 4096 {
         fail limit()
     }
+    if !std.f64.is_finite(m.distancePerGrid) || m.distancePerGrid < 0.0 ||
+        (m.distancePerGrid == 0.0) != m.distanceUnit.is_empty() || m.distanceUnit != m.distanceUnit.trim() || m.distanceUnit.len() > 32 {
+        fail invalid()
+    }
     if !m.image.is_empty() {
         if m.image.len() != 64 { fail invalid() }
         for i in 0..64 {
             if !hex_digit(m.image.byte(i)) { fail invalid() }
         }
     }
+}
+
+priv fn distance_text(value: f64) -> str {
+    if !std.f64.is_finite(value) || value < 0.0 || value > 1000000000000000.0 { return "${value}" }
+    let distance = (value * 100.0 + 0.5).to_u64().to_f64() / 100.0
+    if distance == distance.to_u64().to_f64() {
+        return "${distance.to_u64()}"
+    }
+    "${distance}"
+}
+
+pub fn distance_label(m: MapRecord, pixels: f64) -> str {
+    if m.distancePerGrid <= 0.0 || m.distanceUnit.is_empty() || m.gridSize == 0 {
+        return "${distance_text(pixels)} px"
+    }
+    "${distance_text(pixels / m.gridSize.to_f64() * m.distancePerGrid)} ${m.distanceUnit}"
 }
 
 priv fn geometry(cache: Map<str, contract.Row>, id: str) -> MapRecord fails { contract.Problem } {
@@ -130,7 +152,7 @@ priv fn geometry(cache: Map<str, contract.Row>, id: str) -> MapRecord fails { co
 }
 
 priv fn pin_target(id: str) -> bool {
-    id.is_empty() || id.starts_with("npc:") || id.starts_with("faction:") ||
+    id.is_empty() || id.starts_with("map:") || id.starts_with("npc:") || id.starts_with("faction:") ||
         id.starts_with("location:") || id.starts_with("thread:") || id.starts_with("note:") ||
         id.starts_with("item:") || id.starts_with("session:") || id.starts_with("encounter:")
 }

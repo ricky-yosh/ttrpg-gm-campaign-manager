@@ -68,9 +68,10 @@ test "offline demo creation installs a playable private graph and refuses to rep
         let encounter = std.json.decode<model.Encounter>(demo_body(first, "encounter:bellwater-watch")?) catch {
             _ => fail corrupt()
         }
-        assert encounter.map == "map:bellwater-ford" && encounter.participants.len() == 2
+        assert encounter.map == "map:bellwater-ford" && encounter.participants.len() == 5
         assert encounter.visibility == "private"
-        assert encounter.participants[0].actor == "npc:orin-pike" && encounter.participants[0].token == "token:orin"
+        assert encounter.participants[0].actor == DEMO_NPC_COMPANION && encounter.participants[0].token.is_empty()
+        assert encounter.participants[1].actor == DEMO_NPC_MARA && encounter.participants[1].token == DEMO_TOKEN_MARA
         let sequence = std.json.decode<model.PuzzleSetup>(demo_body(first, "puzzlesetup:lantern-sequence")?) catch {
             _ => fail corrupt()
         }
@@ -90,6 +91,14 @@ test "offline demo creation installs a playable private graph and refuses to rep
         }
         assert !map.image.is_empty() && !map.publicImage && map.visibility == "private"
         assert map.publicLabel.is_empty() && map.publicDescription.is_empty()
+        assert map.snap && map.gridSize == 32 && maps.distance_label(map, 192.0) == "30 ft"
+        let fog = std.json.decode<maps.Fog>(demo_body(first, "fog:bellwater-ford")?) catch {
+            _ => fail corrupt()
+        }
+        assert fog.map == DEMO_MAP && fog.visibility == "private"
+        assert artwork.marker_uncovered(map, fog, maps.Point { x: 304, y: 272 })
+        assert artwork.marker_uncovered(map, fog, maps.Point { x: 464, y: 208 })
+        assert !artwork.marker_uncovered(map, fog, maps.Point { x: 528, y: 208 })
         let art = vault.read(path, map.image)?
         let source = artwork.inspect(art)?
         assert source.width == BELLWATER_WIDTH && source.height == BELLWATER_HEIGHT && source.channels == 4
@@ -102,14 +111,29 @@ test "offline demo creation installs a playable private graph and refuses to rep
         let orinToken = std.json.decode<maps.Token>(demo_body(first, "token:orin")?) catch {
             _ => fail corrupt()
         }
-        assert orinToken.map == "map:bellwater-ford" && orinToken.target == "npc:orin-pike" && orinToken.hidden
-        assert orinToken.visibility == "private" && orinToken.x < map.width && orinToken.y < map.height
+        assert orinToken.map == DEMO_INTERIOR && orinToken.target == "npc:orin-pike" && orinToken.hidden
+        let interior = std.json.decode<maps.MapRecord>(demo_body(first, DEMO_INTERIOR)?) catch { _ => fail corrupt() }
+        let floor = artwork.inspect(vault.read(path, interior.image)?)?
+        assert floor.width == interior.width && floor.height == interior.height && interior.image != map.image
+        assert !interior.publicImage && interior.visibility == "private" && maps.distance_label(interior, 64.0) == "10 ft"
+        assert orinToken.visibility == "private" && orinToken.x < interior.width && orinToken.y < interior.height
+        let entrance = std.json.decode<maps.Pin>(demo_body(first, "pin:tollhouse")?) catch { _ => fail corrupt() }
+        assert entrance.map == DEMO_MAP && entrance.target == DEMO_INTERIOR && entrance.hidden
+        for id in [DEMO_TOKEN_SENTINEL_WEST, DEMO_TOKEN_SENTINEL_EAST, DEMO_TOKEN_ADVERSARY] {
+            let token = std.json.decode<maps.Token>(demo_body(first, id)?) catch { _ => fail corrupt() }
+            assert token.map == DEMO_MAP && token.hidden == (id == DEMO_TOKEN_ADVERSARY)
+            assert !artwork.marker_uncovered(map, fog, maps.Point { x: token.x, y: token.y })
+            assert artwork.target_publishable(first.rows, token.target) == !token.hidden
+        }
         for row in first.rows.values_view() {
             if row.id.starts_with("npc:") || row.id.starts_with("session:") {
                 let prep = std.json.decode<model.Prep>(row.body) catch {
                     _ => fail corrupt()
                 }
-                assert prep.visibility == "private" && prep.publicLabel.is_empty() && prep.publicDescription.is_empty()
+                assert prep.visibility == "private" && prep.shared.is_empty() && prep.publicDescription.is_empty()
+                if row.id == DEMO_NPC_SENTINEL_WEST || row.id == DEMO_NPC_SENTINEL_EAST {
+                    assert prep.publicLabel == "Drowned Sentinel"
+                } else { assert prep.publicLabel.is_empty() }
             }
         }
 

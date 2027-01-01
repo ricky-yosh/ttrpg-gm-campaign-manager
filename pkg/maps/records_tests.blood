@@ -13,6 +13,24 @@ test "a small map and its concealed fog normalize with private defaults" {
     assert decode<MapRecord>(normalize(m)?)?.visibility == "private"
 }
 
+test "optional map measurement calibration preserves legacy maps and validates paired values" {
+    let legacy = decode<MapRecord>(r#"{"name":"Bridge","width":4,"height":4}"#)?
+    assert legacy.distancePerGrid == 0.0 && legacy.distanceUnit.is_empty()
+    assert distance_label(legacy, 12.0) == "12 px"
+    let calibrated = MapRecord { name: "Bridge", width: 4, height: 4, gridSize: 2,
+        distancePerGrid: 5.0, distanceUnit: "ft" }
+    validate(fixture(calibrated, Fog { map: "map:m" }))?
+    assert distance_label(calibrated, 4.0) == "10 ft"
+    assert distance_label(calibrated, 1.41421356) == "3.54 ft"
+    for bad in [
+        r#"{"name":"Bridge","width":4,"height":4,"distancePerGrid":5}"#,
+        r#"{"name":"Bridge","width":4,"height":4,"distanceUnit":"ft"}"#,
+        r#"{"name":"Bridge","width":4,"height":4,"distancePerGrid":-1,"distanceUnit":"ft"}"#,
+    ] {
+        assert (try validate(fixture(decode<MapRecord>(bad)?, Fog { map: "map:m" }))).is_err()
+    }
+}
+
 test "typed records retain optional caption and identify links by property" {
     let pin = Pin { map: "map:m", x: 1, y: 1, target: "location:l", visibility: "shared", shared: ["x", "y", "caption"] }
     let row = contract.Row { id: "pin:p", version: "4", body: std.json.encode(pin) }

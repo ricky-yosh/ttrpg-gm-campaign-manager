@@ -27,21 +27,24 @@ priv struct Measurement {
     start: maps.Point,
     end: maps.Point,
     pixels: u64,
+    length: f64,
 }
 
 priv fn measurement(s: State) -> Option<Measurement> {
-    if s.tool != .Move || !capturing(s) || s.marker != s.gesture.id { return .None }
+    if s.tool != .Move || !s.gesture.active || s.marker != s.gesture.id { return .None }
     let .Some(i) = find(s.board, s.gesture.id) else { return .None }
-    if s.board.markers[i].hidden { return .None }
+    if s.gesture.presenting && s.board.markers[i].hidden { return .None }
     let .Some(drag) = s.gesture.drag else { return .None }
     let .Some(end) = drag.ghost() else { return .None }
     let start = s.board.markers[i].point
     let dx = end.x.to_f64() - start.x.to_f64()
     let dy = end.y.to_f64() - start.y.to_f64()
-    .Some(Measurement { start, end, pixels: ((dx * dx + dy * dy).sqrt() + 0.5).to_u64() })
+    let length = (dx * dx + dy * dy).sqrt()
+    .Some(Measurement { start, end, length, pixels: (length + 0.5).to_u64() })
 }
 
 pub fn live_distance(s: State) -> Option<u64> {
+    if !capturing(s) { return .None }
     let .Some(span) = measurement(s) else { return .None }
     .Some(span.pixels)
 }

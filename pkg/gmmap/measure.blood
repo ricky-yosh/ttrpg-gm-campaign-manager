@@ -1,0 +1,128 @@
+namespace gmmap;
+
+priv const CONE_ANGLE: f64 = 60.0
+
+priv fn measure_guidance(s: State) -> str {
+    let calibrated = s.board.map.distancePerGrid > 0.0 && !s.board.map.distanceUnit.is_empty() && s.board.map.gridSize > 0
+    let scale = if calibrated { "Distances use the map scale." } else { "Set distance per grid in Map settings for calibrated units." }
+    match s.measure.kind {
+        .Line => "Drag to measure a line. $scale Escape clears the measurement."
+        .Radius => "Drag from the center to set a radius. $scale Escape clears the measurement."
+        .Cone => "Drag to aim a 60° cone. $scale Escape clears the measurement."
+    }
+}
+
+priv fn screen_point(t: Transform, p: maps.Sample) -> ui.canvas.Pt {
+    ui.canvas.Pt.new((t.x + p.x * t.scale).to_f32(), (t.y + p.y * t.scale).to_f32())
+}
+
+priv fn measure_text(s: State, span: f64) -> str {
+    let distance = maps.distance_label(s.board.map, span)
+    match s.measure.kind {
+        .Line => distance
+        .Radius => "Radius $distance"
+        .Cone => "Range $distance · Angle ${CONE_ANGLE.to_u64()}°"
+    }
+}
+
+priv fn measure_length(start: maps.Sample, end: maps.Sample) -> f64 {
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+priv fn measure_bounds(start: ui.canvas.Pt, end: ui.canvas.Pt, radius: f32) -> ui.Rect {
+    let left = std.f32.min(start.x, end.x) - radius
+    let top = std.f32.min(start.y, end.y) - radius
+    let right = std.f32.max(start.x, end.x) + radius
+    let bottom = std.f32.max(start.y, end.y) + radius
+    ui.Rect.new(left, top, right - left, bottom - top)
+}
+
+priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform) -> Vec<ui.Rect> {
+    let .Some(start) = s.measure.start else { return marker_labels(mut v, s, t, ui.Rect.zero()) }
+    let .Some(end) = s.measure.end else { return marker_labels(mut v, s, t, ui.Rect.zero()) }
+    let distance = measure_length(start, end)
+    if distance <= 0.0 { return marker_labels(mut v, s, t, ui.Rect.zero()) }
+    let from = screen_point(t, start)
+    let to = screen_point(t, end)
+    let radius = (distance * t.scale).to_f32()
+    let (ink, light) = gmstyle.map_outline(s.theme)
+    let size = ui.Size { w: s.camera.w, h: s.camera.h }
+    v.canvas_static("measure_preview", size) { mut brush =>
+        brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        match s.measure.kind {
+            .Line => {
+                brush.line(from, to, ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
+                brush.line(from, to, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+            }
+            .Radius => {
+                brush.arc(from, radius, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
+                brush.arc(from, radius, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+                brush.line(from, to, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+            }
+            .Cone => {
+                let angle = std.f64.atan2(end.y - start.y, end.x - start.x)
+                let half = (CONE_ANGLE * std.f64.PI / 360.0)
+                let left = ui.canvas.Pt.new((from.x.to_f64() + radius.to_f64() * std.f64.cos(angle - half)).to_f32(), (from.y.to_f64() + radius.to_f64() * std.f64.sin(angle - half)).to_f32())
+                let right = ui.canvas.Pt.new((from.x.to_f64() + radius.to_f64() * std.f64.cos(angle + half)).to_f32(), (from.y.to_f64() + radius.to_f64() * std.f64.sin(angle + half)).to_f32())
+                brush.line(from, left, ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
+                brush.line(from, right, ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
+                brush.arc(from, radius, (angle - half).to_f32(), (angle + half).to_f32(), ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
+                brush.line(from, left, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+                brush.line(from, right, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+                brush.arc(from, radius, (angle - half).to_f32(), (angle + half).to_f32(), ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+    v.decorative()
+    let path = measure_bounds(from, to, HIT_RADIUS.to_f32())
+    let text = measure_text(s, distance)
+    let font = gmstyle.appearance(s.theme, .Caption).font
+    let inset = gmstyle.space(.Group) * s.theme.scale
+    let width = v.measure_text(text, font) + 2.0 * inset
+    let anchor = ui.Rect.new(to.x, to.y, 0.0, 0.0)
+    let labels = marker_labels(mut v, s, t, path)
+    let at = callout_space(s, c, t, anchor, width, s.theme.control, labels)
+    if at.w == 0.0 { return labels }
+    let vertical = std.f32.max(0.0, (at.h - font.line_height) / 2.0)
+    let label = v.style(ui.Style { color: .Some(light), font, pad: ui.Insets.xy(inset, vertical) })
+    v.stack("measure_label", anchored(at)) { mut v =>
+        let radius = gmstyle.appearance(s.theme, .Active).radius
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius })
+        v.text_box("label", text, .Fixed { pt: at.w }, .Fixed { pt: at.h }, label)
+    }
+    v.decorative()
+    labels
+}
+
+priv fn measure_controls<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let box = ui.Box { gap: gmstyle.space(.Tight), align: .Center }
+    v.row("measure_shapes", box) { mut v =>
+        for (kind, label) in [(MeasureKind.Line, "Line"), (.Radius, "Radius"), (.Cone, "Cone")] {
+            gmstyle.action(mut v, s.theme, label, label, gmstyle.Control { role: .Tab, selected: s.measure.kind == kind }, send(.Shape(kind)))
+        }
+    }
+}
+
+priv fn measure_input(mut s: State, e: ui.InputEvent) {
+    let t = transform(s.camera, s.board.map)
+    let p = sample(t, e.x, e.y)
+    let inside_canvas = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
+    let inside_map = inside(s.board.map, p)
+    match e.kind {
+        .Down { button: .Left, .. } if inside_canvas && inside_map => {
+            s.measure.start = .Some(p)
+            s.measure.end = .Some(p)
+            s.measure.active = true
+        }
+        .Move if s.measure.active && inside_map => s.measure.end = .Some(p)
+        .Up { button: .Left } if s.measure.active && inside_canvas && inside_map => {
+            s.measure.end = .Some(p)
+            s.measure.active = false
+        }
+        .Up { button: .Left } if s.measure.active => s.measure = MeasureState { kind: s.measure.kind },
+        .Cancel | .Blur => s.measure = MeasureState { kind: s.measure.kind },
+        _ => ()
+    }
+}

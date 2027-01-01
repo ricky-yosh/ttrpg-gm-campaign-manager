@@ -7,6 +7,72 @@ priv fn conceal_input(kind: ui.InputKind, x: f32, y: f32) -> gmmap.Msg {
     })
 }
 
+priv fn conceal_key(key: ui.KeyIn) -> gmmap.Msg {
+    conceal_input(.Key { key, repeat: false }, 0.0, 0.0)
+}
+
+priv fn outside_conceal_scope(cells: str, step: str) fails { contract.Problem } {
+    let s = arranged()?
+    s.tab = .Map
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    s.hosts.dispatch = ticket(s, 1, s.active)
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "1",
+        body: r#"{"name":"Bridge","width":8,"height":8,"fogWidth":4,"fogHeight":4}"# })
+    s.c.cache.rows.insert("fog:f", contract.Row { id: "fog:f", version: "1",
+        body: std.json.encode(maps.Fog { map: "map:m", cells: cells.clone() }) })
+    let height = 260.0 + 4.0 * layout_theme(s).control
+    gmmap.resize(mut s.board, 560.0, height)
+    gmmap.refresh(mut s.board, s.c, s.ctx)
+    s.table.current = frame_test()
+    s.table.current.liveScope = std.json.encode(presenter.LiveScope {
+        map: "map:m", reveal: true, bounds: [[2, 2, 3]],
+    })
+    let original = s.table.current.clone()
+    let rows = s.c.cache.rows.clone()
+    if step == "radius" {
+        assert gmmap.update(mut s.board, mut s.c, s.ctx, .Radius(true))? is .None
+    }
+    arm(mut s, "conceal")?
+    let keys = step == "key"
+    let down = conceal_input(.Down { button: .Left, clicks: 1 }, 280.0, 130.0)
+    let up = conceal_input(.Up { button: .Left }, 377.5, 162.5)
+    if step == "radius" || step == "up" {
+        s.table.current.liveScope = std.json.encode(presenter.LiveScope { map: "map:m", reveal: true })
+    }
+    assert live_input(mut s, if keys { conceal_key(.Space) } else { down })?
+    if step == "radius" {
+        assert !gmmap.capturing(s.board) && s.table.motion.tool.is_empty() && stream(mut s).is_none()
+        assert s.notice.contains("reviewed") && s.c.cache.rows == rows && s.ordinary.is_none()
+        return
+    }
+    assert gmmap.capturing(s.board) && s.table.motion.packet is .Some(p) && p.x == 4.0 && p.y == 4.0
+    let .Some(request) = stream(mut s) else { fail mismatch() }
+    assert request.method == "presenter.live.begin"
+    s.table.current.gesture = original.sequence + 1
+    if keys {
+        assert live_input(mut s, conceal_key(.Right))?
+    } else {
+        assert live_input(mut s, conceal_input(.Move, 312.5, 162.5))?
+        assert stream(mut s) is .Some(r) && r.method == "presenter.live.sample"
+        assert live_input(mut s, conceal_input(.Move, 313.0, 163.0))?
+        assert s.table.motion.queue.len() == 1
+        assert live_input(mut s, if step == "up" { up.clone() } else { conceal_input(.Move, 377.5, 162.5) })?
+    }
+    assert !gmmap.capturing(s.board) && s.table.motion.cancelled && s.table.motion.queue.is_empty()
+    assert s.notice.contains("reviewed")
+    assert live_input(mut s, if keys { conceal_key(.Enter) } else { up })?
+    let .Some(fence) = stream(mut s) else { fail mismatch() }
+    assert fence.method == "presenter.live.cancel" && stream(mut s).is_none()
+    let result = original.clone()
+    result.sequence += 2
+    s.ctrl.port = .Table
+    response(mut s, gmview.Reply { method: fence.method, value: std.json.encode(result) }, 50)?
+    assert s.notice == "Outside the reviewed area. Live conceal cancelled."
+    assert s.table.current.live == original.live && s.table.current.frame == original.frame
+    assert s.c.cache.rows == rows && s.ordinary.is_none() && !s.writing && !release_busy(s)
+}
+
 test "J3-V.4 approved live conceal starts the same reviewed and bounded gesture" {
     let s = arranged()?
     s.tab = .Map
@@ -33,4 +99,10 @@ test "J3-V.4 approved live conceal starts the same reviewed and bounded gesture"
     assert packet.x == 4.0 && packet.y == 4.0 && gmmap.capturing(s.board)
     let .Some(request) = stream(mut s) else { fail mismatch() }
     assert request.method == "presenter.live.begin"
+}
+
+test "J3-V.4 held Conceal fences a step, drag or Up outside reviewed cells, even on already open fog" {
+    for cells in ["0000", "ffff"] {
+        for step in ["key", "drag", "up", "radius"] { outside_conceal_scope(cells, step)? }
+    }
 }

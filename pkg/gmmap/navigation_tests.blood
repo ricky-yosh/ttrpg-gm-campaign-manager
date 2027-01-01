@@ -1,0 +1,110 @@
+namespace gmmap;
+
+priv fn navigation_event(kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods) -> ui.InputEvent {
+    ui.InputEvent {
+        kind: kind.clone(), x, y, rect: ui.Rect.new(0.0, 0.0, 560.0, 260.0), mods, time_ns: 0,
+    }
+}
+
+test "modifier wheel zoom preserves the map point under the pointer and plain wheel pans" {
+    let f = watermill()?
+    let point = maps.Sample { x: 144.0, y: 61.0 }
+    let before = transform(f.s.camera, f.s.board.map)
+    let screenX = before.x + point.x * before.scale
+    let screenY = before.y + point.y * before.scale
+    let zoom = navigation_event(.Wheel { dx: 0.0, dy: -80.0, precise: true },
+        screenX.to_f32(), screenY.to_f32(), ui.Mods { ctrl: true })
+    assert update(mut f.s, mut f.c, f.ctx, .Input(zoom))? is .None
+    let after = transform(f.s.camera, f.s.board.map)
+    let anchored = sample(after, screenX.to_f32(), screenY.to_f32())
+    assert std.f64.abs(anchored.x - point.x) < 0.001
+    assert std.f64.abs(anchored.y - point.y) < 0.001
+    let prior = f.s.camera
+    let scroll = navigation_event(.Wheel { dx: 12.0, dy: 9.0, precise: true }, 280.0, 130.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(scroll))? is .None
+    assert f.s.camera != prior
+}
+
+test "Space drag pans after four points and key release restores map tool input" {
+    let f = watermill()?
+    zoom(mut f.s, true)
+    let start = navigation_event(.Key { key: .Space, repeat: false }, 0.0, 0.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(start))? is .None
+    assert f.s.spaceHeld
+    let down = navigation_event(.Down { button: .Left, clicks: 1 }, 280.0, 130.0, ui.Mods {})
+    let small = navigation_event(.Move, 283.0, 132.0, ui.Mods {})
+    let drag = navigation_event(.Move, 286.0, 134.0, ui.Mods {})
+    let up = navigation_event(.Up { button: .Left }, 286.0, 134.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(down))? is .None
+    let before = f.s.camera
+    assert update(mut f.s, mut f.c, f.ctx, .Input(small))? is .None
+    assert f.s.camera == before && f.s.gesture.navigation
+    assert update(mut f.s, mut f.c, f.ctx, .Input(drag))? is .None
+    assert f.s.camera != before && f.s.gesture.moved
+    assert update(mut f.s, mut f.c, f.ctx, .Input(up))? is .None
+    assert !f.s.gesture.active
+    let released = navigation_event(.KeyUp { key: .Space }, 0.0, 0.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(released))? is .None
+    assert !f.s.spaceHeld
+}
+
+test "Space without a pointer drag keeps the existing keyboard gesture" {
+    let f = watermill()?
+    let down = navigation_event(.Key { key: .Space, repeat: false }, 0.0, 0.0, ui.Mods {})
+    let up = navigation_event(.KeyUp { key: .Space }, 0.0, 0.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(down))? is .None
+    assert !f.s.gesture.active && f.s.spaceHeld
+    assert update(mut f.s, mut f.c, f.ctx, .Input(up))? is .None
+    assert f.s.gesture.active && f.s.gesture.keyboard && !f.s.spaceHeld
+    cancel(mut f.s)
+}
+
+test "Space release after blur cannot start a gesture and auxiliary tools keep their mode" {
+    let f = fixture()?
+    let down = navigation_event(.Key { key: .Space, repeat: false }, 0.0, 0.0, ui.Mods {})
+    let up = navigation_event(.KeyUp { key: .Space }, 0.0, 0.0, ui.Mods {})
+    let blur = navigation_event(.Blur, 0.0, 0.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(down.clone()))? is .None
+    assert update(mut f.s, mut f.c, f.ctx, .Input(blur))? is .None
+    assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
+    assert !f.s.spaceHeld && !f.s.gesture.active
+    for tool in [Tool.Add, .Measure] {
+        f.s.tool = tool
+        assert update(mut f.s, mut f.c, f.ctx, .Input(down.clone()))? is .None
+        assert f.s.spaceHeld && !f.s.gesture.active
+        assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
+        assert f.s.tool == tool && !f.s.spaceHeld && !f.s.gesture.active
+        assert update(mut f.s, mut f.c, f.ctx, .Input(down.clone()))? is .None
+        let dragDown = navigation_event(.Down { button: .Left, clicks: 1 }, 180.0, 80.0, ui.Mods {})
+        let dragMove = navigation_event(.Move, 188.0, 86.0, ui.Mods {})
+        let dragUp = navigation_event(.Up { button: .Left }, 188.0, 86.0, ui.Mods {})
+        assert update(mut f.s, mut f.c, f.ctx, .Input(dragDown))? is .None
+        assert update(mut f.s, mut f.c, f.ctx, .Input(dragMove))? is .None
+        assert f.s.gesture.navigation && f.s.gesture.moved
+        assert update(mut f.s, mut f.c, f.ctx, .Input(dragUp))? is .None
+        assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
+        assert f.s.tool == tool && !f.s.gesture.active
+    }
+}
+
+test "Move marker click stays a click until pointer motion reaches four points" {
+    let f = fixture()?
+    let token = "token:t"
+    let .Some(index) = find(f.s.board, token) else { fail invalid() }
+    let original = f.s.board.markers[index].point
+    let down = navigation_event(.Down { button: .Left, clicks: 1 }, 182.5, 32.5, ui.Mods {})
+    let small = navigation_event(.Move, 185.4, 34.0, ui.Mods {})
+    let upSmall = navigation_event(.Up { button: .Left }, 185.4, 34.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(down.clone()))? is .None
+    assert update(mut f.s, mut f.c, f.ctx, .Input(small))? is .None
+    assert !f.s.gesture.moved
+    assert update(mut f.s, mut f.c, f.ctx, .Input(upSmall))? is .None
+    assert !f.s.gesture.active && f.s.board.markers[index].point == original
+    let dragStart = navigation_event(.Down { button: .Left, clicks: 1 }, 182.5, 32.5, ui.Mods {})
+    let dragMove = navigation_event(.Move, 218.0, 68.0, ui.Mods {})
+    let dragEnd = navigation_event(.Up { button: .Left }, 218.0, 68.0, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(dragStart))? is .None
+    assert update(mut f.s, mut f.c, f.ctx, .Input(dragMove))? is .None
+    assert f.s.gesture.moved
+    assert update(mut f.s, mut f.c, f.ctx, .Input(dragEnd))? is .Call { method: "token.move", .. }
+}

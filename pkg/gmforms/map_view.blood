@@ -10,6 +10,15 @@ priv fn map_requirement(f: Form) -> str {
         if (size && n == 0) || n > (if fog { 4096 } else { 1048576 }) { return "Check $key" }
     }
     if !marker(f) {
+        let distanceText = value(f, "distancePerGrid").trim()
+        let unit = value(f, "distanceUnit").trim()
+        let distance = if distanceText.is_empty() { 0.0 } else {
+            std.num.parse_f64(distanceText) catch { std.Malformed { .. } => return "Check distance per grid square" }
+        }
+        if !std.f64.is_finite(distance) || distance < 0.0 ||
+            (distance > 0.0 && unit.is_empty()) || (distance == 0.0 && !unit.is_empty()) || unit.len() > 32 {
+            return "Check map measurement"
+        }
         if (contract.version(value(f, "originX")) ?? 0) >= (contract.version(value(f, "width")) ?? 0) ||
             (contract.version(value(f, "originY")) ?? 0) >= (contract.version(value(f, "height")) ?? 0) {
             return "Origin outside map"
@@ -30,6 +39,9 @@ priv fn map_details<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         gmstyle.text(mut v, s.theme, "review", "Publishing still requires review in the GM window.", .Status)
     }
     input(s, "gridSize", "Grid spacing", mut v, send)
+    input(s, "distancePerGrid", "Distance per grid square", mut v, send)
+    input(s, "distanceUnit", "Distance unit", mut v, send)
+    gmstyle.text(mut v, s.theme, "measurement", "Leave distance blank to show ruler measurements in pixels.", .Status)
     input(s, "originX", "Grid origin X", mut v, send)
     input(s, "originY", "Grid origin Y", mut v, send)
     setting(s, "snap", "Snap token moves to grid centers", f.snap, mut v, send(.Snap(!f.snap)))

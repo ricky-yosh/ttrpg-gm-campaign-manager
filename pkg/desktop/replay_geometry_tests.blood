@@ -228,6 +228,33 @@ test "J2-L.8 Back revalidates the original board, the selected marker and curren
     }
 }
 
+test "J2-L.8 linked map navigation restores each camera and selected marker in Back order" {
+    let s = activity_document(1760.0, 8)?
+    for id in ["map:n", "map:o"] {
+        s.c.cache.rows.insert(id.clone(), contract.Row { id:id.clone(), version:"1",
+            body:std.json.encode(maps.MapRecord { name:id.clone(), width:64, height:64 }) })
+    }
+    s.c.cache.rows.insert("pin:n", contract.Row { id:"pin:n", version:"1",
+        body:std.json.encode(maps.Pin { map:"map:n", x:8, y:9, label:"Door" }) })
+    let cmds = ui.Cmds.new<Msg>()
+    gmmap.select(mut s.board, s.c, "map:m")?
+    navigate(mut s, .Map)
+    refresh(mut s)
+    update(mut s, .Board(.Marker(true)), mut cmds)?
+    update(mut s, .Board(.Zoom(true)), mut cmds)?
+    let origin = gmmap.bookmark(s.board)
+    show_map(mut s, .Map, "map:n")?
+    update(mut s, .Board(.Marker(true)), mut cmds)?
+    update(mut s, .Board(.Zoom(true)), mut cmds)?
+    let middle = gmmap.bookmark(s.board)
+    show_map(mut s, .Map, "map:o")?
+    assert s.ctx.map == "map:o" && s.back.is_some()
+    update(mut s, .Back, mut cmds)?
+    assert s.ctx.map == "map:n" && gmmap.bookmark(s.board) == middle && s.back.is_some()
+    update(mut s, .Back, mut cmds)?
+    assert s.ctx.map == "map:m" && gmmap.bookmark(s.board) == origin && s.back.is_none()
+}
+
 test "J2-L.8 adjacent replay captions leave the current Mill readable at 1380 pt" {
     provide { ui.WindowHost } {
         let s = replay_fixture()?

@@ -1,0 +1,40 @@
+namespace gmmap;
+
+priv fn add_interior_fixture(mut f: Fixture) {
+    put(mut f.c.cache.rows, "map:inside", maps.MapRecord { name: "Mill Interior", width: 8, height: 8 })
+    put(mut f.c.cache.rows, "location:mill", model.Prep { name: "Mill", links: ["map:inside"] })
+    let group = structure.Group {
+        id: "mill", asset: "asset:mill", sourceVersion: "1", width: 8, height: 8, x: 2, y: 3,
+        parts: [structure.Piece { id: "entry", kind: "door", x: 1, y: 2, width: 2, height: 1, color: "443311" }],
+        halls: Map.new(),
+    }
+    let halls = Map.new<str, str>()
+    halls.insert("entry", "location:mill")
+    let linked = structure.Group {
+        id: group.id, asset: group.asset, sourceVersion: group.sourceVersion, width: group.width,
+        height: group.height, x: group.x, y: group.y, parts: group.parts, halls,
+    }
+    let groups = Map.new<str, structure.Group>()
+    groups.insert("mill", linked)
+    put(mut f.c.cache.rows, "scene:m", structure.Scene { map: "map:m", groups })
+}
+
+test "double click opens a linked interior only on its linked door" {
+    let f = fixture()?
+    add_interior_fixture(mut f)
+    assert open_interior(f.s, f.c, maps.Sample { x: 3.5, y: 5.5 }) is .ShowMap("map:inside")
+    assert open_interior(f.s, f.c, maps.Sample { x: 2.5, y: 5.5 }) is .None
+    assert open_interior(f.s, f.c, maps.Sample { x: 8.0, y: 8.0 }) is .None
+}
+
+test "linked interior requires one live destination map" {
+    let f = fixture()?
+    add_interior_fixture(mut f)
+    put(mut f.c.cache.rows, "map:annex", maps.MapRecord { name: "Annex", width: 8, height: 8 })
+    put(mut f.c.cache.rows, "location:mill", model.Prep { name: "Mill", links: ["map:inside", "map:annex"] })
+    assert open_interior(f.s, f.c, maps.Sample { x: 3.5, y: 5.5 }) is .None
+    put(mut f.c.cache.rows, "location:mill", model.Prep { name: "Mill", links: ["map:inside"] })
+    put(mut f.c.cache.rows, "map:inside", maps.MapRecord { name: "Mill Interior", width: 8, height: 8 })
+    f.c.shielded = true
+    assert open_interior(f.s, f.c, maps.Sample { x: 3.5, y: 5.5 }) is .None
+}

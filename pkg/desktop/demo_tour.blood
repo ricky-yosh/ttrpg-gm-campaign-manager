@@ -1,10 +1,10 @@
 namespace desktop;
 
 @derive(Copy, std.Eq)
-priv enum TourStep { Session, Npc, Map, Presenter }
+priv enum TourStep { Session, Npc, MapNavigate, MapPlace, MapFog, MapMeasure, MapEntrance, Presenter }
 
 @derive(Copy, std.Eq)
-priv enum TourAnchor { Records, SessionLink, MapMove, Presenter }
+priv enum TourAnchor { Records, SessionLink, MapMove, MapAdd, MapReveal, MapMeasure, MapCanvas, Presenter }
 
 @derive(Copy, std.Eq)
 priv enum TourAction { Start, Back, Next, Skip, Restart }
@@ -32,7 +32,11 @@ priv fn tour_anchor(s: DemoTour) -> TourAnchor {
     match s.step {
         .Session => .Records
         .Npc => .SessionLink
-        .Map => .MapMove
+        .MapNavigate => .MapMove
+        .MapPlace => .MapAdd
+        .MapFog => .MapReveal
+        .MapMeasure => .MapMeasure
+        .MapEntrance => .MapCanvas
         .Presenter => .Presenter
     }
 }
@@ -51,15 +55,23 @@ priv fn tour_action(mut s: DemoTour, move action: TourAction, campaign: str, epo
             s.step = match s.step {
                 .Session => .Session
                 .Npc => .Session
-                .Map => .Npc
-                .Presenter => .Map
+                .MapNavigate => .Npc
+                .MapPlace => .MapNavigate
+                .MapFog => .MapPlace
+                .MapMeasure => .MapFog
+                .MapEntrance => .MapMeasure
+                .Presenter => .MapEntrance
             }
         }
         .Next if s.active => {
             match s.step {
                 .Session => s.step = .Npc
-                .Npc => s.step = .Map
-                .Map => s.step = .Presenter
+                .Npc => s.step = .MapNavigate
+                .MapNavigate => s.step = .MapPlace
+                .MapPlace => s.step = .MapFog
+                .MapFog => s.step = .MapMeasure
+                .MapMeasure => s.step = .MapEntrance
+                .MapEntrance => s.step = .Presenter
                 .Presenter => { s.active = false; s.finished = true }
             }
         }
@@ -113,8 +125,12 @@ priv fn step_title(step: TourStep) -> str {
     match step {
         .Session => "1 · The Bell Below"
         .Npc => "2 · Inspect a linked NPC"
-        .Map => "3 · Try a private map edit"
-        .Presenter => "4 · Review before showing"
+        .MapNavigate => "3 · Move around the map"
+        .MapPlace => "4 · Place a companion"
+        .MapFog => "5 · Reveal the route"
+        .MapMeasure => "6 · Measure distance and area"
+        .MapEntrance => "7 · Enter the Tollhouse"
+        .Presenter => "8 · Review before showing"
     }
 }
 
@@ -123,14 +139,22 @@ priv fn step_detail(tour: DemoTour) -> str {
         return match tour.step {
             .Session => "Read the opening scene. When you’re ready, choose Mara Vale under Linked records."
             .Npc => "Mara knows the first half of the verse. Read her clue, then go back to the session."
-            .Map => "Choose Move, then drag Mara to the other bank. The edit stays in your private map."
-            .Presenter => "The player window opens blank. Review Up Next here before you choose Show to Players."
+            .MapNavigate => "Space-drag to pan. Hold Ctrl or Command while scrolling to zoom. Snap to grid stays available in the map tools."
+            .MapPlace => "Choose Add token, click beside Mara, then select Lyra Reed and save. Return to Maps to continue."
+            .MapFog => "Choose Reveal and brush a route toward the Tollhouse. The change stays private until you explicitly stage and show it."
+            .MapMeasure => "Choose Measure, then Line. Drag six squares east from Mara for 30 ft. Try a 10 ft Radius, then aim a Cone at both sentinels."
+            .MapEntrance => "Double-click Orin to hear the rest of the verse. Open the lock and lantern pins for clues. Use Back on the map to return to the ford."
+            .Presenter => "Review Up Next here before Show to Players. If a display is running, Pause holds its last confirmed frame. The tour never starts or publishes a display."
         }
     }
     match tour.step {
         .Session => "In Records, open The Bell Below. Follow the links to meet the people at the ford."
         .Npc => "Follow Mara Vale from The Bell Below. Use Back to return to the session."
-        .Map => "Open Bellwater Ford in Maps. Look for Mara on the riverbank."
+        .MapNavigate => "Open Bellwater Ford in Maps. Look for Mara on the riverbank."
+        .MapPlace => "Place Lyra Reed beside Mara with Add token."
+        .MapFog => "Choose Reveal to show the route toward the Tollhouse in your private map."
+        .MapMeasure => "Choose Measure to compare distances and areas."
+        .MapEntrance => "On Bellwater Ford, choose Move. Double-click the Tollhouse entrance pin on the east porch."
         .Presenter => "Open Presenter to see what players can see. The tour never starts a display or publishes a frame."
     }
 }
@@ -139,7 +163,7 @@ priv fn step_location(step: TourStep) -> str {
     match step {
         .Session => "Records"
         .Npc => "The Bell Below in Records"
-        .Map => "Maps"
+        .MapNavigate | .MapPlace | .MapFog | .MapMeasure | .MapEntrance => "Maps"
         .Presenter => "Presenter"
     }
 }
@@ -181,6 +205,7 @@ priv fn draw_tour<M>(s: DemoTour, campaign: str, epoch: str, hidden: bool, ancho
 priv const GUIDE_SESSION: str = "session:the-bell-below"
 priv const GUIDE_NPC: str = "npc:mara-vale"
 priv const GUIDE_MAP: str = "map:bellwater-ford"
+priv const GUIDE_INTERIOR: str = "map:tollhouse"
 
 priv fn identify_demo(mut s: State, root: str) needs { std.os.Libc, vault.Native } {
     for id in [GUIDE_SESSION, GUIDE_NPC, GUIDE_MAP] {
@@ -216,7 +241,8 @@ priv fn tour_destination_open(s: State) -> bool {
     match s.tour.step {
         .Session => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
         .Npc => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC
-        .Map => s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP
+        .MapNavigate | .MapPlace | .MapFog | .MapMeasure => s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP
+        .MapEntrance => s.tab == .Map && gmmap.selected(s.board) == GUIDE_INTERIOR
         .Presenter => s.tab == .Table
     }
 }
@@ -230,6 +256,22 @@ priv fn tour_step_id(s: State, action: str) -> ui.Id {
     let t = layout_theme(s)
     let rect = tour_placement(s.tour.target, ui.Rect.new(0.0, 0.0, frame.w, frame.h), t.scale)
     tour_card().child(if rect.w < 288.0 * t.scale { "stacked-actions" } else { "actions" }).child(action)
+}
+
+priv fn map_tool_anchor(s: State, scene: ui.Scene<Msg>, tool: str) -> ui.Id {
+    let map = layout_parent(s.active).child("workspace").child("map").child("panel")
+    if tool == "Measure" {
+        let line = map.child("notice").child("card").child("measure_shapes").child("Line")
+        if scene.control(line).is_some() { return line }
+    }
+    let dock = map.child("dock").child("tools")
+    let compact = map.child("tools")
+    for id in [dock.child(tool).child("action"), compact.child(tool),
+        map.child("inspector").child("options").child(tool), map.child("options").child(tool),
+        dock.child("more"), compact.child("more")] {
+        if scene.control(id).is_some() { return id }
+    }
+    ui.Id.none()
 }
 
 priv fn advance_tour(mut s: State, action: TourAction, mut cmds: ui.Cmds<Msg>) {
@@ -271,13 +313,28 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
             }
             ui.Id.none()
         }
-        .MapMove => {
+        .MapMove | .MapAdd | .MapReveal | .MapMeasure => {
             if s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP {
-                let map = workspace.child("map").child("panel")
-                let moveTool = map.child("dock").child("tools").child("Move").child("action")
-                if scene.control(moveTool).is_some() { return moveTool }
-                let compact = map.child("tools").child("Move")
-                if scene.control(compact).is_some() { return compact }
+                let tool = match tour_anchor(s.tour) {
+                    .MapMove => "Move"
+                    .MapAdd => "Add token"
+                    .MapReveal => "Reveal"
+                    .MapMeasure => "Measure"
+                    _ => "Move"
+                }
+                let target = map_tool_anchor(s, scene, tool)
+                if !target.is_none() { return target }
+            }
+            sidebar.child("Maps").child("action")
+        }
+        .MapCanvas => {
+            let selected = gmmap.selected(s.board)
+            if s.tab == .Map && (selected == GUIDE_MAP || selected == GUIDE_INTERIOR) {
+                let canvas = workspace.child("map").child("panel").child("canvas")
+                let marker = if selected == GUIDE_MAP { "pin:tollhouse" } else { "token:orin" }
+                let pin = canvas.child("figures").child(marker).child("label")
+                if scene.rect_of(pin).is_some() { return pin }
+                return map_tool_anchor(s, scene, "Move")
             }
             sidebar.child("Maps").child("action")
         }

@@ -1,0 +1,35 @@
+namespace desktop;
+
+priv fn placement_desktop() -> State fails { contract.Problem } {
+    let s = editor_pair()?
+    s.safe = true
+    s.c.cache.rows.insert("npc:mara", contract.Row { id: "npc:mara", version: "1",
+        body: std.json.encode(model.Prep { name: "Mara" }) })
+    let board = gmlayout.editors(s.layout)[1]
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Select(board), mut cmds)
+    refresh(mut s)
+    s.hosts.dispatch = ticket(s, 1, board)
+    assert s.active == board && s.tab == .Map && gmmap.selected(s.board) == "map:m"
+    s
+}
+
+test "PlaceToken opens the private NPC chooser in the map editor" {
+    let s = placement_desktop()?
+    let cmds = ui.Cmds.new<Msg>()
+    act(mut s, .Map, gmview.Effect.PlaceToken { map: "map:m", x: 17, y: 23 }, mut cmds)?
+    assert s.tab == .Records && s.active == gmlayout.editors(s.layout)[1]
+    let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .Open("npc:mara"))?
+    assert gmforms.selected(s.forms).starts_with("token:")
+    let .Save(edit) = gmforms.update(mut s.forms, mut s.c, s.ctx, .SaveGroup)? else { fail mismatch() }
+    assert edit.rows.len() == 1 && edit.rows[0].id == gmforms.selected(s.forms)
+    assert edit.expected.get("map:m")? == "1" && edit.expected.get("npc:mara")? == "1"
+}
+
+test "PlaceToken is rejected outside the trusted active map pane" {
+    let s = placement_desktop()?
+    let cmds = ui.Cmds.new<Msg>()
+    let .Err(problem) = try act(mut s, .Records, gmview.Effect.PlaceToken { map: "map:m", x: 1, y: 1 }, mut cmds)
+        else { fail mismatch() }
+    assert problem.kind == "access.denied" && s.tab == .Map && s.c.drafts.is_empty()
+}

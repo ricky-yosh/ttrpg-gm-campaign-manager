@@ -1,0 +1,77 @@
+namespace gmmap;
+
+priv fn measure_event(kind: ui.InputKind, x: f32, y: f32) -> ui.InputEvent {
+    ui.InputEvent { kind: kind.clone(), x, y, rect: ui.Rect.new(0.0, 0.0, 560.0, 260.0), mods: ui.Mods {}, time_ns: 0 }
+}
+
+test "measurement lengths use map coordinates and calibrated distances" {
+    let start = maps.Sample { x: 4.0, y: 7.0 }
+    let end = maps.Sample { x: 7.0, y: 11.0 }
+    assert measure_length(start, end) == 5.0
+    let map = maps.MapRecord { name: "Test", width: 100, height: 100, gridSize: 5, distancePerGrid: 30.0, distanceUnit: "ft" }
+    assert maps.distance_label(map, measure_length(start, end)) == "30 ft"
+}
+
+test "measurement pointer preview stays private and cancels without a map edit" {
+    let s = open()
+    s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260 }
+    s.measure = MeasureState { kind: .Radius }
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 40.0, 50.0))
+    assert s.measure.active
+    let .Some(start) = s.measure.start else { fail invalid() }
+    assert start.x == 40.0 && start.y == 50.0
+    measure_input(mut s, measure_event(.Move, 70.0, 90.0))
+    let .Some(end) = s.measure.end else { fail invalid() }
+    assert end.x == 70.0 && end.y == 90.0
+    measure_input(mut s, measure_event(.Up { button: .Left }, 70.0, 90.0))
+    assert !s.measure.active && s.measure.kind == .Radius
+    assert s.board.revision == 0 && s.board.parts.is_empty() && s.board.markers.is_empty()
+    measure_input(mut s, measure_event(.Cancel, 0.0, 0.0))
+    assert s.measure.start.is_none() && s.measure.end.is_none()
+    assert s.board.revision == 0
+}
+
+test "temporary canvas modes keep camera shortcuts and never publish or edit on Escape" {
+    for tool in [Tool.Measure, .Add] {
+        let f = fixture()?
+        choose(mut f.s, tool)
+        zoom(mut f.s, true)
+        assert f.s.camera.zoom > 1.0
+        let home = measure_event(.Key { key: .Home, repeat: false }, 0.0, 0.0)
+        assert update(mut f.s, mut f.c, f.ctx, .Input(home))? is .None
+        assert f.s.tool == tool && f.s.camera.zoom == 1.0
+        let escape = measure_event(.Key { key: .Escape, repeat: false }, 0.0, 0.0)
+        assert update(mut f.s, mut f.c, f.ctx, .Input(escape))? is .None
+        assert f.s.tool == .Move && f.c.drafts.is_empty() && f.c.cache.cursor == 1
+    }
+}
+
+test "Add token requests a private character at the snapped drop point" {
+    let f = fixture()?
+    choose(mut f.s, .Add)
+    let down = measure_event(.Down { button: .Left, clicks: 1 }, 247.5, 97.5)
+    let .PlaceToken { map, x, y } = update(mut f.s, mut f.c, f.ctx, .Input(down))? else { fail invalid() }
+    assert map == "map:m" && x == 3 && y == 3 && f.s.tool == .Move
+    assert f.c.drafts.is_empty() && f.c.cache.cursor == 1
+}
+
+test "the floating ruler aims a private cone and clears it with Escape" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), 1100.0, 760.0)
+    let root = ui.key("panel")
+    let preview = root.child("canvas").child("figures").child("measure_preview")
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    press_control(mut scene, mut f, root.child("dock").child("tools").child("Measure").child("action"))?
+    press_control(mut scene, mut f, root.child("notice").child("card").child("measure_shapes").child("Cone"))?
+    assert f.s.tool == .Measure && f.s.measure.kind == .Cone
+    event(mut scene, mut f, .Down { x: 480.0, y: 320.0 })
+    event(mut scene, mut f, .Move { x: 620.0, y: 480.0 })
+    event(mut scene, mut f, .Up { x: 620.0, y: 480.0 })
+    assert scene.rect_of(preview).is_some()
+    event(mut scene, mut f, .Key { key: .Escape })
+    assert scene.rect_of(preview).is_none() && f.calls.is_empty() && f.errors.is_empty()
+}

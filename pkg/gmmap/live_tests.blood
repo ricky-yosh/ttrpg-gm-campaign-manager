@@ -85,7 +85,7 @@ test "fractional pan never expands a Live viewing restriction into a clipped fog
     assert live_bounds(f.s, f.c).is_empty()
 }
 
-test "J3-V.1 a held authorized move alone draws its distance beside the private ghost" {
+test "J3-V.1 private and approved drags both measure but only approved moves expose live distance" {
     let f = fixture()?
     let token = "token:t"
     let .Some(i) = find(f.s.board, token) else { fail invalid() }
@@ -122,7 +122,8 @@ test "J3-V.1 a held authorized move alone draws its distance beside the private 
     event(mut scene, mut f, .Down { x: 182.5, y: canvas.y + 32.5 })
     event(mut scene, mut f, .Move { x, y })
     assert f.s.gesture.active && f.s.gesture.drag.is_some() && !capturing(f.s)
-    assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
+    assert scene.rect_of(line).is_some() && scene.rect_of(label).is_some()
+    assert live_distance(f.s).is_none()
     assert f.calls.is_empty() && f.errors.is_empty()
 }
 
