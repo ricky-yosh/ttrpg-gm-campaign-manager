@@ -31,4 +31,12 @@ test "keyboard Notes help yields to pointer hover over Puzzles" {
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.focused() == notes && scene.rect_of(card).is_some()
     assert !s.hint.label.contains("Notes")
+    scene.input_with(mut s, .Move { x: 1.0, y: 1.0 }, command_view, command_input)
+    let _ = hint_feedback(mut s, scene, true, 930)
+    let _ = hint_feedback(mut s, scene, true, 1500)
+    assert s.hint.target.is_none() && s.hint.label.is_empty()
+    scene.input_with(mut s, .Focus(puzzles), command_view, command_input)
+    let _ = hint_feedback(mut s, scene, true, 1510)
+    let _ = hint_feedback(mut s, scene, true, 1960)
+    assert s.hint.target == puzzles && s.hint.label.contains("Puzzles")
 }

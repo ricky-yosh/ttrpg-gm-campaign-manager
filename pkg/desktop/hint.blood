@@ -12,6 +12,9 @@ priv fn hint_target(s: State, id: ui.Id) -> bool {
         if id == side.child(name).child("action") { return true }
     }
     let history = root.child("toolbar").child("identity")
+    if id == history.child("workspace-create").child("action") ||
+        id == root.child("toolbar").child("workspace-create").child("action") ||
+        id == root.child("arrangement").child("workspaces").child("navigation").child("create").child("action") { return true }
     if id == history.child("undo").child("action") || id == history.child("redo").child("action") { return true }
     let heading = root.child("arrangement").child("heading")
     for pane in s.layout.tree.panes {
@@ -33,8 +36,13 @@ priv fn hint_target(s: State, id: ui.Id) -> bool {
 }
 
 priv fn hint_feedback(mut s: State, scene: ui.Scene<Msg>, focused: bool, now: u64) -> bool {
-    let target = scene.hovered()
-    if scene.focus_visible() && hint_target(s, scene.focused()) { target = scene.focused() }
+    let hover = if focused { scene.hovered() } else { ui.Id.none() }
+    let focus = if focused && scene.focus_visible() { scene.focused() } else { ui.Id.none() }
+    let target = s.hint.target
+    if hover != s.hintHover { target = hover }
+    else if focus != s.hintFocus { target = focus }
+    s.hintHover = hover
+    s.hintFocus = focus
     if !focused || !hint_target(s, target) { target = ui.Id.none() }
     gmstyle.sample_hint(mut s.hint, scene, target, now)
 }
