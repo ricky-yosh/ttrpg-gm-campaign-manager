@@ -69,7 +69,9 @@ priv fn brand(s: State, t: gmstyle.Theme, side: f32, navigation: bool, mut v: ui
     let tools = v.open_row("identity", ui.Box { w: .Fixed { pt: side }, h: .Fill, align: .Center, gap })
     defer v.end(move tools)
     let history = s.ctrl.trusted && client.ready(s.c)
-    let budget = side - (if history { 2.0 * t.control + 3.0 * gap + 1.0 } else { 0.0 })
+    let create = workspace_create_visible(s)
+    let budget = side - (if create { t.control + gap } else { 0.0 }) -
+        (if history { 2.0 * t.control + 3.0 * gap + 1.0 } else { 0.0 })
     let caption = trusted_title(s)
     let st = gmstyle.appearance(t, .Tool)
     st.font = gmstyle.appearance(t, .Brand).font
@@ -100,6 +102,13 @@ priv fn brand(s: State, t: gmstyle.Theme, side: f32, navigation: bool, mut v: ui
         gmstyle.icon(mut v, t, "undo", "arrow.uturn.backward", "Undo", false, t.control, .Review(.Undo))
         gmstyle.icon(mut v, t, "redo", "arrow.uturn.forward", "Redo", false, t.control, .Review(.Redo))
     }
+    if create {
+        gmstyle.icon(mut v, t, "workspace-create", "plus", "New workspace", false, t.control, .Layout(.Menu(.Create)))
+    }
+}
+
+priv fn workspace_create_visible(s: State) -> bool {
+    s.layout.focus || s.layout.tree.spaces.len() == 1
 }
 
 priv fn sidebar_toggle(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
@@ -202,7 +211,8 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     let toggle = !s.layout.focus
     let toggleWidth = if toggle { t.control + gmstyle.space(.Tight) } else { 0.0 }
     let preview = narrow && !session_bar(s) && preview_ready(s, selected(s))
-    let presentWidth = if narrow { t.control + gmstyle.space(.Inset) + (if preview { t.control + gmstyle.space(.Tight) } else { 0.0 }) } else { 0.0 }
+    let createWidth = if narrow && workspace_create_visible(s) { t.control + gmstyle.space(.Tight) } else { 0.0 }
+    let presentWidth = if narrow { t.control + gmstyle.space(.Inset) + createWidth + (if preview { t.control + gmstyle.space(.Tight) } else { 0.0 }) } else { 0.0 }
     let center = if narrow { s.width - pad.left - pad.right - presentWidth - gmstyle.space(.Tight) - toggleWidth } else {
         std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
     }
@@ -211,6 +221,9 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     if !narrow { brand(s, t, side - toggleWidth, !workspace_overflow_visible(s, t), mut v) }
     commands(t, center, s.ctx.frame.quiet && command_host(s) == 1, mut v)
     if narrow {
+        if workspace_create_visible(s) {
+            gmstyle.icon(mut v, t, "workspace-create", "plus", "New workspace", false, t.control, .Layout(.Menu(.Create)))
+        }
         if preview {
             v.row("access", ui.Box.fixed(t.control, t.control)) { mut row =>
                 gmstyle.icon(mut row, t, "preview", "eye", "Preview", false, t.control, inspect_choice(s.table, selection(s, selected(s))))
