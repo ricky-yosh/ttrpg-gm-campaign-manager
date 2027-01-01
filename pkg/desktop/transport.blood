@@ -101,6 +101,26 @@ priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.
     let moving = !s.table.motion.tool.is_empty() && s.table.motion.editor == s.active
     let rechecking = s.table.recheck
     apply_status(mut s.table, result, now)?
+    let confirmed = std.json.decode<presenter.LiveScope>(s.table.current.liveScope) ?? presenter.LiveScope {}
+    let confirmedTemplates: Vec<str> = []
+    let confirmedTokens = if confirmed.map == gmmap.selected(s.board) { presenter.approved_tokens(confirmed) } else { [] }
+    if confirmed.map == gmmap.selected(s.board) {
+        for approved in confirmed.templates {
+            for current in gmmap.templates(s.board) {
+                let kindMatches = match current.kind {
+                    .Line => approved.kind == "line"
+                    .Radius => approved.kind == "radius"
+                    .Cone => approved.kind == "cone"
+                }
+                if current.id == approved.id && kindMatches && current.start.x == approved.start.x &&
+                    current.start.y == approved.start.y && current.end.x == approved.end.x && current.end.y == approved.end.y {
+                    confirmedTemplates.push(approved.id.clone())
+                }
+            }
+        }
+    }
+    gmmap.set_player_tokens(mut s.board, move confirmedTokens)
+    gmmap.set_shared(mut s.board, confirmedTemplates)
     if s.table.current.endReason == "lost" { s.notice = explain("presenter.delivery") }
     if rechecking && !s.table.recheck && s.table.current.gesture != 0 {
         s.table.stop = true
