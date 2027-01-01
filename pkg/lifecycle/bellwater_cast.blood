@@ -1,0 +1,68 @@
+namespace lifecycle
+
+priv const DEMO_NPC_COMPANION: str = "npc:lyra-reed"
+priv const DEMO_NPC_SENTINEL_WEST: str = "npc:drowned-sentinel-west"
+priv const DEMO_NPC_SENTINEL_EAST: str = "npc:drowned-sentinel-east"
+priv const DEMO_NPC_ADVERSARY: str = "npc:bell-under-ford"
+priv const DEMO_TOKEN_SENTINEL_WEST: str = "token:drowned-sentinel-west"
+priv const DEMO_TOKEN_SENTINEL_EAST: str = "token:drowned-sentinel-east"
+priv const DEMO_TOKEN_ADVERSARY: str = "token:bell-under-ford"
+
+priv fn bellwater_cast() -> Vec<contract.Put> {
+    let companion = model.Prep {
+        name: "Lyra Reed",
+        text: "Lyra is the ferryman’s apprentice, stranded on the near bank with a coil of rope and a stubborn calm. She knows a safe path through the reeds and will help the party reach the tollhouse, but she refuses to leave anyone behind. When the bell sounds, she grips the rope and watches the current for a sign of where it will turn next.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+    }
+    let west_sentinel = model.Prep {
+        name: "Drowned Sentinel with the Split Mask",
+        text: "East of the bridge, a waterlogged sentinel stands with a river-stone mask split down the middle. Reeds trail from its sleeves. It guards the tollhouse path, but pauses if warned or met with a retreat.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+        publicLabel: "Drowned Sentinel",
+    }
+    let east_sentinel = model.Prep {
+        name: "Drowned Sentinel with the Dragging Step",
+        text: "East of the bridge, another sentinel drags one leg through the shallows. It answers the split-mask sentinel’s bell-note after a pause. Breaking their rhythm may open a path to the tollhouse.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+        publicLabel: "Drowned Sentinel",
+    }
+    let adversary = model.Prep {
+        name: "The Bell Beneath the Ford",
+        text: "The presence below the river is an old keeper bound to the drowned bell, not a mindless monster. It can only reach the surface through the tollhouse’s submerged foundation. It wants the lantern room opened and will use the sentinels to delay anyone approaching it. The bell’s rhythm falters when the lock is solved or when someone answers its call with the keeper’s complete verse.",
+        links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER],
+    }
+    let west_token = maps.Token {
+        map: DEMO_MAP, x: 528, y: 208, target: DEMO_NPC_SENTINEL_WEST,
+        label: "Drowned Sentinel", hidden: false,
+    }
+    let east_token = maps.Token {
+        map: DEMO_MAP, x: 560, y: 240, target: DEMO_NPC_SENTINEL_EAST,
+        label: "Drowned Sentinel", hidden: false,
+    }
+    let adversary_token = maps.Token {
+        map: DEMO_MAP, x: 656, y: 176, target: DEMO_NPC_ADVERSARY,
+        label: "The Bell Beneath the Ford", hidden: true,
+    }
+    let encounter = model.Encounter {
+        name: "The Bell’s Watchers",
+        map: DEMO_MAP,
+        turn: 0,
+        participants: [
+            model.Participant { actor: DEMO_NPC_COMPANION },
+            model.Participant { actor: DEMO_NPC_MARA, token: DEMO_TOKEN_MARA },
+            model.Participant { actor: DEMO_NPC_SENTINEL_WEST, token: DEMO_TOKEN_SENTINEL_WEST },
+            model.Participant { actor: DEMO_NPC_SENTINEL_EAST, token: DEMO_TOKEN_SENTINEL_EAST },
+            model.Participant { actor: DEMO_NPC_ADVERSARY, token: DEMO_TOKEN_ADVERSARY },
+        ],
+    }
+    [
+        demo_row(DEMO_NPC_COMPANION, std.json.encode(companion)),
+        demo_row(DEMO_NPC_SENTINEL_WEST, std.json.encode(west_sentinel)),
+        demo_row(DEMO_NPC_SENTINEL_EAST, std.json.encode(east_sentinel)),
+        demo_row(DEMO_NPC_ADVERSARY, std.json.encode(adversary)),
+        demo_row(DEMO_TOKEN_SENTINEL_WEST, std.json.encode(west_token)),
+        demo_row(DEMO_TOKEN_SENTINEL_EAST, std.json.encode(east_token)),
+        demo_row(DEMO_TOKEN_ADVERSARY, std.json.encode(adversary_token)),
+        demo_row(DEMO_ENCOUNTER, std.json.encode(encounter)),
+    ]
+}
