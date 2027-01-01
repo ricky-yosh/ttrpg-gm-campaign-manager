@@ -143,6 +143,15 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
     }
 }
 
+pub fn district_ink(t: Theme, kind: str) -> ui.Color {
+    match kind {
+        "blocked" => t.colors.danger
+        "protected" => t.colors.primary
+        "road" => ink(0xffd649)
+        _ => ink(0xf8d65b)
+    }
+}
+
 pub fn map_outline(t: Theme) -> (ui.Color,ui.Color) {
     (if t.prefs.contrast { t.colors.base.text } else { ink(0x103831) }, t.colors.raised)
 }

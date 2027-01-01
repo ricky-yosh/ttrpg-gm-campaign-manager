@@ -186,11 +186,15 @@ priv fn display_plan(mut s: State) {
         gmmap.overlay_atmosphere(mut s.board, gmauthor.preview_atmosphere(s.author))
         gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
         gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
+        gmmap.district_proposal(mut s.board, gmauthor.district_proposal(s.author, s.c))
+        gmmap.district_road(mut s.board, gmauthor.district_road(s.author, s.c))
     } else {
         gmmap.overlay(mut s.board, .None)
         gmmap.overlay_atmosphere(mut s.board, .None)
         gmmap.boundary_selection(mut s.board, [], false)
         gmmap.scenery_selection(mut s.board, [])
+        gmmap.district_proposal(mut s.board, [])
+        gmmap.district_road(mut s.board, [])
     }
 }
 

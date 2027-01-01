@@ -43,6 +43,51 @@ pub fn canvas_preview(s: State, c: client.State) -> Option<Vec<structure.Part>> 
     (try sketch(s, c)).ok()
 }
 
+pub fn district_proposal(s: State, c: client.State) -> Vec<structure.Part> {
+    if !district_active(s.draft) || s.pending.is_some() || behind(s) || !client.ready(c) { return [] }
+    let .Some(row) = s.current else { return [] }
+    let .Some(map) = (try decode<maps.MapRecord>(row.body)).ok() else { return [] }
+    let .Some(scene) = (try working_scene(s, c)).ok() else { return [] }
+    let .Some(street) = (try district_request(s.draft)).ok() else { return [] }
+    let .Some(report) = (try structure.district_preview(scene, street, map.width, map.height)).ok() else { return [] }
+    let marks: Vec<structure.Part> = []
+    if scene.frontages.get_view(street.id) is .Some(front) {
+        for slot in front.slots.values_view() {
+            let .Some(group) = scene.groups.get_view(slot.group) else { continue }
+            if slot.state == "managed" && group.visible.is_empty() { continue }
+            marks.push(structure.Part { kind: "protected", x: group.x, y: group.y, width: group.width, height: group.height, color: "ffffff" })
+        }
+    }
+    for rect in report.lots {
+        marks.push(structure.Part { kind: "planned", x: rect.x, y: rect.y, width: rect.width, height: rect.height, color: "ffffff" })
+    }
+    for rect in report.rejected {
+        marks.push(structure.Part { kind: "blocked", x: rect.x, y: rect.y, width: rect.width, height: rect.height, color: "ffffff" })
+    }
+    marks
+}
+
+pub fn district_road(s: State, c: client.State) -> Vec<structure.Part> {
+    if !district_active(s.draft) || s.pending.is_some() || behind(s) || !client.ready(c) { return [] }
+    let .Some(scene) = (try working_scene(s, c)).ok() else { return [] }
+    let selected = roads.Network {}
+    for runId in district_runs(s.draft) {
+        let .Some(run) = scene.roads.runs.get_view(runId) else { continue }
+        selected.runs.insert(runId.clone(), run.to_owned())
+        for leg in run.legs {
+            let .Some(brush) = scene.roads.brushes.get_view(leg.brush) else { return [] }
+            selected.brushes.insert(leg.brush.clone(), brush.to_owned())
+        }
+    }
+    let pieces = (try roads.parts(selected)).ok() ?? return []
+    let marks: Vec<structure.Part> = []
+    for piece in pieces {
+        if marks.len() >= 512 { break }
+        marks.push(structure.Part { kind: "road", x: piece.x, y: piece.y, width: piece.width, height: piece.height, color: piece.color.clone() })
+    }
+    marks
+}
+
 pub fn canvas_preview_with_stroke(s: State, c: client.State, ctx: gmview.Context,
     points: Vec<maps.Point>) -> Option<Vec<structure.Part>> {
     drag_preview(s, c, ctx, points).0

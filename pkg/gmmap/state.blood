@@ -89,6 +89,8 @@ pub struct State {
     handles: Vec<maps.Point> = [],
     closedBoundary: bool = false,
     selectedScenery: Vec<structure.Part> = [],
+    proposedDistrict: Vec<structure.Part> = [],
+    districtRoad: Vec<structure.Part> = [],
     atmospherePreview: Option<str> = .None,
     atmosphereFrom: str = "day",
     atmosphereTo: str = "day",
@@ -242,6 +244,24 @@ pub fn scenery_selection(mut s: State, pieces: Vec<structure.Part>) {
     s.selectedScenery = move bounded
 }
 
+pub fn district_proposal(mut s: State, pieces: Vec<structure.Part>) {
+    let bounded: Vec<structure.Part> = []
+    for part in pieces {
+        if bounded.len() == 320 { break }
+        bounded.push(part.clone())
+    }
+    s.proposedDistrict = move bounded
+}
+
+pub fn district_road(mut s: State, pieces: Vec<structure.Part>) {
+    let bounded: Vec<structure.Part> = []
+    for part in pieces {
+        if bounded.len() == 512 { break }
+        bounded.push(part.clone())
+    }
+    s.districtRoad = move bounded
+}
+
 priv fn has_author_preview(s: State) -> bool {
     s.transientAuthor.is_some() || s.author.is_some()
 }
@@ -356,6 +376,8 @@ priv fn install(mut s: State, move next: Board) {
         s.playerOpacity = 100
         s.fogColor = gmstyle.FOG_CHARCOAL
         s.author = .None
+        s.proposedDistrict.clear()
+        s.districtRoad.clear()
         s.path = []
         s.markerActions = false
         s.marker = ""

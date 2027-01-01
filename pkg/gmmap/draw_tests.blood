@@ -102,6 +102,30 @@ test "procedural author previews update privately without cancelling the active 
     assert transient_serial(f.s) == serial + 2
 }
 
+test "district preview highlights proposed assets and its selected road only in the GM canvas" {
+    let f = fixture()?
+    f.s.proposedDistrict = [structure.Part { kind: "roof", x: 2, y: 2, width: 3, height: 3, color: "884422" }]
+    f.s.districtRoad = [structure.Part { x: 1, y: 6, width: 6, height: 2, color: "555555", kind: "road" }]
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let roadPainted = false
+    let proposalPainted = false
+    for paint in scene.slab.v.decl.paints {
+        if paint.mark.fill.r > 0.9 && paint.mark.fill.g > 0.5 && paint.mark.fill.b < 0.5 && paint.mark.fill.a == 0.32 {
+            roadPainted = true
+        }
+        if paint.mark.fill.r > 0.9 && paint.mark.fill.g > 0.5 && paint.mark.fill.b < 0.5 && paint.mark.fill.a == 0.18 {
+            proposalPainted = true
+        }
+    }
+    assert roadPainted && proposalPainted
+    district_proposal(mut f.s, [])
+    district_road(mut f.s, [])
+    assert f.s.proposedDistrict.is_empty() && f.s.districtRoad.is_empty()
+    scene.close()
+}
+
 test "author gesture snapshots stay within the stroke point budget" {
     let f = fixture()?
     f.s.tool = .Author

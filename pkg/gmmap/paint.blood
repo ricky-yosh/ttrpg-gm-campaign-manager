@@ -103,6 +103,34 @@ priv fn draw_scenery_selection<M>(mut v: ui.View<M>, s: State, t: Transform) {
     }
 }
 
+priv fn draw_district_proposal<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    let (dark, light) = gmstyle.map_outline(s.theme)
+    for road in s.districtRoad {
+        let at = box(t, road.x.to_f64(), road.y.to_f64(), road.width.to_f64(), road.height.to_f64())
+        let _ = v.paint_rect(ui.PaintRect {
+            at, border_w: 2.0, border_color: dark.with_alpha(0.98), fill: gmstyle.district_ink(s.theme, "road").with_alpha(0.32),
+        })
+    }
+    for part in s.proposedDistrict {
+        if part.width == 0 || part.height == 0 { continue }
+        let at = box(t, part.x.to_f64(), part.y.to_f64(), part.width.to_f64(), part.height.to_f64())
+        let color = gmstyle.district_ink(s.theme, part.kind)
+        if part.kind == "blocked" {
+            let _ = v.paint_rect(ui.PaintRect { at, border_w: 1.0, border_color: color, fill: color.with_alpha(0.12) })
+            continue
+        }
+        let _ = v.paint_rect(ui.PaintRect {
+            at, border_w: 2.0, border_color: if part.kind == "protected" { color } else { dark }, fill: color.with_alpha(0.18),
+        })
+        if at.w > 4.0 && at.h > 4.0 {
+            let inner = ui.Rect.new(at.x + 2.0, at.y + 2.0, at.w - 4.0, at.h - 4.0)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: inner, border_w: 1.0, border_color: light.with_alpha(0.98), fill: ui.Color.clear(),
+            })
+        }
+    }
+}
+
 priv fn draw_hover_part<M>(mut v: ui.View<M>, s: State, t: Transform, part: structure.Part,
     dark: ui.Color, light: ui.Color) {
     if part.kind == "light" {
@@ -512,6 +540,7 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     }
     let stamp = fog_cursor(mut v, s, t)
     draw_scenery_selection(mut v, s, t)
+    draw_district_proposal(mut v, s, t)
     draw_boundary(mut v, s, t)
     mark(mut v, s, t)
     let fogLabel = fog_label(mut v, s, c, t, stamp)
