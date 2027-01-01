@@ -136,7 +136,7 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
             obstacles.push(Rect { x: part.x, y: part.y, width: part.width, height: part.height })
         }
         for stamp in scene.stamps.values_view() {
-            if stamp.visible && stamp.sprite >= 17 && stamp.sprite <= 32 {
+            if stamp.visible && building_sprite(stamp.sprite) {
                 obstacles.push(Rect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size })
             }
         }

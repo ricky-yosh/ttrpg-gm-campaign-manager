@@ -85,7 +85,7 @@ priv fn scenery_change(mut s: State, c: client.State, action: str, dx: i64, dy: 
             }
             "reset" => change.action = "reset"
             "turn" => change.turns = (p.turns + 1) % 4
-            "replace" => change.sprite = if tree { p.sprite % 16 + 1 } else if peak { 74 + (p.sprite - 73) % 16 } else { 17 + (p.sprite - 16) % 16 }
+            "replace" => change.sprite = if tree { p.sprite % 16 + 1 } else if peak { 74 + (p.sprite - 73) % 16 } else if p.sprite >= 115 { 115 + (p.sprite - 115) / 16 * 16 + (p.sprite - 114) % 16 } else { 17 + (p.sprite - 16) % 16 }
             "larger" | "smaller" => {
                 if !generated { fail invalid() }
                 change.size = if action == "larger" { std.num.min(256, p.width + 1) } else { std.num.max(2, p.width - 1) }

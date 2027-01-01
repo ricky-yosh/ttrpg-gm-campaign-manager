@@ -439,7 +439,7 @@ test "every palette illustration has visible content and a transparent backgroun
     let names: Set<str> = Set.new()
     assert !structure.illustration_id(0) && !structure.illustration_id(65) && !structure.illustration_id(73)
     assert !structure.illustration_id(106)
-    for id in 1..106 {
+    for id in 1..211 {
         if !structure.illustration_id(id) { continue }
         let name = structure.sprite_name(id)
         assert !name.is_empty() && names.insert(name)
@@ -451,7 +451,7 @@ test "every palette illustration has visible content and a transparent backgroun
         }
         assert ink > 256 && ink < 4096
     }
-    assert names.len() == 96
+    assert names.len() == 192
 }
 
 test "terrain material textures are fully opaque and named" {

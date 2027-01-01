@@ -103,7 +103,7 @@ priv fn edit_scenery(mut scene: Scene, dim: Dimensions, op: SceneryEdit) fails {
         scene.groups.insert(op.copy.clone(), move group)
         return
     }
-    if (op.action != "lock" && op.action != "customize") || op.sprite < 17 || op.sprite > 32 || op.turns > 3 { fail invalid() }
+    if (op.action != "lock" && op.action != "customize") || !building_sprite(op.sprite) || op.turns > 3 { fail invalid() }
     if op.action == "lock" {
         group.x = op.x
         group.y = op.y

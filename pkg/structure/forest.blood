@@ -289,7 +289,7 @@ priv fn forest_obstacles(scene: Scene, width: u64, height: u64) -> Vec<ForestRec
         }
     }
     for stamp in scene.stamps.values_view() {
-        if stamp.sprite < 17 || stamp.sprite > 32 { continue }
+        if !building_sprite(stamp.sprite) { continue }
         if stamp.size == 0 || stamp.x > width || stamp.y > height ||
             stamp.size > width - stamp.x || stamp.size > height - stamp.y { fail invalid() }
         obstacles.push(ForestRect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size })
