@@ -10,6 +10,8 @@ Package {
         Dep { name: "puzzle" }
         Dep { name: "sync" }
         Dep { name: "maps" }
+        Dep { name: "structure" }
+        Dep { name: "roads" }
         Dep { name: "artwork", allow_ffi: true }
     ]
     caps: [.Clock, .Fs, .Random, .Stdio]

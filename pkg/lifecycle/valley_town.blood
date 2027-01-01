@@ -1,0 +1,94 @@
+namespace lifecycle
+
+priv fn valley_leg(a: str, b: str) -> roads.Leg {
+    roads.Leg { a: a.clone(), b: b.clone(), brush: "valley-road" }
+}
+
+priv fn valley_node(mut network: roads.Network, id: str, x: u64, y: u64) {
+    network.nodes.insert(id.clone(), roads.Node { site: roads.Point { x, y } })
+}
+
+priv fn valley_run(move legs: Vec<roads.Leg>, order: u64) -> roads.Run {
+    roads.Run { legs, access: roads.Pass { mode: "foot", supported: true }, order, visible: false }
+}
+
+priv fn valley_network() -> roads.Network {
+    let network = roads.Network {}
+    network.brushes.insert("valley-road", roads.Brush {
+        width: 7, paving: 32, left: 0, right: 0, end: 1,
+        stones: ["a9916e", "b29d79", "c1ab86"], curb: "73624a",
+    })
+    for (id, x, y) in [
+        ("west-gate", 180u64, 340u64), ("market-center", 265, 340), ("river-west", 650, 340),
+        ("river-east", 710, 340), ("east-road", 800, 340), ("farm-road", 140, 440),
+        ("farm-south", 140, 540), ("fishing", 610, 500),
+    ] { valley_node(mut network, id, x, y) }
+    network.runs.insert("valley-main", valley_run([
+        valley_leg("west-gate", "market-center"), valley_leg("market-center", "river-west"),
+        valley_leg("river-west", "river-east"), valley_leg("river-east", "east-road"),
+    ], 0))
+    network.runs.insert("valley-farms", valley_run([
+        valley_leg("west-gate", "farm-road"), valley_leg("farm-road", "farm-south"),
+    ], 1))
+    network.runs.insert("valley-fishing", valley_run([
+        valley_leg("river-west", "fishing"),
+    ], 2))
+    network
+}
+
+priv fn valley_market() -> structure.Street {
+    structure.Street {
+        id: "valley-market", run: "valley-main", layout: "grid", streetDensity: 55,
+        spacing: 36, side: "both", preset: "market", zone: "mixed", density: 72, size: 18, variation: 15,
+        seed: 41,
+        points: [roads.Point { x: 220, y: 160 }, roads.Point { x: 560, y: 160 }, roads.Point { x: 560, y: 460 }, roads.Point { x: 220, y: 460 }],
+        details: true,
+    }
+}
+
+priv fn valley_farms() -> structure.Street {
+    structure.Street {
+        id: "valley-farms", run: "valley-farms", spacing: 32, side: "both",
+        preset: "farming", zone: "agricultural", density: 85, size: 22, details: true, seed: 17,
+        points: [roads.Point { x: 40, y: 340 }, roads.Point { x: 210, y: 340 }, roads.Point { x: 210, y: 550 }, roads.Point { x: 40, y: 550 }],
+    }
+}
+
+priv fn valley_fishing() -> structure.Street {
+    structure.Street {
+        id: "valley-fishing", run: "valley-fishing", spacing: 24, side: "both",
+        preset: "fishing", zone: "mixed", density: 95, size: 14, details: true, seed: 29,
+        points: [roads.Point { x: 540, y: 400 }, roads.Point { x: 635, y: 400 }, roads.Point { x: 635, y: 560 }, roads.Point { x: 540, y: 560 }],
+    }
+}
+
+priv fn valley_town(mut scene: structure.Scene) -> str fails { contract.Problem } {
+    scene.roads = roads.refit(valley_network(), VALLEY_WIDTH, VALLEY_HEIGHT, Map.new())?
+    for stamp in move structure.bridge_suggestions(scene, VALLEY_WIDTH, VALLEY_HEIGHT)? {
+        scene.stamps.insert(stamp.id.clone(), move stamp)
+    }
+    let _ = structure.district_regenerate(mut scene, valley_market(), VALLEY_WIDTH, VALLEY_HEIGHT)?
+    let ids = scene.groups.keys_view().to_vec()
+    ids.sort()
+    let inn = ""
+    let nearest = VALLEY_WIDTH + VALLEY_HEIGHT
+    for id in ids {
+        let .Some(group) = scene.groups.get_view(id) else { fail corrupt() }
+        let distance = bellwater_abs(group.x.to_i64() - 400) + bellwater_abs(group.y.to_i64() - 340)
+        if distance.to_u64() < nearest {
+            inn = id.clone()
+            nearest = distance.to_u64()
+        }
+    }
+    let building = scene.groups.get(inn) ?? fail corrupt()
+    building.sprite = 131
+    scene.lights.insert("inn-lantern", structure.Light {
+        id: "inn-lantern", x: building.x + building.width / 2, y: building.y + building.height / 2,
+        radius: 52, intensity: 68, color: "ffc979", sprite: 91, flicker: true,
+    })
+    scene.groups.insert(inn.clone(), move building)
+    structure.pin_frontage_group(mut scene, inn)
+    let _ = structure.district_regenerate(mut scene, valley_farms(), VALLEY_WIDTH, VALLEY_HEIGHT)?
+    let _ = structure.district_regenerate(mut scene, valley_fishing(), VALLEY_WIDTH, VALLEY_HEIGHT)?
+    inn
+}
