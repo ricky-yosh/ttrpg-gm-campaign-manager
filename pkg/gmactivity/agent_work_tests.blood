@@ -261,6 +261,14 @@ test "private Follow controls stay native and keyboard accessible at narrow widt
     let _ = scene.step_with(w, mut shell, ui.OutlineText {}, work_view)
     assert w.state.work.paused && scene.focused() == pause
     assert scene.a11y.speak(following).contains("Agent 1")
+    assert !scene.reads_viewport()
+    let desktop = ui.Scene.open<AgentWorkMsg>(128, 1080.0, 760.0)
+    defer desktop.close()
+    configure(mut w.state, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 240.0, 760.0)
+    let _ = desktop.step_with(w, mut shell, ui.OutlineText {}, work_view)
+    let .Some(label) = desktop.rect_of(following) else { fail stale() }
+    let .Some(resume) = desktop.rect_of(pause) else { fail stale() }
+    assert resume.y >= label.bottom() && !desktop.reads_viewport()
 }
 
 test "an unavailable Follow target renders no withdrawn field values or movement canvas" {

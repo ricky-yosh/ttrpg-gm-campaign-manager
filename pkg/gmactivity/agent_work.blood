@@ -423,7 +423,7 @@ pub fn draw_agent_work<M>(s: State, c: client.State, ctx: gmview.Context,
     let .Some(slot) = agent_slot(s.work, s.work.selected) else { return }
     gmstyle.divider(mut v, t, "follow-rule")
     let state = if s.work.paused { "Paused" } else { "Following" }
-    let wide = v.width() >= 300.0 * t.scale
+    let wide = std.f32.min(s.width, v.vp().w) >= 300.0 * t.scale
     let controls = if wide {
         v.open_row("follow-controls", ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .Center })
     } else {
