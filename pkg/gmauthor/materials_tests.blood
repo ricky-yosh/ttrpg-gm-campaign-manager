@@ -1,0 +1,24 @@
+namespace gmauthor;
+
+test "landscape material choices cover the rendered material families" {
+    let choices = structure.landscape_materials()
+    assert choices.len() == 18
+    for material in choices {
+        let sprite = structure.landscape_texture(material)?
+        assert sprite > 0 && !structure.sprite_rgba(sprite).is_empty()
+    }
+}
+
+test "material picker choices follow terrain and water tool limits" {
+    assert material_choices("Terrain", "") == ["grass", "earth", "sand", "stone", "marsh", "shallow", "deep", "bank", "woodland", "scree", "granite", "snow", "alpine", "cliff", "ash", "moss", "slate", "ice"]
+    assert material_choices("River", "") == ["shallow", "deep"]
+    assert material_choices("Mountain", "") == ["grass", "earth", "sand", "stone", "marsh", "bank", "woodland", "scree", "granite", "snow", "alpine", "cliff", "ash", "moss", "slate", "ice"]
+    assert material_choices("Edit boundary", "River") == ["shallow", "deep"]
+    assert material_choices("Edit boundary", "Mountain") == material_choices("Mountain", "")
+}
+
+test "four column material rows keep all eighteen choices visible" {
+    let choices = structure.landscape_materials()
+    assert (choices.len() + 3) / 4 == 5
+    assert choices.len() % 4 == 2
+}

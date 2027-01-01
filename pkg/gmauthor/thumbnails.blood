@@ -6,12 +6,21 @@ pub fn release_thumbnails(mut s: State, mut w: ui.Window) needs { ui.WindowHost 
 }
 
 pub fn thumbnail_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
-    if s.draft.tool != "Illustration" {
+    let sprites: Vec<u64> = []
+    if s.draft.tool == "Illustration" {
+        for id in 1..structure.LAST_ILLUSTRATION + 1 {
+            if structure.illustration_id(id) { sprites.push(id) }
+        }
+    } else if material_tool(s.draft.tool) {
+        for material in structure.landscape_materials() {
+            let id = structure.landscape_texture(material) catch { contract.Problem { .. } => 0 }
+            if id > 0 { sprites.push(id) }
+        }
+    } else {
         if !s.thumbnails.is_empty() { release_thumbnails(mut s, mut w) }
         return
     }
-    for id in 1..structure.LAST_ILLUSTRATION + 1 {
-        if !structure.illustration_id(id) { continue }
+    for id in sprites {
         if s.thumbnails.contains(id) { continue }
         let rgba = std.text.from_hex(structure.sprite_rgba(id)) ?? []
         if rgba.len() != 16384 { continue }
