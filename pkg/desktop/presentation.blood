@@ -235,7 +235,7 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
         if s.table.current.frame == 0 || s.table.inspect.is_some() { fail blocked() }
         s.table.check = true
         s.table.returnFocus = if s.focus.is_none() { preview_trigger(s, "check") } else { s.focus }
-        cmds.focus(preview_id().child("close"))
+        cmds.focus(preview_close_id())
         return
     }
     if intent.action is .Inspect(source) {
@@ -259,7 +259,7 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
             retire(mut s.table.retired, mut old.picture)
         } else {
             if !intent.inspected.is_empty() || (!source.portrait.is_empty() && source.portrait != "image") { fail blocked() }
-            cmds.focus(preview_id().child("close"))
+            cmds.focus(preview_close_id())
         }
         s.table.returnFocus = focus
         s.table.inspect = .Some(Inspection { source: source.clone() })

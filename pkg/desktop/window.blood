@@ -101,7 +101,7 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             }
             if host.id == 1 && track_tour(mut s, mut w.session.scene) { w.session.dirty = true }
             if host.id == 1 && reveal_command(mut s, mut w.session.scene) { w.session.dirty = true }
-            if host.id == 1 && inspecting_editor(s) != 0 && gmstyle.reveal_stop(mut w.session.scene,preview_id(),s.focus) {
+            if host.id == 1 && s.table.inspect.is_some() && gmstyle.reveal_stop(mut w.session.scene,preview_id(),s.focus) {
                 w.session.dirty = true
             }
             if plans(s) && host.id == gmlayout.host(s.layout,s.active) &&

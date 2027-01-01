@@ -134,9 +134,12 @@ test "the private preview stays within the workspace when the toolbar grows or t
         let s = chrome_fixture(width, height, scale)?
         s.ctrl.trusted = true
         s.table.current = frame_test()
+        gmforms.refresh(mut s.forms, s.c, s.ctx)
+        gmforms.select(mut s.forms, s.c, "session:s")?
         resize(mut s)
         let current = s.table.current.clone()
         let pick = selection(s, "session:s")
+        assert valid_selection(s, pick)
         s.table.inspect = .Some(Inspection { source: pick, loading: false, picture: tested_picture(8) })
         let scene = ui.Scene.open<Msg>(4096, width, height)
         defer scene.close()
@@ -146,12 +149,24 @@ test "the private preview stays within the workspace when the toolbar grows or t
         let panel = scene.rect_of(preview_id()) ?? fail mismatch()
         let inset = gmstyle.space(.Group)
         assert panel.x >= frame.x + inset && panel.right() <= frame.right() - inset
-        assert panel.y == frame.y + inset && panel.bottom() <= frame.bottom() - inset
-        let close = scene.rect_of(preview_id().child("close")) ?? fail mismatch()
+        let bounds = layout_bounds(s, s.active) ?? fail mismatch()
+        assert panel.y == frame.y + bounds.y + inset && panel.bottom() <= frame.bottom() - inset
+        let close = scene.rect_of(preview_close_id()) ?? fail mismatch()
         let heading = scene.rect_of(preview_id().child("display-heading")) ?? fail mismatch()
         assert close.y >= panel.y && close.bottom() <= panel.bottom()
-        assert heading.y == close.bottom() + gmstyle.space(.Tight)
-        assert scene.control(preview_id().child("close")).is_some()
+        assert close.right() == heading.right() && close.y >= heading.y && close.bottom() <= heading.bottom()
+        assert scene.a11y.speak(preview_close_id()).contains("Close preview")
+        assert scene.control(preview_close_id()).is_some()
+        if scale == 1.0 {
+            let picture = scene.rect_of(preview_id().child("preview")) ?? fail mismatch()
+            let publish = preview_id().child("present-content")
+            let stage = preview_id().child("stage")
+            let primary = scene.rect_of(publish) ?? fail mismatch()
+            let next = scene.rect_of(stage) ?? fail mismatch()
+            assert picture.bottom() <= primary.y && primary.bottom() <= next.y
+            assert next.bottom() <= panel.bottom() - inset
+            assert scene.control(publish).is_some() && scene.control(stage).is_some()
+        }
         assert s.table.current == current && s.press.is_none()
     }
 }
@@ -790,9 +805,9 @@ test "UX-81 a private preview cannot occupy the adjacent Map or Activity panel" 
             let .Some(card) = scene.rect_of(preview_id()) else { fail mismatch() }
             assert layout_theme(s).scale == scale
             assert card.x >= before.x && card.right() <= before.right() && card.y >= before.y && card.bottom() <= before.bottom()
-            let .Some(closeBox) = scene.rect_of(preview_id().child("close")) else { fail mismatch() }
+            let .Some(closeBox) = scene.rect_of(preview_close_id()) else { fail mismatch() }
             assert closeBox.x >= card.x && closeBox.right() <= card.right() && closeBox.bottom() < card.bottom()
-            assert scene.rect_of(map) == .Some(canvas) && scene.control(preview_id().child("close")).is_some()
+            assert scene.rect_of(map) == .Some(canvas) && scene.control(preview_close_id()).is_some()
             assert s.editors.get_view(board) is .Some(e) && gmmap.bookmark(e.board) == camera
             let file = tile.child("workspace").child("forms").child("records").child(id)
             let intro = file.child("portrait").child("intro")
@@ -889,7 +904,7 @@ test "UX-81 a short stacked inspector scrolls through its choices without coveri
         let .Some(bounds) = w.session.scene.rect_of(card) else { fail mismatch() }
         assert bounds.y >= before.y && bounds.bottom() <= before.bottom() && bounds.bottom() < canvas.y
         let options = card.child("options")
-        w.session.scene.input_with(mut s,.Focus(card.child("close")),command_view,command_input)
+        w.session.scene.input_with(mut s,.Focus(preview_close_id()),command_view,command_input)
         let bar = ui.key("root").child("player")
         for id in [bar.child("pause"),bar.child("blank"),ui.key("root").child("toolbar").child("end-show")] {
             let .Some(rect) = w.session.scene.rect_of(id) else { fail mismatch() }
@@ -897,9 +912,9 @@ test "UX-81 a short stacked inspector scrolls through its choices without coveri
         }
         runner.restore_slot(index,move w)
         feedback(mut s,mut runner,100)
-        assert s.focus == card.child("close")
+        assert s.focus == preview_close_id()
         for reverse in [false,true] {
-            let order = if reverse { [card.child("present-content"),options.child("alias"),options.child("name"),options.child("image"),card.child("close")] }
+            let order = if reverse { [card.child("present-content"),options.child("alias"),options.child("name"),options.child("image"),preview_close_id()] }
                 else { [options.child("image"),options.child("name"),options.child("alias"),card.child("present-content"),card.child("stage")] }
             for node in order {
                 let current = runner.take_slot(index)
@@ -921,9 +936,9 @@ test "UX-81 a short stacked inspector scrolls through its choices without coveri
                 let .Some(rect) = scene.rect_of(node) else { fail mismatch() }
                 assert rect.y >= bounds.y && rect.bottom() <= bounds.bottom() && rect.h >= 20.0
                 if reverse && node == options.child("image") {
-                    let close = scene.rect_of(card.child("close")) ?? fail mismatch()
+                    let close = scene.rect_of(preview_close_id()) ?? fail mismatch()
                     assert close.bottom() > bounds.y + 12.0
-                    assert scene.control(card.child("close")).is_some()
+                    assert scene.control(preview_close_id()).is_some()
                 }
                 assert scene.rect_of(map) == .Some(canvas) && s.table.current == basis && s.press.is_none()
                 runner.restore_slot(index,move after)
@@ -941,7 +956,7 @@ test "UX-81 a short stacked inspector scrolls through its choices without coveri
         let settled = runner.take_slot(index)
         let .Some(last) = move settled else { fail mismatch() }
         let _ = last.session.scene.step_with(s,mut host,ui.OutlineText {},command_view)
-        assert last.session.scene.scroll_of(card) == moved && s.focus == card.child("close")
+        assert last.session.scene.scroll_of(card) == moved && s.focus == preview_close_id()
         assert s.table.current == basis && s.press.is_none()
         runner.restore_slot(index,move last)
     }
