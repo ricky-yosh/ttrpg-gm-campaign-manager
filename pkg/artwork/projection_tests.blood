@@ -302,3 +302,15 @@ test "transparent underlay uses black ground, opaque fog and only flat public RG
         assert (try build(rows, "map:m", { _hash => .Ok(bytes.clone()) })).is_err()
     }
 }
+
+test "staged maps shade revealed art before opaque fog covers hidden pixels" {
+    provide { Native } {
+        let rows = clue()
+        let samples = "ffffffffffffffffffffffff"
+        let day = project(rows, samples)?
+        set_row(mut rows, "scene:m", std.json.encode(structure.Scene { map: "map:m", atmosphere: "night" }))
+        let night = project(rows, samples)?
+        assert night.pixels != day.pixels && night.pixels.ends_with("24282c")
+        assert night.dependencies.contains("scene:m")
+    }
+}

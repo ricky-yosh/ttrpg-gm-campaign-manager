@@ -234,6 +234,7 @@ priv fn map_candidate(
     let layer = structure.public_parts(rows, id)?
     if tracing && layer.parts.is_empty() { fail denied() }
     let image = layered_base(rows, id, m, tracing || omitImage, art, layer.parts, mut layer.dependencies, read)?
+    atmosphere(mut image, structure.atmosphere(rows, id)?)
     overlays(rows, id, m, tracing, mut image, style, mut layer.dependencies)?
     finish(image, move layer.dependencies)
 }
