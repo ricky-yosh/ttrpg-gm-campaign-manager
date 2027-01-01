@@ -85,8 +85,8 @@ priv fn illustration(p: structure.Part, mut cache: SpriteCache) -> u64 fails { c
 
 priv fn illustration_pixel(sprite: [u8], p: structure.Part, level: u64, x: u64, y: u64) -> Linear {
     let side = sprite_side(level)
-    let px = x.to_f64() / p.width.to_f64()
-    let py = y.to_f64() / p.height.to_f64()
+    let px = (x.to_f64() + 0.5) / p.width.to_f64()
+    let py = (y.to_f64() + 0.5) / p.height.to_f64()
     let (u, v) = match p.turns {
         1 => (py, 1.0 - px)
         2 => (1.0 - px, 1.0 - py)
