@@ -36,32 +36,55 @@ pub fn relief_conflicts(scene: Scene) -> Vec<str> {
     result
 }
 
-priv fn interaction_form_center(form: Landform) -> roads.Point {
-    let left = form.points[0].x
-    let right = left
-    let top = form.points[0].y
-    let bottom = top
-    for point in form.points {
-        left = std.num.min(left, point.x)
-        right = std.num.max(right, point.x)
-        top = std.num.min(top, point.y)
-        bottom = std.num.max(bottom, point.y)
-    }
-    roads.Point { x: (left + right) / 2, y: (top + bottom) / 2 }
+priv const INTERACTION_SEGMENT_SAMPLES: u64 = 64
+
+priv fn interaction_forms_touch_at(water: Landform, relief: Landform, point: roads.Point) -> bool {
+    land_distance(water.points, water.width, point.x, point.y) <= 0.0 &&
+        land_distance(relief.points, relief.width, point.x, point.y) <= 0.0
 }
 
-priv fn interaction_form_bounds(form: Landform) -> Rect {
-    let left = form.points[0].x
-    let right = left
-    let top = form.points[0].y
-    let bottom = top
-    for point in form.points {
-        left = std.num.min(left, point.x)
-        right = std.num.max(right, point.x)
-        top = std.num.min(top, point.y)
-        bottom = std.num.max(bottom, point.y)
+priv fn interaction_segment_touches(water: Landform, relief: Landform, start: roads.Point, end: roads.Point) -> Option<roads.Point> {
+    let dx = if start.x > end.x { start.x - end.x } else { end.x - start.x }
+    let dy = if start.y > end.y { start.y - end.y } else { end.y - start.y }
+    let span = std.num.max(dx, dy)
+    let steps = std.num.min(INTERACTION_SEGMENT_SAMPLES, std.num.max(1, span))
+    for step in 0..=steps {
+        let xOffset = (dx * step + steps / 2) / steps
+        let yOffset = (dy * step + steps / 2) / steps
+        let point = roads.Point {
+            x: if start.x <= end.x { start.x + xOffset } else { start.x - xOffset },
+            y: if start.y <= end.y { start.y + yOffset } else { start.y - yOffset },
+        }
+        if interaction_forms_touch_at(water, relief, point) { return .Some(point) }
     }
-    Rect { x: left, y: top, width: right - left + 1, height: bottom - top + 1 }
+    .None
+}
+
+priv fn interaction_trace_touches(water: Landform, relief: Landform, trace: Landform) -> Option<roads.Point> {
+    if trace.points.is_empty() { return .None }
+    for point in trace.points {
+        if interaction_forms_touch_at(water, relief, point) { return .Some(point) }
+    }
+    let segments = if trace.width > 0 { trace.points.len() - 1 } else { trace.points.len() }
+    for index in 0..segments {
+        let start = trace.points[index]
+        let end = if index + 1 < trace.points.len() { trace.points[index + 1] } else { trace.points[0] }
+        if interaction_segment_touches(water, relief, start, end) is .Some(point) { return .Some(point) }
+    }
+    .None
+}
+
+priv fn interaction_contact_point(water: Landform, relief: Landform) -> Option<roads.Point> {
+    if interaction_trace_touches(water, relief, water) is .Some(point) { return .Some(point) }
+    interaction_trace_touches(water, relief, relief)
+}
+
+priv fn interaction_stamp_origin(point: roads.Point, size: u64, width: u64, height: u64) -> Option<(u64, u64)> {
+    if width < size || height < size { return .None }
+    let half = size / 2
+    let x = if point.x < half { 0 } else if point.x + size - half > width { width - size } else { point.x - half }
+    let y = if point.y < half { 0 } else if point.y + size - half > height { height - size } else { point.y - half }
+    .Some((x, y))
 }
 
 priv fn interaction_stamp(scene: Scene, suggestions: Vec<Stamp>, sprite: u64, x: u64, y: u64, size: u64, turns: u64, width: u64, height: u64) -> bool {
@@ -87,14 +110,13 @@ pub fn relief_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> f
         for reliefId in ids {
             let .Some(relief) = scene.landforms.get_view(reliefId) else { fail invalid() }
             if (relief.relief != "cliff" && relief.relief != "mountain") || relief.points.is_empty() { continue }
-            let waterBounds = interaction_form_bounds(water)
-            let reliefBounds = interaction_form_bounds(relief)
-            if !land_intersects(water, reliefBounds) || !land_intersects(relief, waterBounds) { continue }
-            let center = interaction_form_center(relief)
-            let x = if center.x >= 4 { center.x - 4 } else { 0 }
-            let y = if center.y >= 4 { center.y - 4 } else { 0 }
+            let .Some(contact) = interaction_contact_point(water.to_owned(), relief.to_owned()) else { continue }
+            let .Some(origin) = interaction_stamp_origin(contact, 8, width, height) else { continue }
+            let x = origin.0
+            let y = origin.1
+            let identity = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${waterId}/${reliefId}")))[0..20]
             if interaction_stamp(scene, suggestions, 98, x, y, 8, 0, width, height) {
-                suggestions.push(Stamp { id: "waterfall-${waterId}-${reliefId}", sprite: 98, x, y, size: 8, turns: 0 })
+                suggestions.push(Stamp { id: "waterfall-${identity}", sprite: 98, x, y, size: 8, turns: 0 })
             }
         }
     }

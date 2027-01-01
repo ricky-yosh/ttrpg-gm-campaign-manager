@@ -51,14 +51,29 @@ test "relief suggestions identify cliff road crossings and respect passes" {
     assert !pass.is_empty() && pass.all { stamp => stamp.sprite == 99 }
 }
 
-test "river cliff intersections suggest one waterfall" {
+test "river cliff intersections place waterfall at an off-center water contact" {
     let scene = Scene { map: "map:test" }
     scene.landforms.insert("river", interaction_water())
     scene.landforms.insert("fall", Landform {
         id: "fall", material: "stone", relief: "cliff", elevation: 8,
-        points: [roads.Point { x: 16, y: 20 }, roads.Point { x: 32, y: 20 }, roads.Point { x: 32, y: 40 }, roads.Point { x: 16, y: 40 }],
+        points: [roads.Point { x: 20, y: 46 }, roads.Point { x: 22, y: 46 }, roads.Point { x: 22, y: 54 }, roads.Point { x: 30, y: 54 }, roads.Point { x: 30, y: 56 }, roads.Point { x: 20, y: 56 }],
     })
     let result = relief_suggestions(scene, 64, 64)?
     assert result.len() == 1 && result[0].sprite == 98 && result[0].size == 8
+    let contact = roads.Point { x: result[0].x + 4, y: result[0].y + 4 }
+    let .Some(river) = scene.landforms.get_view("river") else { fail invalid() }
+    let .Some(fall) = scene.landforms.get_view("fall") else { fail invalid() }
+    assert land_distance(river.points, river.width, contact.x, contact.y) <= 0.0
+    assert land_distance(fall.points, fall.width, contact.x, contact.y) <= 0.0
     assert relief_suggestions(scene, 64, 64)?[0].id == result[0].id
+}
+
+test "waterfall suggestion requires actual form contact rather than overlapping bounds" {
+    let scene = Scene { map: "map:test" }
+    scene.landforms.insert("river", interaction_water())
+    scene.landforms.insert("ridge", Landform {
+        id: "ridge", material: "stone", relief: "cliff", elevation: 8,
+        points: [roads.Point { x: 29, y: 8 }, roads.Point { x: 40, y: 8 }, roads.Point { x: 40, y: 56 }, roads.Point { x: 29, y: 56 }],
+    })
+    assert relief_suggestions(scene, 64, 64)?.is_empty()
 }
