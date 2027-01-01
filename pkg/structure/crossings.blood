@@ -10,23 +10,14 @@ priv fn crossing_intersects(a: Rect, b: Rect) -> bool {
 }
 
 priv fn crossing_span(form: Landform, road: roads.Part, centerX: u64, centerY: u64, horizontal: bool, limit: u64) -> (u64, u64) {
-    let center = if horizontal { centerX } else { centerY }
     let axisStart = if horizontal { road.x } else { road.y }
     let axisLength = if horizontal { road.width } else { road.height }
-    let sample = center
-    let found = false
-    for offset in 0..axisLength {
+    let center = for offset in 0..axisLength {
         let position = axisStart + offset
         let x = if horizontal { position } else { centerX }
         let y = if horizontal { centerY } else { position }
-        if land_distance(form.points, form.width, x, y) <= 0.0 {
-            sample = position
-            found = true
-            break
-        }
-    }
-    if !found { return (center, 0) }
-    let center = sample
+        if land_distance(form.points, form.width, x, y) <= 0.0 { break position }
+    } else { return (0, 0) }
     let start = center
     while start > 0 && center - start < 256 {
         let x = if horizontal { start - 1 } else { centerX }
