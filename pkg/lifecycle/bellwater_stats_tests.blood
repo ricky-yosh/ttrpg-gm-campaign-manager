@@ -21,17 +21,17 @@ test "Bellwater adversary statblocks use validated D&D 2024 fields and complete 
     assert keeper.features[7].group == "Reactions"
 }
 
-priv fn cast_record(body: str) -> model.Prep fails { contract.Problem } {
+priv fn demo_prep(body: str) -> model.Prep fails { contract.Problem } {
     std.json.decode<model.Prep>(body) catch { _ => fail corrupt() }
 }
 
 test "Bellwater cast assigns private stats portraits and faction ties" {
     let art = DemoArtwork { ford: "ford", tollhouse: "tollhouse", lyra: "lyra-portrait", sentinel: "sentinel-portrait" }
     let puts = bellwater_cast(art)
-    let companion = cast_record(puts[0].body)?
-    let west = cast_record(puts[1].body)?
-    let east = cast_record(puts[2].body)?
-    let keeper = cast_record(puts[3].body)?
+    let companion = demo_prep(puts[0].body)?
+    let west = demo_prep(puts[1].body)?
+    let east = demo_prep(puts[2].body)?
+    let keeper = demo_prep(puts[3].body)?
     assert companion.portrait == "lyra-portrait" && companion.links.contains("faction:fordkeepers")
     assert west.portrait == "sentinel-portrait" && east.portrait == "sentinel-portrait"
     assert west.statblock.is_some() && east.statblock.is_some() && keeper.statblock.is_some()
