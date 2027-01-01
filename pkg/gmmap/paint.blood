@@ -127,8 +127,37 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
             badge(mut v, t, s.gesture.cursor, false, ink, selection, 11.0)
         }
     } else if s.tool == .Author {
-        for p in s.gesture.points { badge(mut v, t, center(s.board.map, false, p), true, ink, selection, 5.0) }
+        author_stroke(mut v, s, t, ink, selection)
     }
+}
+
+priv fn author_stroke<M>(mut v: ui.View<M>, s: State, t: Transform, ink: ui.Color, edge: ui.Color) {
+    if s.gesture.points.is_empty() { return }
+    let size = ui.Size { w: s.camera.w, h: s.camera.h }
+    let path: Vec<maps.Sample> = []
+    for p in s.gesture.points {
+        path.push(center(s.board.map, false, p))
+    }
+    if path[path.len() - 1].x != s.gesture.cursor.x || path[path.len() - 1].y != s.gesture.cursor.y {
+        path.push(s.gesture.cursor)
+    }
+    v.canvas_static("author_stroke_preview", size) { mut brush =>
+        brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        for i in 1..path.len() {
+            let from = ui.canvas.Pt.new((t.x + path[i - 1].x * t.scale).to_f32(), (t.y + path[i - 1].y * t.scale).to_f32())
+            let to = ui.canvas.Pt.new((t.x + path[i].x * t.scale).to_f32(), (t.y + path[i].y * t.scale).to_f32())
+            brush.line(from, to, ui.canvas.StrokeStyle { width: 5.0, ink: edge, caps: ui.CAP_ROUND })
+            brush.line(from, to, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+        }
+        for p in path {
+            let at = ui.canvas.Pt.new((t.x + p.x * t.scale).to_f32(), (t.y + p.y * t.scale).to_f32())
+            brush.arc(at, 5.0, 0.0, 2.0 * std.f32.PI,
+                ui.canvas.StrokeStyle { width: 3.5, ink: edge, caps: ui.CAP_ROUND })
+            brush.arc(at, 5.0, 0.0, 2.0 * std.f32.PI,
+                ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND })
+        }
+    }
+    v.decorative()
 }
 
 priv fn private_marker_icon<M>(mut v: ui.View<M>, id: str, at: ui.Rect, c: Camera) {

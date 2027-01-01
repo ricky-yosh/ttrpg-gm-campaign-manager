@@ -195,6 +195,21 @@ test "author stroke keeps endpoints and never submits a direct map write" {
     assert drawn(mut f.s).is_empty()
 }
 
+test "author stroke draws a connected private preview with clear handles" {
+    let f = fixture()?
+    choose(mut f.s, .Author)
+    begin(mut f.s, f.c, f.ctx, maps.Sample { x: 1.0, y: 1.0 }, false)?
+    preview(mut f.s.gesture, maps.Sample { x: 2.0, y: 2.0 }, .Author)?
+    preview(mut f.s.gesture, maps.Sample { x: 4.0, y: 3.0 }, .Author)?
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let preview = ui.key("panel").child("canvas").child("figures").child("author_stroke_preview")
+    assert scene.rect_of(preview).is_some()
+    assert f.s.gesture.points.len() == 3 && f.calls.is_empty() && f.c.drafts.is_empty()
+}
+
 test "return positions keep pan, zoom and marker but never restore obsolete rows or a gesture" {
     let f = fixture()?
     put(mut f.c.cache.rows, "map:b", maps.MapRecord { name: "Other", width: 64, height: 64 })
