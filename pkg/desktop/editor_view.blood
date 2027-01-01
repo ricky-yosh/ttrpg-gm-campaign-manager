@@ -221,15 +221,19 @@ priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Con
             launchpad.draw_themed(files, t, mut view) { move m => .File(move m) }
         }
         .Table => {
-            let pad = gmstyle.space(.Group)
-            let box = ui.Box.fill().with_gap(t.gap).with_pad_all(pad)
-            let display = if s.table.current.mode == "stopped" { v.open_scroll("display", box) }
-                else { v.open_col("display", box) }
+            let closed = s.table.current.mode == "stopped"
+            let inset = if bounds.w < 520.0 { gmstyle.space(.Group) } else { gmstyle.space(.Section) }
+            let pad = if closed { gmstyle.page_inset(t, bounds.w, inset) } else { gmstyle.spread_inset(t, bounds.w, inset) }
+            let top = if closed && bounds.h >= 480.0 { gmstyle.space(.Spread) } else { inset }
+            let box = ui.Box.fill().with_gap(gmstyle.space(.Inset)).with_pad(ui.Insets {
+                top, bottom: inset, left: pad, right: pad,
+            })
+            let display = if closed { v.open_scroll("display", box) } else { v.open_col("display", box) }
             defer v.end(move display)
             if !s.ctrl.trusted { gmstyle.text(mut v, t, "offline", "GM control disconnected. Reopen the campaign.", .Error) }
             else if gmlayout.host(s.layout, id) != 1 || gmlayout.active(s.layout) != id {
                 gmstyle.text(mut v, t, "private", "Use the active Presenter tab in the main GM window.", .Status)
-            } else { show(s, std.num.max(1.0, bounds.w - 2.0 * pad), std.num.max(1.0, bounds.h - 2.0 * pad), mut v) }
+            } else { show(s, std.num.max(1.0, bounds.w - 2.0 * pad), std.num.max(1.0, bounds.h - top - inset), mut v) }
         }
     }
 }

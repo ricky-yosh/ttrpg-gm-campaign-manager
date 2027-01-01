@@ -85,6 +85,12 @@ test "Player View feedback distinguishes waiting, confirmed blank, pending, live
     s.table.current.mode = "paused"
     let paused = player_display_feedback(s)
     assert paused.status == "Paused · Frame 1" && paused.explanation.contains("holds the last confirmed frame")
+    assert player_label(s.table) == paused.status
+    s.table.current.liveKind = "portrait"
+    assert player_label(s.table) == "Paused · Portrait · Frame 1"
+    assert player_display_feedback(s).status == player_label(s.table)
+    s.table.current.mode = "running"
+    assert player_display_feedback(s).status == "Portrait · Frame 1"
 
     s.table.current = stopped()
     s.table.current.endReason = "lost"
@@ -337,6 +343,47 @@ test "ordinary panels never acquire Presenter callbacks by spelling a method" {
     }
 }
 
+test "Presenter separates private staging from players and keeps the map review actions in view" {
+    for (width, scale) in [(1180.0f32, 1.0f32), (760.0, 2.0), (480.0, 1.0)] {
+        let s = chrome_fixture(width, 760.0, scale)?
+        s.ctrl.trusted = true
+        let cmds = ui.Cmds.new<Msg>()
+        open_destination(mut s, "Presenter", mut cmds)
+        s.table.current.mode = "blank"
+        s.table.current.generation = "show"
+        s.table.current.stage = "map:ford"
+        s.table.next = Picture { width: 768, height: 512, id: ui.ImageId { raw: 7 } }
+        resize(mut s)
+        let scene = ui.Scene.open<Msg>(4096, width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let panels = layout_parent(s.active).child("workspace").child("display").child("previews")
+        let live = panels.child("live")
+        let next = panels.child("next")
+        let .Some(area) = scene.rect_of(panels) else { fail mismatch() }
+        let .Some(current) = scene.rect_of(live) else { fail mismatch() }
+        let .Some(staged) = scene.rect_of(next) else { fail mismatch() }
+        let stagedName = scene.a11y.speak(next.child("title"))
+        assert stagedName.contains("Up Next") && stagedName.contains("Private")
+        assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains("Up Next · Private")
+        assert scene.a11y.speak(live.child("display-state")).contains("Waiting for GM")
+        assert scene.control(live.child("display-show-window")).is_some()
+        assert scene.rect_of(ui.key("root").child("player").child("show-window")).is_none()
+        assert scene.control(next.child("publish")).is_none() && s.press.is_none() && s.table.current.frame == 0
+        if width == 1180.0 {
+            assert current.right() + gmstyle.space(.Section) <= staged.x && current.y == staged.y
+            for key in ["preview", "detail", "review", "discard"] {
+                let .Some(item) = scene.rect_of(next.child(key)) else { fail mismatch() }
+                assert item.h > 0.0 && item.bottom() <= area.bottom() && item.x >= staged.x && item.right() <= area.right()
+            }
+        } else {
+            assert current.bottom() < staged.y && current.x == staged.x && staged.right() <= area.right()
+        }
+    }
+}
+
 test "Presenter and private Preview identify Player View without publishing when it is located" {
     let s = connected()?
     s.safe = true
@@ -355,7 +402,7 @@ test "Presenter and private Preview identify Player View without publishing when
     defer scene.close()
     let host = ui.FakeShell {}
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
-    let presenterRoot = ui.key("root").child("arrangement").child("presenter")
+    let presenterRoot = ui.key("root").child("arrangement").child("presenter").child("previews").child("live")
     let privatePreview = preview_id()
     let presenterStatus = presenterRoot.child("display-state")
     let presenterLocate = presenterRoot.child("display-show-window")

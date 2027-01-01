@@ -92,6 +92,14 @@ priv fn pending_display_status(x: presenter.Status) -> str {
     }
 }
 
+priv fn confirmed_frame_status(x: presenter.Status) -> str {
+    if x.mode == "paused" {
+        return if x.liveKind == "portrait" { "Paused · Portrait · Frame ${x.frame}" } else { "Paused · Frame ${x.frame}" }
+    }
+    let name = if x.liveKind == "portrait" { "Portrait" } else { "Live" }
+    "$name · Frame ${x.frame}"
+}
+
 priv fn player_display_status(s: State) -> str {
     let x = s.table.current
     if stopping(s) { return "Ending Player View…" }
@@ -103,10 +111,10 @@ priv fn player_display_status(s: State) -> str {
     if !s.ctrl.trusted { return "Presenter control disconnected" }
     if x.pending { return pending_display_status(x) }
     if x.blackout { return "Blackout" }
-    if x.mode == "paused" { return "Paused · Frame ${x.frame}" }
+    if x.mode == "paused" { return confirmed_frame_status(x) }
     if x.mode == "blank" { return if s.table.playerBlanked { "Blank" } else { "Waiting for GM" } }
     if x.mode == "running" && x.frame == 0 { return "Waiting for GM" }
-    if x.mode == "running" { return "Live · Frame ${x.frame}" }
+    if x.mode == "running" { return confirmed_frame_status(x) }
     "Checking Player View…"
 }
 

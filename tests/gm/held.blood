@@ -155,7 +155,7 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     start = layout_parent(s.active).child("workspace").child("display").child("start")
     if !r.send(mut s,1,.Open(.Table),on) { fail issue("held.presenter") }
     let display = layout_parent(s.active).child("workspace").child("display")
-    mounted_step(mut r,mut s,mut channel,mut link,end,display.child("clear-display"),true)?
+    mounted_step(mut r,mut s,mut channel,mut link,end,display.child("previews").child("live").child("clear-display"),true)?
     if s.table.current != reviewed || !held_pixels(s.table.live,s.table.current.live,a) || !held_pixels(s.table.next,s.table.current.digest,b) ||
         !(s.press is .Some(p) && p.action is .Blank) { fail issue("held.boundary") }
     let second = held_lease(s)
