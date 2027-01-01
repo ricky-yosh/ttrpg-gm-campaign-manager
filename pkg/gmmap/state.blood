@@ -8,6 +8,7 @@ pub enum Msg {
     Art(ArtMsg)
     Map(bool)
     Choose(Tool)
+    Mode(bool)
     Marker(bool)
     EditMap
     EditMarker
@@ -48,6 +49,7 @@ priv struct Board {
     version: str = "",
     revision: u64 = 0,
     map: maps.MapRecord = maps.MapRecord { name: "", width: 1, height: 1 },
+    atmosphere: str = "day",
     markers: Vec<Marker> = [],
     fog: str = "",
     fogVersion: str = "",
@@ -71,6 +73,7 @@ pub struct State {
     spaceHeld: bool = false,
     measure: MeasureState = MeasureState {},
     tool: Tool = .Move,
+    buildMode: bool = false,
     radius: u64 = 0,
     markerActions: bool = false,
     marker: str = "",
@@ -78,6 +81,7 @@ pub struct State {
     missedMarker: bool = false,
     gesture: Gesture = Gesture {},
     author: Option<Vec<structure.Part>> = .None,
+    atmospherePreview: Option<str> = .None,
     path: Vec<maps.Point> = [],
     art: Art = Art {},
     sheet: Sheet = Sheet {},
@@ -157,6 +161,12 @@ pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
     }
 }
 
+pub fn overlay_atmosphere(mut s: State, atmosphere: Option<str>) {
+    if s.atmospherePreview == atmosphere { return }
+    s.atmospherePreview = atmosphere.clone()
+    retire_regions(mut s.sheet)
+}
+
 priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
 
 priv fn decode<T:std.Json>(raw: str) -> T fails { contract.Problem } {
@@ -184,6 +194,7 @@ priv fn project(c: client.State, id: str) -> Board fails { contract.Problem } {
     if !id.starts_with("map:") || base.body == "null" { fail invalid() }
     let b = Board {
         id: id.clone(), version: base.version.clone(), revision: c.cache.cursor, map: decode<maps.MapRecord>(base.body)?,
+        atmosphere: structure.atmosphere(c.cache.rows, id)?,
         parts: structure.gm_parts(c.cache.rows, id)?, art: layer_board(c.cache.rows, id)?,
     }
     for row in c.cache.rows.values_view() {

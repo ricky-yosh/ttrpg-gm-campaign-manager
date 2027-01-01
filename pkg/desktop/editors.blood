@@ -138,7 +138,10 @@ priv fn editor_refresh(mut s: State) {
             gmmap.refresh(mut e.board, s.c, e.ctx)
             e.ctx.map = gmmap.selected(e.board)
             gmauthor.refresh(mut e.author, s.c, e.ctx)
-            if e.tab == .Map && e.authoring { gmmap.overlay(mut e.board, gmauthor.preview(e.author)) }
+            if e.tab == .Map && e.authoring {
+                gmmap.overlay(mut e.board, gmauthor.preview(e.author))
+                gmmap.overlay_atmosphere(mut e.board, gmauthor.preview_atmosphere(e.author))
+            }
         }
         s.editors.insert(id, move e)
     }

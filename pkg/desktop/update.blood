@@ -202,6 +202,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 return
             }
             if live_input(mut s, m)? { return }
+            if m is .Mode(build) && s.authoring != build { toggle_map_panel(mut s, .Plans) }
             if m is .Choose(.Author) { s.authoring = true; display_plan(mut s) }
             let displayChange = m is .FogOpacity(_) | .PlayerOpacity(_) | .FogColor(_)
             let effect = gmmap.update(mut s.board, mut s.c, s.ctx, move m)?
