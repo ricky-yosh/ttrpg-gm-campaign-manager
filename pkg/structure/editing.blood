@@ -28,7 +28,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "move" {
         let op = decode<Move>(raw)?
         let g = group_for(scene, op.group)?
-        detach_frontage(mut scene, op.group)
+        pin_frontage_group(mut scene, op.group)
         if op.part.is_empty() {
             if op.x < 0 || op.y < 0 { fail invalid() }
             g.x = op.x.to_u64()
@@ -42,7 +42,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "add" {
         let op = decode<Add>(raw)?
         let g = group_for(scene, op.group)?
-        detach_frontage(mut scene, op.group)
+        pin_frontage_group(mut scene, op.group)
         g.parts.push(op.piece)
         scene.groups.insert(op.group, move g)
     } else if action == "swap" {
@@ -50,7 +50,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
         if !ref_id(op.asset, "asset:") { fail invalid() }
         let asset = load<Asset>(cache, op.asset)?
         let g = group_for(scene, op.group)?
-        detach_frontage(mut scene, op.group)
+        pin_frontage_group(mut scene, op.group)
         let i = index_of(g.parts, op.part)?
         if asset.kind != "part" || asset.parts.len() != 1 || asset.parts[0].kind != g.parts[i].kind { fail invalid() }
         g.parts[i].width = asset.parts[0].width
@@ -62,7 +62,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "link" {
         let op = decode<Link>(raw)?
         let g = group_for(scene, op.group)?
-        detach_frontage(mut scene, op.group)
+        pin_frontage_group(mut scene, op.group)
         let i = index_of(g.parts, op.door)?
         if g.parts[i].kind != "door" { fail invalid() }
         if op.hall.is_empty() {
@@ -74,7 +74,7 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "reveal" {
         let op = decode<Reveal>(raw)?
         let g = group_for(scene, op.group)?
-        detach_frontage(mut scene, op.group)
+        pin_frontage_group(mut scene, op.group)
         let _ = index_of(g.parts, op.part)?
         if op.visible == g.visible.contains(op.part) { fail invalid() }
         if op.visible {
@@ -86,9 +86,10 @@ priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str,
     } else if action == "remove" {
         let op = decode<Remove>(raw)?
         let g = group_for(scene, op.group)?
-        detach_frontage(mut scene, op.group)
+        pin_frontage_group(mut scene, op.group)
         if op.part.is_empty() {
             if !g.halls.is_empty() { fail invalid() }
+            suppress_frontage_group(mut scene, op.group)
             let _ = scene.groups.remove(op.group)
         } else {
             let _ = index_of(g.parts, op.part)?
@@ -133,8 +134,11 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
             if !slug(forest.id) { fail invalid() }
             if scene.forests.get_view(forest.id) is .Some(previous) {
                 forest.clearings = previous.clearings.clone()
+                forest.overrides = previous.overrides.clone()
             }
             scene.forests.insert(forest.id.clone(), move forest)
+        } else if action == "scenery" {
+            edit_scenery(mut scene, decode<SceneryEdit>(raw)?)?
         } else if action == "clearTrees" {
             let clearing = decode<Clearing>(raw)?
             let .Some(forest) = scene.forests.remove(clearing.forest) else { fail invalid() }

@@ -29,7 +29,7 @@ test "frontage refresh regenerates when road anchors change" {
     assert scene.frontages.contains("market")
 }
 
-test "frontage detaches after a generated group is edited or removed" {
+test "frontage pinning one generated group preserves independent slots" {
     let scene = street_scene()
     let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
     let dim = Dimensions { width: 100, height: 60 }
@@ -37,17 +37,44 @@ test "frontage detaches after a generated group is edited or removed" {
     let ids = scene.groups.keys_view().to_vec()
     assert ids.len() > 2
     let editedId = ids[0].clone()
-    let removedId = ids[1].clone()
     let edited = scene.groups.get(editedId) ?? fail invalid()
     edited.x += 1
     scene.groups.insert(editedId.clone(), move edited)
-    let _ = scene.groups.remove(removedId)
+    pin_frontage_group(mut scene, editedId)
+    assert frontage_state(scene, editedId) == "pinned"
     let afterEdit = std.json.encode(scene.groups.get(editedId)?)
+    let .Some(endpointView) = scene.roads.nodes.get_view("east") else { fail invalid() }
+    let endpoint = endpointView.to_owned()
+    endpoint.site.x = 74
+    scene.roads.nodes.insert("east", move endpoint)
     refresh_frontages(mut scene, dim)?
-    assert !scene.frontages.contains("market")
+    assert scene.frontages.contains("market")
     assert scene.groups.contains(editedId)
-    assert !scene.groups.contains(removedId)
     assert std.json.encode(scene.groups.get(editedId)?) == afterEdit
+    for id in scene.groups.keys_view() {
+        if id != editedId { assert frontage_state(scene, id) == "managed" }
+    }
+}
+
+test "frontage suppression and reset apply to one stable road station" {
+    let scene = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, street, dim)?
+    let id = scene.groups.keys_view()[0].clone()
+    let .Some(endpointView) = scene.roads.nodes.get_view("east") else { fail invalid() }
+    let endpoint = endpointView.to_owned()
+    endpoint.site.x = 74
+    scene.roads.nodes.insert("east", move endpoint)
+    suppress_frontage_group(mut scene, id)
+    let _ = scene.groups.remove(id)
+    refresh_frontages(mut scene, dim)?
+    assert frontage_state(scene, id) == "suppressed"
+    assert !scene.groups.contains(id)
+    reset_frontage_group(mut scene, id)
+    refresh_frontages(mut scene, dim)?
+    assert frontage_state(scene, id) == "managed"
+    assert scene.groups.contains(id)
 }
 
 test "frontage rejects duplicate attachment and invalid street" {

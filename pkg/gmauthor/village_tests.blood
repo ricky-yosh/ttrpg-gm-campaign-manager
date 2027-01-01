@@ -148,8 +148,10 @@ test "roadside homes stay private until their proposal is reviewed and applied" 
     let offer = village_offer(mut plans, mut s, mut c, "ffffffffffffffffffffffffffffffff")?
     let comparison = road_review(mut plans, mut s, mut c, offer)?
     let proposed = village_after_scene(comparison)?
-    assert proposed.groups.contains("homes-east-0")
+    assert !proposed.groups.is_empty()
+    let house = proposed.groups.keys_view()[0].clone()
+    assert structure.frontage_state(proposed, house) == "managed"
     assert std.json.encode(road_scene(c)?) == std.json.encode(before)
     village_apply(mut plans, mut s, mut c, offer, "village-street")?
-    assert road_scene(c)?.groups.contains("homes-east-0")
+    assert road_scene(c)?.groups.contains(house)
 }

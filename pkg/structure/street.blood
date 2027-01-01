@@ -50,7 +50,7 @@ pub fn street_asset(street: Street) -> Asset fails { contract.Problem } {
             Piece { id: "chimney", kind: "mark", x: 6, y: 1, width: 1, height: 2, color: "8c6657" },
             Piece { id: "bed", kind: "mark", x: 2, y: 4, width: 2, height: 2, color: "806070" },
             Piece { id: "table", kind: "mark", x: 5, y: 4, width: 1, height: 1, color: "70523c" },
-            Piece { id: "roof", kind: "roof", x: 0, y: 0, width: 8, height: 3, color: "704c3e" },
+            Piece { id: "roof", kind: "roof", x: 0, y: 0, width: 8, height: 8, color: "704c3e" },
         ],
     }
 }
@@ -129,6 +129,20 @@ priv fn street_with_side(mut asset: Asset, from: roads.Point, to: roads.Point, s
     asset.parts.clone()
 }
 
+priv fn street_turns(from: roads.Point, to: roads.Point, side: str) -> u64 {
+    let dx = to.x.to_i64() - from.x.to_i64()
+    let dy = to.y.to_i64() - from.y.to_i64()
+    let absDx = if dx < 0 { -dx } else { dx }
+    let absDy = if dy < 0 { -dy } else { dy }
+    if absDx >= absDy {
+        let facesSouth = if dx >= 0 { side == "left" } else { side == "right" }
+        if facesSouth { 2 } else { 0 }
+    } else {
+        let facesEast = if dy >= 0 { side == "right" } else { side == "left" }
+        if facesEast { 1 } else { 3 }
+    }
+}
+
 priv fn street_candidate_clear(scene: Scene, dim: Dimensions, roadParts: Vec<roads.Part>, candidate: Rect, prior: Vec<Rect>) -> bool {
     if !in_bounds(candidate.x, candidate.y, candidate.width, candidate.height, dim) { return false }
     for group in scene.groups.values_view() {
@@ -136,6 +150,15 @@ priv fn street_candidate_clear(scene: Scene, dim: Dimensions, roadParts: Vec<roa
     }
     for patch in scene.patches.values_view() {
         if street_overlap(candidate, Rect { x: patch.x, y: patch.y, width: patch.width, height: patch.height }) { return false }
+    }
+    for site in scene.sites.values_view() {
+        for area in site.exclude {
+            if street_overlap(candidate, area) { return false }
+        }
+    }
+    for stamp in scene.stamps.values_view() {
+        if stamp.sprite >= 17 && stamp.sprite <= 32 &&
+            street_overlap(candidate, Rect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size }) { return false }
     }
     for rect in prior {
         if street_overlap(candidate, rect) { return false }
@@ -158,7 +181,7 @@ priv fn street_sample(a: roads.Point, b: roads.Point, step: u64, total: u64) -> 
     }
 }
 
-priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails { contract.Problem } {
+priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>) fails { contract.Problem } {
     if !street_valid_id(street.id) || !street_valid_id(street.run) || street.spacing == 0 || street.spacing > 256 ||
         !(street.side == "left" || street.side == "right" || street.side == "both") {
         fail invalid()
@@ -172,6 +195,7 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
     let placement = 0
     let candidateCount: u64 = 0
     let at: u64 = 0
+    let routeOffset: u64 = 0
     for leg in run.legs {
         let .Some(from) = scene.roads.nodes.get_view(leg.a) else { fail invalid() }
         let .Some(to) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
@@ -190,12 +214,14 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
                 let (x, y) = street_position(point, from.site, to.site, side, roadWidth)
                 if x == STREET_OUTSIDE || y == STREET_OUTSIDE { continue }
                 let candidate = street_rect(x, y)
+                let groupId = frontage_candidate_id(street, routeOffset + at, side)
+                if skipped.contains(groupId) { continue }
+                if scene.groups.contains(groupId) { continue }
                 if !street_candidate_clear(scene, dim, roadParts, candidate, added) { continue }
                 if scene.groups.len() >= 256 || placement >= MAX_STREET_SITES { return }
-                let groupId = "${street.id}-${placement}"
-                if groupId.len() > 64 || scene.groups.contains(groupId) { fail invalid() }
+                if groupId.len() > 64 { fail invalid() }
                 scene.groups.insert(groupId.clone(), Group {
-                    id: groupId,
+                    id: groupId.clone(),
                     asset: asset.id.clone(),
                     sourceVersion: asset.version.clone(),
                     width: asset.width,
@@ -203,6 +229,8 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
                     x,
                     y,
                     parts: street_with_side(mut asset, from.site, to.site, side)?,
+                    sprite: 17 + ((routeOffset + at) / street.spacing * 7 + if side == "right" { 5 } else { 0 }) % 16,
+                    turns: street_turns(from.site, to.site, side),
                 })
                 added.push(candidate)
                 placement += 1
@@ -211,6 +239,7 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
             at += street.spacing
         }
         at -= length
+        routeOffset += length
     }
-    if placement == 0 { fail invalid() }
+    if placement == 0 && skipped.is_empty() { fail invalid() }
 }

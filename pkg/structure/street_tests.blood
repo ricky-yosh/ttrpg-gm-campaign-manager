@@ -54,8 +54,8 @@ test "street placements are deterministic spaced on both sides and avoid existin
         parts: [Piece { id: "wall", kind: "wall", x: 0, y: 0, width: 8, height: 8, color: "c5c1cc" }],
     })
     let second = first.clone()
-    populate_street(mut first, street, Dimensions { width: 100, height: 60 })?
-    populate_street(mut second, street, Dimensions { width: 100, height: 60 })?
+    populate_street(mut first, street, Dimensions { width: 100, height: 60 }, Set.new())?
+    populate_street(mut second, street, Dimensions { width: 100, height: 60 }, Set.new())?
     assert std.json.encode(first) == std.json.encode(second)
     assert first.groups.len() > 3
     let dim = Dimensions { width: 100, height: 60 }
@@ -64,9 +64,12 @@ test "street placements are deterministic spaced on both sides and avoid existin
     for group in first.groups.values_view() {
         if group.id == "obstacle" { continue }
         assert group.asset == "asset:street-market"
+        assert group.sprite >= 17 && group.sprite <= 32 && group.turns <= 3
         assert group.parts.filter { part => part.kind == "door" }.len() == 1
         assert group.parts.filter { part => part.kind == "steps" }.len() == 1
         assert !street_overlap(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, Rect { x: 10, y: 19, width: 57, height: 3 })
+        if group.y < 19 { assert group.turns == 2 }
+        if group.y > 22 { assert group.turns == 0 }
         for prior in generated {
             assert !street_overlap(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, prior)
             if group.y == prior.y { assert group.x >= prior.x + 12 || prior.x >= group.x + 12 }
@@ -100,7 +103,7 @@ test "diagonal road housing stays clear of the road and inside map bounds" {
         visible: true,
     })
     let street = Street { id: "diagonal", run: "diagonal", spacing: 8, side: "both" }
-    populate_street(mut scene, street, Dimensions { width: 100, height: 100 })?
+    populate_street(mut scene, street, Dimensions { width: 100, height: 100 }, Set.new())?
     assert scene.groups.len() > 2
     let roadParts = roads.parts(scene.roads)?
     for group in scene.groups.values_view() {
@@ -122,9 +125,9 @@ test "street rejects malformed requests and unknown runs" {
         Street { id: "market", run: "main", spacing: 12, side: "center" },
         Street { id: "market", run: "missing", spacing: 12, side: "left" },
     ] {
-        assert (try populate_street(mut scene.clone(), invalidStreet, dim)).is_err()
+        assert (try populate_street(mut scene.clone(), invalidStreet, dim, Set.new())).is_err()
     }
-    assert (try populate_street(mut street_scene(), Street { id: "market", run: "main", spacing: 12, side: "both" }, Dimensions { width: 16, height: 16 })).is_err()
+    assert (try populate_street(mut street_scene(), Street { id: "market", run: "main", spacing: 12, side: "both" }, Dimensions { width: 16, height: 16 }, Set.new())).is_err()
 }
 
 test "adding a bend control along a straight road preserves home spacing" {
@@ -144,8 +147,42 @@ test "adding a bend control along a straight road preserves home spacing" {
     right.pieces[0].id = "second"
     run.legs = [move left, move right]
     split.roads.runs.insert("main", move run)
-    populate_street(mut direct, street, dim)?
-    populate_street(mut split, street, dim)?
+    populate_street(mut direct, street, dim, Set.new())?
+    populate_street(mut split, street, dim, Set.new())?
     assert !direct.groups.is_empty()
     assert std.json.encode(direct.groups) == std.json.encode(split.groups)
+}
+
+test "frontage candidate IDs stay attached to cumulative road stations when the road moves" {
+    let scene = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, street, dim)?
+    let originalIds = scene.groups.keys_view().to_vec()
+    let .Some(endpointView) = scene.roads.nodes.get_view("east") else { fail invalid() }
+    let endpoint = endpointView.to_owned()
+    endpoint.site.x = 74
+    scene.roads.nodes.insert("east", move endpoint)
+    refresh_frontages(mut scene, dim)?
+    for groupId in originalIds { assert scene.groups.contains(groupId) }
+}
+
+test "street candidates avoid site exclusions and village building stamps" {
+    let baseline = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    populate_street(mut baseline, street, Dimensions { width: 100, height: 60 }, Set.new())?
+    let obstacle = baseline.groups.values_view()[0]
+    let area = Rect { x: obstacle.x, y: obstacle.y, width: obstacle.width, height: obstacle.height }
+    let excluded = street_scene()
+    excluded.sites.insert("square", Site {
+        id: "square", x: area.x, y: area.y, width: area.width, height: area.height,
+        exclude: [area],
+    })
+    excluded.stamps.insert("village", Stamp {
+        id: "village", sprite: 17, x: area.x, y: area.y, size: area.width, turns: 0,
+    })
+    populate_street(mut excluded, street, Dimensions { width: 100, height: 60 }, Set.new())?
+    for group in excluded.groups.values_view() {
+        assert !street_overlap(area, Rect { x: group.x, y: group.y, width: group.width, height: group.height })
+    }
 }

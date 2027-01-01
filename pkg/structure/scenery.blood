@@ -1,0 +1,60 @@
+namespace structure;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct SceneryEdit {
+    pub owner: str,
+    pub slot: str = "",
+    pub action: str,
+    pub x: u64 = 0,
+    pub y: u64 = 0,
+    pub size: u64 = 0,
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
+    pub copy: str = "",
+}
+
+priv fn edit_scenery(mut scene: Scene, op: SceneryEdit) fails { contract.Problem } {
+    if !op.slot.is_empty() {
+        let .Some(forest) = scene.forests.remove(op.owner) else { fail invalid() }
+        if op.action == "reset" {
+            if forest.overrides.remove(op.slot).is_none() { fail invalid() }
+        } else if op.action == "remove" {
+            forest.overrides.insert(op.slot.clone(), TreeOverride { slot: op.slot.clone(), removed: true })
+        } else if op.action == "lock" || op.action == "customize" {
+            if op.sprite < 1 || op.sprite > 16 || op.turns > 3 { fail invalid() }
+            forest.overrides.insert(op.slot.clone(), TreeOverride {
+                slot: op.slot.clone(), locked: op.action == "lock", x: op.x, y: op.y,
+                size: op.size, sprite: op.sprite, turns: op.turns,
+            })
+        } else { fail invalid() }
+        scene.forests.insert(op.owner.clone(), move forest)
+        return
+    }
+    let state = frontage_state(scene, op.owner)
+    if op.action == "reset" {
+        if state != "pinned" && state != "suppressed" { fail invalid() }
+        if scene.groups.get_view(op.owner) is .Some(g) && !g.halls.is_empty() { fail invalid() }
+        reset_frontage_group(mut scene, op.owner)
+        return
+    }
+    let group = group_for(scene, op.owner)?
+    if group.sprite == 0 { fail invalid() }
+    if op.action == "duplicate" {
+        if !slug(op.copy) || scene.groups.contains(op.copy) || !frontage_state(scene, op.copy).is_empty() { fail invalid() }
+        group.id = op.copy.clone()
+        group.x = op.x
+        group.y = op.y
+        group.visible.clear()
+        group.halls = Map.new()
+        scene.groups.insert(op.copy.clone(), move group)
+        return
+    }
+    if op.action != "lock" || op.sprite < 17 || op.sprite > 32 || op.turns > 3 { fail invalid() }
+    group.x = op.x
+    group.y = op.y
+    group.sprite = op.sprite
+    group.turns = op.turns
+    pin_frontage_group(mut scene, op.owner)
+    scene.groups.insert(op.owner.clone(), move group)
+}
