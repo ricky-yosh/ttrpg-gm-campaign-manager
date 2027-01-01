@@ -451,7 +451,7 @@ test "every palette illustration has visible content and a transparent backgroun
         }
         assert ink > 256 && ink < 4096
     }
-    assert names.len() == 240
+    assert names.len() == 241
 }
 
 test "terrain material textures are fully opaque and named" {

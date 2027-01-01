@@ -399,7 +399,7 @@ test "map windows upload illustration thumbnails and retire them before moving h
         let _ = gmauthor.update(mut s.author, mut s.c, s.ctx, .Tool("Illustration"))?
         let active = s.active
         let _ = r.with_window(1) { mut w => editor_resource(mut s, active, mut w, .Upload) }
-        assert s.author.thumbnails.len() == 240
+        assert s.author.thumbnails.len() == 241
         let _ = r.with_window(1) { mut w => editor_resource(mut s, active, mut w, .Move) }
         assert s.author.thumbnails.is_empty()
     }

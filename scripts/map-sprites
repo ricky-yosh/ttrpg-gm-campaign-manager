@@ -6,11 +6,12 @@ trap 'rm -rf "$work"' EXIT
 names="$work/names"
 pixels="$work/pixels"
 index=0
-for set in woodland village props banks landscapes peaks alpine highlands homes shops civic farms forts decor plazas courts furniture; do
+for set in woodland village props banks landscapes peaks alpine highlands homes shops civic farms forts decor plazas courts furniture chapel; do
     file="assets/maps/$set"
     count=0
     columns=4
     if [[ $set == landscapes || $set == highlands ]]; then columns=3; fi
+    if [[ $set == chapel ]]; then columns=1; fi
     while IFS= read -r name || [[ -n $name ]]; do
         [[ $name =~ ^[[:alpha:]][[:alpha:][:space:]-]*$ ]]
         index=$((index+1))
@@ -24,6 +25,7 @@ for set in woodland village props banks landscapes peaks alpine highlands homes 
             peaks|homes|shops|civic|farms|forts) xs=(0 314 627 941 1254); ys=(0 314 627 941 1254) ;;
             alpine|decor|plazas|courts|furniture) xs=(0 320 640 960 1280); ys=(0 320 640 960 1280) ;;
             landscapes|highlands) xs=(0 418 836 1254); ys=(0 418 836 1254) ;;
+            chapel) xs=(0 1024); ys=(0 1024) ;;
         esac
         col=$((count%columns)); row=$((count/columns))
         crop="$((xs[col+1]-xs[col]))x$((ys[row+1]-ys[row]))+${xs[col]}+${ys[row]}"
