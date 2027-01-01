@@ -868,12 +868,14 @@ test "Sea Glass Map note list keeps local names, group state and raw IDs on the 
 test "J2-U.7 resizing Map notes preserves the private selection and input route" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
-    local(mut a, .Document)?
+    a.s.mapNotes = true
+    a.s.scope = ui.key("map")
     let scene = ui.Scene.open<Msg>(512, 520.0, 520.0)
     defer scene.close()
     let host = ui.FakeShell {}
     let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
     let input = ui.key("map").child("records").child("session:s").child("body").child("text").child("line/0")
+    assert field_id(a.s, "session:s", "text", 0) == input
     configure(mut a.s, t, 520.0, 520.0)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
     scene.input_with(mut a, .Focus(input), map_notes, scene_update)

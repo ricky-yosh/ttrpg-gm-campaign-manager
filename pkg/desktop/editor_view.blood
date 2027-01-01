@@ -60,6 +60,7 @@ priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
     let fh = if !body.notes { std.num.max(1.0, body.h - proposalHeight) }
         else if body.plans { std.num.max(1.0, (side - body.gap) * 0.5) }
         else { side }
+    forms.mapNotes = body.notes
     gmforms.configure(mut forms, t, fw, fh)
     gmmap.configure_shell(mut board, t, body.w, body.h, mount.strip, mount.quiet)
 }

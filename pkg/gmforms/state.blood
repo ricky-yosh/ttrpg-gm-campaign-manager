@@ -74,6 +74,7 @@ priv struct SavedRecord {
 }
 
 pub struct State {
+    pub mapNotes: bool = false,
     pub directoryKind: str = "",
     priv form: Form = Form {},
     priv importing: Option<PortraitEdit> = .None,

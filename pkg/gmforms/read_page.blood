@@ -2,7 +2,7 @@ namespace gmforms;
 
 priv fn session_page(s: State) -> bool {
     let k = kind(s.form.base.id)
-    s.form.page != .Fields && (k == "session" || k == "note")
+    !s.mapNotes && s.form.page != .Fields && (k == "session" || k == "note")
 }
 
 priv fn reading_page(s: State) -> bool {

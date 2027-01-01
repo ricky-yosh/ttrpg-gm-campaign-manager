@@ -35,7 +35,7 @@ priv fn field_text(items: Vec<ui.TextField>) -> str {
 priv fn field_id(s: State, id: str, key: str, line: u64) -> ui.Id {
     if id == selected(s) && stat_field(key) { return stat_input(body_id(s), key, line) }
     if id == selected(s) && (key == "name" || key == "text") {
-        if key == "text" && kind(id) == "session" && s.form.sessionPane == "split" &&
+        if session_page(s) && key == "text" && kind(id) == "session" && s.form.sessionPane == "split" &&
             detail_width(s) >= 780.0*s.theme.scale {
             return page_prose(s).child("plan-journal").child("plan-pane").child("text").child("line/$line")
         }
