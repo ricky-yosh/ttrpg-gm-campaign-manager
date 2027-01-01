@@ -248,6 +248,34 @@ test "unavailable recent campaigns stay unavailable and can be removed without c
     }
 }
 
+test "available recent campaigns are full-width, accessible open rows with a clear affordance" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/A Very Long Campaign Name for the Northern Coast.campaign")?
+        let path = "/GM/A Very Long Campaign Name for the Northern Coast.campaign"
+        let s = welcome_launcher("/GM")
+        s.recent = [path.clone()]
+        s.recentAvailable = [true]
+        let scene = ui.Scene.open<Msg>(128, 620.0, 540.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let body = ui.key("launcher").child("content")
+        let row = body.child("recent-0").child("open")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let bounds = scene.rect_of(row) ?? fail invalid()
+        assert bounds.w > 0.0 && bounds.h >= s.theme.control
+        assert scene.control(row).is_some()
+        assert scene.a11y.speak(row).contains("Open")
+        assert scene.a11y.speak(row).contains("Northern Coast.campaign")
+        let rendered = std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? ""
+        assert rendered.contains("Open") && rendered.contains("Northern Coast")
+        assert scene.rect_of(row.child("kind")).is_some()
+        scene.input_with(mut s, .Activate(row), chooser, handle)
+        let .Some(request) = s.pending else { assert false; return }
+        assert request.path == path && !request.create
+    }
+}
+
 test "launcher layout clips controls at tiny window bounds and recovers after resizing" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/GM/Briar Glen.campaign")?

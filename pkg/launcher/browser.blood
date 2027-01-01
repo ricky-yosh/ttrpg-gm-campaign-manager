@@ -203,18 +203,26 @@ pub struct Status {
     pub opening: bool = false,
 }
 
+pub fn campaign_title(path: str) -> str {
+    let leaf = std.path.file_name(path) ?? path
+    if leaf.ends_with(".campaign") { leaf[0..leaf.len() - ".campaign".len()].clone() } else { leaf }
+}
+
+pub fn recent_campaign<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, path: str, move msg: M) {
+    item(Entry { name: path.clone(), selectable: true }, false, key, t, mut v, move msg)
+}
+
 priv fn item<M>(entry: Entry, images: bool, key: str, t: gmstyle.Theme, mut v: ui.View<M>, move msg: M) {
     let campaign = entry.selectable && !images
     let action = if !entry.selectable { "Folder" } else if images { "Choose" } else { "Open" }
     let mark = if campaign { "book" } else if entry.selectable { "photo" } else { "folder" }
     let ink = gmstyle.appearance(t, .Link).color ?? ui.Color.clear()
     let style = gmstyle.appearance(t, .List).with_focus_for(v.scope_id().child(key))
-    style.pressed_bg = style.hover_bg
     let inset = ui.Insets.xy(gmstyle.space(.Related), gmstyle.space(.Tight))
-    v.row(key, ui.Box { style: v.style(style), gap: gmstyle.space(.Group), pad: inset, align: .Center }) { mut row =>
-        gmstyle.symbol(mut row, "kind", mark, t.scale * 18.0, ink)
-        let name = if campaign { entry.name[0..entry.name.len() - ".campaign".len()].clone() } else { entry.name.clone() }
-        let face = gmstyle.style(mut row, t, if campaign { .Section } else { .Reading })
+    v.row(key, ui.Box { style: v.style(style), min_h: t.control, gap: gmstyle.space(.Group), pad: inset, align: .Center }) { mut row =>
+        gmstyle.symbol(mut row, "kind", mark, gmstyle.icon_size(t.control), ink)
+        let name = if campaign { campaign_title(entry.name) } else { entry.name.clone() }
+        let face = gmstyle.style(mut row, t, if campaign { .RowTitle } else { .Text })
         row.text_box("label", name, .Fill, .Hug, face)
         row.decorative()
         if campaign {
@@ -222,11 +230,11 @@ priv fn item<M>(entry: Entry, images: bool, key: str, t: gmstyle.Theme, mut v: u
             row.text("next", "Open", label)
             row.decorative()
         } else {
-            gmstyle.symbol(mut row, "next", "chevron.right", t.scale * 14.0, ink)
+            gmstyle.symbol(mut row, "next", "chevron.right", gmstyle.icon_size(t.control), ink)
         }
     }
     v.on_click(move msg)
-    v.describe(0, "$action  ${entry.name}")
+    v.describe(0, "$action ${entry.name}")
 }
 
 priv fn navigation_tool<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, symbol: str, name: str,
