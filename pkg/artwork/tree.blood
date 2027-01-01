@@ -30,10 +30,9 @@ priv fn tree_leaf(base: [u8], x: u64, y: u64, width: u64, height: u64) -> Option
 
 priv fn tree_pixel(base: [u8], x: u64, y: u64, width: u64, height: u64) -> Option<[u8; 3]> {
     let trunkLeft = width * 43 / 100
-    let trunkRight = std.num.max(trunkLeft + 1, width * 57 / 100)
+    let trunkRight = std.num.max(trunkLeft + 1, (width * 57 + 99) / 100)
     if y >= height * 66 / 100 && x >= trunkLeft && x < trunkRight {
         return .Some(if x < width / 2 { [91, 57, 34] } else { [126, 78, 43] })
     }
     tree_leaf(base, x, y, width, height)
 }
-

@@ -84,13 +84,13 @@ test "private base image requires explicit style opt-in" {
 test "tree art has a shaded canopy and trunk inside its full bounds" {
     let image = Raster { width: 12, height: 12, rgb: Vec.filled(432, 0) }
     let tree = structure.Part { kind: "tree", x: 0, y: 0, width: 12, height: 12, color: "4a9b42" }
-    let painted = paint(image, [tree.clone()])?
-    let crown = 3 * (2 * 12 + 6)
-    let trunk = 3 * (9 * 12 + 6)
-    assert painted.rgb[crown + 1] > painted.rgb[crown]
-    assert painted.rgb[trunk] > painted.rgb[trunk + 1]
-    assert painted.rgb[0] == 0 && painted.rgb[1] == 0 && painted.rgb[2] == 0
-    assert painted.rgb[crown + 1] != painted.rgb[3 * (2 * 12 + 3) + 1]
+    paint(mut image, [tree])?
+    let crown: u64 = 3 * (2 * 12 + 6)
+    let trunk: u64 = 3 * (9 * 12 + 6)
+    assert image.rgb[crown + 1] > image.rgb[crown]
+    assert image.rgb[trunk] > image.rgb[trunk + 1]
+    assert image.rgb[0] == 0 && image.rgb[1] == 0 && image.rgb[2] == 0
+    assert image.rgb[crown + 1] != image.rgb[3 * (2 * 12 + 3) + 1]
 }
 
 test "clipped tree raster matches the same crop from a full render" {
