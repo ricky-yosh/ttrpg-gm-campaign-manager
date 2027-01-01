@@ -90,6 +90,14 @@ test "offline demo creation installs a playable private graph and refuses to rep
         }
         assert !map.image.is_empty() && !map.publicImage && map.visibility == "private"
         assert map.publicLabel.is_empty() && map.publicDescription.is_empty()
+        assert map.snap && map.gridSize == 32 && maps.distance_label(map, 192.0) == "30 ft"
+        let fog = std.json.decode<maps.Fog>(demo_body(first, "fog:bellwater-ford")?) catch {
+            _ => fail corrupt()
+        }
+        assert fog.map == DEMO_MAP && fog.visibility == "private"
+        assert artwork.marker_uncovered(map, fog, maps.Point { x: 304, y: 272 })
+        assert artwork.marker_uncovered(map, fog, maps.Point { x: 464, y: 208 })
+        assert !artwork.marker_uncovered(map, fog, maps.Point { x: 528, y: 208 })
         let art = vault.read(path, map.image)?
         let source = artwork.inspect(art)?
         assert source.width == BELLWATER_WIDTH && source.height == BELLWATER_HEIGHT && source.channels == 4

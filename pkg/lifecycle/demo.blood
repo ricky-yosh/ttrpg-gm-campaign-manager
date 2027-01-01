@@ -27,6 +27,18 @@ priv fn demo_row(id: str, body: str) -> contract.Put {
     contract.Put { id: id.clone(), body: body.clone() }
 }
 
+priv fn ford_fog(map: maps.MapRecord) -> maps.Fog fails { contract.Problem } {
+    let explored: Vec<Vec<u64>> = []
+    for row in 0..map.fogHeight {
+        let y = row * 16 + 8
+        let edge = if y >= 192 && y < 224 { 480u64 }
+            else if y >= 256 && y < 288 { 448u64 }
+            else { (bellwater_river_x(y.to_i64()) - 48).to_u64() }
+        explored.push([row, 0, edge / 16])
+    }
+    maps.bounds(map, DEMO_MAP, explored)?
+}
+
 priv fn demo_state(campaign: str, epoch: str, image: str) -> storage.State fails { contract.Problem } {
     let mara = model.Prep {
         name: "Mara Vale", text: "Mara knows the ford better than anyone. Last night she heard the drowned bell ring and watched a wave climb upstream. She remembers the first line of the keeper’s verse. “The bell calls the wave.”",
@@ -38,7 +50,8 @@ priv fn demo_state(campaign: str, epoch: str, image: str) -> storage.State fails
     }
     let map = maps.MapRecord {
         name: "Bellwater Ford", width: BELLWATER_WIDTH, height: BELLWATER_HEIGHT,
-        image: image.clone(), gridSize: 64, snap: true,
+        image: image.clone(), gridSize: 32, snap: true, distancePerGrid: 5.0, distanceUnit: "ft",
+        fogWidth: BELLWATER_WIDTH / 16, fogHeight: BELLWATER_HEIGHT / 16,
     }
     let session = model.Prep {
         name: "The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nOpen Mara Vale in Linked records to learn her half of the verse. Move Mara across Bellwater Ford and ask Orin for the rest. In Puzzles, open Bellwater Lock and use their clues to turn the four dials.",
@@ -79,6 +92,7 @@ priv fn demo_state(campaign: str, epoch: str, image: str) -> storage.State fails
         demo_row(DEMO_NPC_MARA, std.json.encode(mara)),
         demo_row(DEMO_NPC_ORIN, std.json.encode(orin)),
         demo_row(DEMO_MAP, std.json.encode(map)),
+        demo_row("fog:bellwater-ford", std.json.encode(ford_fog(map)?)),
         demo_row(DEMO_SESSION, std.json.encode(session)),
         demo_row(DEMO_NOTE, std.json.encode(note)),
         demo_row(DEMO_TOKEN_MARA, std.json.encode(mara_token)),
