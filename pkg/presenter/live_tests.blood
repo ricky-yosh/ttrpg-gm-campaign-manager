@@ -1,0 +1,8 @@
+namespace presenter;
+
+test "approved live tokens merge the legacy selected token without duplicate ids" {
+    let scope = LiveScope { token: "token:a", tokens: ["token:a", "token:b", "token:b"] }
+    let approved = approved_tokens(scope)
+    assert approved == ["token:a", "token:b"]
+    assert includes_token(scope, "token:b") && !includes_token(scope, "token:c")
+}

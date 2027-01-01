@@ -63,7 +63,7 @@ priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, 
                 fail contract.Problem { kind: "access.denied" }
             }
             if promote && !image.scope.is_empty() {
-                authorize_live(owner, data, image, decode<artwork.Basis>(image.basis)?, "")?
+                authorize_live(owner, data, image, decode<artwork.Basis>(image.basis)?, "", "")?
             }
         }
         if promote {

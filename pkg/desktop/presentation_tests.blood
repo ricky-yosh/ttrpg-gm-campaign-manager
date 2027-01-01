@@ -545,7 +545,8 @@ test "new portraits always start with the saved image and opt-in name never fall
 priv fn test_motion(x: presenter.Status) -> Motion {
     let packet = presenter.Gesture {
         generation: x.generation.clone(), gesture: x.sequence + 1, host: "1.2.3.4",
-        frame: x.frame, digest: x.live.clone(), tool: "move", number: 0, x: 1.0, y: 1.0, key: "drag1",
+        frame: x.frame, digest: x.live.clone(), tool: "move", token: "token:t", number: 0,
+        x: 1.0, y: 1.0, key: "drag1",
     }
     Motion {
         tool: "move", token: "token:t", board: "map:m", data: 1, host: packet.host.clone(),
@@ -812,6 +813,42 @@ test "unknown exposure rules cannot be shown as an ordinary still" {
     x.liveScope = ""
     x.scope = r#"{"map":"map:m"}"#
     assert (try status_update(mut t, "presenter.status", x)).is_err()
+}
+
+test "ordinary approved token drags enter the live protocol without an arm click" {
+    let s = connected()?
+    s.safe = true
+    s.ctrl.trusted = true
+    s.focused = true
+    s.tab = .Map
+    s.ctx.generation = 1
+    s.ctx.key = "drag-live"
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "1",
+        body: r#"{"name":"Moat","width":8,"height":8,"gridSize":2,"snap":true,"fogWidth":4,"fogHeight":4}"# })
+    s.c.cache.rows.insert("token:t", contract.Row { id: "token:t", version: "1",
+        body: r#"{"map":"map:m","x":1,"y":1,"label":"Hero","hidden":false}"# })
+    s.c.cache.rows.insert("fog:f", contract.Row { id: "fog:f", version: "1", body: r#"{"map":"map:m","cells":"ffff"}"# })
+    gmmap.refresh(mut s.board, s.c, s.ctx)
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    s.hosts.dispatch = ticket(s, 1, s.active)
+    s.table.current = frame_test()
+    s.table.current.liveScope = std.json.encode(presenter.LiveScope { map: "map:m", tokens: ["token:t"] })
+    let expected: Map<str, str> = Map.new()
+    expected.insert("token:t", "1")
+    expected.insert("map:m", "1")
+    let movement = maps.Move {
+        campaign: "campaign", epoch: "epoch", key: "drag-live", expected,
+        id: "token:t", map: "map:m", x: 3, y: 1,
+    }
+    let intercepted = live_move_effect(mut s, .Call {
+        method: "token.move", params: std.json.encode(movement), key: "drag-live",
+    })
+    assert intercepted is .None && s.table.motion.tool == "move"
+    let .Some(request) = stream(mut s) else { fail mismatch() }
+    assert request.method == "presenter.live.begin"
+    let packet = std.json.decode<presenter.Gesture>(request.params)?
+    assert packet.token == "token:t" && packet.x == 1.0 && packet.y == 1.0
 }
 
 test "a refused Cancel reconciles owner-side invalidation without replay or loss of GM control" {

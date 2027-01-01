@@ -43,6 +43,60 @@ test "J3-V.1 one approved token moves over fixed public pixels, only the held dr
     assert live_frame(b, base, .None)? == "61616161626262626300665e646464$dark"
 }
 
+test "approved live token sets render each visible actor and conceal approved actors behind fog" {
+    let rows = bridge("MULTI")
+    set_row(mut rows, "token:u", std.json.encode(maps.Token {
+        map: "map:m", x: 1, y: 0, hidden: false, label: "PRIVATE LABEL",
+    }))
+    let both = live_map(rows, "map:m", LiveSelection { tokens: ["token:t", "token:u"] }, { _hash => .Ok(std.bytes.of_str(
+        "P6\n4 4\n255\naaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll")) })?
+    let first = approved(rows, "token:t", false)?
+    assert both.basis.tokens.len() == 2 && both.dependencies.contains("token:t") && both.dependencies.contains("token:u")
+    assert both.pixels != first.pixels && !std.json.encode(both.basis).contains("PRIVATE LABEL")
+    let concealedRows = rows
+    let hidden = parse<maps.Token>(concealedRows.get("token:u")?.body)?
+    hidden.y = 1
+    set_row(mut concealedRows, "token:u", std.json.encode(hidden))
+    let concealed = live_map(concealedRows, "map:m", LiveSelection { tokens: ["token:t", "token:u"] },
+        { _hash => .Ok(std.bytes.of_str("P6\n4 4\n255\naaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll")) })?
+    let onlyFirst = approved(concealedRows, "token:t", false)?
+    assert concealed.pixels == onlyFirst.pixels && concealed.dependencies.contains("token:u")
+}
+
+test "explicit attack templates overlay visible pixels and removal restores the confirmed base" {
+    let rows = bridge("TEMPLATE")
+    let samples = std.bytes.of_str("P6\n4 4\n255\naaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll")
+    let template = AttackTemplate {
+        id: "combat-template:1", kind: "line",
+        start: maps.Sample { x: 0.0, y: 0.0 }, end: maps.Sample { x: 3.0, y: 0.0 },
+    }
+    let shared = live_map(rows, "map:m", LiveSelection { templates: [template.clone()] },
+        { _hash => .Ok(samples.clone()) })?
+    assert shared.pixels[0..24] == "f2b84bf2b84bf2b84bf2b84b"
+    assert shared.exposed[0..24] != shared.pixels[0..24]
+    let held = shared.basis
+    let revealed = std.text.from_hex(shared.exposed)?
+    assert live_frame(held, revealed, .None)? == shared.pixels
+    held.templates.clear()
+    assert live_frame(held, revealed, .None)? == std.text.to_hex(revealed)
+    let concealed = live_map(rows, "map:m", LiveSelection { templates: [AttackTemplate {
+        id: "combat-template:2", kind: "line",
+        start: maps.Sample { x: 0.0, y: 1.0 }, end: maps.Sample { x: 3.0, y: 1.0 },
+    }] }, { _hash => .Ok(samples.clone()) })?
+    assert concealed.pixels == concealed.exposed
+}
+
+test "attack templates reject malformed geometry and unsupported shapes" {
+    let rows = bridge("TEMPLATE")
+    let samples = std.bytes.of_str("P6\n4 4\n255\naaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll")
+    let bad = AttackTemplate {
+        id: "combat-template:1", kind: "triangle",
+        start: maps.Sample { x: 0.0, y: 0.0 }, end: maps.Sample { x: 3.0, y: 0.0 },
+    }
+    assert (try live_map(rows, "map:m", LiveSelection { reveal: true, templates: [bad] },
+        { _hash => .Ok(samples.clone()) })).is_err()
+}
+
 test "J3-V.2 exposure contains only approved ground and never unmasks another actor or marker" {
     let a = approved(bridge("SECRET-A"), "token:t", true)?
     let z = approved(bridge("SECRET-B"), "token:t", true)?
