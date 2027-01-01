@@ -72,3 +72,21 @@ test "short strokes stay local and pre-existing plans are never auto-applied" {
     assert release_stroke(mut s, c, ctx, [maps.Point { x: 24, y: 20 }, maps.Point { x: 40, y: 32 }])? is .None
     assert s.draft.steps.len() == count && s.pending.is_none()
 }
+
+test "an uncertain save retains the stroke until the GM explicitly discards it" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Page("Roads"))?
+    let _ = update(mut s, mut c, ctx, .Tool("Draw road"))?
+    let .Call { method, .. } = release_stroke(mut s, c, ctx, [
+        maps.Point { x: 14, y: 24 }, maps.Point { x: 120, y: 52 },
+    ])? else { fail invalid() }
+    reply(mut s, gmview.Reply { method, error: "write.uncertain" })?
+    assert dirty(s) && s.pending.is_none() && s.draft.steps.len() == 1
+    assert s.notice.contains("uncertain") && !direct_tool(s.draft)
+    let _ = update(mut s, mut c, ctx, .Discard)?
+    assert !dirty(s) && s.draft.tool.is_empty()
+    let _ = update(mut s, mut c, ctx, .Tool("New junction"))?
+    assert !text(s.draft, "Node").is_empty()
+}

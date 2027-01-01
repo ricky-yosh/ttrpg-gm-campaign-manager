@@ -161,6 +161,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
                 for field in ["Passage", "Supported", "Locked", "Order", "Level"] { fill(mut s.draft, field, default_text(field)) }
                 fill(mut s.draft, "Run", "road-${s.sceneVersion}-${s.draft.serial}")
             }
+            if name == "New junction" { fill(mut s.draft, "Node", "junction-${s.sceneVersion}-${s.draft.serial}") }
             if name == "Roadside homes" { fill(mut s.draft, "Street", "homes-${s.sceneVersion}-${s.draft.serial}") }
             if name == "Forest" { fill(mut s.draft, "Forest", "wood-${s.sceneVersion}-${s.draft.serial}") }
             if name == "River" || name == "Lake" || name == "Coast" || name == "Terrain" {
@@ -358,6 +359,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             if s.draft.steps.is_empty() { s.draft.baseMap = "" }
         }
         .Discard => {
+            s.draft.tool = ""
+            s.draft.editingExisting = false
+            s.selectedStamp = ""
             s.scenery.clear()
             s.draft.steps.clear()
             s.draft.points.clear()
