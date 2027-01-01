@@ -40,9 +40,32 @@ priv fn placement_command(mut f: PlacementFixture) -> contract.Edit fails { cont
     model.edit(std.json.encode(edit), f.c.cache.rows)?
 }
 
+priv fn placement_draw(f: PlacementFixture, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box.fill()) { mut v =>
+        v.col("workspace", ui.Box.fill()) { mut v =>
+            v.col("forms", ui.Box.fill()) { mut v =>
+                draw(f.s, f.c, placement_context(), mut v) { move msg => move msg }
+            }
+        }
+    }
+}
+
 test "placement fixture has the map and NPC ready" {
     let f = placement_fixture()?
     assert client.ready(f.c) && f.c.cache.rows.contains("map:river") && f.c.cache.rows.contains("npc:ash")
+}
+
+test "map placement directory offers New NPC" {
+    let f = placement_fixture()?
+    place_token(mut f.s, mut f.c, "map:river", 2, 3)?
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), 560.0, 480.0)
+    let scene = ui.Scene.open<Msg>(512, 560.0, 480.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, placement_draw)
+    let browser = ui.key("root").child("workspace").child("forms").child("records").child("browser")
+    assert scene.a11y.speak(browser.child("heading").child("title")).contains("Place token")
+    assert scene.control(browser.child("heading").child("new")).is_some()
 }
 
 test "map placement saves an existing NPC token with map and NPC guards only" {
