@@ -90,11 +90,23 @@ priv fn record_name(s: State, c: client.State, id: str) -> str {
         else { title(c, id, visible(c, s.editor, id)) ?? "" }
 }
 
+pub fn display_title(s: State, c: client.State, id: str) -> str {
+    if selected(s) == id {
+        let current = value(s.form, "name")
+        if !current.is_empty() { return current }
+    }
+    let name = record_name(s, c, id)
+    if !name.is_empty() { return name }
+    let .Some(draft) = client.draft(c, s.editor, id) else { return id.clone() }
+    if draft.local == "null" { return id.clone() }
+    let kindName = if kind(id) == "npc" { "NPC" } else { std.text.lower(record_type(id)) }
+    "Untitled $kindName"
+}
+
 priv fn label(s: State, c: client.State, id: str) -> str {
     if id.is_empty() { return "Choose…" }
-    let name = record_name(s, c, id)
-    if name.is_empty() { return id.clone() }
-    "$name · $id"
+    let name = display_title(s, c, id)
+    if name == id { name } else { "$name · $id" }
 }
 
 priv fn picker_label(target: Target) -> str {
@@ -125,7 +137,7 @@ priv fn directory_ids(s: State, c: client.State) -> Vec<str> {
 }
 
 priv fn entry_label(s: State, c: client.State, id: str, search: str) -> str {
-    let name = record_name(s, c, id)
+    let name = display_title(s, c, id)
     if client.draft(c, s.editor, id) is .Some(draft) {
         if draft.local != "null" && s.catalog.names.get_view(id) is .Some(saved) {
             let local = title(c, id, draft.local) ?? ""
@@ -135,7 +147,7 @@ priv fn entry_label(s: State, c: client.State, id: str, search: str) -> str {
     if !search.is_empty() && !std.text.lower("$name · $id").contains(search) { return "" }
     if search.is_empty() && client.draft(c, s.editor, id).is_none() &&
         s.catalog.affiliations.get_view(id) is .Some(brief) { return brief.to_owned() }
-    if name.is_empty() { id.clone() } else { name }
+    name
 }
 
 priv fn directory_has_entries(s: State, c: client.State, recordKind: str) -> bool {
