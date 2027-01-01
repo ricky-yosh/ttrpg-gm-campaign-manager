@@ -1,0 +1,224 @@
+namespace structure;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Forest {
+    pub id: str,
+    pub points: Vec<roads.Point>,
+    pub seed: u64,
+    pub density: u64,
+    pub visible: bool = false,
+}
+
+priv const FOREST_MAX_AXIS: u64 = 1048576
+priv const FOREST_MAX_VERTICES: u64 = 256
+priv const FOREST_MAX_CANDIDATES: u64 = 16384
+priv const FOREST_MAX_OBSTACLES: u64 = 16384
+priv const FOREST_MAX_COLLISION_CHECKS: u64 = 1000000
+priv const FOREST_CELL_SPACING: u64 = 12
+priv const FOREST_TREE_CLEARANCE: u64 = 2
+
+@derive(Copy)
+priv struct ForestRect {
+    x: u64,
+    y: u64,
+    width: u64,
+    height: u64,
+}
+
+priv fn forest_intersects(a: ForestRect, b: ForestRect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+priv fn forest_tree_rect(x: u64, y: u64, size: u64) -> ForestRect {
+    ForestRect { x, y, width: size, height: size }
+}
+
+priv fn forest_point_inside(points: Vec<roads.Point>, x: u64, y: u64) -> bool {
+    let inside = false
+    let j = points.len() - 1
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[j]
+        let ax = a.x.to_i64()
+        let ay = a.y.to_i64()
+        let bx = b.x.to_i64()
+        let by = b.y.to_i64()
+        let px = x.to_i64()
+        let py = y.to_i64()
+        let side = (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+        if side == 0 && px >= std.num.min(ax, bx) && px <= std.num.max(ax, bx) &&
+            py >= std.num.min(ay, by) && py <= std.num.max(ay, by) {
+            return true
+        }
+        if (ay > py) != (by > py) {
+            let crossing = ax + (py - ay) * (bx - ax) / (by - ay)
+            if px < crossing { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+priv fn forest_canopy_inside(points: Vec<roads.Point>, x: u64, y: u64, size: u64) -> bool {
+    let last_x = x + size - 1
+    let last_y = y + size - 1
+    forest_point_inside(points, x, y) && forest_point_inside(points, last_x, y) &&
+        forest_point_inside(points, x, last_y) && forest_point_inside(points, last_x, last_y) &&
+        forest_point_inside(points, x + size / 2, y + size / 2)
+}
+
+priv fn forest_validate(forest: Forest, width: u64, height: u64) fails { contract.Problem } {
+    if !slug(forest.id) || forest.density == 0 || forest.density > 100 ||
+        forest.points.len() < 3 || forest.points.len() > FOREST_MAX_VERTICES {
+        fail invalid()
+    }
+    if width == 0 || height == 0 || width > FOREST_MAX_AXIS || height > FOREST_MAX_AXIS { fail invalid() }
+    let area = 0i64
+    let previous = forest.points.len() - 1
+    for i in 0..forest.points.len() {
+        let p = forest.points[i]
+        if p.x >= width || p.y >= height { fail invalid() }
+        let before = forest.points[previous]
+        area += p.x.to_i64() * before.y.to_i64() - before.x.to_i64() * p.y.to_i64()
+        previous = i
+    }
+    if area == 0 { fail invalid() }
+}
+
+priv fn forest_cell_count(length: u64, cell: u64) -> u64 {
+    (length + cell - 1) / cell
+}
+
+priv fn forest_cell_size(width: u64, height: u64) -> u64 {
+    let cell = FOREST_CELL_SPACING
+    while forest_cell_count(width, cell) * forest_cell_count(height, cell) > FOREST_MAX_CANDIDATES {
+        cell += 1
+    }
+    cell
+}
+
+priv fn forest_obstacles(scene: Scene, width: u64, height: u64) -> Vec<ForestRect> fails { contract.Problem } {
+    let obstacles: Vec<ForestRect> = []
+    for road in roads.parts(scene.roads)? {
+        if road.width == 0 || road.height == 0 || road.x > width || road.y > height ||
+            road.width > width - road.x || road.height > height - road.y { fail invalid() }
+        obstacles.push(ForestRect { x: road.x, y: road.y, width: road.width, height: road.height })
+        if obstacles.len() > FOREST_MAX_OBSTACLES { fail excess() }
+    }
+    for group in scene.groups.values_view() {
+        if group.width == 0 || group.height == 0 || group.x > width || group.y > height ||
+            group.width > width - group.x || group.height > height - group.y { fail invalid() }
+        obstacles.push(ForestRect { x: group.x, y: group.y, width: group.width, height: group.height })
+        if obstacles.len() > FOREST_MAX_OBSTACLES { fail excess() }
+    }
+    for site in scene.sites.values_view() {
+        for area in site.exclude {
+            if area.width == 0 || area.height == 0 || area.x > width || area.y > height ||
+                area.width > width - area.x || area.height > height - area.y { fail invalid() }
+            obstacles.push(ForestRect { x: area.x, y: area.y, width: area.width, height: area.height })
+            if obstacles.len() > FOREST_MAX_OBSTACLES { fail excess() }
+        }
+    }
+    obstacles
+}
+
+priv fn forest_blocked(candidate: ForestRect, obstacles: Vec<ForestRect>, mut checks: u64) -> bool fails { contract.Problem } {
+    for obstacle in obstacles {
+        checks += 1
+        if checks > FOREST_MAX_COLLISION_CHECKS { fail excess() }
+        let expanded = ForestRect {
+            x: if obstacle.x > FOREST_TREE_CLEARANCE { obstacle.x - FOREST_TREE_CLEARANCE } else { 0 },
+            y: if obstacle.y > FOREST_TREE_CLEARANCE { obstacle.y - FOREST_TREE_CLEARANCE } else { 0 },
+            width: obstacle.width + FOREST_TREE_CLEARANCE * 2,
+            height: obstacle.height + FOREST_TREE_CLEARANCE * 2,
+        }
+        if forest_intersects(candidate, expanded) { return true }
+    }
+    false
+}
+
+priv fn forest_color(mut rng: std.rand.Rng) -> str {
+    let palette: [str; 3] = ["246b35", "2f7d3c", "3b8b45"]
+    palette[rng.below(palette.len())].clone()
+}
+
+priv fn forest_generate(forest: Forest, width: u64, height: u64, obstacles: Vec<ForestRect>, mut candidates: u64, mut checks: u64) -> Vec<Part> fails { contract.Problem } {
+    forest_validate(forest, width, height)?
+    let min_x = width
+    let min_y = height
+    let max_x = 0
+    let max_y = 0
+    for point in forest.points {
+        min_x = std.num.min(min_x, point.x)
+        min_y = std.num.min(min_y, point.y)
+        max_x = std.num.max(max_x, point.x)
+        max_y = std.num.max(max_y, point.y)
+    }
+    let cell = forest_cell_size(max_x - min_x + 1, max_y - min_y + 1)
+    let parts: Vec<Part> = []
+    let forest_candidate: u64 = 0
+    for row in 0..forest_cell_count(max_y - min_y + 1, cell) {
+        for column in 0..forest_cell_count(max_x - min_x + 1, cell) {
+            candidates += 1
+            forest_candidate += 1
+            if candidates > FOREST_MAX_CANDIDATES { fail excess() }
+            let rng = std.rand.seeded(forest.seed ^ forest_candidate)
+            let size = 5 + rng.below(5)
+            let base_x = min_x + column * cell
+            let base_y = min_y + row * cell
+            let available_x = max_x - base_x + 1
+            let available_y = max_y - base_y + 1
+            if available_x < size || available_y < size { continue }
+            let max_offset_x = std.num.min(cell - size, available_x - size)
+            let max_offset_y = std.num.min(cell - size, available_y - size)
+            let x = base_x + rng.below(max_offset_x + 1)
+            let y = base_y + rng.below(max_offset_y + 1)
+            if !forest_canopy_inside(forest.points, x, y, size) || rng.below(100) >= forest.density { continue }
+            if x < 2 || y < 2 || x + size > width || y + size > height { continue }
+            if forest_blocked(forest_tree_rect(x, y, size), obstacles, mut checks)? { continue }
+            parts.push(Part { x, y, width: size, height: size, color: forest_color(mut rng), kind: "tree" })
+            if parts.len() > FOREST_MAX_CANDIDATES { fail excess() }
+        }
+    }
+    parts
+}
+
+pub fn forest_layer(forests: Map<str, Forest>, obstacles: Vec<Rect>, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
+    if forests.is_empty() { return [] }
+    if width == 0 || height == 0 || width > FOREST_MAX_AXIS || height > FOREST_MAX_AXIS { fail invalid() }
+    if forests.len() > 256 || obstacles.len() > FOREST_MAX_OBSTACLES { fail excess() }
+    let blockers: Vec<ForestRect> = []
+    for obstacle in obstacles {
+        if obstacle.width == 0 || obstacle.height == 0 || obstacle.x > width || obstacle.y > height ||
+            obstacle.width > width - obstacle.x || obstacle.height > height - obstacle.y { fail invalid() }
+        blockers.push(ForestRect { x: obstacle.x, y: obstacle.y, width: obstacle.width, height: obstacle.height })
+    }
+    let ids: Vec<str> = []
+    for id in forests.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    let parts: Vec<Part> = []
+    let candidates = 0
+    let checks = 0
+    for id in ids {
+        let .Some(forest) = forests.get_view(id) else { fail invalid() }
+        if forest.id != id { fail invalid() }
+        for part in forest_generate(forest.to_owned(), width, height, blockers, mut candidates, mut checks)? {
+            parts.push(part.clone())
+            if parts.len() > FOREST_MAX_CANDIDATES { fail excess() }
+        }
+    }
+    parts
+}
+
+pub fn forest_parts(scene: Scene, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
+    if scene.forests.is_empty() { return [] }
+    let obstacles = forest_obstacles(scene, width, height)?
+    let rectangles: Vec<Rect> = []
+    for obstacle in obstacles {
+        rectangles.push(Rect {
+            x: obstacle.x, y: obstacle.y, width: obstacle.width, height: obstacle.height,
+        })
+    }
+    forest_layer(scene.forests, rectangles, width, height)?
+}

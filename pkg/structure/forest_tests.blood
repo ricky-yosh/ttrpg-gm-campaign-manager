@@ -1,0 +1,102 @@
+namespace structure;
+
+priv fn forest_fixture() -> Forest {
+    Forest {
+        id: "northwood", seed: 42, density: 100,
+        points: [
+            roads.Point { x: 8, y: 8 },
+            roads.Point { x: 184, y: 8 },
+            roads.Point { x: 184, y: 184 },
+            roads.Point { x: 8, y: 184 },
+        ],
+    }
+}
+
+priv fn forest_map() -> Map<str, Forest> {
+    let forests: Map<str, Forest> = Map.new()
+    forests.insert("northwood", forest_fixture())
+    forests
+}
+
+test "forest placement is deterministic and stays within its polygon" {
+    let first = forest_layer(forest_map(), [], 192, 192)?
+    let second = forest_layer(forest_map(), [], 192, 192)?
+    assert first == second
+    assert first.len() > 0
+    for part in first {
+        assert part.kind == "tree" && part.width >= 5 && part.width <= 9 && part.height == part.width
+        assert part.x >= 8 && part.y >= 8 && part.x + part.width <= 185 && part.y + part.height <= 185
+    }
+}
+
+test "forest blockers clear tree canopies without reshuffling surviving placements" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let blocked = forest_layer(forest_map(), [Rect { x: 70, y: 70, width: 40, height: 40 }], 192, 192)?
+    assert base.len() > blocked.len()
+    for part in blocked {
+        assert base.contains(part)
+        let tree = Rect { x: part.x, y: part.y, width: part.width, height: part.height }
+        let obstacle = Rect { x: 68, y: 68, width: 44, height: 44 }
+        assert !forest_intersects(ForestRect { x: tree.x, y: tree.y, width: tree.width, height: tree.height },
+            ForestRect { x: obstacle.x, y: obstacle.y, width: obstacle.width, height: obstacle.height })
+    }
+    let changed = Forest {
+        id: forest.id.clone(), seed: forest.seed + 1, density: forest.density,
+        points: forest.points.clone(), visible: forest.visible,
+    }
+    let changed_map: Map<str, Forest> = Map.new()
+    changed_map.insert("northwood", changed)
+    assert base != forest_layer(changed_map, [], 192, 192)?
+    let extra = Forest { id: "southwood", seed: 99, density: 100, points: forest_fixture().points.clone() }
+    let expanded = forest_map()
+    expanded.insert("southwood", extra)
+    let combined = forest_layer(expanded, [], 192, 192)?
+    for part in base { assert combined.contains(part) }
+}
+
+test "invalid forest geometry and excessive work are rejected" {
+    let invalid = Forest { id: "bad", seed: 1, density: 101, points: forest_fixture().points.clone() }
+    let invalid_map: Map<str, Forest> = Map.new()
+    invalid_map.insert("bad", invalid)
+    assert (try forest_layer(invalid_map, [], 192, 192)).is_err()
+
+    let outside = Forest {
+        id: "outside", seed: 1, density: 50,
+        points: [roads.Point { x: 0, y: 0 }, roads.Point { x: 193, y: 0 }, roads.Point { x: 0, y: 8 }],
+    }
+    let outside_map: Map<str, Forest> = Map.new()
+    outside_map.insert("outside", outside)
+    assert (try forest_layer(outside_map, [], 192, 192)).is_err()
+
+    let malformed_obstacle = Rect { x: 190, y: 190, width: 5, height: 5 }
+    assert (try forest_layer(forest_map(), [malformed_obstacle], 192, 192)).is_err()
+}
+
+test "scene forests clear roads group footprints and site exclusions" {
+    let scene = Scene { map: "map:test" }
+    scene.forests.insert("northwood", forest_fixture())
+    scene.groups.insert("house", Group {
+        id: "house", asset: "asset:house", sourceVersion: "1", width: 32, height: 32,
+        x: 48, y: 48, parts: [],
+    })
+    scene.sites.insert("shrine", Site {
+        id: "shrine", x: 0, y: 0, width: 192, height: 192,
+        exclude: [Rect { x: 116, y: 116, width: 24, height: 24 }],
+    })
+    scene.roads.details.insert("lamp", roads.Detail {
+        site: roads.Point { x: 144, y: 144 }, kind: "lamp", color: "ffc34c",
+    })
+    let parts = forest_parts(scene, 192, 192)?
+    assert !parts.is_empty()
+    for part in parts {
+        let tree = ForestRect { x: part.x, y: part.y, width: part.width, height: part.height }
+        for blocked in [
+            ForestRect { x: 48, y: 48, width: 32, height: 32 },
+            ForestRect { x: 116, y: 116, width: 24, height: 24 },
+            ForestRect { x: 144, y: 144, width: 1, height: 1 },
+        ] {
+            assert !forest_intersects(tree, blocked)
+        }
+    }
+}
