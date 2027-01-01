@@ -276,6 +276,14 @@ priv fn comparison_box(at: ui.Rect, c: Camera, w: f32, h: f32, anchor: f32, avoi
         let candidate = ui.Rect.new(x,y,w,h)
         if comparison_space(candidate,c,avoid) { return candidate }
     }
+    for offset in [32.0f32, 48.0, 64.0] {
+        for y in [middle, middle + h + 4.0, middle - h - 4.0] {
+            for edge in [at.x + offset, at.x - offset - w] {
+                let candidate = ui.Rect.new(edge, y, w, h)
+                if comparison_space(candidate, c, avoid) { return candidate }
+            }
+        }
+    }
     ui.Rect.zero()
 }
 
@@ -294,7 +302,7 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, l
     let avoid = [
         badge_box(start, BEFORE_RADIUS.to_f32()), badge_box(end, AFTER_RADIUS.to_f32()),
         badge_box(current, 12.0), labels[index], ui.Rect.zero(),
-        controls[0], controls[1], ui.Rect.zero(),
+        controls[0], controls[1], controls[2],
     ]
     let font = gmstyle.appearance(s.theme,.Caption).font
     let h = font.line_height + 2.0 * gmstyle.space(.Tight)
