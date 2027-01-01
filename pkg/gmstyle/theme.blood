@@ -111,9 +111,9 @@ pub fn sync(mut current: Theme, source: Theme) {
 
 priv fn face(role: Role) -> u8 {
     match role {
-        .Title | .PanelTitle | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
+        .Title | .PanelTitle | .RowTitle | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
         .Document | .Section => ui.FACE_USER
-        .RowTitle | .Entry | .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
+        .Tool | .Danger | .Entry | .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
         _ => ui.FACE_REGULAR
     }
 }
@@ -173,7 +173,7 @@ pub fn dossier_theme(t: Theme, width: f32, height: f32) -> Theme {
 pub fn chrome_list(t: Theme, large: bool) -> Theme {
     let result = t.clone()
     result.colors.base.surface = t.colors.base.bg
-    if large { result.scale = t.scale * (16.0 / 13.0) }
+    if large { result.scale = t.scale * (16.0 / 14.0) }
     result
 }
 
@@ -186,12 +186,10 @@ pub fn typeface(t: Theme, role: Role) -> ui.Font {
         .Document => (32.0, 40.0)
         .Section => (20.0, 28.0)
         .Reading | .Entry => (16.0, 24.0)
-        .Link | .Disabled => (14.0, 20.0)
-        .Caption => (13.0, 20.0)
+        .Caption | .Status | .Pending => (13.0, 20.0)
         .Title => (20.0, 28.0)
         .PanelTitle | .Brand => (16.0, 20.0)
-        .RowTitle | .Text | .Difference | .Field => (14.0, 20.0)
-        _ => (ui.kit.ButtonSize.Md.metrics().font_pt, 16.0)
+        _ => (14.0, 20.0)
     }
     ui.Font { line_height: pitch * t.scale, ..ui.Font.sized(point * t.scale, face(role)) }
 }

@@ -21,8 +21,7 @@ priv fn rhythm(spacing: u8) -> f32 {
 
 pub fn icon_size(side: f32) -> f32 {
     let native = ui.kit.ButtonSize.Md.metrics()
-    let ink = side * native.icon_box / native.h
-    if std.os.macos() { std.f32.min(side, ink + space(.Tight)) } else { ink }
+    side * native.icon_box / native.h
 }
 
 pub fn spread_inset(t: Theme, width: f32, minimum: f32) -> f32 {
@@ -54,7 +53,7 @@ pub fn surface(t: Theme, level: Elevation) -> ui.Style {
         transition: if float { .Snap } else { panel.transition },
         border: if t.prefs.contrast { edge.border } else { appearance(t, .Rule).bg },
         border_w: if float || t.prefs.contrast { edge.border_w } else { 0.0 },
-        radius: if hint || !float { edge.radius } else { std.f32.min(ui.tokens.RADIUS_XL, 2.0 * edge.radius) },
+        radius: if hint || !float { edge.radius } else { std.f32.min(ui.tokens.RADIUS_XL, 1.5 * edge.radius) },
         shadow_blur: blur, shadow_dy: if float { space(.Tight) } else { 0.0 },
         shadow_alpha: if t.prefs.contrast { 0.0 } else { alpha },
         ..panel
