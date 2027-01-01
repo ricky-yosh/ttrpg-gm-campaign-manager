@@ -64,6 +64,10 @@ test "command palette filters results, moves selection and reports an empty quer
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert palette_names(s, s.query.value, false).len() == 1 && palette_select_name(s) == "Settings"
     assert scene.a11y.speak(query_id()).contains("Settings")
+    let selected = palette_id().child("results").child("result-0")
+    let .Some(command) = scene.a11y.node(selected) else { fail mismatch() }
+    assert scene.control(selected).is_some() && (command.flags & ui.SELECTED) != 0
+    assert scene.a11y.speak(selected).contains("Settings")
     scene.input_with(mut s, .Key { key: .Down }, command_view, command_input)
     assert palette_state(s).highlighted == .Some(0u32)
     let clear = palette_id().child("heading").child("clear")
@@ -99,6 +103,77 @@ test "navigation command feedback distinguishes opening from an already open des
         assert s.tab == .Map && command_feedback(s) == message && s.notice.is_empty() && s.query.value.is_empty() && !s.palette.open
         assert scene.a11y.speak(ui.key("root").child("status").child("command-feedback")).contains(message)
     }
+}
+
+test "record destinations in the palette reuse sidebar tabs and keep the current draft" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .New("session"))?
+    let drafts = s.c.drafts.clone()
+    assert !drafts.is_empty()
+    let first = s.active
+    for name in ["NPCs", "Notes", "Records"] {
+        s.query.set(name)
+        update(mut s, .Run, mut cmds)?
+        assert current_destination(s) == name && s.c.drafts == drafts && s.press.is_none()
+        let opened = s.active
+        open_destination(mut s, name, mut cmds)
+        assert s.active == opened && s.c.drafts == drafts
+    }
+    assert s.active == first
+    assert palette_names(s, "Notes", true).is_empty()
+}
+
+test "returning from the map, puzzles or presenter restores the same record draft and selection" {
+    let s = activity_desk(1180.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    let editor = s.active
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let body = layout_parent(editor).child("workspace").child("forms").child("records").child("session:s").child("body")
+    let field = activity_type(mut s, mut scene, mut host, body)?
+    let input = client.input(s.c, editor)
+    let drafts = s.c.drafts.clone()
+    let editors = gmlayout.editors(s.layout)
+    assert !drafts.is_empty() && input.anchor != input.caret && input.scroll > 0
+    for name in ["Map", "Puzzles", "Presenter"] {
+        run_command(mut s, name, mut cmds)
+        assert current_destination(s) == palette_label(name) && s.press.is_none()
+        assert s.active == editor && gmlayout.editors(s.layout) == editors
+        if name == "Map" {
+            update(mut s, .Notes, mut cmds)?
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            assert notes(s) && gmmap.selected(s.board) == "map:m" && scene.control(field).is_some()
+            update(mut s, .Notes, mut cmds)?
+        }
+        run_command(mut s, "Records", mut cmds)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.active == editor && gmlayout.active(s.layout) == editor && s.tab == .Records
+        assert gmlayout.editors(s.layout) == editors && scene.control(field).is_some()
+        assert gmforms.selected(s.forms) == "session:s" && s.c.drafts == drafts
+        assert client.input(s.c, editor) == input && s.table.current == stopped()
+    }
+}
+
+test "palette navigation reuses open destination tabs and keeps named directories intact" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    let records = s.active
+    open_destination(mut s, "Notes", mut cmds)
+    let note = s.active
+    run_command(mut s, "Map", mut cmds)
+    let map = s.active
+    assert map != note && map != records && current_destination(s) == "Maps"
+    run_command(mut s, "Records", mut cmds)
+    assert s.active == records
+    run_command(mut s, "Map", mut cmds)
+    assert s.active == map
+    run_command(mut s, "Notes", mut cmds)
+    assert s.active == note && s.forms.directoryKind == "note" && gmlayout.editors(s.layout).len() == 3
 }
 
 test "scaled compact commands fit the arrangement and announce arrow selection without changing focus" {

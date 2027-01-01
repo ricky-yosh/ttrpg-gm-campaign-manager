@@ -121,10 +121,10 @@ priv fn step_title(step: TourStep) -> str {
 priv fn step_detail(tour: DemoTour) -> str {
     if tour.arrived {
         return match tour.step {
-            .Session => "Read the opening scene. Linked records lead to people and places in this private demo."
+            .Session => "Read the opening scene. When you’re ready, choose Mara Vale under Linked records."
             .Npc => "Mara knows the first half of the verse. Read her clue, then go back to the session."
-            .Map => "Choose Move and drag Mara to the other bank. Her hidden marker stays private."
-            .Presenter => "Review the preview here. Only Show to Players publishes the reviewed frame."
+            .Map => "Choose Move, then drag Mara to the other bank. The edit stays in your private map."
+            .Presenter => "The player window opens blank. Review Up Next here before you choose Show to Players."
         }
     }
     match tour.step {
@@ -247,6 +247,10 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
     match tour_anchor(s.tour) {
         .Records => {
             let records = workspace.child("forms").child("records")
+            if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION {
+                let prose = gmforms.reading_text(s.forms)
+                if scene.rect_of(prose).is_some() { return prose }
+            }
             let mode = records.child(GUIDE_SESSION).child("identity").child("tools").child("mode")
             if scene.control(mode).is_some() { return mode }
             let row = records.child("browser").child("index").child(GUIDE_SESSION).child("action")
@@ -277,14 +281,23 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
             }
             sidebar.child("Maps").child("action")
         }
-        .Presenter => sidebar.child("Presenter").child("action")
+        .Presenter => {
+            if s.tab == .Table {
+                let display = workspace.child("display")
+                let next = display.child("previews").child("next").child("title")
+                if scene.rect_of(next).is_some() { return next }
+                let status = display.child("display-state")
+                if scene.rect_of(status).is_some() { return status }
+            }
+            sidebar.child("Presenter").child("action")
+        }
     }
 }
 
 priv fn tour_target(s: State, scene: ui.Scene<Msg>) -> Option<ui.Rect> {
     let .Some(area) = scene.rect_of(ui.key("root").child("arrangement")) else { return .None }
     let id = tour_control(s, scene)
-    if id.is_none() || scene.control(id).is_none() { return .None }
+    if id.is_none() { return .None }
     let .Some(control) = scene.rect_of(id) else { return .None }
     let bounds = if s.tour.step == .Npc && s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION {
         clipped(area, scene.rect_of(gmforms.link_body(s.forms)) ?? ui.Rect.zero())

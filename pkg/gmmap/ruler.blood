@@ -31,9 +31,8 @@ priv fn ruler<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, spa
     let b = center(s.board.map, true, span.end)
     let start = box(t, a.x, a.y, 0.0, 0.0)
     let end = box(t, b.x, b.y, 0.0, 0.0)
-    let tints = gmstyle.appearance(s.theme, .Active)
-    let .Some(ink) = gmstyle.appearance(s.theme, .Text).color else { return marker_labels(mut v,s,t,ui.Rect.zero()) }
-    let .Some(light) = tints.color else { return marker_labels(mut v,s,t,ui.Rect.zero()) }
+    let (ink,light) = gmstyle.map_outline(s.theme)
+    let font = gmstyle.appearance(s.theme,.Caption).font
     let dx = end.x - start.x
     let dy = end.y - start.y
     let len = std.f32.sqrt(dx * dx + dy * dy)
@@ -51,15 +50,17 @@ priv fn ruler<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, spa
     let path = ui.Rect.new(std.f32.min(start.x,end.x)-margin, std.f32.min(start.y,end.y)-margin,
         std.f32.abs(dx)+2.0*margin, std.f32.abs(dy)+2.0*margin)
     let text = "${span.pixels} px"
-    let width = v.measure_text(text, tints.font) + 3.0 * s.theme.gap
+    let inset = gmstyle.space(.Group) * s.theme.scale
+    let width = v.measure_text(text, font) + 2.0 * inset
     let labels = marker_labels(mut v,s,t,path)
     let at = callout_space(s,c,t,end,width,s.theme.control,labels)
     if at.w == 0.0 { return labels }
-    let vertical = std.f32.max(0.0, (at.h - 16.0*s.theme.scale) / 2.0)
-    let label = v.style(ui.Style { color: tints.color, font: tints.font,
-        pad: ui.Insets.xy(1.5*s.theme.gap, vertical) })
+    let vertical = std.f32.max(0.0, (at.h - font.line_height) / 2.0)
+    let label = v.style(ui.Style { color: .Some(light), font,
+        pad: ui.Insets.xy(inset, vertical) })
     v.stack("distance", anchored(at)) { mut v =>
-        let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius: tints.radius })
+        let radius = gmstyle.appearance(s.theme, .Active).radius
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius })
         v.text_box("label", text, .Fixed { pt: at.w }, .Fixed { pt: at.h }, label)
     }
     v.decorative()

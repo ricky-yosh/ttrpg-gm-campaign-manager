@@ -4,12 +4,14 @@ priv fn preview_id() -> ui.Id {
     ui.key("root").child("arrangement").child("preview").child("card")
 }
 
+priv fn preview_close_id() -> ui.Id { preview_id().child("display-heading").child("close") }
+
 priv fn inspect_choice(t: Table, move candidate: presenter.Stage) -> Msg {
     let id = if t.inspect is .Some(i) { i.status.stage.clone() } else { "" }
     .Show(Press { action: .Inspect(move candidate), seen: t.current.clone(), inspected: id })
 }
 
-priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut v: ui.View<Msg>) {
+priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, art: Vec<gmmap.ArtChoice>, mut v: ui.View<Msg>) {
     let t = s.table
     let live = reviewed_scope(choice.scope)
     let selected = gmmap.live_token(s.board)
@@ -44,7 +46,7 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut
         let coverage = if limited { "Only the selected area." } else { "The entire map." }
         gmstyle.text(mut v, theme, "coverage", coverage, .Status)
     }
-    for item in gmmap.art_choices(s.c, choice.source) {
+    for item in art {
         let change = choice.clone()
         let picked = choice.art.contains(item.id)
         if picked { change.art.retain { id => id != item.id } } else { change.art.push(item.id.clone()) }
@@ -108,52 +110,73 @@ priv fn document_area(s: State, editor: u64, area: gmlayout.Rect) -> gmlayout.Re
     gmlayout.Rect { w:width, ..area }
 }
 
+priv fn preview_image_height(theme: gmstyle.Theme, height: f32) -> f32 {
+    let heading = std.f32.max(theme.control, 2.0 * gmstyle.typeface(theme, .PanelTitle).line_height)
+    let actions = 3.0 * theme.control + 5.0 * gmstyle.space(.Related)
+    std.num.min(height * 0.5, height - heading - actions - 2.0 * gmstyle.space(.Group))
+}
+
 priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     let t = s.table
     if !s.safe || !s.ctrl.trusted || (!t.check && t.inspect.is_none()) { return }
     let theme = layout_theme(s)
     let inset = gmstyle.space(.Group)
-    let width = std.num.min(s.width - 60.0, 344.0 * theme.scale)
-    let height = std.num.min(s.height - 196.0, (if t.check { 274.0 } else { 458.0 }) * theme.scale)
-    let left = std.num.max(0.0, s.width - width - 44.0)
-    let box = gmlayout.Rect { x:left, y:inset, w:width, h:height }
     let editor = inspecting_editor(s)
-    let coversRecord = false
-    if editor != 0 {
-        let .Some(area) = layout_bounds(s,editor) else { return }
-        let .Some(slot) = portrait_slot(s,editor,area) else { return }
-        coversRecord = document_area(s,editor,area).w == area.w
-        box = slot
-        width = slot.w
-        height = slot.h
+    let area = layout_bounds(s, s.active)
+    let pane = area ?? layout_frame(s)
+    let box = if editor != 0 {
+        if area.is_none() { return }
+        let .Some(slot) = portrait_slot(s, editor, pane) else { return }
+        slot
+    } else {
+        let width = std.num.min(pane.w - 2.0 * inset, 344.0 * theme.scale)
+        let height = std.num.min(pane.h - 2.0 * inset, (if t.check { 274.0 } else { 458.0 }) * theme.scale)
+        gmlayout.Rect { x:pane.x + pane.w - width - inset, y:pane.y + inset, w:width, h:height }
     }
+    let width = box.w
+    let height = box.h
+    let coversRecord = editor != 0 && document_area(s, editor, pane).w == pane.w
+    if width <= 2.0 * inset || height <= 2.0 * inset { return }
     let place = v.open_col("preview", layout_place(box))
     defer v.end(move place)
-    let short = editor != 0 && height < 320.0*theme.scale
+    let selectionValid = !t.check && t.inspect is .Some(i) && valid_selection(s, i.source)
+    let art: Vec<gmmap.ArtChoice> = []
+    let hasOptions = false
+    if selectionValid && t.inspect is .Some(i) {
+        hasOptions = !i.source.portrait.is_empty()
+        if i.source.source.starts_with("map:") && s.tab == .Map && !awaiting_pixels(i) {
+            art = gmmap.art_choices(s.c, i.source.source)
+            hasOptions = !art.is_empty() || !i.source.scope.is_empty() || gmmap.can_reveal(s.board)
+        }
+    }
+    let short = height < 320.0 * theme.scale || width < 240.0 * theme.scale
+    let sizeToContent = !t.check && !short && !hasOptions
     let surface = ui.Box { style: v.style(ui.Style {
         blocks_input: coversRecord, clip_children: true, ..gmstyle.surface(theme, .Inspector)
-    }), h: .Fill, gap: inset / 2.0, pad: ui.Insets.all(inset) }
+    }), h: if sizeToContent { .Hug } else { .Fill }, max_h: height, align: if sizeToContent { .Center } else { .Start },
+        gap: gmstyle.space(.Related), pad: ui.Insets.all(inset) }
     let card = if short { v.open_scroll("card",surface) } else { v.open_col("card",surface) }
     defer v.end(move card)
-    gmstyle.button(mut v, theme, "close", "Close preview  ·  Esc", press(t, .Dismiss))
     let room = width - 2.0 * inset
     let feedback = player_display_feedback(s)
     if t.check {
-        player_display_heading(theme, feedback, "Last publication · Frame ${t.current.frame}", mut v, t)
+        player_display_heading(theme, feedback, "Last publication", short, mut v, t)
         if t.live.id.is_none() { gmstyle.text(mut v, theme, "loading", "Preparing preview…", .Status) }
         else { image(t.live, room, height - 78.0 * theme.scale, mut v) }
         return
     }
     let .Some(i) = t.inspect else { return }
-    player_display_heading(theme, feedback, "Player preview · Private", mut v, t)
+    player_display_heading(theme, feedback, "Player preview · Private", short, mut v, t)
     let waiting = awaiting_pixels(i)
     let portraitChoice = !i.source.portrait.is_empty()
-    let plane = if editor != 0 { std.f32.max(height*0.40,height-275.0*theme.scale) } else { height*0.40 }
-    if waiting && (!portraitChoice || !valid_selection(s, i.source) || private_portrait(s, i.source)) {
+    let plane = if sizeToContent { preview_image_height(theme, height) }
+        else if editor != 0 { std.f32.max(height*0.40,height-275.0*theme.scale) }
+        else { height*0.40 }
+    if waiting && (!portraitChoice || !selectionValid || private_portrait(s, i.source)) {
         gmstyle.text(mut v, theme, "loading", "Preparing preview…", .Status)
         return
     }
-    if !valid_selection(s, i.source) { gmstyle.text(mut v, theme, "stale", "Selection changed.", .Conflict); return }
+    if !selectionValid { gmstyle.text(mut v, theme, "stale", "Selection changed.", .Conflict); return }
     if waiting {
         let loading = v.open_col("checking", ui.Box {
             h: .Fixed { pt: std.num.min(room * 0.625, plane) }, justify: .Center,
@@ -169,11 +192,13 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
         gmstyle.text(mut v, theme, "private", "Private only · Allow review and save first.", .Status)
         return
     }
-    let options = if short { v.open_col("options",ui.Box { h:.Hug, gap:gmstyle.space(.Tight) }) }
-        else { v.open_scroll("options",ui.Box.fill().with_gap(gmstyle.space(.Tight))) }
-    if portraitChoice { portrait_options(s, theme, i.source, waiting, mut v) }
-    if i.source.source.starts_with("map:") && s.tab == .Map { map_options(s, theme, i.source, mut v) }
-    v.end(move options)
+    if hasOptions {
+        let options = if short { v.open_col("options", ui.Box.col(gmstyle.space(.Tight))) }
+            else { v.open_scroll("options", ui.Box.fill().with_gap(gmstyle.space(.Tight))) }
+        if portraitChoice { portrait_options(s, theme, i.source, waiting, mut v) }
+        else { map_options(s, theme, i.source, art, mut v) }
+        v.end(move options)
+    }
     if waiting { return }
     if !t.current.stage.is_empty() {
         gmstyle.button(mut v, theme, "discard", "Discard Up Next", press(t, .Discard))
@@ -195,10 +220,15 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn player_display_heading(theme: gmstyle.Theme, feedback: PlayerDisplayFeedback, title: str, mut v: ui.View<Msg>, t: Table) {
-    let heading = v.open_row("display-heading", ui.Box { gap: gmstyle.space(.Tight), h: .Hug })
-    defer v.end(move heading)
-    gmstyle.text(mut v, theme, "display-state", "${title} · ${feedback.status}", .RowTitle)
+priv fn player_display_heading(theme: gmstyle.Theme, feedback: PlayerDisplayFeedback, title: str, short: bool, mut v: ui.View<Msg>, t: Table) {
+    let heading = v.open_row("display-heading", ui.Box {
+        gap: gmstyle.space(.Related), align: if short { .Start } else { .Center },
+    })
+    let label = if t.current.mode == "stopped" && t.current.endReason != "lost" { title.clone() }
+        else { "$title · ${feedback.status}" }
+    gmstyle.text(mut v, theme, "display-state", label, .PanelTitle)
+    gmstyle.icon_label(mut v, theme, "close", "xmark", "", gmstyle.Control { role: .Tool, name: "Close preview · Esc" }, press(t, .Dismiss))
+    v.end(move heading)
     if feedback.locateEnabled {
         gmstyle.button(mut v, theme, "display-show-window", feedback.locateLabel, press(t, .ShowView))
     }
@@ -230,7 +260,7 @@ priv fn review_image(t: Table, theme: gmstyle.Theme, pic: Picture, w: f32, h: f3
         }
     }
     gmstyle.text(mut v, theme, "page", "Area $page of $pages", .Status)
-    let actions = v.open_row("view", ui.Box.row(4.0))
+    let actions = v.open_row("view", ui.Box.row(gmstyle.space(.Tight)))
     defer v.end(move actions)
     gmstyle.button(mut v, theme, "fit", "Fit", press(t, .Detail(0)))
     if page > 1 { gmstyle.button(mut v, theme, "previous", "Back", press(t, .Detail(page - 1))) }

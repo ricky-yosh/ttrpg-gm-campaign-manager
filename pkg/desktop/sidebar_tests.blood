@@ -38,6 +38,16 @@ priv fn rendered_sidebar_selection(s: State, backing: ui.BackingScale, expanded:
     let .Some(selected_bounds) = scene.rect_of(selected) else { fail mismatch() }
     let .Some(idle_bounds) = scene.rect_of(idle) else { fail mismatch() }
     assert selected_bounds.w == idle_bounds.w && selected_bounds.h == idle_bounds.h
+    if expanded {
+        let face = root.child(current_destination(s)).child("face")
+        let other = root.child(idle_name).child("face")
+        for key in ["symbol", "caption"] {
+            let .Some(active) = scene.rect_of(face.child(key)) else { fail mismatch() }
+            let .Some(rest) = scene.rect_of(other.child(key)) else { fail mismatch() }
+            assert active.x == rest.x && active.w == rest.w
+            assert active.x >= selected_bounds.x + gmstyle.space(.Group) && active.right() <= selected_bounds.right()
+        }
+    }
     let .Some(nav) = scene.rect_of(root) else { fail mismatch() }
     assert selected_bounds.x >= nav.x && selected_bounds.right() <= nav.right()
     let sx = size.w.to_f32() / s.width

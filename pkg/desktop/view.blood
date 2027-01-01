@@ -75,10 +75,6 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     if map_return(s, 1, active) {
         gmstyle.button(mut v, t, "back", "Back", .Native(ticket(s, 1, active), .Back))
     }
-    if s.tab == .Map {
-        gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
-        gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
-    }
     let offer = !s.tour.active && tour_available(s)
     if offer {
         draw_tour(s.tour, s.ctx.campaign, s.ctx.epoch, false, false, ui.Size { w: s.width, h: s.height }, t, mut v,
@@ -101,7 +97,7 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         else if !commandMessage.is_empty() { commandMessage }
         else { state_label(s) }
     let occupied = v.measure_text(line, gmstyle.appearance(t, .Status).font) +
-        (if s.tab == .Map { 144.0 * t.scale } else { 0.0 }) +
+        (if map_return(s, 1, active) { 64.0 * t.scale } else { 0.0 }) +
         (if offer { 112.0 * t.scale } else { 0.0 }) +
         (if dismissible(s) { 96.0 * t.scale } else { 0.0 }) + gmstyle.space(.Spread)
     let available = s.width - occupied
@@ -130,7 +126,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     if s.c.shielded || s.c.isolated {
         gmstyle.text(mut v, t, "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
         if s.closeAsked { status(s, mut v) }
-        safety_bar(s, mut v)
+        safety_bar(s, session_height(t), mut v)
         return
     }
     presentation_keys(s, mut v)
@@ -179,31 +175,25 @@ priv fn rules(x: presenter.Status) -> str {
 priv fn last_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
-    if x.blackout {
-        gmstyle.text(mut v, theme, "blackout", "Blackout · Players see a black screen", .Status)
-        return
-    }
+    if x.blackout { return }
     if blank_waiting(s) {
         gmstyle.text(mut v, theme, "blanking", "Waiting for the display to confirm Blank…", .Pending)
         return
     }
-    let label = if x.frame == 0 { "Last confirmed output" }
-        else if x.mode == "paused" { "Held · Frame ${x.frame}" }
-        else if x.liveKind == "portrait" { "Portrait · Frame ${x.frame}" }
-        else { "Published · Frame ${x.frame}" }
-    gmstyle.text(mut v, theme, "title", label, .Title)
-    if x.frame == 0 {
-        gmstyle.text(mut v, theme, "blank", if x.pending { "Awaiting confirmation" } else { "Blank" }, .Status)
-    } else if t.live.id.is_none() {
+    if x.frame == 0 { return }
+    if t.live.id.is_none() {
         gmstyle.text(mut v, theme, "loading", "Loading preview…", .Status)
     } else {
         image(t.live, w, h, mut v)
         if x.mode == "paused" && !fence_waiting(s) {
             if x.canContinue {
-                let keep = if x.stage.is_empty() { "Continue current" } else { "Continue current · Discard Next" }
-                gmstyle.action(mut v, theme, "keep", keep, gmstyle.Control { w: .Fill, h: .Fixed { pt: theme.control } }, press(t, .Continue))
+                let keep = if x.stage.is_empty() { "Resume current frame" } else { "Resume current frame and discard Next" }
+                let fits = v.measure_text(keep, gmstyle.typeface(theme, .Button)) + 2.0 * theme.gap <= w
+                gmstyle.action(mut v, theme, "keep", keep, gmstyle.Control {
+                    w: .Fill, h: if fits { .Fixed(theme.control) } else { .Hug },
+                }, press(t, .Continue))
             } else {
-                gmstyle.text(mut v, theme, "interrupted", "Saved changes differ from the hold. Review a fresh Next.", .Conflict)
+                gmstyle.text(mut v, theme, "interrupted", "The source changed while paused. Review a new preview to resume.", .Conflict)
             }
         }
     }
@@ -230,10 +220,10 @@ priv fn next_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.Vie
     }
     let scoped = !x.scope.is_empty()
     let exposing = scoped && t.approvedPixels && !x.reviewed
-    let title = if exposing { "Maximum exposure · Private" } else if x.reviewed { "Up Next · Approved" } else { "Up Next" }
+    let title = if exposing { "Maximum exposure · Private" } else if x.reviewed { "Up Next · Approved" } else { "Up Next · Private" }
     gmstyle.text(mut v, theme, "title", title, .Title)
     if x.stage.is_empty() {
-        gmstyle.text(mut v, theme, "empty", "Choose Preview from Records, Map or Puzzles to prepare what players see.", .Status)
+        gmstyle.text(mut v, theme, "empty", "Choose Preview in Records, Maps or Puzzles to prepare the next frame.", .Text)
         if x.liveKind == "portrait" && !x.canReturn {
             gmstyle.text(mut v, theme, "return", "No valid map to return to. Stage a fresh map.", .Conflict)
         }
@@ -277,8 +267,9 @@ priv fn show(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
         return
     }
     if x.mode == "stopped" {
-        gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .Title)
-        gmstyle.text(mut v, theme, "display-explanation", feedback.explanation, .Status)
+        let page = gmstyle.page_theme(theme, width, height)
+        gmstyle.text(mut v, page, "display-state", "Player display · ${feedback.status}", .Document)
+        gmstyle.text(mut v, page, "display-explanation", feedback.explanation, .Reading)
         if s.ctrl.method == "presenter.start" {
             return
         }
@@ -289,26 +280,34 @@ priv fn show(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, theme, "start", label, button, press(t, .Start))
         return
     }
-    gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .PanelTitle)
-    gmstyle.text(mut v, theme, "display-explanation", feedback.explanation, .Status)
-    if feedback.locateEnabled {
-        gmstyle.button(mut v, theme, "display-show-window", feedback.locateLabel, press(t, .ShowView))
-    }
-    if settled(x) && x.frame > 0 { gmstyle.button(mut v, theme, "clear-display", "Clear Display", press(t, .Blank)) }
-    let wide = width >= 530.0 * theme.scale
-    let room = std.num.max(48.0, width - 24.0)
-    let h = std.num.max(96.0, height - 196.0 * theme.scale)
-    let panels = if wide { v.open_row("previews", ui.Box.fill().with_gap(16.0)) }
-        else { v.open_scroll("previews", ui.Box.fill().with_gap(12.0)) }
+    let wide = width >= 640.0 * theme.scale
+    let gap = if wide { gmstyle.space(.Section) } else { gmstyle.space(.Inset) }
+    let panels = if wide { v.open_row("previews", ui.Box.fill().with_gap(gap)) }
+        else { v.open_scroll("previews", ui.Box.fill().with_gap(gap)) }
     defer v.end(move panels)
-    let side = if wide { room * 0.36 } else { room }
-    let main = if wide { room * 0.64 } else { room }
-    let current = if wide { v.open_scroll("live", ui.Box.fill().with_w(.Fixed { pt: side }).with_gap(8.0)) }
-        else { v.open_col("live", ui.Box.col(8.0)) }
-    last_image(s, theme, side, if wide { h } else { 120.0 }, mut v)
+    let side = if wide { (width - gap) * 0.40 } else { width }
+    let main = if wide { width - gap - side } else { width }
+    let pitch = gmstyle.space(.Group)
+    let actions = 3.0 * theme.control + gmstyle.typeface(theme, .Title).line_height + 4.0 * pitch
+    let h = std.num.max(96.0, height - actions)
+    let current = if wide { v.open_scroll("live", ui.Box.fill().with_w(.Fixed(side)).with_gap(pitch)) }
+        else { v.open_col("live", ui.Box.col(pitch)) }
+    gmstyle.text(mut v, theme, "display-state", "Player display · ${feedback.status}", .Title)
+    last_image(s, theme, side, if wide { h } else { std.num.min(160.0, h) }, mut v)
+    let blank = x.frame == 0 && !x.blackout && !x.pending && !blank_waiting(s)
+    gmstyle.text(mut v, theme, if blank { "blank" } else { "display-explanation" }, feedback.explanation, .Text)
+    if feedback.locateEnabled {
+        gmstyle.action(mut v, theme, "display-show-window", feedback.locateLabel,
+            gmstyle.Control { h: .Fixed(theme.control) }, press(t, .ShowView))
+    }
+    if settled(x) && x.frame > 0 {
+        gmstyle.action(mut v, theme, "clear-display", "Clear Display",
+            gmstyle.Control { h: .Fixed(theme.control) }, press(t, .Blank))
+    }
     v.end(move current)
-    let next = if wide { v.open_scroll("next", ui.Box.fill().with_gap(8.0)) }
-        else { v.open_col("next", ui.Box.col(8.0)) }
+    if !wide { gmstyle.divider(mut v, theme, "output-rule") }
+    let next = if wide { v.open_scroll("next", ui.Box.fill().with_gap(pitch)) }
+        else { v.open_col("next", ui.Box.col(pitch)) }
     next_image(s, theme, main, h, mut v)
     v.end(move next)
 }
@@ -339,9 +338,7 @@ priv fn player_label(t: Table) -> str {
         return if t.motion.tool == "move" { "Live · Move" }
             else if t.motion.tool == "conceal" { "Live · Conceal" } else { "Live · Reveal" }
     }
-    let name = if x.liveKind == "portrait" { "Portrait" } else { "Live" }
-    if x.mode == "paused" { return "Paused · $name" }
-    "$name · Frame ${x.frame}"
+    confirmed_frame_status(x)
 }
 
 priv fn duration(s: State) -> str {
@@ -352,7 +349,7 @@ priv fn duration(s: State) -> str {
 }
 
 priv fn bar_action(mut v: ui.View<Msg>, theme: gmstyle.Theme, key: str, label: str, symbol: str, move msg: Msg) {
-    if theme.scale > 1.15 { gmstyle.icon(mut v, theme, key, symbol, label, false, 34.0, move msg) }
+    if theme.scale > 1.15 { gmstyle.icon(mut v, theme, key, symbol, label, false, ui.kit.ButtonSize.Md.metrics().h, move msg) }
     else { gmstyle.button(mut v, theme, key, label, move msg) }
 }
 
@@ -372,10 +369,14 @@ priv fn presentation_controls(s: State, theme: gmstyle.Theme, compact: bool, saf
         else { can_blackout(s) }
     let label = if clear { "Clear Display" } else if x.blackout { "Restore" } else { "Blackout" }
     let action = if clear { Action.Blank } else { Action.Blackout }
-    if compact && (theme.scale > 1.15 || !safety) {
-        if pause { gmstyle.icon(mut v, theme, "pause", "pause.circle", "Pause", false, 34.0, press(t, .Pause)) }
-        if blankReady { gmstyle.icon(mut v, theme, "blank", if x.blackout { "eye" } else { "eye.slash.circle" }, label, false, 34.0, press(t, move action)) }
-        if safety && !t.stop { bar_action(mut v, theme, "stop", "End Show", "stop.circle", .Stop) }
+    if compact && (!safety || theme.scale > 1.15 || v.width() < 368.0) {
+        let side = ui.kit.ButtonSize.Md.metrics().h
+        let symbol = if !clear && x.blackout { "eye" } else { "eye.slash.circle" }
+        if pause { gmstyle.icon(mut v, theme, "pause", "pause.circle", "Pause", false, side, press(t, .Pause)) }
+        if blankReady { gmstyle.icon(mut v, theme, "blank", symbol, label, false, side, press(t, move action)) }
+        if safety && !t.stop {
+            gmstyle.tool(mut v, theme, "stop", "stop.fill", "End Show", gmstyle.Instrument { destructive: true }, side, .Stop)
+        }
         return
     }
     gmstyle.action(mut v, theme, "pause", "Pause", gmstyle.Control {
@@ -398,12 +399,12 @@ priv fn transition_label(s: State) -> str {
     player_label(s.table)
 }
 
-priv fn safety_bar(s: State, mut v: ui.View<Msg>) {
-    let row = v.open_row("player", ui.Box.row(gmstyle.space(.Tight)).with_h(.Fixed { pt: 36.0 }))
+priv fn safety_bar(s: State, height: f32, mut v: ui.View<Msg>) {
+    let row = v.open_row("player", ui.Box.row(gmstyle.space(.Tight)).with_h(.Fixed { pt: height }))
     defer v.end(move row)
     let theme = layout_theme(s)
     let status = transition_label(s)
-    v.text_box("state", status, .Fill, .Fixed { pt: 30.0 }, gmstyle.style(mut v, theme, .Status))
+    v.text_box("state", status, .Fill, .Fill, gmstyle.style(mut v, theme, .Status))
     emergency(s, theme, true, mut v)
 }
 
@@ -428,9 +429,10 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
         emergency(s, theme, s.width < 760.0, mut v)
         return
     }
-    if player_window_ready(x) && s.ctrl.method != "presenter.show" && t.motion.tool.is_empty() && !fence_waiting(s) {
+    if (s.tab != .Table || s.unavailable) && player_window_ready(x) && s.ctrl.method != "presenter.show" &&
+        t.motion.tool.is_empty() && !fence_waiting(s) {
         if s.width < 760.0 {
-            gmstyle.icon(mut v, theme, "show-window", "rectangle.on.rectangle", "Show Window", false, 34.0, press(t, .ShowView))
+            gmstyle.icon(mut v, theme, "show-window", "rectangle.on.rectangle", "Show Window", false, ui.kit.ButtonSize.Md.metrics().h, press(t, .ShowView))
         } else {
             bar_action(mut v, theme, "show-window", "Show Window", "rectangle.on.rectangle", press(t, .ShowView))
         }
@@ -438,7 +440,7 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
     if s.width < 760.0 {
         let id = selected(s)
         if preview_ready(s, id) {
-            gmstyle.icon(mut v, theme, "preview", "eye", "Preview", false, 34.0, inspect_choice(t, selection(s, id)))
+            gmstyle.icon(mut v, theme, "preview", "eye", "Preview", false, ui.kit.ButtonSize.Md.metrics().h, inspect_choice(t, selection(s, id)))
         }
         presentation_controls(s, theme, true, s.tab == .Import, mut v)
         return

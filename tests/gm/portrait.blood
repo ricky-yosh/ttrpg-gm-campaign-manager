@@ -53,7 +53,7 @@ priv fn portrait_frame(mut r: ui.app.Runner<u64, Msg>, s: State, show: ui.Id, ch
             !i.picture.pixels.is_empty() { fail issue("portrait.image") }
         if s.table.returnFocus != show || w.session.scene.rect_of(card.child("stage")).is_some() ||
             w.session.scene.rect_of(card.child("off")).is_none() { fail issue("portrait.overlay") }
-        if choice == "image" && w.session.scene.focused() != card.child("close") { fail issue("portrait.focus") }
+        if choice == "image" && w.session.scene.focused() != preview_close_id() { fail issue("portrait.focus") }
         for option in ["image","name","alias"] {
             let captionText = if option == "image" { "Image only" } else if option == "name" { "Mara Venn" } else { "The Miller" }
             if !w.session.scene.a11y.speak(options.child(option)).contains(captionText) {

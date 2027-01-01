@@ -9,12 +9,6 @@ priv fn stat_summary(block: model.Statblock) -> str {
     std.text.join(lines, "\n")
 }
 
-priv fn stat_columns<M>(mut v: ui.View<M>, key: str, box: ui.Box, count: u64) -> ui.Group {
-    let columns: Vec<ui.GridTrack> = []
-    for _ in 0..count { columns.push(ui.GridTrack.fr(1.0)) }
-    v.open_grid(key, box, columns)
-}
-
 priv fn stat_label(field: model.StatField) -> str {
     if field.key == "ac" { "AC" } else if field.key == "hp" { "HP" } else { field.label.clone() }
 }
@@ -41,7 +35,7 @@ priv fn stat_metrics<M>(mut v: ui.View<M>, t: gmstyle.Theme, block: model.Statbl
         else if abilities && usable >= 3.0 * stride { 3 }
         else if usable >= 2.0 * stride || (!abilities && usable >= 240.0 * t.scale) { 2 }
         else { 1 }
-    let grid = stat_columns(mut v, section, ui.Box {
+    let grid = equal_columns(mut v, section, ui.Box {
         pad: ui.Insets.all(inset), gap: t.gap, style: gmstyle.style(mut v, t, if abilities { .Panel } else { .Inset }),
     }, std.num.min(count, fit))
     defer v.end(move grid)
@@ -80,12 +74,18 @@ priv fn stat_read<M>(mut v: ui.View<M>, t: gmstyle.Theme, block: model.Statblock
     }
     stat_metrics(mut v, t, block, fields, width, "Combat")
     stat_metrics(mut v, t, block, fields, width, "Abilities")
+    let section = ""
     for field in fields {
-        if field.section == "Identity" || field.section == "Combat" || field.section == "Abilities" { continue }
+        if field.section is "Identity" | "Combat" | "Abilities" { continue }
         let .Some(raw) = block.values.get_view(field.key) else { continue }
-        let box = ui.Box { gap: if width >= 400.0 * t.scale { t.gap } else { gmstyle.space(.Tight) } }
-        let pair = if width >= 400.0 * t.scale {
-            v.open_grid(field.key, box, [ui.GridTrack.fr(2.0), ui.GridTrack.fr(4.0)])
+        if section != field.section {
+            section = field.section.clone()
+            gmstyle.section(mut v, t, "heading/$section", section)
+        }
+        let wide = width >= 400.0 * t.scale
+        let box = ui.Box { gap: if wide { gmstyle.space(.Related) } else { gmstyle.space(.Tight) } }
+        let pair = if wide {
+            v.open_grid(field.key, box, [ui.GridTrack.fr(1.0), ui.GridTrack.fr(2.0)])
         } else { v.open_col(field.key, box) }
         defer v.end(move pair)
         gmstyle.text(mut v, t, "label", field.label, .Difference)

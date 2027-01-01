@@ -101,6 +101,33 @@ test "maximizing and focus preserve exact split geometry and the saved tree duri
     assert final[3].bounds == preview[3].bounds && final[0] == before[0]
 }
 
+test "narrow splits can restore a detached pane without losing the divider or either editor" {
+    for side in [Edge.Right, Edge.Bottom] {
+        let s = open()
+        let across = side == .Right
+        let small = Rect { w: 482.0, h: 290.0 }
+        assert split(mut s, 2, side, Binding { kind: .Map, target: "map:mill" }, small)
+        let editor = active(s)
+        let prior = s.tree.clone()
+        assert detach(mut s, editor, 3)
+        assert restore(mut s, editor, small.w, small.h) && s.tree == prior
+        let compact = visible(s, small, Resize {})
+        let full = visible(s, wide(), Resize {})
+        assert compact.len() == 3 && full.len() == 3
+        assert compact[1].divider.is_some() && full[1].divider.is_some()
+        assert (if across { compact[1].bounds.w } else { compact[1].bounds.h }) == 8.0
+        assert (if across { full[1].bounds.w } else { full[1].bounds.h }) == 12.0
+        for index in [0u64, 2] {
+            assert compact[index].bounds.w >= 236.0 && compact[index].bounds.h >= 140.0
+        }
+        let moved = adjusted(s, compact[1], 1.0)
+        let shifted = visible(s, small, moved)
+        let origin = compact[1].bounds
+        let next = shifted[1].bounds
+        assert (if across { next.x > origin.x } else { next.y > origin.y })
+    }
+}
+
 test "tab and pane moves accept only a complete fitting tree and retain the same editors" {
     let s = nested()
     let id = current_pane(s)

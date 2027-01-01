@@ -38,11 +38,16 @@ priv fn walk_form(mut s: State, mut r: ui.app.Runner<u64,Msg>, page: str, tool: 
     let menu = form.child("menu")
     let stops: Vec<ui.Id> = [menu]
     for name in fields {
-        let key = match name {
-            "Part kind" | "Provenance" | "Uncertain" | "Facing" | "Blend" => "pick"
-            _ => "value"
+        let choices: u64 = match name {
+            "Part kind" => 7
+            "Passage" => 5
+            "Facing" => 4
+            "Provenance" | "Uncertain" | "Blend" | "Supported" | "Locked" | "Public" => 2
+            _ => 0
         }
-        stops.push(form.child("input-$name").child(key))
+        let field = form.child("input-$name")
+        if choices == 0 { stops.push(field.child("value")) }
+        for i in 0..choices { stops.push(field.child(if i == 0 { "pick" } else { "choice-$i" })) }
     }
     stops.push(form.child("add"))
     let serial = client.draft_serial(s.c)
@@ -152,11 +157,12 @@ test "J2-U.7 a long Plans review and grouped map inputs keep keyboard stops visi
         let typed = client.draft_serial(s.c)
         let ids = [form.child("input-X").child("value"),form.child("input-Y").child("value"),
             form.child("input-Entrance").child("value"),form.child("input-Level").child("value"),
-            form.child("input-Public").child("pick"),form.child("add")]
+            form.child("input-Public").child("pick"),form.child("input-Public").child("choice-1"),form.child("add")]
         for id in ids { key_frame(mut s,mut r,.Key { key:.Tab },id)? }
-        for id in [ids[4],ids[3],ids[2],ids[1],ids[0],node,menu] {
-            key_frame(mut s,mut r,.Key { key:.Tab,mods:ui.Mods { shift:true } },id)?
+        for i in 1..ids.len() {
+            key_frame(mut s,mut r,.Key { key:.Tab,mods:ui.Mods { shift:true } },ids[ids.len()-1-i])?
         }
+        for id in [node,menu] { key_frame(mut s,mut r,.Key { key:.Tab,mods:ui.Mods { shift:true } },id)? }
         assert client.draft_serial(s.c) == typed && s.c.cache.cursor == 1
         walk_form(mut s,mut r,"Parts","New building",["Group","Asset","Name","Part","Part kind",
             "X","Y","Width","Height","Color","Provenance","Uncertain","Version"])?
@@ -164,6 +170,8 @@ test "J2-U.7 a long Plans review and grouped map inputs keep keyboard stops visi
             "Style examples","Needs","Exclusions","Level","Facing","Scale"])?
         walk_form(mut s,mut r,"Roads","New brush",["Brush","Road width","Paving","Left curb",
             "Right curb","Short end","Lamp spacing","Paving colors","Curb color","Lamp color","Blend","Version"])?
+        walk_form(mut s,mut r,"Roads","Draw road",["Run","Brush","Nodes","Start node","End node",
+            "Level","Passage","Supported","Locked","Order","Public"])?
         assert s.c.cache.cursor == 1
         assert s.table.current == basis && s.press.is_none()
     }

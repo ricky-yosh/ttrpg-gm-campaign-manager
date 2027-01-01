@@ -386,9 +386,10 @@ priv fn compact_view(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
     let root = v.open_col("compact", ui.Box.fill().with_style(gmstyle.style(mut v, t, .Chrome)))
     defer v.end(move root)
     if width < 160.0 || height < 36.0 { return }
-    let player = session_bar(s) && width >= 368.0
-    if player { safety_bar(s, mut v) }
-    if height >= (if player { 36.0 } else { 0.0 }) + t.control {
+    let player = session_bar(s)
+    let bar = if player { std.num.min(session_height(t), height) } else { 0.0 }
+    if player { safety_bar(s, bar, mut v) }
+    if height >= bar + t.control {
         v.text_box("restore", "Enlarge window to edit", .Fill, .Hug, gmstyle.style(mut v, t, .Status))
     }
 }
@@ -428,7 +429,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     if s.c.shielded || s.c.isolated {
         v.col("root", root) { mut body =>
             gmstyle.text(mut body, layout_theme(s), "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
-            safety_bar(s, mut body)
+            safety_bar(s, session_height(t), mut body)
         }
         stamp(s, id, editor, first, mut v)
         return
@@ -442,7 +443,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
         let side = side_area(s, h)
         if commands { side_toolbar(s, owner, h.info.w, mut body) }
         if map_return(s, id, editor) {
-            body.row("navigation", ui.Box.row(8.0)) { mut row =>
+            body.row("navigation", ui.Box.row(gmstyle.space(.Related))) { mut row =>
                 gmstyle.button(mut row, layout_theme(s), "back", "Back", .Back)
                 row.label(layout_title(s, editor))
             }
@@ -461,8 +462,8 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
             host_link_card(s, id, mut layer)
             if commands { palette_draw(s, id, editor, side.editor.w + side.gap + side.history, side.editor.h, mut layer) }
         }
-        if has_notice(s) { body.text_box("message", notice_label(s), .Fill, .Fixed { pt: 26.0 }, gmstyle.style(mut body, t, .Status)) }
-        safety_bar(s, mut body)
+        if has_notice(s) { body.text_box("message", notice_label(s), .Fill, .Fixed { pt: session_height(t) }, gmstyle.style(mut body, t, .Status)) }
+        safety_bar(s, session_height(t), mut body)
     }
     stamp(s, id, editor, first, mut v)
 }

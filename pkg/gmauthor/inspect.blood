@@ -43,7 +43,7 @@ priv fn pieces<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg
         }
     }
     if index == 0 { caption(mut v, t, "No pieces on this road.") }
-    v.row("pieces", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
+    v.row("pieces", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
         if s.pieceStart > 0 { button(mut v, t, "prev", "Earlier pieces", send(.Pieces(false))) }
         if index > s.pieceStart + 6 { button(mut v, t, "more", "More pieces", send(.Pieces(true))) }
     }

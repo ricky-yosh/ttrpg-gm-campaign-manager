@@ -42,7 +42,14 @@ priv fn destination_select(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     act(mut s, .Records, move effect, mut cmds) catch { e => s.notice = explain(e.kind) }
 }
 
+@derive(Copy)
+priv enum DestinationRoute { Tab, Command }
+
 priv fn open_destination(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
+    visit_destination(mut s, name, .Tab, mut cmds)
+}
+
+priv fn visit_destination(mut s: State, name: str, route: DestinationRoute, mut cmds: ui.Cmds<Msg>) {
     if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated || s.closeAsked || s.tab == .Import || layout_composing(s) { return }
     if name == "Activity" { open_activity(mut s, mut cmds); resize(mut s); s.changed = true; return }
     if name == "Settings" {
@@ -66,6 +73,12 @@ priv fn open_destination(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
             if tab.editor == p.active { break }
         }
         break
+    }
+    let resumeRecord = name == "Records" && !gmforms.selected(s.forms).is_empty()
+    if route is .Command && s.active != 0 && s.active == gmlayout.active(s.layout) &&
+        s.forms.directoryKind.is_empty() && binding.directory.is_empty() && (editor == 0 || resumeRecord) {
+        navigate(mut s, editor_pane(binding.kind))
+        return
     }
     if editor != 0 {
         if gmlayout.active(s.layout) != editor {

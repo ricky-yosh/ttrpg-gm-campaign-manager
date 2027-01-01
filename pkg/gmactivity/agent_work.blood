@@ -338,6 +338,12 @@ pub fn refresh_work(mut s: State, c: client.State, ctx: gmview.Context) {
     }
 }
 
+priv fn follow_actions<M>(paused: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move AgentWorkMsg| -> M) {
+    gmstyle.button(mut v, t, "follow-toggle", if paused { "Resume" } else { "Pause" },
+        send(if paused { .Resume } else { .Pause }))
+    gmstyle.button(mut v, t, "stop", "Stop", send(.Stop))
+}
+
 pub fn work_preview(s: State, c: client.State, view: client.View) -> Option<WorkPreview> {
     if !s.work.following || s.work.selected.is_empty() || !client.ready(c) || s.work.revision == 0 {
         return .None
@@ -415,14 +421,20 @@ pub fn draw_agent_work<M>(s: State, c: client.State, ctx: gmview.Context,
     }
     if !s.work.following { return }
     let .Some(slot) = agent_slot(s.work, s.work.selected) else { return }
-    if s.work.paused {
-        gmstyle.text(mut v, t, "following", "Following Agent ${slot.number} · Paused", .Status)
-        gmstyle.button(mut v, t, "resume", "Resume following", send(.Resume))
+    gmstyle.divider(mut v, t, "follow-rule")
+    let state = if s.work.paused { "Paused" } else { "Following" }
+    let wide = std.f32.min(s.width, v.vp().w) >= 300.0 * t.scale
+    let controls = if wide {
+        v.open_row("follow-controls", ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .Center })
     } else {
-        gmstyle.text(mut v, t, "following", "Following Agent ${slot.number}", .Status)
-        gmstyle.button(mut v, t, "pause", "Pause following", send(.Pause))
+        v.open_col("follow-controls", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
     }
-    gmstyle.button(mut v, t, "stop", "Stop following", send(.Stop))
+
+    gmstyle.text(mut v, t, "following", "$state · Agent ${slot.number}", .RowTitle)
+    let actions = v.open_row("follow-actions", ui.Box { w: .Hug, gap: gmstyle.space(.Tight), align: .Center })
+    follow_actions(s.work.paused, t, mut v, send)
+    v.end(move actions)
+    v.end(move controls)
     if !client.ready(c) {
         gmstyle.text(mut v, t, "pending", "Waiting for current campaign data.", .Pending)
         return

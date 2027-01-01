@@ -1,6 +1,6 @@
 namespace gmforms;
 
-@derive(Copy, std.Eq)
+@derive(std.Eq)
 pub struct Placement {
     pub area: ui.Rect = ui.Rect.zero(),
     pub pane: ui.Rect = ui.Rect.zero(),
@@ -12,7 +12,7 @@ pub struct Placement {
 }
 
 priv fn card_space(p: Placement, scale: f32) -> (ui.Rect, bool) {
-    let margin: f32 = 6.0
+    let margin = gmstyle.space(.Related)
     let width = std.num.min(408.0 * scale, p.pane.w - 2.0 * margin)
     if width < 80.0 { return (ui.Rect.zero(), false) }
     let left = std.f32.clamp(p.center - width * 0.5, p.pane.x + margin, p.pane.right() - width - margin)
@@ -30,7 +30,7 @@ priv fn card_space(p: Placement, scale: f32) -> (ui.Rect, bool) {
 }
 
 priv fn beside_link(p: Placement, scale: f32) -> Option<ui.Rect> {
-    let margin: f32 = 6.0
+    let margin = gmstyle.space(.Related)
     if p.prose.w <= 0.0 || p.anchor.h <= 0.0 { return .None }
     let left = p.prose.right()+margin <= p.anchor.x
     let top = std.num.max(p.prose.bottom()+margin,p.anchor.y)
@@ -88,7 +88,8 @@ pub fn draw_card<M>(s: State, c: client.State, p: Placement, mut v: ui.View<M>) 
     let (space, above) = if beside_link(p,s.theme.scale) is .Some(right) { (right,false) }
         else { card_space(p,s.theme.scale) }
     let pad = gmstyle.space(.Group)
-    let normal = 22.0 * s.theme.scale
+    let normal = gmstyle.typeface(s.theme, .Text).line_height
+    let headingHeight = gmstyle.typeface(s.theme, .Title).line_height
     if space.h < 2.0 * pad + normal { return }
     let lines: Vec<CardLine> = []
     let height = 2.0 * pad
@@ -96,11 +97,11 @@ pub fn draw_card<M>(s: State, c: client.State, p: Placement, mut v: ui.View<M>) 
     let heading: u64 = if summary.starts_with("Saved version\n") { 2 } else { 1 }
     for i in 0..parts.len() {
         if height + normal > space.h { break }
-        let title = (i == heading || parts[i] == "GM only · Session note") && height + 28.0 * s.theme.scale <= space.h
+        let title = (i == heading || parts[i] == "GM only · Session note") && height + headingHeight <= space.h
         let role = if title { gmstyle.Role.Title } else if i < heading { gmstyle.Role.Pending } else { gmstyle.Role.Text }
         let style = gmstyle.appearance(s.theme, role)
         let id = v.style(style)
-        let h = if title { 28.0 * s.theme.scale } else { normal }
+        let h = if title { headingHeight } else { normal }
         let start: u64 = 0
         while start < parts[i].len() && height + h <= space.h {
             let last = height + h + normal > space.h

@@ -1,19 +1,13 @@
 namespace gmactivity;
 
-priv fn fit_switch<M>(mut v: ui.View<M>, st: ui.Style, label: str) -> f32 {
-    v.measure_text(label, st.font) + st.pad.left + st.pad.right + 4.0
-}
-
 priv fn activity_header<M>(s: State, c: client.State, style: ui.StyleId, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let pad = gmstyle.space(.Group)
-    let pin = std.f32.max(
-        fit_switch(mut v, gmstyle.appearance(t, .Button), "○ Pin Activity"),
-        fit_switch(mut v, gmstyle.appearance(t, .Active), "✓ Pin Activity"))
-    let close = fit_switch(mut v, gmstyle.appearance(t, .Link), "Close")
-    let title = v.measure_text("Activity", gmstyle.appearance(t, .PanelTitle).font) + 4.0
+    let pin = gmstyle.switch_width(mut v, t, "Pin Activity")
+    let close = label_width(mut v, gmstyle.appearance(t, .Link), "Close") + gmstyle.space(.Tight)
+    let title = v.measure_text("Activity", gmstyle.typeface(t, .PanelTitle)) + gmstyle.space(.Tight)
     let room = s.width - 2.0 * pad
-    let together = pin + close + t.gap <= room && s.width >= 230.0 * t.scale
+    let together = s.width >= 230.0 * t.scale && gmstyle.switch_width(mut v, t, "Pin") + close + t.gap <= room
     let single = together && pin + close + title + 2.0 * t.gap <= room
     let box = ui.Box { style, align: .Center, pad: ui.Insets.all(pad), gap: t.gap }
     let header = if single { v.open_row("header", box) } else { v.open_col("header", box) }
@@ -22,11 +16,11 @@ priv fn activity_header<M>(s: State, c: client.State, style: ui.StyleId, mut v: 
     let bar = ui.Box { w: if single { .Hug } else { .Fill }, align: .Center, gap: t.gap }
     let actions = if together { v.open_row("actions", bar) } else { v.open_col("actions", bar) }
     defer v.end(move actions)
-    let pinStyle = if single { gmstyle.SwitchStyle.Compact { width: pin } } else { gmstyle.SwitchStyle.Standard }
-    let short = pin > room
+    let pinWidth: ui.Sizing = if single { .Fixed(pin) } else { .Fill }
+    let short = pin > room || (together && pin + close + t.gap > room)
     gmstyle.switch_control(mut v, t, "pin", if short { "Pin" } else { "Pin Activity" },
-        c.panel.pinned, pinStyle, send(.Pin(!c.panel.pinned)))
-    if short { v.describe(0, "Pin Activity") }
+        c.panel.pinned, pinWidth, send(.Pin(!c.panel.pinned)))
+    if short { v.describe_label("Pin Activity") }
     gmstyle.action(mut v, t, "close", "Close", gmstyle.Control { role: .Link }, send(.Close))
 }
 
@@ -72,7 +66,7 @@ priv fn activity_filters<M>(s: State, c: client.State, style: ui.StyleId, mut v:
     let t = s.theme
     let inset = gmstyle.space(.Group)
     let gap = gmstyle.space(.Tight)
-    let widest = fit_switch(mut v, gmstyle.appearance(t, .Tab), "Human")
+    let widest = label_width(mut v, gmstyle.appearance(t, .Tab), "Human") + gmstyle.space(.Tight)
     let compact = s.width < 2.0 * inset + 3.0 * (widest + gap) + t.control
     let box = ui.Box { style, gap, pad: ui.Insets.xy(inset, 0.0) }
     let filters = if compact { v.open_col("actors", box) } else { v.open_row("actors", box) }
@@ -88,5 +82,5 @@ priv fn activity_filters<M>(s: State, c: client.State, style: ui.StyleId, mut v:
         gmstyle.icon(mut v, t, "options", "ellipsis", "Activity options", s.options, t.control, send(.Options(!s.options)))
     }
     v.end(move filters)
-    if s.options { feedback(t, s.width, c, mut v, send) }
+    if s.options { feedback(t, c, mut v, send) }
 }

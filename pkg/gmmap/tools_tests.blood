@@ -67,6 +67,21 @@ test "accessible adjustments preview privately, cancel on layout and submit one 
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     event(mut scene, mut f, .Activate(tools.child("more")))
     assert f.s.more && scene.rect_of(right).is_some() && client.ready(f.c)
+    let adjustment = options.child("adjustments")
+    let left = adjustment.child("left")
+    let up = adjustment.child("up")
+    let down = adjustment.child("down")
+    let .Some(left_rect) = scene.rect_of(left) else { fail invalid() }
+    let .Some(right_rect) = scene.rect_of(right) else { fail invalid() }
+    let .Some(up_rect) = scene.rect_of(up) else { fail invalid() }
+    let .Some(down_rect) = scene.rect_of(down) else { fail invalid() }
+    let .Some(options_rect) = scene.rect_of(options) else { fail invalid() }
+    assert left_rect.w > left_rect.h && left_rect.y == right_rect.y
+    assert up_rect.y == down_rect.y && up_rect.y > left_rect.y
+    assert left_rect.x < right_rect.x && up_rect.x < down_rect.x
+    assert left_rect.x >= options_rect.x && down_rect.right() <= options_rect.right()
+    assert scene.a11y.speak(options.child("adjust")).contains("Nudge marker")
+    assert scene.a11y.speak(left).contains("Move left")
     reveal(mut scene, mut f, options, right)?
     event(mut scene, mut f, .Focus(right))
     assert scene.focused() == right

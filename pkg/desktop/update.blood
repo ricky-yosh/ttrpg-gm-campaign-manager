@@ -20,6 +20,7 @@ priv fn cancel(mut s: State) {
 
 priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     if name.is_empty() { return }
+    let paletteOrigin = if s.hosts.dispatch.host > 1 { ui.Id.none() } else { s.paletteReturn }
     if s.hosts.dispatch.host > 1 {
         let _ = s.hosts.queries.remove(s.hosts.dispatch.editor)
     } else { s.query.set("") }
@@ -32,20 +33,21 @@ priv fn run_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) {
     if s.hosts.dispatch.host <= 1 && layout_run(mut s, name, mut cmds) { return }
     if name == "Agent Activity" {
         open_activity(mut s, mut cmds)
+    } else if name == "Review record proposals" {
+        if record_inbox_available(s) {
+            let owner = ticket(s, 1, s.active)
+            open_record_inbox(mut s, owner, proposal_controls(owner.editor), paletteOrigin, mut cmds)
+        }
     } else if name == "Review map proposals" {
         open_map_plans(mut s, mut cmds)
         command_feedback_set(mut s, if plans(s) { "Opened map proposals." } else { "Map proposals are unavailable." })
-    } else {
-        let page: Pane = match name {
-            "Records" => .Records
-            "Map" => .Map
-            "Puzzles" => .Puzzle
-            "Settings" => .Settings
-            _ => .Table
-        }
-        let current = s.tab == page
-        navigate(mut s, page)
-        command_feedback_set(mut s, if current { "Already in $name." } else { "Opened $name." })
+    } else if name is "Records" | "NPCs" | "Notes" | "Map" | "Puzzles" | "Presenter" {
+        let target = palette_label(name)
+        let current = current_destination(s) == target
+        visit_destination(mut s, target, .Command, mut cmds)
+        let status = if current_destination(s) != target { "$name is unavailable." }
+            else if current { "Already in $name." } else { "Opened $name." }
+        command_feedback_set(mut s, status)
     }
 }
 
@@ -68,6 +70,21 @@ priv fn cancel_close_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) {
         accepts(s, ticket(s, 1, id)) {
         let field = editor_focus(s, id)
         if gmpuzzle.owns_focus(s.puzzle, id, puzzle_scope(id), field) { cmds.focus(field) }
+    }
+}
+
+priv fn toggle_map_panel(mut s: State, panel: MapPanel) {
+    match panel {
+        .Notes => {
+            gmmap.cancel(mut s.board)
+            s.notes = !s.notes
+        }
+        .Plans => {
+            let _ = cancel_reversal(mut s)
+            s.authoring = !s.authoring
+            if s.authoring { s.offersAt = 0 }
+            display_plan(mut s)
+        }
     }
 }
 
@@ -133,16 +150,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             if command.is_empty() { return }
             run_command(mut s, command, mut cmds)
         }
-        .Notes => {
-            gmmap.cancel(mut s.board)
-            s.notes = !s.notes
-        }
-        .Authoring => {
-            let _ = cancel_reversal(mut s)
-            s.authoring = !s.authoring
-            if s.authoring { s.offersAt = 0 }
-            display_plan(mut s)
-        }
+        .Notes => toggle_map_panel(mut s, .Notes)
+        .Authoring => toggle_map_panel(mut s, .Plans)
         .Changed(info) => {
             if info.focused && !s.focused { s.checking = true }
             if !info.focused {

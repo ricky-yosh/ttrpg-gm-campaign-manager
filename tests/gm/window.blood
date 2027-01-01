@@ -252,7 +252,7 @@ priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel
             }
         }
     }
-    mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("clear-display"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("previews").child("live").child("clear-display"), true)?
     if !(s.press is .Some(p) && p.action is .Blank) { fail issue("probe.clear-display-action") }
     mounted_step(mut r, mut s, mut channel, mut link, 4, ui.key("root").child("toolbar").child("end-show"), false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 || !s.table.current.stage.is_empty() ||

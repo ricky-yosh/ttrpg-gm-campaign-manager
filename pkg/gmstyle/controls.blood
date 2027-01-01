@@ -9,18 +9,13 @@ pub struct Control {
     pub name: str = "",
 }
 
-priv fn control_press(t: Theme, role: Role, mut st: ui.Style) {
-    if role == .Disabled { return }
-    if !(role is .Active | .Selected | .Confirm) { st.pressed_bg = .Some(t.colors.tint) }
-    st.pressed_color = st.color
-}
-
 pub fn action<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, spec: Control, move msg: M) {
     let role = if spec.disabled { Role.Disabled }
         else if spec.selected && spec.role is .List | .Tab { Role.Selected }
         else if spec.selected { Role.Active }
         else { spec.role }
     let st = appearance(t, role)
+    if role is .List | .Tab | .Link | .Tool { st.bg = .Some(ui.Color.clear()) }
     let id = v.scope_id().child(key)
     if t.metrics.local is .Some(local) && local.id == id { st.radius = radius_pt(local.radius) }
     if spec.h is .Fixed { st.text_trim = .Cap }
@@ -42,10 +37,9 @@ pub fn action<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, spec: Contro
         v.describe(flags | ui.DISABLED, spec.name)
         return
     }
-    control_press(t, role, mut st)
     if spec.w is .Fill && spec.h is .Hug {
         let box = v.open_col(key, ui.Box {
-            w: spec.w, h: spec.h, min_h: if choice || role is .Confirm | .Active | .Selected { t.control } else { 0.0 },
+            w: spec.w, h: spec.h, min_h: if choice || role is .Button | .Command | .Confirm | .Active | .Selected { t.control } else { 0.0 },
             justify: .Center, pad: st.pad, style: v.style(st),
         })
         let label_style = ui.Style { font: st.font, color: st.color, text_align: st.text_align }
@@ -64,7 +58,7 @@ pub fn action<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, spec: Contro
 
 pub fn selected_edge<M>(mut v: ui.View<M>, t: Theme) {
     let _ = v.paint_rect(ui.PaintRect {
-        pin_y: .Center, at: ui.Rect.new(1.0, 0.0, ui.tokens.BORDER_FOCUS, t.control * 0.6),
+        pin_y: .Center, at: ui.Rect.new(space(.Tight), 0.0, ui.tokens.BORDER_FOCUS, icon_size(t.control)),
         fill: t.colors.primary,
     })
 }
@@ -82,6 +76,7 @@ pub fn reference_action<M>(mut v: ui.View<M>, t: Theme, key: str, title: str, sp
         let heading = appearance(t, .Title)
         st.font = heading.font
         st.color = heading.color
+        st.pressed_color = heading.color
         st.pad = ui.Insets.zero()
     }
     let ink = ui.Style { font: st.font, color: st.color, text_align: st.text_align, pad: st.pad }
@@ -101,23 +96,37 @@ pub fn toggle<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, checked: boo
 }
 
 pub fn check<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, checked: bool, move msg: M) {
-    switch_control(mut v, t, key, label, checked, .Standard, move msg)
+    switch_control(mut v, t, key, label, checked, .Fill, move msg)
 }
 
-@derive(Copy)
-pub enum SwitchStyle { Standard, Quiet, Inline, Compact { pub width: f32 } }
+pub fn switch_width<M>(mut v: ui.View<M>, t: Theme, label: str) -> f32 {
+    v.measure_text(label, typeface(t, .List)) + ui.kit.COMPACT_SWITCH.w + space(.Related) + space(.Tight)
+}
 
 pub fn switch_control<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, checked: bool,
-    style: SwitchStyle, move msg: M) {
-    let role = if style is .Quiet | .Inline { if checked { Role.Selected } else { Role.List } }
-        else if checked { Role.Active } else { Role.Button }
-    let st = appearance(t, role).with_focus_for(v.scope_id().child(key))
-    if style is .Quiet { st.text_align = .Some(.Left) }
-    let mark = if checked { "✓" } else { "○" }
-    let width: ui.Sizing = if style is .Compact { width: w } { .Fixed { pt: w } }
-        else if style is .Inline { .Hug } else { .Fill }
-    v.button_box(key, "$mark $label", width, .Fixed { pt: t.control }, v.style(st), move msg)
+    width: ui.Sizing, move msg: M) {
+    let st = appearance(t, .List).with_focus_for(v.scope_id().child(key))
+    st.bg = .Some(ui.Color.clear())
+    let row = v.open_row(key, ui.Box {
+        w: width, min_h: t.control, align: .Center, gap: space(.Related), pad: ui.Insets.zero(), style: v.style(st),
+    })
+    v.text_box("label", label, .Fill, .Hug, v.style(ui.Style { color: st.color, font: st.font }))
+    v.decorative()
+    let size = ui.kit.COMPACT_SWITCH
+    let knob = size.thumb(if checked != v.rtl() { 1.0 } else { 0.0 }, 0.0)
+    let track = ui.Style {
+        bg: .Some(if checked { t.colors.primary } else { t.colors.base.border }), corners: .Capsule,
+        transition: st.transition,
+    }
+    v.col("track", ui.Box.fixed(size.w, size.h).with_style(v.style(track))) { mut rail =>
+        rail.decorative()
+        let _ = rail.paint_rect(ui.PaintRect { at: knob, radius: knob.h * 0.5, fill: t.colors.raised })
+    }
+    v.end(move row)
+    v.on_click(move msg)
+    v.describe_label(label)
     v.describe_switch(checked)
+    v.describe(0, if checked { "On" } else { "Off" })
 }
 
 pub fn field<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, f: ui.TextField, send: |move ui.FieldChange| -> M) {
@@ -139,7 +148,7 @@ pub fn field_selection<M>(scene: ui.Scene<M>, id: ui.Id, f: ui.TextField) -> Opt
     .Some(selection)
 }
 
-pub fn field_height(t: Theme) -> f32 { t.control + 4.0 }
+pub fn field_height(t: Theme) -> f32 { t.control + space(.Tight) }
 
 pub fn field_spec<M>(mut v: ui.View<M>, t: Theme, key: str) -> ui.FieldSpec {
     let st = appearance(t, .Field).with_focus_for(v.scope_id().child(key))
@@ -155,8 +164,8 @@ pub fn prose_field<M>(mut v: ui.View<M>, t: Theme, key: str, role: Role) -> ui.F
     st.hover_bg = appearance(t, .Inset).bg
     st.pressed_bg = st.hover_bg
     st.border_w = 0.0
-    st.pad = ui.Insets.xy(ui.tokens.SPACE_XS, 2.0)
-    let height = std.f32.max(t.control, st.font.size_pt*1.5)
+    st.pad = ui.Insets.all(space(.Tight))
+    let height = std.f32.max(t.control, st.font.line_height + 2.0 * space(.Tight))
     ui.FieldSpec { style:v.style(st), font:.Some(st.font), h:.Fixed { pt:height } }
 }
 
@@ -187,11 +196,13 @@ pub fn icon<M>(mut v: ui.View<M>, t: Theme, key: str, symbol: str, name: str, se
 pub struct Instrument {
     pub selected: bool = false,
     pub disabled: bool = false,
+    pub destructive: bool = false,
 }
 
 pub fn tool<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, name: str,
     state: Instrument, size: f32, move msg: M) {
-    let role = if state.disabled { Role.Disabled } else if state.selected { Role.Active } else { Role.Tool }
+    let role = if state.disabled { Role.Disabled } else if state.destructive { Role.Danger }
+        else if state.selected { Role.Active } else { Role.Tool }
     icon_control(mut v, t, key, mark, name, role, state.selected, size, move msg)
 }
 
@@ -203,7 +214,6 @@ priv fn icon_control<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, name: 
     if !selected || role == .Disabled { st.bg = .Some(ui.Color.clear()) }
     let ink = st.color ?? ui.Color.clear()
     st.pad = ui.Insets.zero()
-    control_press(t, role, mut st)
     let flags = if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
     if role == .Disabled {
         st.border_w = 0.0
@@ -232,13 +242,12 @@ priv fn selection_mark<M>(mut v: ui.View<M>, ink: ui.Color) {
     }
 }
 
-pub fn active_tool_menu<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, name: str,
-    detail: str, size: f32, expanded: bool, move msg: M) {
+pub fn active_tool_menu<M>(mut v: ui.View<M>, t: Theme, key: str, size: f32, mark: str, name: str,
+    detail: str, expanded: bool, move msg: M) {
     let st = appearance(t, .Active)
     let ink = st.color ?? ui.Color.clear()
     st.pad = ui.Insets.zero()
     st.focus_for = v.scope_id().child(key)
-    control_press(t, .Active, mut st)
     let stack = v.open_stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(st) })
     v.col("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.decorative()
@@ -256,7 +265,7 @@ pub fn active_tool_menu<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, nam
 pub fn target<M>(mut v: ui.View<M>, t: Theme, key: str, name: str, spec: Control, move msg: M) {
     let role = if spec.disabled { Role.Disabled } else if spec.selected { Role.Selected } else { spec.role }
     let st = appearance(t, role)
-    if role is .Tab | .Tool { st.bg = .Some(ui.Color.clear()) }
+    if spec.role == .Tab || role is .Tool | .List | .Link { st.bg = .Some(ui.Color.clear()) }
     labelled_target(mut v, t, key, name, spec, st, move msg)
 }
 
@@ -274,7 +283,6 @@ priv fn labelled_target<M>(mut v: ui.View<M>, t: Theme, key: str, name: str, spe
     let id = v.scope_id().child(key)
     if t.metrics.local is .Some(local) && local.id == id { st.radius = radius_pt(local.radius) }
     st.focus_for = id
-    control_press(t, if spec.selected { Role.Selected } else { spec.role }, mut st)
     v.button_box(key, "", spec.w, spec.h, v.style(st), move msg)
     v.describe_label(name)
     if flags != 0 || !spec.name.is_empty() { v.describe(flags, spec.name) }

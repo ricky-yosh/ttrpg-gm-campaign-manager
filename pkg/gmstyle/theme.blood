@@ -55,9 +55,13 @@ priv struct Palette {
     primary: ui.Color,
     activeHover: ui.Color,
     hover: ui.Color,
+    pressed: ui.Color,
+    selectionPressed: ui.Color,
     focus: ui.Color,
     warning: ui.Color,
     danger: ui.Color,
+    dangerHover: ui.Color,
+    dangerPressed: ui.Color,
     tint: ui.Color,
     line: ui.Color,
     wash: ui.Color,
@@ -73,18 +77,20 @@ priv fn palette(contrast: bool) -> Palette {
                 text: ink(0x00180f), muted: ink(0x1a4039), subtle: ink(0x244a43), accent: ink(0x004738),
             },
             raised: ink(0xffffff), primary: ink(0x004738), activeHover: ink(0x00291f),
-            hover: ink(0xd0f0e8), focus: ink(0x00180f), warning: ink(0x552d00), danger: ink(0x730e1d),
+            hover: ink(0xd0f0e8), pressed: ink(0x94d3c6), selectionPressed: ink(0x82c6b9), focus: ink(0x00180f),
+            warning: ink(0x552d00), danger: ink(0x730e1d), dangerHover: ink(0xffe4e7), dangerPressed: ink(0xffccd3),
             tint: ink(0xb5e6da), line: ink(0x284b42), wash: ink(0xe2f6f1),
         }
     }
     Palette {
         base: ui.Theme {
-            bg: ink(0xe6f2ee), surface: ink(0xfbfdfa), border: ink(0x66877d),
-            text: ink(0x103831), muted: ink(0x406059), subtle: ink(0x4b625c), accent: ink(0x00695e),
+            bg: ink(0xeff3f2), surface: ink(0xfdfdfb), border: ink(0x758882),
+            text: ink(0x1f302e), muted: ink(0x52645f), subtle: ink(0x586b66), accent: ink(0x006257),
         },
-        raised: ink(0xffffff), primary: ink(0x007968), activeHover: ink(0x004d43),
-        hover: ink(0xe3f4ee), focus: ink(0x003f36), warning: ink(0x743d07), danger: ink(0x952536),
-        tint: ink(0xdaf1e9), line: ink(0xb5ccc6), wash: ink(0xeef5f2),
+        raised: ink(0xffffff), primary: ink(0x006d60), activeHover: ink(0x005548),
+        hover: ink(0xe2ebe9), pressed: ink(0xc3e3da), selectionPressed: ink(0xb6d7ce), focus: ink(0x00473e),
+        warning: ink(0x804409), danger: ink(0x973647), dangerHover: ink(0xffeef0), dangerPressed: ink(0xf8dbe1),
+        tint: ink(0xd5ebe5), line: ink(0xcdd9d6), wash: ink(0xe7eeec),
     }
 }
 
@@ -115,7 +121,7 @@ priv fn face(role: Role) -> u8 {
 priv fn foreground(p: Palette, role: Role) -> ui.Color {
     match role {
         .Status | .Caption | .Disabled => p.base.muted
-        .Entry | .Link | .Pending | .Command => p.base.accent
+        .Entry | .Link | .Pending | .Command | .Selected => p.base.accent
         .Error | .Danger => p.danger
         .Conflict => p.warning
         .Confirm | .Active => p.raised
@@ -138,7 +144,7 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
 }
 
 pub fn map_outline(t: Theme) -> (ui.Color,ui.Color) {
-    (t.colors.base.text,t.colors.raised)
+    (if t.prefs.contrast { t.colors.base.text } else { ink(0x103831) }, t.colors.raised)
 }
 
 pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
@@ -158,7 +164,7 @@ pub fn dossier_theme(t: Theme, width: f32, height: f32) -> Theme {
 pub fn chrome_list(t: Theme, large: bool) -> Theme {
     let result = t.clone()
     result.colors.base.surface = t.colors.base.bg
-    if large { result.scale = t.scale * (17.0 / 13.0) }
+    if large { result.scale = t.scale * (16.0 / 13.0) }
     result
 }
 
@@ -167,24 +173,18 @@ pub fn page_gap(t: Theme) -> f32 {
 }
 
 pub fn typeface(t: Theme, role: Role) -> ui.Font {
-    let point: f32 = match role {
-        .Document => 28.0 + 16.0 * t.page
-        .Section => 20.0 + 10.0 * t.page
-        .Title => 20.0
-        .PanelTitle | .Brand => 16.0
-        .Reading | .Entry => 16.0 + 4.0 * t.page
-        .Link | .Disabled => 13.0 + 5.0 * t.page
-        .Caption => 13.0 + 2.0 * t.page
-        .RowTitle | .Text | .Difference | .Field => 14.0
-        _ => ui.kit.ButtonSize.Md.metrics().font_pt
-    }
-    let pitch: f32 = match role {
-        .Document | .Section | .Reading | .Entry => point + 8.0
-        .Title => 28.0
-        .PanelTitle | .Brand | .RowTitle | .Text | .Difference | .Field => 20.0
-        .Link | .Disabled => 16.0 + 8.0 * t.page
-        .Caption => 16.0 + 4.0 * t.page
-        _ => 16.0
+    let roomy = t.page >= 0.75
+    let medium = t.page >= 0.25
+    let (point, pitch): (f32, f32) = match role {
+        .Document => if roomy { (44.0, 52.0) } else if medium { (36.0, 44.0) } else { (28.0, 36.0) }
+        .Section => if roomy { (30.0, 40.0) } else if medium { (24.0, 32.0) } else { (20.0, 28.0) }
+        .Reading | .Entry => if roomy { (20.0, 28.0) } else if medium { (18.0, 28.0) } else { (16.0, 24.0) }
+        .Link | .Disabled => if roomy { (18.0, 24.0) } else if medium { (16.0, 20.0) } else { (13.0, 16.0) }
+        .Caption => if roomy { (15.0, 20.0) } else if medium { (14.0, 20.0) } else { (13.0, 16.0) }
+        .Title => (20.0, 28.0)
+        .PanelTitle | .Brand => (16.0, 20.0)
+        .RowTitle | .Text | .Difference | .Field => (14.0, 20.0)
+        _ => (ui.kit.ButtonSize.Md.metrics().font_pt, 16.0)
     }
     ui.Font { line_height: pitch * t.scale, ..ui.Font.sized(point * t.scale, face(role)) }
 }
@@ -203,21 +203,31 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
     if role is .Chrome | .Panel | .Rule | .Header { return ui.Style { bg: .Some(bg), ..base } }
     if role == .Inset { return ui.Style { bg: .Some(bg), radius, ..base } }
     let solid = role is .Confirm | .Active
-    let hover = if solid { t.colors.activeHover } else { t.colors.hover }
-    let pressed = if solid { t.colors.base.text } else if role == .Selected { t.colors.raised } else { t.colors.primary }
+    let hover = match role {
+        .Active | .Confirm => t.colors.activeHover
+        .Danger => t.colors.dangerHover
+        .Disabled | .Field => bg
+        .Selected => t.colors.pressed
+        _ => t.colors.hover
+    }
+    let pressed = match role {
+        .Active | .Confirm => t.colors.base.text
+        .Danger => t.colors.dangerPressed
+        .Disabled | .Field => bg
+        .Selected => t.colors.selectionPressed
+        _ => t.colors.pressed
+    }
     let edge = t.colors.base.border
     let focus = t.colors.focus
     let field = role == .Field
-    let quiet = role is .List | .Splitter | .Tab | .Tool | .Link | .Selected
+    let quiet = role is .List | .Splitter | .Tab | .Tool | .Link | .Selected | .Disabled
     ui.Style {
-        bg: .Some(bg), hover_bg: .Some(if field { bg } else { hover }),
-        pressed_bg: .Some(if field { bg } else { pressed }),
-        pressed_color: if solid || field || role == .Selected { base.color } else { .Some(t.colors.raised) },
+        bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(pressed), pressed_color: base.color,
         pressed_border: .Some(focus), hover_border: .Some(focus),
         border: if solid || role == .Command || role == .Danger { if solid { .Some(bg) } else { base.color } } else { .Some(edge) },
         border_w: if quiet { 0.0 } else if t.prefs.contrast { ui.tokens.BORDER_FOCUS } else { ui.tokens.BORDER_HAIRLINE },
         radius: if role == .Splitter { 0.0 } else { radius },
-        pad: if role == .Splitter { ui.Insets.zero() } else { ui.Insets.xy(t.gap, ui.tokens.SPACE_XS) },
+        pad: if role == .Splitter { ui.Insets.zero() } else { ui.Insets.xy(t.gap, space(.Tight)) },
         text_align: .Some(if field || role is .List | .Link { .Left } else { .Center }),
         caret_ink: if field { .Some(focus) } else { .None },
         ..base

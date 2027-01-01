@@ -48,9 +48,9 @@ priv fn public_prose<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>) {
     rule(mut v, t, "public-divider")
     gmstyle.text(mut v, t, "public", "Public fields", .Section)
     if !name.is_empty() {
-        gmstyle.text(mut v, t, "label", if k == "npc" { "Name · $name" } else { "Label · $name" }, .Reading)
+        gmstyle.text(mut v, t, "label", if k == "npc" { "Name · $name" } else { "Label · $name" }, .RowTitle)
     }
-    if !alias.is_empty() { gmstyle.text(mut v, t, "alias", "Alias · $alias", .Reading) }
+    if !alias.is_empty() { gmstyle.text(mut v, t, "alias", "Alias · $alias", .RowTitle) }
     if !description.is_empty() { gmstyle.text(mut v, t, "description", "Description · $description", .Reading) }
 }
 
@@ -78,7 +78,7 @@ priv fn read_notes<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>) {
         let key = if i == 0 { "notes" } else { "notes/$i" }
         let line = lines[i].value
         let role = paragraph_role(lines,i)
-        if role == .Caption { v.spacer(key, .Fill, .Fixed { pt: t.gap * 0.5 }) }
+        if role == .Caption { v.spacer(key, .Fill, .Fixed { pt: gmstyle.space(.Tight) }) }
         else { v.text_box(key, line, .Fill, .Hug, gmstyle.style(mut v, t, role)) }
     }
 }

@@ -28,10 +28,14 @@ priv fn layout_visit(s: State) -> LayoutVisit {
     }
 }
 
+@derive(Copy)
+priv enum MapPanel { Plans, Notes }
+
 priv enum LayoutMsg {
     Dismiss
     Submit(u64)
     Menu(LayoutPanel)
+    MapPanel(MapPanel)
     Name(ui.FieldChange)
     Filter(ui.FieldChange)
     PickTab { tab: u64, editor: u64 }
@@ -353,6 +357,13 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
     let focus = s.layout.focus
     match move m {
         .Dismiss => { let _ = layout_cancel(mut s, mut cmds); return }
+        .MapPanel(panel) => {
+            if s.arrange.panel is .Tools(id) && map_panels_in_menu(s, layout_theme(s), id) {
+                let _ = layout_cancel(mut s, mut cmds)
+                toggle_map_panel(mut s, panel)
+            }
+            return
+        }
         .Submit(revision) => {
             if s.arrange.panel is .Create && s.arrange.name.rev == revision {
                 s.arrange.submit = .Some(.Workspace(layout_visit(s)))

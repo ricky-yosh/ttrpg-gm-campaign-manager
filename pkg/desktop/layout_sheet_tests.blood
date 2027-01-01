@@ -799,3 +799,52 @@ test "J2-U.2 centered workspace navigation and one fixed decision row fit both t
         assert !layout_pending(s) && s.layout.tree.spaces.len() == 1 && s.press.is_none()
     }
 }
+
+test "close confirmation keeps every action reachable at narrow and large text sizes" {
+    for scale in [1.0f32, 2.0] {
+        let s = chrome_fixture(1180.0, 760.0, scale)?
+        s.width = if scale == 1.0 { 420.0 } else { 760.0 }
+        s.height = if scale == 1.0 { 640.0 } else { 720.0 }
+        resize(mut s)
+        s.askEditor = gmlayout.active(s.layout)
+        s.closeSerial += 1
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+        let card = draft_card()
+        let actions = card.child("actions")
+        let cancel = actions.child("cancel")
+        let discard = actions.child("discard")
+        let save = actions.child("save")
+        let .Some(bounds) = scene.rect_of(card) else { fail mismatch() }
+        for id in [cancel, discard, save] {
+            let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
+            assert scene.control(id).is_some() && rect.w >= layout_theme(s).control
+            assert rect.x >= bounds.x && rect.right() <= bounds.right()
+            assert rect.y >= bounds.y && rect.bottom() <= bounds.bottom()
+            assert rect.x >= 0.0 && rect.right() <= s.width
+            assert rect.y >= 0.0 && rect.bottom() <= s.height
+        }
+        let .Some(cancelBounds) = scene.rect_of(cancel) else { fail mismatch() }
+        let .Some(discardBounds) = scene.rect_of(discard) else { fail mismatch() }
+        let .Some(saveBounds) = scene.rect_of(save) else { fail mismatch() }
+        assert cancelBounds.y < discardBounds.y && discardBounds.y < saveBounds.y
+        assert scene.a11y.speak(cancel).contains("Cancel")
+        assert scene.a11y.speak(discard).contains("Discard")
+        assert scene.a11y.speak(save).contains("Save")
+        scene.input_with(mut s, .Focus(cancel), command_view, command_input)
+        assert scene.focused() == cancel
+        scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+        assert scene.focused() == discard
+        scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+        assert scene.focused() == save
+        scene.input_with(mut s, .Focus(cancel), command_view, command_input)
+        scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+        assert s.askEditor == 0 && scene.rect_of(card).is_none()
+    }
+}

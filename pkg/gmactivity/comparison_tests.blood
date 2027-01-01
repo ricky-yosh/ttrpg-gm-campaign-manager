@@ -100,8 +100,12 @@ test "comparison presents readable before and after fields in native read-only c
     let after = ui.key("root").child("sides").child("columns").child("after").child("after-title")
     assert scene.a11y.speak(before).contains("Before")
     assert scene.a11y.speak(after).contains("After")
-    assert scene.a11y.speak(ui.key("root").child("sides").child("field-x").child("before").child("value")).contains("2")
-    assert scene.a11y.speak(ui.key("root").child("sides").child("field-x").child("after").child("value")).contains("5")
+    let beforeValue = ui.key("root").child("sides").child("field-x").child("before").child("value")
+    let afterValue = ui.key("root").child("sides").child("field-x").child("after").child("value")
+    assert scene.a11y.speak(beforeValue).contains("2")
+    assert scene.a11y.speak(afterValue).contains("5")
+    let .Some(afterIndex) = scene.slab.shown.find(afterValue) else { fail stale() }
+    assert scene.slab.shown.style[afterIndex].font == gmstyle.appearance(w.theme, .Difference).font
     assert scene.a11y.node(ui.key("root").child("heading")).is_some()
     assert !w.c.editor.composition.is_empty() && w.c.panel.selected == 0 && !w.c.mapOpen
 }

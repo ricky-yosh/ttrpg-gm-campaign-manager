@@ -258,7 +258,10 @@ test "Records type shortcuts scope ordinary rows and create the matching record"
     let browser = records_root().child("browser")
     let index = browser.child("index")
     assert scene.a11y.speak(browser.child("heading").child("title")).contains("NPCs")
+    assert scene.rect_of(browser.child("index").child("columns").child("type")).is_none()
     assert scene.control(index.child("npc:ash").child("action")).is_some()
+    assert scene.rect_of(index.child("npc:ash").child("label").child("info")).is_none()
+    assert scene.a11y.speak(index.child("npc:ash").child("action")).contains("NPC")
     assert scene.control(index.child("session:s").child("action")).is_none()
     let create = browser.child("heading").child("new")
     assert scene.a11y.speak(create).contains("New NPC")
@@ -714,6 +717,30 @@ priv fn narrow_conflict(west: str) fails { contract.Problem, std.NotFound } {
     scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
     assert !a.s.comparing && value(a.s.form, "text") == "East Ferry"
     assert command(mut a, .Save)?.expected.get(id)? == "2" && !a.sent && a.c.cache.cursor == 2
+}
+
+test "an affiliation offers one selected relationship with keyboard access" {
+    let a = fixture()?
+    feed(mut a, "affiliation:tie", std.json.encode(model.Affiliation { npc: "npc:ash", faction: "faction:oak", kind: "membership" }))?
+    local(mut a, .Open("affiliation:tie"))?
+    let scene = ui.Scene.open<Msg>(512, 520.0, 780.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 520.0, 780.0)
+    let body = records_root().child("affiliation:tie").child("body")
+    for choice in ["membership", "friendly"] {
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        for name in relations() {
+            let .Some(node) = scene.a11y.node(body.child(name)) else { fail invalid() }
+            assert (node.flags & ui.SELECTABLE) != 0 && ((node.flags & ui.SELECTED) != 0) == (choice == name)
+        }
+        if choice == "membership" {
+            scene.input_with(mut a, .Focus(body.child("friendly")), scene_draw, scene_update)
+            scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+        }
+    }
+    assert a.s.form.relation == "friendly" && !a.sent
 }
 
 test "J2-U.7 narrow roster and initiative wrap long names and preserve keyboard actions" {

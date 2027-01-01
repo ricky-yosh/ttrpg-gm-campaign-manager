@@ -1,5 +1,11 @@
 namespace gmforms;
 
+priv fn equal_columns<M>(mut v: ui.View<M>, key: str, box: ui.Box, count: u64) -> ui.Group {
+    let columns: Vec<ui.GridTrack> = []
+    for _ in 0..count { columns.push(ui.GridTrack.fr(1.0)) }
+    v.open_grid(key, box, columns)
+}
+
 priv fn join_action<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, notes: bool, move msg: M) {
     let group = v.open_stack(key, ui.Box { h: .Fixed { pt: t.control } })
     defer v.end(move group)
@@ -108,7 +114,7 @@ priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, width: f32, 
     if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Document) }
     if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Section) }
     if space < 140.0 * t.scale && v.measure_text(name, title.font) > space {
-        title.font = ui.Font.sized(gmstyle.appearance(t, .Reading).font.size_pt, title.font.face)
+        title.font = ui.Font { face: title.font.face, ..gmstyle.typeface(t, .Reading) }
     }
     if mark > 0.0 {
         if gmstyle.appearance(t, .Button).hover_bg is .Some(accent) {
@@ -136,7 +142,9 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
         if single || table { return }
     }
     if id.is_empty() {
-        gmstyle.text(mut v, t, "empty", "Select a record or create one.", .Status)
+        if !s.newMenu && s.picker.is_none() {
+            gmstyle.text(mut v, t, "empty", "Select a record or create one.", .Status)
+        }
         return
     }
     let details = v.open_col(id, ui.Box {
@@ -147,8 +155,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
     for cue in ctx.frame.highlights {
         if cue.id == id && cue.field == "name" { mark = cue.opacity }
     }
-    let name = value(s.form, "name")
-    let title = if name.is_empty() { id.clone() } else { name }
+    let title = display_title(s, c, id)
     let npc = id.starts_with("npc:") && !s.form.deleting
     let inline = npc && portrait_header(s)
     if inline { portrait_fields(s,c,title,mark,mut v,send) }

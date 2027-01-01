@@ -26,7 +26,7 @@ priv fn plan_walk() -> Vec<WalkPhase> {
     let records = records_root()
     let note = records.child("session:twelve").child("body").child("text").child("line/0")
     let status = ui.key("root").child("status")
-    let plans = status.child("plans")
+    let plans = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("plans")
     let confirm = status.child("confirm")
     let cancel = status.child("cancel")
     [
@@ -82,7 +82,7 @@ priv fn plan_walk() -> Vec<WalkPhase> {
         ] },
         WalkPhase { name:"plan-clear", actions:[
             .Click(plans), .Key('k',1), .Type("Settings"), .Key(13,0),
-            .AuxiliaryPlanButton("Clear Undo/Redo"), .AuxiliaryCapture("plan-clear-prompt"),
+            .AuxiliaryPlanButton("Clear Undo/Redo…"), .AuxiliaryCapture("plan-clear-prompt"),
             .AuxiliaryPlanButton("Confirm Clear Undo/Redo"), .AuxiliaryCapture("plan-cleared"),
             .AuxiliaryKey(27,0), .Capture("plan-settings-closed"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(plans), .Capture("plan-return"),
@@ -119,7 +119,7 @@ priv fn plan_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
         return
     }
     if name == "plan-cleared" {
-        if plan_button(scene,"Clear Undo/Redo")?.is_none() ||
+        if plan_button(scene,"Clear Undo/Redo…")?.is_none() ||
             !plan_button(scene,"Confirm Clear Undo/Redo")?.is_none() { fail issue("probe.plan-cleared") }
         return
     }

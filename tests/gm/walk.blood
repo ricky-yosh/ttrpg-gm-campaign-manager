@@ -45,7 +45,7 @@ priv fn private_walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name: "seed-activity", actions: [
             .Until(1), .Resize(1180,760), .Key('k',1), .Type("Settings"), .Key(13,0),
-            .AuxiliaryPlanButton("Clear Activity"), .AuxiliaryPlanButton("Confirm Clear Activity"),
+            .AuxiliaryPlanButton("Clear Activity…"), .AuxiliaryPlanButton("Confirm Clear Activity"),
             .AuxiliaryCapture("seed-cleared"), .AuxiliaryKey(27,0),
             .Key('k',1), .Type("Records"), .Key(13,0),
         ] },

@@ -239,7 +239,6 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     if v.width() < MINIMUM_INTERACTIVE_WIDTH || v.height() < MINIMUM_INTERACTIVE_HEIGHT { return }
     let t = s.theme
     let panel = gmstyle.style(mut v, t, .Panel)
-    let chrome = gmstyle.style(mut v, t, .Chrome)
     let root = v.open_col("launcher", ui.Box { h: .Fill, style: panel, align: .Center })
     defer v.end(move root)
     v.key(.Escape, ui.Mods {}, .Show(.Welcome))
@@ -249,33 +248,24 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
         v.key(.Tab, ui.Mods {}, .Tab(false))
         v.key(.Tab, ui.Mods { shift: true }, .Tab(true))
     }
-    let margin = gmstyle.space(.Inset)
-    let block = ui.Box {
-        gap: t.gap, pad: ui.Insets.xy(margin, t.gap), style: chrome, align: .Center,
+    let inset = launcher_inset(v.width())
+    let top = if s.screen == .Welcome { gmstyle.space(.Spread) }
+        else if std.os.macos() { gmstyle.space(.Margin) } else { gmstyle.space(.Inset) }
+    let page = ui.Box {
+        h: .Fill, max_w: launcher_width(t),
+        gap: if s.screen == .New && v.height() < 360.0 * t.scale { gmstyle.space(.Related) } else { gmstyle.space(.Inset) },
+        pad: ui.Insets { left: inset, right: inset, top, bottom: gmstyle.space(.Section) },
     }
-    if s.screen != .Welcome {
-        v.row("header", block) { mut v =>
-            if v.width() >= 288.0 * t.scale { gmstyle.text(mut v, t, "brand", "Campaign GM", .Brand) }
+    if s.screen == .Welcome || s.screen == .New {
+        v.scroll("content", page) { mut v =>
+            if s.screen == .Welcome { welcome(s, mut v) } else { new_campaign(s, mut v) }
         }
-    }
-    let box = ui.Box { h: .Fill, pad: ui.Insets.all(margin), gap: gmstyle.space(.Group) }
-    if s.screen == .Welcome {
-        let inset = if v.width() < 480.0 { margin } else { gmstyle.space(.Margin) }
-        let welcomeBox = ui.Box {
-            h: .Fill, max_w: 672.0 * t.scale, gap: gmstyle.space(.Inset),
-            pad: ui.Insets { left: inset, right: inset, top: gmstyle.space(.Spread), bottom: gmstyle.space(.Section) },
-        }
-        v.scroll("content", welcomeBox) { mut v => welcome(s, mut v) }
         return
     }
-    if s.screen == .New {
-        v.scroll("content", box) { mut v => new_campaign(s, mut v) }
-        return
-    }
-    v.col("content", box) { mut v =>
+    v.col("content", page) { mut v =>
         let changing = s.screen == .Change
-        v.row("picker", ui.Box { gap: t.gap, align: .Center }) { mut v =>
-            gmstyle.action(mut v, t, "back", "Back", gmstyle.Control { role: .Link }, .Show(if changing { .New } else { .Welcome }))
+        v.row("picker", ui.Box { gap: gmstyle.space(.Related), align: .Center }) { mut v =>
+            gmstyle.icon_label(mut v, t, "back", "chevron.left", "Back", gmstyle.Control { role: .Link }, .Show(if changing { .New } else { .Welcome }))
             if changing {
                 let disabled = s.browser.pending || s.browser.failed || s.pending.is_some()
                 gmstyle.action(mut v, t, "use", "Use folder", gmstyle.Control { role: .Confirm, disabled, w: .Fill },
@@ -289,10 +279,21 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn launcher_inset(width: f32) -> f32 {
+    if width < 480.0 { gmstyle.space(.Inset) } else { gmstyle.space(.Margin) }
+}
+
+priv fn launcher_width(t: gmstyle.Theme) -> f32 { 672.0 * t.scale }
+
 priv fn welcome(s: State, mut v: ui.View<Msg>) {
     let t = s.theme
-    gmstyle.text(mut v, t, "title", "Campaign GM", .Document)
-    gmstyle.text(mut v, t, "intro", "Prepare and run your game in private. Choose what players see in a separate window.", .Text)
+    let compact = v.width() < 280.0 * t.scale
+    gmstyle.text(mut v, t, "title", "Campaign GM", if compact { gmstyle.Role.Title } else { gmstyle.Role.Document })
+    if compact {
+        gmstyle.text(mut v, t, "intro", "Private prep. A separate window for players.", .Text)
+    } else {
+        gmstyle.text(mut v, t, "intro", "Prep and play in private. Choose what players see in a separate window.", .Reading)
+    }
     let actions = if v.width() < 420.0 * t.scale {
         v.open_col("actions", ui.Box { w: .Fill, gap: gmstyle.space(.Group) })
     } else {
@@ -305,31 +306,35 @@ priv fn welcome(s: State, mut v: ui.View<Msg>) {
     gmstyle.action(mut v, t, "open", "Open campaign", gmstyle.Control {
         name: "Browse for an existing campaign", ..action
     }, .Show(.Open))
-    gmstyle.action(mut v, t, "demo", "Try demo", gmstyle.Control {
-        name: "Create a private copy of the Bellwater Ford demo", ..action
-    }, .TryDemo)
     v.end(move actions)
     if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
-    gmstyle.divider(mut v, t, "rule")
-    gmstyle.text(mut v, t, "recent", "Recent campaigns", .PanelTitle)
-    if s.recent.is_empty() {
-        gmstyle.text(mut v, t, "empty", "Campaigns you open will appear here.", .Status)
-        return
-    }
-    for i in 0..s.recent.len() {
-        let path = s.recent[i]
-        let leaf = std.path.file_name(path) ?? path
-        let title = if leaf.ends_with(".campaign") { leaf[0..leaf.len() - ".campaign".len()].clone() } else { leaf }
-        let row = v.open_col("recent-$i", ui.Box { gap: gmstyle.space(.Tight) })
-        defer v.end(move row)
-        if s.recentAvailable[i] {
-            gmstyle.action(mut v, t, "open", title, gmstyle.Control { role: .List, w: .Fill, name: path.clone() }, .OpenRecent(path.clone()))
-        } else {
-            gmstyle.text(mut v, t, "missing", "$title · Unavailable", .Status)
-            gmstyle.text(mut v, t, "path", path, .Caption)
-            gmstyle.action(mut v, t, "forget", "Remove from recents",
-                gmstyle.Control { role: .Link, name: "Remove this unavailable campaign from recents" }, .ForgetRecent(path.clone()))
+    if !s.recent.is_empty() {
+        gmstyle.divider(mut v, t, "rule")
+        gmstyle.text(mut v, t, "recent", "Recent campaigns", .PanelTitle)
+        for i in 0..s.recent.len() {
+            let path = s.recent[i]
+            let row = v.open_col("recent-$i", ui.Box { gap: gmstyle.space(.Tight) })
+            if s.recentAvailable[i] {
+                launchpad.recent_campaign(mut v, t, "open", path, .OpenRecent(path.clone()))
+            } else {
+                let title = launchpad.campaign_title(path)
+                gmstyle.text(mut v, t, "missing", "$title · Unavailable", .Status)
+                gmstyle.text(mut v, t, "path", path, .Caption)
+                gmstyle.action(mut v, t, "forget", "Remove from recents",
+                    gmstyle.Control { role: .Link, name: "Remove this unavailable campaign from recents" }, .ForgetRecent(path.clone()))
+            }
+            v.end(move row)
         }
+    }
+    gmstyle.divider(mut v, t, "demo-rule")
+    v.col("demo", ui.Box { gap: gmstyle.space(.Related) }) { mut demo =>
+        gmstyle.text(mut demo, t, "title", "Sample campaign", .PanelTitle)
+        if !compact {
+            gmstyle.text(mut demo, t, "copy", "Explore a prepared session, map and puzzles in your own private copy.", .Text)
+        }
+        gmstyle.action(mut demo, t, "try", if compact { "Try demo" } else { "Try the Bellwater Ford demo" }, gmstyle.Control {
+            role: .Command, name: "Create a private copy of the Bellwater Ford demo", h: .Fixed(t.control),
+        }, .TryDemo)
     }
 }
 
@@ -339,14 +344,20 @@ priv fn new_campaign(s: State, mut v: ui.View<Msg>) {
         gmstyle.text(mut v, t, "opening", "Opening campaign…", .Pending)
         return
     }
-    gmstyle.text(mut v, t, "title", if s.demoMode { "Try the Bellwater Ford demo" } else { "New campaign" }, .Title)
+    let compact = v.height() < 360.0 * t.scale
+    let title = if s.demoMode { "Try the Bellwater Ford demo" } else { "New campaign" }
+    v.row("navigation", ui.Box { align: .Center, gap: gmstyle.space(.Related) }) { mut v =>
+        gmstyle.icon_label(mut v, t, "back", "chevron.left", "Back", gmstyle.Control { role: .Link }, .Show(.Welcome))
+        if compact { gmstyle.text(mut v, t, "title", title, .PanelTitle) }
+    }
+    if !compact { gmstyle.text(mut v, t, "title", title, .Document) }
     if s.demoMode {
         gmstyle.text(mut v, t, "demo-guidance", "Create a private copy to explore. Your edits stay in that copy.", .Text)
     }
-    v.col("new", ui.Box { gap: t.gap }) { mut v =>
-        gmstyle.text(mut v, t, "label", "Campaign name", .Text)
+    v.col("new", ui.Box { gap: if compact { gmstyle.space(.Related) } else { gmstyle.space(.Group) } }) { mut v =>
+        gmstyle.text(mut v, t, "label", "Campaign name", .RowTitle)
         gmstyle.field(mut v, t, "name", "New campaign name", s.name) { move edit => .Name(move edit) }
-        gmstyle.text(mut v, t, "save", "Save in", .Text)
+        gmstyle.text(mut v, t, "save", "Save in", .RowTitle)
         save_location(s, mut v)
         if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
         let reason = creation_block(s)
@@ -354,7 +365,9 @@ priv fn new_campaign(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "create", if s.demoMode { "Create demo copy and open" } else { "Create and open" }, spec, .Create)
     }
     gmstyle.divider(mut v, t, "rule")
-    gmstyle.action(mut v, t, "open", "Open existing campaign…", gmstyle.Control { role: .Link, disabled: s.composing, w: .Fill }, .Show(.Open))
+    gmstyle.action(mut v, t, "open", "Open existing campaign…", gmstyle.Control {
+        role: .Link, disabled: s.composing, w: .Fill,
+    }, .Show(.Open))
 }
 
 priv fn save_location(s: State, mut v: ui.View<Msg>) {
@@ -363,13 +376,13 @@ priv fn save_location(s: State, mut v: ui.View<Msg>) {
         else if s.saveFolder == std.path.join(s.home, "Campaigns") { "~/Campaigns" }
         else { s.saveFolder.clone() }
     let button = gmstyle.appearance(t, .Button)
-    let available = v.width() - 2.0 * gmstyle.space(.Inset)
+    let available = std.f32.min(v.width(), launcher_width(t)) - 2.0 * launcher_inset(v.width())
     let width = v.measure_text("Change…", button.font) + button.pad.left + button.pad.right
     let font = gmstyle.typeface(t, .Reading)
     let measured = v.measure_text(path, font)
-    let stacked = available - width - t.gap < measured
-    let group = if stacked { v.open_col("destination", ui.Box { gap: t.gap }) }
-        else { v.open_row("destination", ui.Box { gap: t.gap, align: .Center }) }
+    let stacked = available - width - gmstyle.space(.Related) < measured
+    let group = if stacked { v.open_col("destination", ui.Box { gap: gmstyle.space(.Related) }) }
+        else { v.open_row("destination", ui.Box { gap: gmstyle.space(.Related), align: .Center }) }
     defer v.end(move group)
     if measured > available {
         let leaf = std.path.file_name(path) ?? path.clone()
@@ -379,7 +392,9 @@ priv fn save_location(s: State, mut v: ui.View<Msg>) {
     } else {
         gmstyle.text(mut v, t, "folder", path, .Reading)
     }
-    gmstyle.action(mut v, t, "change", "Change…", gmstyle.Control { disabled: s.composing, name: "Change save folder" }, .Show(.Change))
+    gmstyle.action(mut v, t, "change", "Change…", gmstyle.Control {
+        h: .Fixed(t.control), disabled: s.composing, name: "Change save folder",
+    }, .Show(.Change))
 }
 
 priv fn show(mut s: State, screen: Page) {

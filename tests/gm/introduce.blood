@@ -50,7 +50,7 @@ priv fn intro_again(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
     let .Some(i) = s.table.inspect else { fail issue("intro.show") }
     if i.source.portrait != "image" || i.loading || i.status.reviewed || i.status.stage.is_empty() ||
         s.table.current != scene || s.table.returnFocus != show { fail issue("intro.choice") }
-    intro_pixels(mut r,card,"image",card.child("close"))?
+    intro_pixels(mut r,card,"image",preview_close_id())?
     introduction_frame(mut r,choice,"first")?
     let options = card.child("options")
     let initial = i.status.clone()
@@ -81,7 +81,7 @@ priv fn intro_again(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
     mounted_step(mut r,mut s,mut channel,mut link,2,card.child("stage"),false)?
     if !layout_theme(s).prefs.reduced || s.ctx.frame.animated || s.table.current != scene ||
         s.table.returnFocus != show { fail issue("intro.reopen") }
-    intro_pixels(mut r,card,"image",card.child("close"))?
+    intro_pixels(mut r,card,"image",preview_close_id())?
 }
 
 priv fn intro_image(p: Picture) -> bool {

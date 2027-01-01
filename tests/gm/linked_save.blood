@@ -18,9 +18,9 @@ priv fn linked_save_walk() -> Vec<WalkPhase> {
             .Until(1), .Click(filter), .Type("session:dawn"), .Click(list.child("session:dawn").child("action")),
             .Click(dawn.child("body").child("text").child("line/0")), .Type("Follow the tracks."),
             .Capture("group-excluded"),
-            .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("item")),
+            .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("story").child("item")),
             .Click(item.child("body").child("name").child("line/0")), .Type("Brass compass"),
-            .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("note")),
+            .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("story").child("note")),
             .Click(note.child("body").child("session")), .Click(nav.child("picker").child("session:twelve").child("action")),
             .Click(note.child("body").child("text").child("line/0")), .Type("Guard the ford."),
             .Click(note.child("body").child("link")), .Click(filter), .Type("item:gm1"),
@@ -150,7 +150,7 @@ priv fn map_note_walk() -> Vec<WalkPhase> {
     let root = records_root()
     let note = root.child("note:ferry")
     let text = note.child("body").child("text").child("line/0")
-    let toggle = ui.key("root").child("status").child("notes")
+    let toggle = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("notes")
     [
         WalkPhase { name:"notebook-start", actions:[
             .Until(1), .Click(root.child("browser").child("index").child("note:ferry").child("action")),

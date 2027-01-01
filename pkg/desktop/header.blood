@@ -152,14 +152,7 @@ priv fn portrait_shortcut(s: State, id: str) -> bool {
 priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let id = selected(s)
     let ready = preview_ready(s, id)
-    if !ready {
-        if t.scale > 1.15 && s.width < 1150.0 { return }
-        let name = if s.table.inspect.is_some() { "Preview open" } else { "Preview" }
-        v.text_box("inactive", if t.scale > 1.15 { "Preview" } else { name }, .Hug, .Hug,
-            gmstyle.style(mut v, t, .Disabled))
-        v.describe(ui.DISABLED, name)
-        return
-    }
+    if !ready { return }
     let choice = selection(s, id)
     if portrait_shortcut(s,id) {
         let photo = choice.clone()
@@ -172,7 +165,9 @@ priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
         gmstyle.icon(mut v, t, "preview", "eye", "Preview", false, t.control, move msg)
         return
     }
-    gmstyle.icon_label(mut v, t, "preview", "eye", "Preview", move msg)
+    v.row("preview", ui.Box { w: .Hug, h: .Fixed(t.control) }) { mut button =>
+        gmstyle.icon_label(mut button, t, "action", "eye", "Preview", gmstyle.Control {}, move msg)
+    }
 }
 
 priv fn present_action(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
@@ -180,13 +175,13 @@ priv fn present_action(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let compact = s.width < 760.0 || s.width < 760.0 * t.scale
     if x.mode == "stopped" {
         let opening = session_bar(s) || (s.press is .Some(p) && p.action is .Start)
-        gmstyle.action(mut v, t, "present", if compact { "▶" } else { "▶ Present" }, gmstyle.Control {
-            role: .Confirm, disabled: opening || !s.ctrl.trusted, name: "Present · ⌘ Return", h: .Fixed { pt: t.control },
+        gmstyle.icon_label(mut v, t, "present", "play.fill", if compact { "" } else { "Present" }, gmstyle.Control {
+            role: .Confirm, disabled: opening || !s.ctrl.trusted, name: "Present · ⌘ Return",
         }, press(s.table, .Start))
         return
     }
-    gmstyle.action(mut v, t, "end-show", if compact { "■" } else { "■ End Show" }, gmstyle.Control {
-        role: .Danger, disabled: stopping(s) || !s.ctrl.trusted, name: "End Show", h: .Fixed { pt: t.control },
+    gmstyle.icon_label(mut v, t, "end-show", "stop.fill", if compact { "" } else { "End Show" }, gmstyle.Control {
+        role: .Danger, disabled: stopping(s) || !s.ctrl.trusted, name: "End Show",
     }, .Stop)
 }
 
@@ -207,7 +202,7 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     let toggle = !s.layout.focus
     let toggleWidth = if toggle { t.control + gmstyle.space(.Tight) } else { 0.0 }
     let preview = narrow && !session_bar(s) && preview_ready(s, selected(s))
-    let presentWidth = if narrow { t.control + 16.0 + (if preview { t.control + gmstyle.space(.Tight) } else { 0.0 }) } else { 0.0 }
+    let presentWidth = if narrow { t.control + gmstyle.space(.Inset) + (if preview { t.control + gmstyle.space(.Tight) } else { 0.0 }) } else { 0.0 }
     let center = if narrow { s.width - pad.left - pad.right - presentWidth - gmstyle.space(.Tight) - toggleWidth } else {
         std.num.max(264.0 + t.scale * 40.0, std.num.min(s.width * 0.29, 356.0 * t.scale))
     }

@@ -25,21 +25,26 @@ priv fn palette_state(s: State) -> ui.kit.MenuState {
     s.palette
 }
 
+priv fn palette_label(name: str) -> str {
+    if name == "Map" { "Maps" } else { name.clone() }
+}
+
 priv fn palette_names(s: State, query: str, detached: bool) -> Vec<str> {
     let q = std.text.lower(query.trim())
     let names: Vec<str> = []
     let choices: Vec<str> = []
     if detached { choices.push("Agent Activity") }
     else {
-        for name in ["Agent Activity", "Records", "Map", "Review map proposals", "Puzzles", "Presenter", "Settings",
+        for name in ["Agent Activity", "Records", "NPCs", "Map", "Notes", "Puzzles", "Presenter", "Settings", "Review map proposals",
             "Maximize", "Restore Layout", "Focus mode", "New workspace", "Workspace navigation", "New tab",
             "Move tab", "Move pane", "Split right", "Split below", "Detach tab", "Close tab"] { choices.push(name.clone()) }
+        if record_inbox_available(s) { choices.push("Review record proposals") }
     }
     for name in choices {
         if !detached && s.tab == .Import && name != "Agent Activity" { continue }
         if name == "Maximize" && s.layout.maximized != 0 { continue }
         if name == "Restore Layout" && s.layout.maximized == 0 { continue }
-        if !q.is_empty() && !std.text.lower(name).contains(q) { continue }
+        if !q.is_empty() && !std.text.lower(palette_label(name)).contains(q) { continue }
         names.push(name.clone())
     }
     names
@@ -48,7 +53,7 @@ priv fn palette_names(s: State, query: str, detached: bool) -> Vec<str> {
 priv fn palette_entries(s: State, query: str, detached: bool) -> Vec<ui.kit.MenuEntry> {
     let entries: Vec<ui.kit.MenuEntry> = []
     for name in palette_names(s, query, detached) {
-        entries.push(ui.kit.MenuEntry.Action { id: name.clone(), label: name.clone() })
+        entries.push(ui.kit.MenuEntry.Action { id: name.clone(), label: palette_label(name) })
     }
     entries
 }
@@ -158,6 +163,51 @@ priv fn reveal_command(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
     gmstyle.reveal_row(mut scene,list,option,ui.Id.none())
 }
 
+priv fn palette_symbol(name: str) -> str {
+    match name {
+        "Agent Activity" => sidebar_symbol("Activity")
+        "Review record proposals" => sidebar_symbol("Records")
+        "Maps" | "Review map proposals" => sidebar_symbol("Maps")
+        "Records" | "NPCs" | "Notes" | "Puzzles" | "Presenter" | "Settings" => sidebar_symbol(name)
+        "Maximize" => "arrow.up.left.and.arrow.down.right"
+        "Restore Layout" => "arrow.down.right.and.arrow.up.left"
+        "Focus mode" => "viewfinder"
+        "New workspace" | "New tab" => "plus"
+        "Workspace navigation" => "sidebar.left"
+        "Move tab" | "Move pane" => "arrow.left.arrow.right"
+        "Split right" => "rectangle.split.2x1"
+        "Split below" => "rectangle.split.1x2"
+        "Detach tab" => "rectangle.on.rectangle.angled"
+        "Close tab" => "xmark"
+        _ => "command"
+    }
+}
+
+priv fn palette_result<M>(mut v: ui.View<M>, t: gmstyle.Theme, index: u64, label: str,
+    selected: bool, move msg: M) {
+    let key = "result-$index"
+    let role = if selected { gmstyle.Role.Selected } else { gmstyle.Role.List }
+    let st = gmstyle.appearance(t, role)
+    if !selected { st.bg = .Some(ui.Color.clear()) }
+    st.pad = ui.Insets.zero()
+    st.focus_for = v.scope_id().child(key)
+    let target = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed { pt: t.control }, style: v.style(st) })
+    let ink = gmstyle.appearance(t, if selected { .Entry } else { .Caption }).color ?? ui.Color.clear()
+    let icon = gmstyle.icon_size(t.control)
+    let gap = gmstyle.space(.Group)
+    v.row("content", ui.Box { w: .Fill, h: .Fill, gap, align: .Center, pad: ui.Insets.xy(gap, 0.0) }) { mut row =>
+        row.decorative()
+        gmstyle.symbol(mut row, "icon", palette_symbol(label), icon, ink)
+        let text = ui.Style { font: gmstyle.typeface(t, .RowTitle), color: st.color, text_align: .Some(.Left) }
+        row.text_box("label", label, .Fill, .Hug, row.style(text))
+        if selected { gmstyle.symbol(mut row, "return", "return", icon, ink) }
+    }
+    v.end(move target)
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
 priv fn palette_draw(s: State, host: u64, editor: u64, width: f32, height: f32, mut v: ui.View<Msg>) {
     let menu = palette_state_for(s, host, editor)
     if !menu.open { return }
@@ -170,15 +220,19 @@ priv fn palette_draw(s: State, host: u64, editor: u64, width: f32, height: f32, 
     let panelWidth = std.num.min(560.0 * t.scale, std.num.max(1.0, width - margin))
     let top = if !detached && canvas_focus(s) { focus_bounds(s, t).bottom() } else { 0.0 }
     let panelHeight = std.num.max(1.0, height - margin - top)
-    let gap = gmstyle.space(.Tight)
-    let available = std.num.max(1.0, panelHeight - gmstyle.field_height(t) - 2.0 * pad - gmstyle.space(.Related))
+    let rowGap = gmstyle.space(.Tight)
+    let gap = gmstyle.space(.Related)
+    let showKeyboardHint = !names.is_empty() && panelWidth >= 440.0 * t.scale && panelHeight >= 300.0 * t.scale
+    let hintHeight = if showKeyboardHint { gmstyle.typeface(t, .Caption).line_height + gap } else { 0.0 }
+    let chrome = gmstyle.field_height(t) + 2.0 * (pad + gap) + ui.tokens.BORDER_HAIRLINE + hintHeight
+    let available = std.num.max(1.0, panelHeight - chrome)
     let rows = std.num.min(8, names.len()).to_f32()
-    let listHeight = std.num.min(available, (t.control + gap) * rows - gap)
+    let listHeight = std.num.min(available, (t.control + rowGap) * rows - rowGap)
     let overlay = v.open_col("overlay", ui.Box.fill().with_pad(ui.Insets { top }))
     defer v.end(move overlay)
     ui.kit.popover(mut v, "command-palette", true, gmstyle.window_theme(), ui.kit.PopoverConfig {
         width: panelWidth, max_height: panelHeight, side: .Top, align: .Center,
-        pad, dismiss_on_outside: true, dismiss_on_escape: false,
+        radius: gmstyle.sheet_style(t).radius, pad, dismiss_on_outside: true, dismiss_on_escape: false,
     }, .PaletteClose, |mut panel| {
         panel.row("heading", ui.Box { h: .Hug, gap: gmstyle.space(.Tight), align: .Center }) { mut row =>
             gmstyle.field(mut row, t, "search", "Find a command", query) { move change => .Query(move change) }
@@ -198,18 +252,24 @@ priv fn palette_draw(s: State, host: u64, editor: u64, width: f32, height: f32, 
             gmstyle.icon(mut row, t, "close", "xmark", "Close command palette", false, t.control, .PaletteClose)
         }
         panel.describe_pane_title("Command palette")
+        gmstyle.divider(mut panel, t, "top-rule")
         if names.is_empty() {
-            gmstyle.text(mut panel, layout_theme(s), "empty", "No matching command", .Status)
+            gmstyle.text(mut panel, t, "empty", "No matching command", .Status)
         } else {
-            panel.scroll("results", ui.Box { h: .Fixed { pt: listHeight }, gap }) { mut list =>
+            panel.scroll("results", ui.Box { h: .Fixed { pt: listHeight }, gap: rowGap }) { mut list =>
                 for i in 0..names.len() {
                     let name = names[i].clone()
                     let selected = menu.highlighted is .Some(ix) && ix.to_u64() == i
-                    gmstyle.action(mut list, t, "result-$i", name.clone(), gmstyle.Control {
-                        role: .List, w: .Fill, h: .Fixed { pt: t.control }, selected,
-                        name: "Command · $name",
-                    }, .PalettePick(name))
+                    let label = palette_label(name)
+                    palette_result(mut list, t, i, label, selected, .PalettePick(name))
                 }
+            }
+        }
+        if showKeyboardHint {
+            panel.row("keyboard-hint", ui.Box { h: .Hug, gap: gmstyle.space(.Related), align: .Center }) { mut hint =>
+                gmstyle.text(mut hint, t, "move", "↑ ↓ Move", .Caption)
+                gmstyle.text(mut hint, t, "open", "Return Open", .Caption)
+                gmstyle.text(mut hint, t, "close", "Esc Close", .Caption)
             }
         }
     })

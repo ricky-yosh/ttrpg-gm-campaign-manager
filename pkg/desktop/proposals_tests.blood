@@ -54,6 +54,88 @@ priv fn offer_window() -> State fails { contract.Problem } {
     s
 }
 
+test "only actionable record proposals reserve space and an empty inbox remains accessible" {
+    let s = offer_window()?
+    let editor = s.active
+    s.width = 1180.0
+    s.height = 760.0
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let workspace = layout_parent(editor).child("workspace")
+    let bar = workspace.child("proposal-bar")
+    resize(mut s)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(full) = scene.rect_of(workspace) else { fail mismatch() }
+    let .Some(withOffer) = scene.rect_of(workspace.child("forms")) else { fail mismatch() }
+    assert scene.control(bar.child("review")).is_some()
+    assert withOffer.y == full.y && withOffer.bottom() + proposal_bar_height(layout_theme(s)) == full.bottom()
+    s.proposals.offers.clear()
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.rect_of(bar).is_none() && scene.rect_of(workspace.child("forms")) == .Some(full)
+    let name = "Review record proposals"
+    assert palette_names(s, "record proposals", false) == [name.clone()]
+    assert palette_names(s, "record proposals", true).is_empty()
+    let cmds = ui.Cmds.new<Msg>()
+    let returnFocus = ui.key("palette-origin")
+    s.paletteReturn = returnFocus
+    s.query.set(name)
+    update(mut s, .Run, mut cmds)?
+    assert s.proposals.panel is .Some(p) && p.ticket == ticket(s, 1, editor) &&
+        p.focus == returnFocus && s.proposals.reload
+    assert !proposal_bar_visible(s, editor) && s.press.is_none() && s.ordinary.is_none()
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let heading = workspace.child("forms").child("review").child("sheet").child("heading")
+    assert scene.control(heading.child("close")).is_some() && scene.control(heading.child("refresh")).is_some()
+    assert scene.rect_of(bar).is_none()
+    let dismiss = ui.Cmds.new<Msg>()
+    update(mut s, .Proposal(.Dismiss(s.proposals.stamp)), mut dismiss)?
+    assert dismiss.pop() is .Some(.Focus { key }) && key == returnFocus
+    assert !proposal_bar_visible(s, editor)
+    s.c.cache.stale = true
+    assert palette_names(s, "record proposals", false).is_empty()
+    run_command(mut s, name, mut cmds)
+    assert s.proposals.panel.is_none()
+}
+
+test "an open proposal review belongs only to the connected editor that requested it" {
+    let s = offer_reviewed()?
+    let owner = ticket(s, 1, s.active)
+    assert proposal_sheet_visible(s, owner)
+    assert !proposal_sheet_visible(s, Ticket { editor: s.active + 1, ..owner })
+    assert !proposal_sheet_visible(s, Ticket { generation: owner.generation + 1, ..owner })
+    s.proposals.storeBlocked = true
+    assert proposal_bar_visible(s, s.active) && !proposal_sheet_visible(s, owner)
+    assert !offer_text(s).contains("Head miller")
+    s.proposals.storeBlocked = false
+    s.ctx.generation += 1
+    assert !proposal_sheet_visible(s, owner) && !offer_text(s).contains("Head miller")
+}
+
+test "an uncertain decision keeps its receipt status visible while disconnected" {
+    let s = offer_reviewed()?
+    let editor = s.active
+    offer_decide(mut s, true)?
+    let _ = offer_next(mut s, "proposal.accept")
+    proposal_uncertain(mut s, true)
+    s.ctx.generation = 0
+    proposal_data(mut s, false)
+    assert s.proposals.pending is .Some(d) && d.phase == .Unconfirmed
+    assert proposal_bar_visible(s, editor)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    let receipt = ui.key("private").child("proposal-bar").child("receipt")
+    assert scene.rect_of(receipt).is_some() && scene.control(receipt).is_none()
+    assert scene.a11y.node(receipt) is .Some(node) && (node.flags & ui.DISABLED) != 0
+}
+
 priv fn offer_start(mut s: State) -> Comparison fails { contract.Problem, std.json.Bad } {
     let stamp = s.proposals.stamp
     offer_action(mut s, .Inspect(stamp, offer_item(), ui.key("origin")))?
@@ -396,11 +478,11 @@ test "proposal comparison keeps controls together in both Tab directions and lea
     let theme = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
     gmforms.configure(mut s.forms, theme, width, 720.0)
     let root = ui.key("private")
-    let bar = root.child("proposal-bar")
     let sheet = root.child("forms").child("review").child("sheet")
     let panel = sheet.child("proposal-panel")
+    let close = sheet.child("heading").child("close")
     let order = [
-        bar.child("close"), bar.child("list"),
+        close, sheet.child("heading").child("list"),
         panel.child("name").child("choice"), panel.child("text").child("choice"),
         sheet.child("decide").child("reject"), sheet.child("decide").child("accept"),
     ]
@@ -662,7 +744,10 @@ test "a compact pointer review keeps decisions on screen and Escape restores the
         assert bounds.w > 0.0 && bounds.h > 0.0 && bounds.x >= 0.0 && bounds.x + bounds.w <= s.width
         assert bounds.y >= 0.0 && bounds.y + bounds.h <= 450.0
     }
-    let list = root.child("proposal-bar").child("list")
+    let heading = root.child("forms").child("review").child("sheet").child("heading")
+    let list = heading.child("list")
+    let close = heading.child("close")
+    assert scene.rect_of(close).is_some() && scene.control(close).is_some()
     scene.input_with(mut s, .Activate(list), proposal_draw, proposal_event)
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
@@ -749,7 +834,7 @@ test "an asynchronous review returns only in the same focused trusted Records mo
     let bar = proposal_controls(t.editor)
     let .Some(p) = s.proposals.panel.take() else { assert false; return }
     s.proposals.panel = .Some(ProposalPanel { focus:bar.child("review"), ..p })
-    s.focus = bar.child("close")
+    s.focus = proposal_dismiss_button(t.editor)
     proposal_conflict(mut s)
     let .Some(saved) = s.proposals.restore.take() else { assert false; return }
     assert saved.review && proposal_still_here(s, saved, s.focus) && proposal_still_here(s, saved, ui.Id.none())
@@ -913,8 +998,13 @@ test "a single proposed change keeps the decision close to its result inside Rec
         let .Some(choice) = scene.rect_of(field.child("choice")) else { assert false; return }
         let .Some(accept) = scene.rect_of(root.child("decide").child("accept")) else { assert false; return }
         let .Some(reject) = scene.rect_of(root.child("decide").child("reject")) else { assert false; return }
+        let .Some(close) = scene.rect_of(root.child("heading").child("close")) else { assert false; return }
         assert sheet.w >= 550.0 && sheet.x >= w * 0.5 - layout_theme(s).gap * 2.0 && sheet.x + sheet.w < w
-        assert sheet.y > layout_theme(s).control + 4.0 && sheet.y + sheet.h < h
+        assert scene.rect_of(ui.key("private").child("proposal-bar")).is_none()
+        assert sheet.y >= gmstyle.space(.Inset) && sheet.bottom() <= h - gmstyle.space(.Inset)
+        assert close.y >= sheet.y && close.bottom() <= current.y && close.x + close.w <= sheet.x + sheet.w
+        assert reject.w == 104.0 * layout_theme(s).scale && accept.w == 144.0 * layout_theme(s).scale
+        assert accept.x > reject.x && sheet.x + sheet.w - accept.x - accept.w >= 2.0 * layout_theme(s).gap
         assert current.bottom() <= proposed.y && proposed.bottom() <= choice.y
         assert choice.bottom() <= accept.y
         assert accept.y - (choice.y + choice.h) <= layout_theme(s).gap * 4.0
@@ -990,7 +1080,8 @@ test "J2-R.2 stale proposal buttons cannot activate a sibling but a fresh review
     let bar = proposal_controls(owner.editor)
     on(mut s, .Native(owner, .Proposal(.Inbox(stamp, bar))), mut cmds)
     assert s.active == owner.editor && gmforms.selected(s.forms) == "npc:mara"
-    assert cmds.pop() is .Some(.Focus { key }) && key == bar.child("close")
+    let close = proposal_dismiss_button(owner.editor)
+    assert cmds.pop() is .Some(.Focus { key }) && key == close
     assert s.proposals.panel is .Some(p) && p.ticket == owner && p.summary.is_none()
     assert s.c.drafts == drafts && client.input(s.c, other) == input
 }
@@ -1118,7 +1209,6 @@ test "J2-R.2 mounted Accept waits for a late receipt and distinguishes a failed 
         let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
         defer scene.close()
         let host = ui.FakeShell {}
-        let bar = proposal_controls(s.active)
         let sheet = layout_parent(s.active).child("workspace").child("forms").child("review").child("sheet")
         let accept = sheet.child("decide").child("accept")
         let message = ui.key("root").child("status").child("message")
@@ -1139,8 +1229,9 @@ test "J2-R.2 mounted Accept waits for a late receipt and distinguishes a failed 
         }
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.focused() == bar.child("close") && scene.control(accept).is_none()
-        assert scene.a11y.speak(bar.child("waiting")).contains("Confirming")
+        let close = sheet.child("heading").child("close")
+        assert scene.focused() == close && scene.control(accept).is_none()
+        assert scene.a11y.speak(sheet.child("heading").child("waiting")).contains("Confirming")
         assert !s.notice.contains("Saved") && s.proposals.pending is .Some(p) && p.phase == .Sent
         scene.input_with(mut s, .Activate(accept), command_view, command_input)
         assert proposal_request(mut s).is_none()

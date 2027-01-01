@@ -65,13 +65,12 @@ priv fn rule<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) {
 priv fn narrow(s: State) -> bool { detail_width(s) < regular_detail_width(s) }
 
 priv fn actions<M>(s: State, key: str, mut v: ui.View<M>) -> ui.Group {
-    let box = ui.Box { gap: 4.0 }
+    let box = ui.Box { gap: gmstyle.space(.Tight) }
     if narrow(s) { v.open_col(key, box) } else { v.open_row(key, box) }
 }
 
 priv fn setting<M>(s: State, key: str, label: str, checked: bool, mut v: ui.View<M>, move msg: M) {
-    let st = gmstyle.appearance(s.theme, .Active)
-    let required = v.measure_text("✓ $label", st.font) + st.pad.left + st.pad.right
+    let required = gmstyle.switch_width(mut v, s.theme, label)
     if detail_width(s) < required {
         gmstyle.text(mut v, s.theme, "caption/$key", label, .Text)
         gmstyle.check(mut v, s.theme, key, if checked { "On" } else { "Off" }, checked, move msg)

@@ -8,7 +8,7 @@ priv fn symbol_names() -> Vec<str> {
         "arrow.up.arrow.down", "arrow.left.arrow.right",
         "magnifyingglass", "magnifyingglass.plus", "magnifyingglass.minus", "plus", "minus",
         "lock", "lock.fill", "lock.open", "eye", "eye.slash", "eye.slash.circle",
-        "pause.circle", "stop.circle", "display", "terminal", "rectangle.on.rectangle", "person.crop.square",
+        "pause.circle", "stop.circle", "play.fill", "stop.fill", "display", "terminal", "rectangle.on.rectangle", "person.crop.square",
         "square.and.arrow.up", "square.and.pencil", "paintbrush", "arrow.up.and.down.and.arrow.left.and.right",
         "chevron.left", "chevron.right", "chevron.up", "chevron.down", "ellipsis",
         "arrow.up.left.and.arrow.down.right", "arrow.down.right.and.arrow.up.left",

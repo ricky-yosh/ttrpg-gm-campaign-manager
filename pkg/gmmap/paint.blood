@@ -188,11 +188,12 @@ priv fn marker_labels<M>(mut v: ui.View<M>, s: State, t: Transform, stamp: ui.Re
     }
     let selected = find(s.board,s.marker) ?? 0
     let font = gmstyle.appearance(s.theme, .Caption).font
+    let height = font.line_height + 2.0 * gmstyle.space(.Tight)
     for k in 0..n {
         let i = if k == 0 { selected } else if k <= selected { k-1 } else { k }
         let text = marker_caption(s.board.markers[i])
         let width = std.f32.min(v.measure_text(text,font)+2.0*s.theme.gap,200.0*s.theme.scale)
-        labels[i] = marker_box(mut g,s.camera,marker_position(s.board,t,i),width,22.0*s.theme.scale,stamp)
+        labels[i] = marker_box(mut g,s.camera,marker_position(s.board,t,i),width,height,stamp)
     }
     labels
 }
@@ -266,7 +267,7 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, l
         controls[0], controls[1], controls[2],
     ]
     let font = gmstyle.appearance(s.theme,.Caption).font
-    let h = 22.0*s.theme.scale
+    let h = font.line_height + 2.0 * gmstyle.space(.Tight)
     let gap = s.theme.gap
     avoid[4] = comparison_box(start,s.camera,v.measure_text("Before",font)+2.0*gap,h,
         start.y+BEFORE_RADIUS.to_f32()+gap,avoid)
@@ -282,7 +283,7 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, l
     badge(mut v,t,b,token,ui.Color.clear(),light,AFTER_RADIUS.to_f32()-2.0)
     let original = v.style(ui.Style {
         color: .Some(dark), font,
-        pad: ui.Insets.xy(s.theme.gap,3.0*s.theme.scale),
+        pad: ui.Insets.xy(s.theme.gap, gmstyle.space(.Tight)),
     })
     caption(mut v, s.theme, avoid[4], "before", "Before", original, true)
     caption(mut v, s.theme, after, "after", "After", style, false)
@@ -311,9 +312,8 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     let figures = v.open_stack("figures", ui.Box.fill())
     grid(mut v, s, t, at)
     if s.tool == .Conceal && !s.gesture.preview.is_empty() {
-        if gmstyle.appearance(s.theme, .Text).color is .Some(color) {
-            runs(mut v, m, t, s.gesture.preview, color.with_alpha(0.55))
-        }
+        let (color,_) = gmstyle.map_outline(s.theme)
+        runs(mut v, m, t, s.gesture.preview, color.with_alpha(0.55))
     }
     let stamp = fog_cursor(mut v, s, t)
     mark(mut v, s, t)
@@ -321,10 +321,11 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     let labels = if measurement(s) is .Some(span) && span.pixels != 0 {
         ruler(mut v, s, c, t, span)
     } else { marker_labels(mut v,s,t,stamp) }
+    let (_,light) = gmstyle.map_outline(s.theme)
     let style = v.style(ui.Style {
-        color: gmstyle.appearance(s.theme, .Active).color,
+        color: .Some(light),
         font: gmstyle.appearance(s.theme, .Caption).font,
-        pad: ui.Insets.xy(s.theme.gap, 3.0 * s.theme.scale),
+        pad: ui.Insets.xy(s.theme.gap, gmstyle.space(.Tight)),
     })
     for i in 0..s.board.markers.len() {
         let a = s.board.markers[i]

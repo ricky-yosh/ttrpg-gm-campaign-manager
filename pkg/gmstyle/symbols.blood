@@ -7,7 +7,7 @@ pub fn symbol<M>(mut v: ui.View<M>, key: str, name: str, side: f32, ink: ui.Colo
             draw_mark(mut c, mark, side, ink)
         }
     } else {
-        v.system_symbol(key, name, side, side * 0.9, ui.FACE_MEDIUM, .Color { color: ink })
+        v.system_symbol(key, name, side, side, ui.FACE_MEDIUM, .Color { color: ink })
     }
     v.decorative()
 }
@@ -15,7 +15,7 @@ pub fn symbol<M>(mut v: ui.View<M>, key: str, name: str, side: f32, ink: ui.Colo
 @derive(Copy, std.Eq)
 priv enum Mark {
     Undo, Redo, Return, Globe, Book, Folder, Photo, Map, People, House, Search, ZoomIn, ZoomOut, Plus, Minus,
-    Private, Locked, Open, Eye, Hide, Blank, Pause, Stop, Display, Terminal, Frames, Portrait, Share, Edit,
+    Private, Locked, Open, Eye, Hide, Blank, Pause, Stop, Play, StopFill, Display, Terminal, Frames, Portrait, Share, Edit,
     Brush, Move, Left, Right, Up, Down, More, Expand, Restore,
     Pointer, Pan, Reveal, Conceal, Grid, Vertical, Horizontal, Refresh,
 }
@@ -53,6 +53,8 @@ priv fn linux_mark(name: str) -> Option<Mark> {
         "eye.slash.circle" => .Some(.Blank)
         "pause.circle" => .Some(.Pause)
         "stop.circle" => .Some(.Stop)
+        "play.fill" => .Some(.Play)
+        "stop.fill" => .Some(.StopFill)
         "display" => .Some(.Display)
         "terminal" => .Some(.Terminal)
         "rectangle.on.rectangle" => .Some(.Frames)
@@ -224,6 +226,16 @@ priv fn draw_mark(mut c: ui.canvas.Ctx, mark: Mark, side: f32, ink: ui.Color) {
         .Pause => {
             p.style.width = 2.8 * unit
             for x in [9.0f32, 15.0] { p.line(mut c, x, 8.0, x, 16.0) }
+        }
+        .Play => {
+            p.line(mut c, 5.0, 3.0, 20.0, 12.0)
+            p.line(mut c, 20.0, 12.0, 5.0, 21.0)
+            p.line(mut c, 5.0, 21.0, 5.0, 3.0)
+        }
+        .StopFill => {
+            p.style.caps = 0
+            p.style.width = 14.0 * unit
+            p.line(mut c, 5.0, 12.0, 19.0, 12.0)
         }
         .Stop => {
             p.style.caps = 0

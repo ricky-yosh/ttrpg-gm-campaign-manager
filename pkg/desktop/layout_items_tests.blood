@@ -78,6 +78,8 @@ test "mounted tabs retain the saved title and editor kind while private document
     let name = scene.a11y.speak(tab)
     let savedMap = scene.a11y.speak(map)
     assert name.contains("Inn") && name.contains("Records") && name.contains("selected")
+    let face = shown_style(scene, tab)?
+    assert face.bg == .Some(ui.Color.clear()) && face.hover_bg != face.pressed_bg
     assert savedMap.contains("Mill") && savedMap.contains("Map")
     let .Some(strip) = scene.rect_of(list) else { fail mismatch() }
     let .Some(box) = scene.rect_of(tab) else { fail mismatch() }
@@ -167,7 +169,7 @@ test "pane dividers have a full drag target and an aligned ratio in either direc
         } else {
             assert first.bottom() <= original.y && second.y >= original.bottom() && first.x == second.x
         }
-        assert (if across { original.w } else { original.h }) == 10.0
+        assert (if across { original.w } else { original.h }) == gmstyle.space(.Group)
         assert scene.rect_of(readout).is_none() && scene.a11y.speak(handle).contains("50%")
         let direction = if across { "left or right" } else { "up or down" }
         assert scene.a11y.speak(handle).contains(direction)
@@ -370,6 +372,76 @@ priv fn joined_tab(scene: ui.Scene<Msg>, bar: ui.Id, title: ui.Rect, button: ui.
         if face == ui.Rect.new(title.x, title.y, button.right() - title.x, title.h) { return true }
     }
     false
+}
+
+test "only the active map owns panel toggles in a split workspace" {
+    let s = editor_pair()?
+    let cmds = ui.Cmds.new<Msg>()
+    s.width = 1360.0
+    let record = s.active
+    let map = gmlayout.editors(s.layout)[1]
+    let root = ui.key("root").child("arrangement").child("heading")
+    let left = root.index(gmlayout.pane(s.layout, record)).child("tabs")
+    let right = root.index(gmlayout.pane(s.layout, map)).child("tabs")
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    scene.prefer(.Instant)
+    for editor in [record, map, record] {
+        layout_update(mut s, .Select(editor), mut cmds)
+        resize(mut s)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.active == editor
+        for key in ["plans", "notes"] {
+            assert scene.rect_of(left.child(key)).is_none()
+            assert scene.control(right.child(key)).is_some() == (editor == map)
+        }
+    }
+    assert s.press.is_none() && !s.authoring && !s.notes
+}
+
+test "Map panels stay with the active tab and move into pane actions when the header runs out of room" {
+    for (width, scale) in [(1180.0f32, 1.0f32), (420.0, 1.0), (560.0, 2.0)] {
+        let s = chrome_fixture(width, 760.0, scale)?
+        let cmds = ui.Cmds.new<Msg>()
+        let pane = gmlayout.current_pane(s.layout)
+        layout_update(mut s, .Add { pane, kind: .Map }, mut cmds)
+        resize(mut s)
+        assert s.tab == .Map && !plans(s) && !notes(s)
+        let scene = ui.Scene.open<Msg>(4096, width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("root").child("arrangement")
+        let tabs = root.child("heading").index(pane).child("tabs")
+        let actions = root.child("choices").child("list")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let viaMenu = width < 600.0
+        for key in ["plans", "notes"] {
+            assert scene.rect_of(ui.key("root").child("status").child(key)).is_none()
+            if viaMenu {
+                assert scene.rect_of(tabs.child(key)).is_none()
+                let tools = tabs.child("tools")
+                let trigger = if scene.control(tools).is_some() { tools } else { tools.child("action") }
+                scene.input_with(mut s, .Activate(trigger), command_view, command_input)
+                let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+                assert s.arrange.panel is .Tools(active) && active == s.active
+            }
+            let field = if viaMenu { actions.child(key) } else { tabs.child(key) }
+            let .Some(button) = scene.rect_of(field) else { fail mismatch() }
+            let .Some(parent) = scene.rect_of(if viaMenu { actions } else { tabs }) else { fail mismatch() }
+            assert button.x >= parent.x && button.right() <= parent.right()
+            assert button.y >= parent.y && button.bottom() <= parent.bottom()
+            assert scene.control(field).is_some() && scene.a11y.speak(field).contains(if key == "plans" { "design" } else { "notes" })
+            scene.input_with(mut s, .Focus(field), command_view, command_input)
+            scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            assert !layout_pending(s) && (if key == "plans" { plans(s) } else { notes(s) })
+            if !viaMenu { assert scene.a11y.node(field) is .Some(node) && node.flags & ui.SELECTED != 0 }
+            assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+        }
+    }
 }
 
 test "editor tab surface joins the selection and close targets without sharing hover or activation" {

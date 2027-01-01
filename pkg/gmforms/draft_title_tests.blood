@@ -1,0 +1,39 @@
+namespace gmforms;
+
+test "unnamed note drafts use a friendly title and retain their draft identity" {
+    let a = fixture()?
+    local(mut a, .New("note"))?
+    let id = selected(a.s)
+    assert id == "note:gm1"
+    assert display_title(a.s, a.c, id) == "Untitled note"
+    assert entry_label(a.s, a.c, id, "") == "Untitled note"
+    assert entry_mark(a.s, a.c, id) == "Draft"
+    assert label(a.s, a.c, id) == "Untitled note · note:gm1"
+    assert entry_label(a.s, a.c, id, "note:gm1") == "Untitled note"
+    assert client.draft(a.c, a.s.editor, id).is_some()
+}
+
+test "same-title drafts remain distinguishable and saved note names remain visible" {
+    let a = fixture()?
+    local(mut a, .New("note"))?
+    let first = selected(a.s)
+    local(mut a, .New("note"))?
+    let second = selected(a.s)
+    assert first != second
+    assert display_title(a.s, a.c, first) == "Untitled note"
+    assert display_title(a.s, a.c, second) == "Untitled note"
+    assert label(a.s, a.c, first).contains(first)
+    assert label(a.s, a.c, second).contains(second)
+    assert entry_label(a.s, a.c, first, first) == "Untitled note"
+    assert entry_label(a.s, a.c, second, second) == "Untitled note"
+
+    feed(mut a, "note:known", std.json.encode(model.Note { session: "session:s", text: "Saved session notes" }))?
+    local(mut a, .Open("note:known"))?
+    assert display_title(a.s, a.c, "note:known") == "Saved session notes"
+    assert entry_label(a.s, a.c, "note:known", "") == "Saved session notes"
+
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, type_text("name", "Draft "))?
+    assert display_title(a.s, a.c, "npc:ash") == "Draft Ash"
+    assert committed_title(a.s, a.c, "npc:ash") == "Ash"
+}

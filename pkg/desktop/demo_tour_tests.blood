@@ -187,7 +187,7 @@ test "the mounted walkthrough tracks usable controls and keyboard focus without 
         let .Some(card) = scene.rect_of(tour_card()) else { fail mismatch() }
         assert clipped(card, control).w == 0.0 && card.bottom() <= s.height
         if step == .Session {
-            assert scene.a11y.speak(tour_control(s, scene)).contains("Edit session")
+            assert tour_control(s, scene) == gmforms.reading_text(s.forms)
             let .Some(prose) = scene.rect_of(gmforms.reading_text(s.forms)) else { fail mismatch() }
             assert clipped(card, prose).w == 0.0
         }
@@ -213,6 +213,50 @@ test "the mounted walkthrough tracks usable controls and keyboard focus without 
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Tour(.Start), mut cmds)
     assert !s.tour.active && s.press.is_none()
+}
+
+test "tour anchors point at the instructed read, linked record, and presenter review" {
+    let s = demo_desk()?
+    s.tour = begin_tour(s.ctx.campaign, s.ctx.epoch)
+    open_demo_session(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    advance_tour(mut s, .Start, mut cmds)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert track_tour(mut s, mut scene)
+    assert tour_control(s, scene) == gmforms.reading_text(s.forms)
+    assert step_detail(s.tour).contains("choose Mara Vale under Linked records")
+
+    advance_tour(mut s, .Next, mut cmds)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert track_tour(mut s, mut scene)
+    let link = tour_control(s, scene)
+    let .Some(mara) = gmforms.preview_links(s.forms).find { link => link.target == GUIDE_NPC } else { fail mismatch() }
+    assert link == mara.node && scene.control(link).is_some()
+
+    advance_tour(mut s, .Next, mut cmds)
+    advance_tour(mut s, .Next, mut cmds)
+    navigate(mut s, .Table)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert track_tour(mut s, mut scene)
+    let display = layout_parent(s.active).child("workspace").child("display")
+    assert tour_control(s, scene) == display.child("display-state") && s.press.is_none()
+    s.table.current.generation = "show"
+    s.table.current.mode = "blank"
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert track_tour(mut s, mut scene)
+    let review = tour_control(s, scene)
+    assert review == display.child("previews").child("next").child("title")
+    assert scene.rect_of(review).is_some() && step_detail(s.tour).contains("Review Up Next here")
+    assert s.table.current.frame == 0 && s.press.is_none()
 }
 
 test "the walkthrough leaves the real Mara link usable and follows a private return to the session" {
