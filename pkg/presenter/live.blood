@@ -5,8 +5,24 @@ namespace presenter;
 pub struct LiveScope {
     pub map: str = "",
     pub token: str = "",
+    pub tokens: Vec<str> = [],
+    pub templates: Vec<Template> = [],
     pub reveal: bool = false,
     pub bounds: Vec<Vec<u64>> = [],
+}
+
+pub fn approved_tokens(scope: LiveScope) -> Vec<str> {
+    let tokens: Vec<str> = []
+    if scope.token.starts_with("token:") { tokens.push(scope.token.clone()) }
+    for token in scope.tokens {
+        if !token.starts_with("token:") || tokens.contains(token) { continue }
+        tokens.push(token.clone())
+    }
+    tokens
+}
+
+pub fn includes_token(scope: LiveScope, id: str) -> bool {
+    approved_tokens(scope).contains(id)
 }
 
 @derive(std.Json)
@@ -18,6 +34,7 @@ pub struct Gesture {
     pub frame: u64,
     pub digest: str,
     pub tool: str,
+    pub token: str = "",
     pub number: u64,
     pub x: f64,
     pub y: f64,
