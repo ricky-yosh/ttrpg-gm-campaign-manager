@@ -3,7 +3,7 @@
 ## Local development
 
 Build from the repository root. The supported application toolchain is Blood
-v0.0.28, Git, `jq`, OpenSSL and the native platform tools. On macOS, use Apple
+v0.0.30, Git, `jq`, OpenSSL and the native platform tools. On macOS, use Apple
 Silicon with Xcode Command Line Tools. Linux builds are headless.
 
 ```sh

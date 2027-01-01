@@ -31,7 +31,7 @@ BLOOD_JOBS=1 scripts/build.sh release
 open "build/Campaign GM.app"
 ```
 
-The app uses Blood v0.0.28. Linux supports the headless campaign owner and CLI.
+The app uses Blood v0.0.30. Linux supports the headless campaign owner and CLI.
 
 ## Try a first session
 
