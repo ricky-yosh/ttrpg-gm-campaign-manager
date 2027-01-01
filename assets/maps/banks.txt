@@ -1,0 +1,16 @@
+wood bridge
+stone slab bridge
+rope-bound wood bridge
+cobblestone bridge
+reeds
+river rocks
+mossy fallen log
+water lilies
+shrub
+cattails
+mossy rocks
+driftwood
+fern
+stump
+violet flowers
+white flowers
