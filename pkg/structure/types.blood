@@ -93,6 +93,8 @@ pub struct Group {
     pub halls: Map<str, str> = Map.new(),
     pub sources: Map<str, str> = Map.new(),
     pub visible: Vec<str> = [],
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
 }
 
 @derive(std.Json)
@@ -112,6 +114,8 @@ pub struct Scene {
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Part {
+    pub owner: str = "",
+    pub slot: str = "",
     pub x: u64,
     pub y: u64,
     pub width: u64,

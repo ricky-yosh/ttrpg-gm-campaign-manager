@@ -94,6 +94,7 @@ priv fn check_site(site: Site, dim: Dimensions, cache: Map<str, contract.Row>) f
 }
 
 priv fn check_group(g: Group, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
+    if g.turns > 3 || g.sprite != 0 && (g.sprite < 17 || g.sprite > 32) { fail invalid() }
     if !slug(g.id) || !ref_id(g.asset, "asset:") || !in_bounds(g.x, g.y, g.width, g.height, dim) { fail invalid() }
     let source = load<Asset>(cache, g.asset)?
     if source.version != g.sourceVersion || source.width != g.width || source.height != g.height { fail invalid() }

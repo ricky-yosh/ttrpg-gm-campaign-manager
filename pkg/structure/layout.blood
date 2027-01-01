@@ -47,6 +47,11 @@ priv fn layout(scene: Scene, dim: Dimensions, visible: bool) -> Layout fails { c
         for p in g.parts {
             if visible && !eligible(g, p)? { continue }
             let part = position(g, p, dim)?
+            if p.kind == "roof" && g.sprite != 0 {
+                part.sprite = g.sprite
+                part.turns = g.turns
+                if !visible { part.owner = g.id.clone() }
+            }
             let key = "$id/${p.id}"
             if p.kind == "steps" || p.kind == "door" && !art.doors.contains(key) {
                 let anchor = if p.kind == "steps" { "$id/${p.parent}" } else { key }
@@ -118,7 +123,14 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
         for part in layer.parts {
             obstacles.push(Rect { x: part.x, y: part.y, width: part.width, height: part.height })
         }
-        for tree in forest_layer(forests, obstacles, dim.width, dim.height)? { layer.parts.push(tree.clone()) }
+        for stamp in scene.stamps.values_view() {
+            if stamp.visible && stamp.sprite >= 17 && stamp.sprite <= 32 {
+                obstacles.push(Rect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size })
+            }
+        }
+        for tree in forest_layer(forests, obstacles, dim.width, dim.height)? {
+            layer.parts.push(Part { owner: "", slot: "", ..tree.clone() })
+        }
     }
     draw_stamps(mut layer.parts, scene.stamps, true, dim)?
     layer
