@@ -330,7 +330,7 @@ priv fn welcome(s: State, mut v: ui.View<Msg>) {
     v.col("demo", ui.Box { gap: gmstyle.space(.Related) }) { mut demo =>
         gmstyle.text(mut demo, t, "title", "Sample campaign", .PanelTitle)
         if !compact {
-            gmstyle.text(mut demo, t, "copy", "Explore three linked sessions, journals, maps and puzzles in a private copy.", .Text)
+            gmstyle.text(mut demo, t, "copy", "Explore Bellwater Valley, redesign its village or run a session with puzzles.", .Text)
         }
         gmstyle.action(mut demo, t, "try", if compact { "Try demo" } else { "Try the Bellwater Ford demo" }, gmstyle.Control {
             role: .Command, name: "Create a private copy of the Bellwater Ford demo", h: .Fixed(t.control),
@@ -352,7 +352,7 @@ priv fn new_campaign(s: State, mut v: ui.View<Msg>) {
     }
     if !compact { gmstyle.text(mut v, t, "title", title, .Document) }
     if s.demoMode {
-        gmstyle.text(mut v, t, "demo-guidance", "Create a private copy to explore. Your edits stay in that copy.", .Text)
+        gmstyle.text(mut v, t, "demo-guidance", "Choose Tours in the status bar to get started. Your edits stay in that copy.", .Text)
     }
     v.col("new", ui.Box { gap: if compact { gmstyle.space(.Related) } else { gmstyle.space(.Group) } }) { mut v =>
         gmstyle.text(mut v, t, "label", "Campaign name", .RowTitle)

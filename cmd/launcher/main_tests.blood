@@ -95,6 +95,7 @@ test "the launcher starts at a private welcome page with New, Open and Try demo 
         let demo_text = std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? ""
         assert demo_text.contains("Try the Bellwater Ford demo")
         assert demo_text.contains("Your edits stay in that copy")
+        assert demo_text.contains("Choose Tours in the status bar")
         assert demo_text.contains("Create demo copy and open")
         assert !std.sys.Fs.exists("/GM/Campaigns/Bellwater Ford.campaign")?
         let cmds = ui.Cmds.new<Msg>()

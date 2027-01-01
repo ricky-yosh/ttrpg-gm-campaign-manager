@@ -253,7 +253,7 @@ priv fn step_detail(tour: DemoTour) -> str {
             .ValleyChapel => "Visit Spring Market. Follow the key to the Ruined Chapel in the eastern wood. Who might share the watch?"
             .ValleyCrossing => "Double-click Bellwater Ford at the bridge to open the encounter map. The Tollhouse pin leads inside. Use Back to retrace your steps."
             .ValleySelect => "Open Design → Sites → Select. Click a roof beside the market to inspect the building."
-            .ValleyTransform => "Drag the building a short distance with Author, then choose Add to draft. To rotate a tree instead, use Select scenery → Turn artwork 90°."
+            .ValleyTransform => "With Move group open, drag the building to a clear spot. Choose Add to draft. For trees, use Select scenery → Turn artwork 90°."
             .ValleyProtect => "Find the Copper Kettle. It’s already protected. Watch how it stays in place when you change the market around it."
             .ValleyReshape => "Open Design → Sites → Edit district · valley-market. Drag a corner of the district boundary to make room for new stalls."
             .ValleyDensity => "In District, adjust Density and choose Regenerate with new seed to compare layouts. Review the regenerated district before adding it to the draft."
