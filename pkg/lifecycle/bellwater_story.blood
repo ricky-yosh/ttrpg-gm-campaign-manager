@@ -32,13 +32,13 @@ priv fn bellwater_story_records(art: DemoArtwork) -> Vec<contract.Put> {
     }
     let missing = model.Prep {
         name: "The Missing Ferryman",
-        text: "A night before the bell began to ring, the ferryman vanished on a routine crossing. Mara’s plan was to wait for the watch to change, follow the milestone line and retrieve the ferry ledger before the tide turned. She now asks the party to search the east bank and find Orin first.",
-        journal: "What happened: the party crossed at low water and found the ferry ledger tucked beneath a milestone. The last entry names Mara’s missing brother as a keeper who volunteered to remain below. The plan to wait for the watch change was never carried out; the current turned early, and the Drowned Watch appeared on the far bank.",
+        text: "Mara’s brother left the ferry tied to the east bank. His boots are still on the deck.\n\nWait for the watch to change, then send the party across the bridge to search the tollhouse. The ferry ledger should tell them who crossed with him. If the guards refuse entry, Lyra can get them inside through the boat shed.",
+        journal: "Nobody waited for the guards. Lyra took the party through the reeds at low water. Under the third milestone they found the ferry ledger, wrapped in a dry oilskin.\n\nThe last entry was in Mara’s brother’s hand. ‘I take the watch below. Let the others go home.’ Mara folded the page into her coat before Lyra could read it.\n\nAt dusk the river turned. Two masked figures stepped out of the water on the far bank.",
         links: [DEMO_NPC_MARA, "faction:fordkeepers", "location:bellwater-ford", "location:submerged-shrine", DEMO_NOTE, DEMO_SESSION],
     }
     let beneath = model.Prep {
         name: "Beneath the Tollhouse",
-        text: "Upcoming session. Follow the stair below the lantern room into the submerged shrine. The Drowned Watch will demand that the old covenant be honored. The party can restore the lantern sequence, bargain with the wardens, or choose who will carry the bell’s burden. Bring forward the names found in the ferryman’s ledger and whatever the party decided about Bellwater Lock.",
+        text: "A wet page sticks to the bottom of the lantern room door. It bears a fresh signature. Ask Mara whose handwriting she recognizes.\n\nFollow the stair into the submerged shrine. The Drowned Watch will demand that the old covenant be honored. The party can restore the lantern sequence, bargain with the wardens, or choose who will carry the bell’s burden. Bring forward the names found in the ferryman’s ledger and whatever the party decided about Bellwater Lock.",
         links: [DEMO_SESSION, "session:missing-ferryman", DEMO_NPC_ORIN, "faction:drowned-watch", "location:submerged-shrine", "item:brass-dials"],
     }
     [
