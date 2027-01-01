@@ -122,8 +122,23 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
         if operation.len() != 1 { fail invalid() }
         let action = operation.keys_view()[0]
         let raw = std.json.encode(operation.values_view()[0])
-        if action == "asset" {
-            let asset = decode<Asset>(raw)?
+        if action == "forest" {
+            let forest = decode<Forest>(raw)?
+            if !slug(forest.id) { fail invalid() }
+            scene.forests.insert(forest.id.clone(), move forest)
+        } else if action == "removeForest" {
+            let id = decode<str>(raw)?
+            if !scene.forests.contains(id) { fail invalid() }
+            let _ = scene.forests.remove(id)
+        } else if action == "atmosphere" {
+            scene.atmosphere = decode<str>(raw)?
+        } else if action == "asset" || action == "street" {
+            let asset = if action == "street" {
+                let street = decode<Street>(raw)?
+                let template = street_asset(street)?
+                populate_street(mut scene, street, dim)?
+                template
+            } else { decode<Asset>(raw)? }
             validate_asset(asset)?
             if live(cache, asset.id) || working.contains(asset.id) { fail invalid() }
             let row = contract.Row { id: asset.id.clone(), body: std.json.encode(asset) }

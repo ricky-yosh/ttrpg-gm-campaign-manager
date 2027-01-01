@@ -76,6 +76,7 @@ pub fn gm_parts(cache: Map<str, contract.Row>, map: str) -> Vec<Part> fails { co
             color: patch.color.clone(), kind: "patch",
         })
     }
+    for tree in forest_parts(scene, dim.width, dim.height)? { result.push(tree.clone()) }
     draw_roads(mut result, roads.parts(scene.roads)?, dim)?
     for p in art.parts { result.push(p.clone()) }
     result
@@ -91,5 +92,16 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
     layer.dependencies.insert(id.clone(), current(cache, id))
     draw_roads(mut layer.parts, roads.public_parts(scene.roads, art.doors)?, dim)?
     for p in art.parts { layer.parts.push(p.clone()) }
+    let forests: Map<str, Forest> = Map.new()
+    for plot in scene.forests.values_view() {
+        if plot.visible { forests.insert(plot.id.clone(), plot.clone()) }
+    }
+    if !forests.is_empty() {
+        let obstacles: Vec<Rect> = []
+        for part in layer.parts {
+            obstacles.push(Rect { x: part.x, y: part.y, width: part.width, height: part.height })
+        }
+        for tree in forest_layer(forests, obstacles, dim.width, dim.height)? { layer.parts.push(tree.clone()) }
+    }
     layer
 }

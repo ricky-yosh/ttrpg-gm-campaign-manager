@@ -139,5 +139,7 @@ priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.R
         check_group(g, dim, cache)?
     }
     let art = layout(scene, dim, false)?
+    if !valid_atmosphere(scene.atmosphere) { fail invalid() }
+    let _ = forest_parts(scene, dim.width, dim.height)?
     roads.validate(scene.roads, dim.width, dim.height, art.doors)?
 }

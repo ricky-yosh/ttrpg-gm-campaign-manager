@@ -90,6 +90,8 @@ pub struct Scene {
     pub groups: Map<str, Group> = Map.new(),
     pub sites: Map<str, Site> = Map.new(),
     pub patches: Map<str, Patch> = Map.new(),
+    pub forests: Map<str, Forest> = Map.new(),
+    pub atmosphere: str = "day",
     pub roads: roads.Network = roads.Network {},
 }
 
