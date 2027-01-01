@@ -220,7 +220,8 @@ priv fn next_image(s: State, theme: gmstyle.Theme, w: f32, h: f32, mut v: ui.Vie
     }
     let scoped = !x.scope.is_empty()
     let exposing = scoped && t.approvedPixels && !x.reviewed
-    let title = if exposing { "Maximum exposure · Private" } else if x.reviewed { "Up Next · Approved" } else { "Up Next · Private" }
+    let title = if exposing { "Maximum exposure · Private" }
+        else if x.reviewed { "Up Next · Approved · Private" } else { "Up Next · Private" }
     gmstyle.text(mut v, theme, "title", title, .Title)
     if x.stage.is_empty() {
         gmstyle.text(mut v, theme, "empty", "Choose Preview in Records, Maps or Puzzles to prepare the next frame.", .Text)
@@ -353,6 +354,16 @@ priv fn bar_action(mut v: ui.View<Msg>, theme: gmstyle.Theme, key: str, label: s
     else { gmstyle.button(mut v, theme, key, label, move msg) }
 }
 
+priv fn private_preview_action(mut v: ui.View<Msg>, theme: gmstyle.Theme, key: str, label: str, spoken: str,
+    move msg: Msg) {
+    if theme.scale > 1.15 {
+        let symbol = if key == "inspect" { "rectangle.on.rectangle" } else { "square.and.arrow.up" }
+        gmstyle.icon(mut v, theme, key, symbol, spoken, false, ui.kit.ButtonSize.Md.metrics().h, move msg)
+    } else {
+        gmstyle.action(mut v, theme, key, label, gmstyle.Control { name: spoken.clone() }, move msg)
+    }
+}
+
 priv fn emergency(s: State, theme: gmstyle.Theme, compact: bool, mut v: ui.View<Msg>) {
     presentation_controls(s, theme, compact, true, mut v)
 }
@@ -417,7 +428,7 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
     let armed = x.mode != "stopped"
-    let label = transition_label(s)
+    let label = "Players · ${transition_label(s)}"
     if t.motion.tool == "move" && gmmap.live_distance(s.board) is .Some(px) {
         label.push("  ·  $px px")
     }
@@ -450,7 +461,9 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
         bar_action(mut v, theme, "cancel", "Cancel Live  ·  Esc", "xmark.circle", press(t, .CancelLive))
     } else if !x.blackout && !fence_waiting(s) && !t.check && t.inspect.is_none() {
         if !x.stage.is_empty() && s.tab != .Table {
-            bar_action(mut v, theme, "inspect", if x.stale { "Stale Next" } else { "Next" }, "rectangle.on.rectangle", .Open(.Table))
+            let nextName = if x.stale { "Open stale private Next preview" } else { "Open private Next preview" }
+            let nextLabel = if x.stale { "Stale Next · Private" } else { "Next · Private" }
+            private_preview_action(mut v, theme, "inspect", nextLabel, nextName, .Open(.Table))
         }
         if x.canReturn && settled(x) {
             bar_action(mut v, theme, "return", "Return to map", "arrow.uturn.backward.circle", press(t, .Return))
@@ -474,8 +487,11 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
                     let scene = "scene:${id[4..id.len()]}"
                     if allowed_source(s, scene) { bar_action(mut v, theme, "trace", "Stage tracing", "square.and.pencil", press(t, .Stage(scene))) }
                 }
-                let stage = if s.tab == .Puzzle { "Stage puzzle still" } else if compact { "Stage" } else { "Stage saved" }
-                bar_action(mut v, theme, "stage", stage, "square.and.arrow.up", press(t, .Stage(id)))
+                let stage = if s.tab == .Puzzle { "Stage puzzle still" } else if compact { "Prepare" } else { "Prepare privately" }
+                let stageName = if s.tab == .Puzzle { stage } else {
+                    "Prepare a private preview. Players see it only after you approve it and choose Show to Players."
+                }
+                private_preview_action(mut v, theme, "stage", stage, stageName, press(t, .Stage(id)))
             }
         }
     }
