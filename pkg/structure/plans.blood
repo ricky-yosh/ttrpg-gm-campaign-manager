@@ -193,6 +193,81 @@ pub fn apply(
     edit
 }
 
+pub fn draw(ctx: Context, params: str, cache: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
+    if !ctx.trusted || ctx.window == 0 { fail denied() }
+    let request = decode<Draw>(params)?
+    if request.campaign != ctx.campaign || request.epoch != ctx.epoch || request.key.is_empty() ||
+        request.actor != "human" ||
+        !request.proposal.replace.is_empty() || !request.proposal.planVersion.is_empty() {
+        fail denied()
+    }
+    if !request.proposal.map.starts_with("map:") || request.proposal.map.len() <= 4 { fail invalid() }
+    if request.proposal.operations.is_empty() || request.proposal.operations.len() > 64 {
+        fail invalid()
+    }
+    let existingScene = if cache.get_view(scene_id(request.proposal.map)) is .Some(row) && row.body != "null" {
+        decode<Scene>(row.body)?
+    } else { Scene { map: request.proposal.map.clone() } }
+    let usedIds: Set<str> = Set.new()
+    for operation in request.proposal.operations {
+        if operation.len() != 1 { fail invalid() }
+        let action = operation.keys_view()[0]
+        let raw = std.json.encode(operation.values_view()[0])
+        if action == "road" {
+            let road = decode<roads.Op>(raw)?
+            if road.kind != "node" && road.kind != "brush" && road.kind != "draw" { fail invalid() }
+            let network = existingScene.roads
+            if road.kind == "node" && network.nodes.contains(road.id) ||
+                road.kind == "brush" && network.brushes.contains(road.id) ||
+                road.kind == "draw" && network.runs.contains(road.id) { fail invalid() }
+            if usedIds.contains("${road.kind}/${road.id}") { fail invalid() }
+            usedIds.insert("${road.kind}/${road.id}")
+        } else if action == "landform" {
+            let value = decode<Landform>(raw)?
+            if existingScene.landforms.contains(value.id) { fail invalid() }
+            if usedIds.contains("landform/${value.id}") { fail invalid() }
+            usedIds.insert("landform/${value.id}")
+        } else if action == "forest" {
+            let value = decode<Forest>(raw)?
+            if existingScene.forests.contains(value.id) { fail invalid() }
+            if usedIds.contains("forest/${value.id}") { fail invalid() }
+            usedIds.insert("forest/${value.id}")
+        } else if action == "stamp" {
+            let value = decode<Stamp>(raw)?
+            if existingScene.stamps.contains(value.id) || existingScene.details.contains(value.id) { fail invalid() }
+            if usedIds.contains("stamp/${value.id}") { fail invalid() }
+            usedIds.insert("stamp/${value.id}")
+        } else if action == "light" {
+            let value = decode<Light>(raw)?
+            if existingScene.lights.contains(value.id) { fail invalid() }
+            if usedIds.contains("light/${value.id}") { fail invalid() }
+            usedIds.insert("light/${value.id}")
+        } else {
+            fail invalid()
+        }
+    }
+    let after = changes(request.proposal, cache)?
+    let expected: Map<str, str> = Map.new()
+    expected.insert(request.proposal.map.clone(), request.proposal.version.clone())
+    expected.insert(scene_id(request.proposal.map), request.proposal.sceneVersion.clone())
+    for put in after {
+        let old = cache.get_view(put.id) ?? contract.Row { id: put.id.clone() }
+        dependencies(mut expected, cache, old.to_owned())?
+        dependencies(mut expected, cache, contract.Row { id: put.id.clone(), body: put.body.clone() })?
+        expected.insert(put.id.clone(), old.version.clone())
+    }
+    let edit = contract.Edit {
+        campaign: request.campaign,
+        epoch: request.epoch,
+        key: request.key,
+        actor: request.actor,
+        expected,
+        rows: after,
+    }
+    guard(cache, edit)?
+    edit
+}
+
 pub fn retire(mut plans: Plans, params: str) {
     let .Ok(r) = try std.json.decode<Apply>(params) else { return }
     let .Some(p) = plans.active.get_view(r.id) else { return }

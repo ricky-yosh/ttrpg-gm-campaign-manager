@@ -37,6 +37,39 @@ priv fn propose(mut plans: Plans, cache: Map<str, contract.Row>, r: Proposal) ->
     decode<Offer>(dispatch(mut plans, author(), "map.propose", std.json.encode(r), cache, 10)?)?
 }
 
+test "direct owner draw validates a bounded set of manual scene strokes" {
+    let cache: Map<str, contract.Row> = Map.new()
+    cache.insert("map:m", contract.Row { id: "map:m", version: "1", body: r#"{"width":64,"height":64}"# })
+    let proposal = Proposal {
+        map: "map:m", version: "1", sceneVersion: "0",
+        operations: [std.json.decode<Map<str, std.json.Value>>(r#"{"road":{"kind":"node","id":"north","node":{"site":{"x":24,"y":8},"visible":true}}}"#)?],
+    }
+    let repeated = proposal.operations[0].clone()
+    let request = Draw { campaign: "c", epoch: "e", key: "stroke-1", proposal: proposal.clone() }
+    assert (try draw(author(), std.json.encode(request), cache)).is_err()
+    let edit = draw(gm(), std.json.encode(request), cache)?
+    assert edit.key == "stroke-1" && edit.actor == "human"
+    assert edit.expected.get("map:m")? == "1" && edit.expected.get("scene:m")? == "0"
+    assert edit.rows.len() == 1 && edit.rows[0].id == "scene:m"
+    let agentRequest = request.clone()
+    agentRequest.actor = "agent"
+    assert (try draw(gm(), std.json.encode(agentRequest), cache)).is_err()
+    let unsupported = Draw {
+        campaign: "c", epoch: "e", key: "stroke-2",
+        proposal: Proposal {
+            map: "map:m", version: "1", sceneVersion: "0",
+            operations: [std.json.decode<Map<str, std.json.Value>>(r#"{"removeForest":"woods"}"#)?],
+        },
+    }
+    assert (try draw(gm(), std.json.encode(unsupported), cache)).is_err()
+    let bulk = Draw {
+        campaign: "c", epoch: "e", key: "stroke-3",
+        proposal: Proposal { map: "map:m", version: "1", sceneVersion: "0", operations: [] },
+    }
+    for _ in 0..65 { bulk.proposal.operations.push(repeated.clone()) }
+    assert (try draw(gm(), std.json.encode(bulk), cache)).is_err()
+}
+
 test "only the attached GM may apply the reviewed comparison exactly once" {
     let plans = Plans {}
     let cache = town()

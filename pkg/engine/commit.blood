@@ -43,6 +43,9 @@ priv fn prepare(owner: Owner, session: wire.Session, method: str, raw: str, nowM
     if method == "map.apply" {
         return Mutation { edit: structure.apply(owner.plans, ctx, raw, rows, nowMs)?, structural: true }
     }
+    if method == "map.draw" {
+        return Mutation { edit: structure.draw(ctx, raw, rows)?, structural: true }
+    }
     if painting(method) { return terrain_mutation(owner, session, method, raw)? }
     let edit = match method {
         _ if maps.art_method(method) => prepare_art(session, method, raw, rows)?,

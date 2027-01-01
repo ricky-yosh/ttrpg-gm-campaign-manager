@@ -30,7 +30,7 @@ priv fn authorize(method: str, control: bool, grants: Vec<str>) fails { contract
     if control && method == "proposal.receipt" { return }
     if method.starts_with("access.") || method == "record.eligibility" ||
         method.starts_with("presenter.") || method.starts_with("puzzle.") || method == "history.clearUndo" ||
-        method == "history.clearActivity" || method == "map.apply" ||
+        method == "history.clearActivity" || method == "map.apply" || method == "map.draw" ||
         method == "map.offers" || method == "map.review" || method == "media.collect" || method == "art.eligibility" {
         if !control { fail problem("access.denied") }
         return

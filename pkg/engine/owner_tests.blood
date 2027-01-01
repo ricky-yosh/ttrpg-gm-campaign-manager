@@ -149,3 +149,51 @@ test "backup preserves media, tombstones and retry keys while restore starts a n
         }
     }
 }
+
+test "map.draw commits validated strokes only through the bound human GM and rolls back atomically" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-map-draw-")?
+        defer tmp.close()?
+        let path = tmp.join("drawing.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let local = test_client(owner)
+        let map = maps.MapRecord { name: "Drawing", width: 64, height: 64 }
+        let _ = submit(mut owner, local, test_edit(local, "seed-map", [
+            contract.Put { id: "map:m", body: std.json.encode(map) },
+        ]))?
+        let gm = local.clone()
+        gm.id = 90
+        gm.role = "gm"
+        gm.caller = "gm-90"
+        gm.capabilities = ["gm.control"]
+        connected(mut owner, gm)?
+        let data = local.clone()
+        data.id = 91
+        data.role = "gm-data"
+        data.caller = gm.caller.clone()
+        connected(mut owner, data)?
+        let request = std.json.encode(structure.Draw {
+            campaign: campaign(owner), epoch: epoch(owner), key: "stroke-1",
+            proposal: structure.Proposal {
+                map: "map:m", version: "1", sceneVersion: "0",
+                operations: [std.json.decode<Map<str, std.json.Value>>(
+                    r#"{"road":{"kind":"node","id":"north","node":{"site":{"x":24,"y":8},"visible":true}}}"#
+                )?],
+            },
+        })
+        let rejected = try route(mut owner, local, "map.draw", request, 1) { _ => .None }
+        assert rejected.is_err()
+        let failed = try route(mut owner, gm, "map.draw", request, 1) { key =>
+            if key == "stroke-1" { .Some(contract.Problem { kind: "storage.write_failed" }) } else { .None }
+        }
+        assert failed.is_err() && revision(owner) == 1 && !owner.state.rows.contains("scene:m")
+        let receipt = decode<contract.Receipt>(route(mut owner, gm, "map.draw", request, 2) { _ => .None }?)?
+        assert receipt.revision == "2" && receipt.undoable
+        assert owner.state.rows.contains("scene:m") && owner.state.journal.len() == 2
+        assert history.operation(owner.stack, "stroke-1") == "map.draw"
+    }
+}

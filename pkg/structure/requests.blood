@@ -128,6 +128,16 @@ pub struct Apply {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
+pub struct Draw {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "human",
+    pub proposal: Proposal,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
 pub struct Offer {
     pub id: str,
     pub version: str,
