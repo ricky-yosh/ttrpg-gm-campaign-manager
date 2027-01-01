@@ -45,6 +45,14 @@ priv fn compare_groups(old: structure.Scene, next: structure.Scene, mut lines: V
 
 priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Vec<str>) {
     compare_groups(old, next, mut lines)
+    changed(old.landforms, next.landforms, "landscape", mut lines)
+    for form in next.landforms.values_view() {
+        if old.landforms.get_view(form.id) is .Some(previous) && std.json.encode(previous) == std.json.encode(form) { continue }
+        let audience = if form.visible { "eligible for players" } else { "private" }
+        let shape = if form.width > 0 { "river · ${form.width}px" } else { "region" }
+        lines.push("${form.id} · ${form.material} $shape · ${form.points.len()} points · $audience")
+    }
+    for id in structure.water_conflicts(next) { lines.push("Locked scenery overlaps water · $id") }
     changed(old.stamps, next.stamps, "illustration", mut lines)
     for stamp in next.stamps.values_view() {
         if old.stamps.get_view(stamp.id) is .Some(previous) && std.json.encode(previous) == std.json.encode(stamp) { continue }

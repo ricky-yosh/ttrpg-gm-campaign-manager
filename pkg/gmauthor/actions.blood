@@ -84,9 +84,34 @@ priv fn rpc(mut s: State, c: client.State, ctx: gmview.Context, msg: Msg) -> gmv
     }
 }
 
+priv fn restore_boundary(mut s: State, c: client.State) fails { contract.Problem } {
+    let id = text(s.draft, "Boundary owner")
+    let scene = working_scene(s, c)?
+    s.draft.points.clear()
+    if text(s.draft, "Boundary kind") == "Forest" {
+        if scene.forests.get_view(id) is .Some(plot) {
+            fill(mut s.draft, "Seed", "${plot.seed}")
+            fill(mut s.draft, "Density", "${plot.density}")
+            fill(mut s.draft, "Forest preset", plot.preset.clone())
+            fill(mut s.draft, "Tree size", "${plot.treeSize}")
+            fill(mut s.draft, "Variation", "${plot.variation}")
+            fill(mut s.draft, "Public", if plot.visible { "yes" } else { "no" })
+            for point in plot.points { s.draft.points.push(maps.Point { x: point.x, y: point.y }) }
+        }
+    } else if scene.landforms.get_view(id) is .Some(form) {
+        fill(mut s.draft, "Boundary kind", if form.width > 0 { "River" } else { "Landform" })
+        fill(mut s.draft, "Boundary material", form.material.clone())
+        fill(mut s.draft, "Width", "${form.width}")
+        fill(mut s.draft, "Public", if form.visible { "yes" } else { "no" })
+        for point in form.points { s.draft.points.push(maps.Point { x: point.x, y: point.y }) }
+    }
+    if s.draft.points.is_empty() { s.draft.tool = "" }
+}
+
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
     refresh(mut s, c, ctx)
     s.notice = ""
+    let forestBoundary = msg is .EditForestBoundary(_)
     match msg {
         .Page(name) => {
             if name != "Review" { s.review = .None }
@@ -105,6 +130,13 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
             if name == "Roadside homes" { fill(mut s.draft, "Street", "homes-${s.sceneVersion}-${s.draft.serial}") }
             if name == "Forest" { fill(mut s.draft, "Forest", "wood-${s.sceneVersion}-${s.draft.serial}") }
+            if name == "River" || name == "Lake" || name == "Coast" || name == "Terrain" {
+                let prefix = if name == "River" { "river" } else if name == "Lake" { "lake" } else if name == "Coast" { "coast" } else { "terrain" }
+                fill(mut s.draft, "Landform", "$prefix-${s.sceneVersion}-${s.draft.serial}")
+                fill(mut s.draft, "Material", if name == "River" { "deep" } else if name == "Lake" || name == "Coast" { "shallow" } else { "grass" })
+                fill(mut s.draft, "Width", "24")
+                if name == "Coast" { fill(mut s.draft, "Sea edge", "south") }
+            }
             if name == "Atmosphere" && s.scene is .Some(scene) { fill(mut s.draft, "Weather", scene.atmosphere.clone()) }
             s.pieceStart = 0
             if name != "Visibility" { fill(mut s.draft, "Public", "no") }
@@ -125,7 +157,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
         }
         .Sprite(sprite) => {
-            if sprite < 1 || sprite > 48 { fail invalid() }
+            if sprite < 1 || sprite > 64 { fail invalid() }
             s.draft.page = "Sites"
             s.draft.tool = "Illustration"
             s.selectedSprite = sprite
@@ -141,7 +173,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.points.clear()
         }
         .ClearForest(id) => {
-            let .Some(scene) = s.scene else { fail stale() }
+            let scene = working_scene(s, c)?
             if !scene.forests.contains(id) { fail stale() }
             s.draft.page = "Sites"
             s.draft.tool = "Clear trees"
@@ -174,6 +206,21 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.selectedStamp = ""
             s.notice = "Illustration removal added to private draft"
         }
+        .Bridge(index) => {
+            let scene = working_scene(s, c)?
+            let .Some(row) = s.current else { fail stale() }
+            let map = decode<maps.MapRecord>(row.body)?
+            let suggestions = structure.bridge_suggestions(scene, map.width, map.height)?
+            if index >= suggestions.len() { fail stale() }
+            let stamp = suggestions[index].clone()
+            if scene.stamps.contains(stamp.id) { fail stale() }
+            stamp.visible = false
+            s.draft.page = "Sites"
+            s.draft.tool = "Illustration"
+            s.selectedSprite = stamp.sprite
+            queue_illustration(mut s, stamp)?
+            s.selectedStamp = stamp.id
+        }
         .Choose { id, value } => {
             fill(mut s.draft, id, value)
             if id == "Swap" {
@@ -196,7 +243,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             else if s.pieceStart >= 6 { s.pieceStart -= 6 }
         }
         .EditForest(id) => {
-            let .Some(scene) = s.scene else { fail stale() }
+            let scene = working_scene(s, c)?
             let .Some(plot) = scene.forests.get_view(id) else { fail stale() }
             s.draft.tool = "Forest"
             fill(mut s.draft, "Forest", id.clone())
@@ -210,13 +257,45 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             for p in plot.points { s.draft.points.push(maps.Point { x: p.x, y: p.y }) }
             record_base(mut s)
         }
+        .EditForestBoundary(id) | .EditLandform(id) => {
+            s.draft.page = "Sites"
+            s.draft.tool = "Edit boundary"
+            fill(mut s.draft, "Boundary kind", if forestBoundary { "Forest" } else { "Landform" })
+            fill(mut s.draft, "Boundary owner", id)
+            restore_boundary(mut s, c)?
+            record_base(mut s)
+        }
+        .RemoveLandform(id) => {
+            let scene = working_scene(s, c)?
+            if !scene.landforms.contains(id) { fail stale() }
+            s.draft.tool = "Remove landform"
+            fill(mut s.draft, "Landform", id)
+            s.draft.points.clear()
+        }
+        .RemoveForest(id) => {
+            let scene = working_scene(s, c)?
+            if !scene.forests.contains(id) { fail stale() }
+            s.draft.tool = "Remove forest"
+            fill(mut s.draft, "Forest", id)
+            s.draft.points.clear()
+        }
         .Scenery(action) => scenery_action(mut s, c, action)?,
         .RestoreScenery { owner, slot } => restore_scenery(mut s, c, owner, slot)?,
         .Pick { group, part } => pick(mut s, group, part)?
-        .Queue => queue(mut s)?
+        .Queue => {
+            let tool = s.draft.tool.clone()
+            if tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || tool == "Edit boundary" {
+                let candidate = s.clone()
+                queue(mut candidate)?
+                let _ = working_scene(candidate, c)?
+                candidate.draft.tool = ""
+                s.draft = move candidate.draft
+            } else { queue(mut s)? }
+        }
         .Drop => {
             let _ = s.draft.steps.pop() ?? fail invalid()
             s.scenery.clear()
+            if s.draft.tool == "Edit boundary" { restore_boundary(mut s, c)? }
             s.draft.serial += 1
             if s.draft.steps.is_empty() { s.draft.baseMap = "" }
         }

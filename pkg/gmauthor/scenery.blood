@@ -48,7 +48,7 @@ priv fn scenery_stroke(mut s: State, c: client.State, first: maps.Point, last: m
 }
 
 priv fn scenery_action(mut s: State, c: client.State, action: str) fails { contract.Problem } {
-    if s.draft.tool != "Select scenery" { fail invalid() }
+    if s.draft.tool != "Select scenery" && !(action == "snap" && s.draft.tool == "Edit boundary") { fail invalid() }
     if action == "multiple" { s.multiple = !s.multiple; s.scenery.clear(); return }
     if action == "snap" { s.snapScenery = !s.snapScenery; return }
     if action == "clear" { s.scenery.clear(); return }

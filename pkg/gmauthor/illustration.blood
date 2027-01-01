@@ -65,7 +65,7 @@ priv fn illustration_palette<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, s
         }
     }
     caption(mut v, t, "Choose art, then place it on the map")
-    for sprite in 1..49 {
+    for sprite in 1..65 {
         let name = structure.sprite_name(sprite)
         if !std.text.lower(name).contains(query) { continue }
         let row = v.open_row("sprite-$sprite", ui.Box { w: .Fill, align: .Center, gap: gmstyle.space(.Tight) })

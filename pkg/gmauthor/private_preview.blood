@@ -1,17 +1,37 @@
 namespace gmauthor;
 
-priv fn sketch(s: State, c: client.State) -> Vec<structure.Part> fails { contract.Problem } {
+priv fn queued_proposal(s: State) -> structure.Proposal {
     let request = structure.Proposal {
         map: s.map.clone(), version: map_version(s), sceneVersion: s.sceneVersion.clone(), operations: [],
     }
     for step in s.draft.steps {
         for op in step.actions { request.operations.push(op.clone()) }
     }
-    if !s.draft.points.is_empty() && (s.draft.tool == "Curve road" || s.draft.tool == "Forest" || s.draft.tool == "Draw road") {
+    request
+}
+
+priv fn working_scene(s: State, c: client.State) -> structure.Scene fails { contract.Problem } {
+    if behind(s) || !client.ready(c) { fail stale() }
+    if !s.draft.steps.is_empty() { return structure.draft_scene(queued_proposal(s), c.cache.rows)? }
+    s.scene.clone() ?? structure.Scene { map: s.map.clone() }
+}
+
+priv fn sketch(s: State, c: client.State) -> Vec<structure.Part> fails { contract.Problem } {
+    let request = queued_proposal(s)
+    if !s.draft.points.is_empty() && (s.draft.tool == "Curve road" || s.draft.tool == "Forest" || s.draft.tool == "Draw road" || s.draft.tool == "River" || s.draft.tool == "Lake" || s.draft.tool == "Coast" || s.draft.tool == "Terrain") {
         let step = make_step(s)?
         for op in step.actions { request.operations.push(op.clone()) }
     }
     structure.draft_parts(request, c.cache.rows)?
+}
+
+pub fn boundary_handles(s: State) -> Vec<maps.Point> {
+    if s.draft.tool != "Edit boundary" { return [] }
+    s.draft.points.clone()
+}
+
+pub fn boundary_closed(s: State) -> bool {
+    s.draft.tool == "Edit boundary" && text(s.draft, "Boundary kind") != "River"
 }
 
 pub fn canvas_preview(s: State, c: client.State) -> Option<Vec<structure.Part>> {
@@ -27,11 +47,11 @@ pub fn canvas_preview_with_stroke(s: State, c: client.State, ctx: gmview.Context
 }
 
 pub fn drag_preview(s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) ->
-    (Option<Vec<structure.Part>>, Vec<structure.Part>) {
-    if points.is_empty() { return (canvas_preview(s, c), selected_scenery(s)) }
+    (Option<Vec<structure.Part>>, Vec<structure.Part>, Vec<maps.Point>) {
+    if points.is_empty() { return (canvas_preview(s, c), selected_scenery(s), boundary_handles(s)) }
     let temporary = s.clone()
     let _ = stroke(mut temporary, c, ctx, points) catch {
-        contract.Problem { .. } => return (canvas_preview(s, c), selected_scenery(s))
+        contract.Problem { .. } => return (canvas_preview(s, c), selected_scenery(s), boundary_handles(s))
     }
-    (canvas_preview(temporary, c), selected_scenery(temporary))
+    (canvas_preview(temporary, c), selected_scenery(temporary), boundary_handles(temporary))
 }

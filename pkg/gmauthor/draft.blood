@@ -211,6 +211,46 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
             for point in d.points { plot.points.push(roads.Point { x: point.x, y: point.y }) }
             append(mut step, "forest", plot)?
         }
+        "River" | "Lake" | "Coast" | "Terrain" | "Edit boundary" => {
+            let kind = if d.tool == "Edit boundary" { text(d, "Boundary kind") } else { d.tool.clone() }
+            let id = if d.tool == "Edit boundary" { required(d, "Boundary owner")? } else { required(d, "Landform")? }
+            if kind == "Forest" {
+                let forest = structure.Forest {
+                    id: id.clone(), seed: number(d, "Seed")?, density: number(d, "Density")?,
+                    preset: text(d, "Forest preset"), treeSize: number(d, "Tree size")?, variation: number(d, "Variation")?,
+                    visible: yes(d, "Public"), points: [],
+                }
+                if d.points.len() < 3 { fail invalid() }
+                for point in d.points { forest.points.push(roads.Point { x: point.x, y: point.y }) }
+                append(mut step, "forest", forest)?
+                step.label.push("  $id")
+                return step
+            }
+            let material = if d.tool == "Edit boundary" { text(d, "Boundary material") } else { text(d, "Material") }
+            let width = if kind == "River" { number(d, "Width")? } else { 0 }
+            if d.points.len() < 2 { fail invalid() }
+            let captured = if kind == "River" && d.tool != "Edit boundary" { curve_points(d.points)? } else { d.points.clone() }
+            let points: Vec<roads.Point> = []
+            for point in captured { points.push(roads.Point { x: point.x, y: point.y }) }
+            if d.tool == "Coast" && s.current is .Some(row) {
+                let map = decode<maps.MapRecord>(row.body)?
+                let start = points[0]
+                let end = points[points.len() - 1]
+                let edge = text(d, "Sea edge")
+                for p in [end, start] {
+                    let corner = match edge {
+                        "north" => roads.Point { x: p.x, y: 0 }
+                        "south" => roads.Point { x: p.x, y: map.height - 1 }
+                        "east" => roads.Point { x: map.width - 1, y: p.y }
+                        "west" => roads.Point { x: 0, y: p.y }
+                        _ => fail invalid()
+                    }
+                    if corner != points[points.len() - 1] && corner != start { points.push(corner) }
+                }
+            }
+            let form = structure.Landform { id: id.clone(), material, points, width, visible: yes(d, "Public") }
+            append(mut step, "landform", form)?
+        }
         "Clear trees" => {
             let clearing = structure.Clearing { forest: required(d, "Forest")?, radius: number(d, "Radius")?, points: [] }
             if d.points.is_empty() || clearing.radius == 0 || clearing.radius > 128 { fail invalid() }
@@ -218,6 +258,7 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
             append(mut step, "clearTrees", clearing)?
         }
         "Remove forest" => append(mut step, "removeForest", required(d, "Forest")?)?
+        "Remove landform" => append(mut step, "removeLandform", required(d, "Landform")?)?
         "Atmosphere" => append(mut step, "atmosphere", required(d, "Weather")?)?
         "Roadside homes" => append(mut step, "street", structure.Street {
             id: required(d, "Street")?, run: required(d, "Run")?, spacing: number(d, "Spacing")?, side: required(d, "Side")?,

@@ -86,6 +86,42 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         queue(mut s)?
         return
     }
+    if tool == "Edit boundary" {
+        let handles = s.draft.points.clone()
+        if handles.len() < 2 { fail stale() }
+        let chosen: Option<u64> = .None
+        let distance = 65u64
+        for index in 0..handles.len() {
+            let handle = handles[index]
+            let dx = handle.x.to_i64() - first.x.to_i64()
+            let dy = handle.y.to_i64() - first.y.to_i64()
+            let squared = (dx * dx + dy * dy).to_u64()
+            if squared < distance { chosen = .Some(index); distance = squared }
+        }
+        let .Some(index) = chosen else {
+            s.notice = "Start on a boundary point to move it."
+            return
+        }
+        if first == last { return }
+        if s.snapScenery {
+            let .Some(row) = s.current else { fail stale() }
+            let map = decode<maps.MapRecord>(row.body)?
+            last.x = std.num.min(map.width - 1, ((last.x + 2) / 4) * 4)
+            last.y = std.num.min(map.height - 1, ((last.y + 2) / 4) * 4)
+        }
+        if last == handles[index] { return }
+        let candidate = s.clone()
+        candidate.draft.points[index] = last
+        let audience = text(s.draft, "Public")
+        queue(mut candidate)?
+        let _ = working_scene(candidate, c)?
+        candidate.draft.points = handles
+        candidate.draft.points[index] = last
+        fill(mut candidate.draft, "Public", audience)
+        s.draft = move candidate.draft
+        s.notice = "Boundary point moved in the private draft"
+        return
+    }
     if tool == "Move junction" && first != last {
         let .Some(scene) = s.scene else { fail stale() }
         let closest = ""
@@ -115,12 +151,13 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         place_art(mut s, first, last)?
         return
     }
-    if tool == "Forest" && points.len() == 2 {
+    if (tool == "Forest" || tool == "Terrain" || tool == "Lake") && points.len() == 2 {
         if first.x == last.x || first.y == last.y { fail invalid() }
         s.draft.points = [first, maps.Point { x: last.x, y: first.y }, last, maps.Point { x: first.x, y: last.y }]
-    } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" {
+    } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" {
         if points.len() < 2 { fail invalid() }
         s.draft.points = points.clone()
+        if (tool == "Lake" || tool == "Terrain" || tool == "Coast") && first == last { let _ = s.draft.points.pop() ?? fail invalid() }
     } else {
         let area = tool == "Patch scan" || tool == "New building" || tool == "Flat stamp" ||
             tool == "Set plot" || tool == "Keep clear" || tool == "Add part"

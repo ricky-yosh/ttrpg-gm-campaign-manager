@@ -437,7 +437,7 @@ test "staged maps shade revealed art before opaque fog covers hidden pixels" {
 
 test "every palette illustration has visible content and a transparent background" {
     let names: Set<str> = Set.new()
-    for id in 1..49 {
+    for id in 1..65 {
         let name = structure.sprite_name(id)
         assert !name.is_empty() && names.insert(name)
         let bytes = std.text.from_hex(structure.sprite_rgba(id))?

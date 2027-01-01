@@ -84,6 +84,10 @@ pub enum Msg {
     Lower
     Pieces(bool)
     EditForest(str)
+    EditForestBoundary(str)
+    EditLandform(str)
+    RemoveForest(str)
+    RemoveLandform(str)
     Pick { pub group: str, pub part: str }
     Queue
     Drop
@@ -110,6 +114,7 @@ pub enum Msg {
     ClearForest(str)
     ResizeStamp(bool)
     DeleteStamp
+    Bridge(u64)
 }
 
 pub fn open() -> State { State {} }

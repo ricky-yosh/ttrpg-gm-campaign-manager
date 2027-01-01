@@ -13,3 +13,11 @@ pub fn draft_parts(request: Proposal, cache: Map<str, contract.Row>) -> Vec<Part
     }
     fail invalid()
 }
+
+pub fn draft_scene(request: Proposal, cache: Map<str, contract.Row>) -> Scene fails { contract.Problem } {
+    let id = scene_id(request.map)
+    for put in changes(request, cache)? {
+        if put.id == id { return decode<Scene>(put.body)? }
+    }
+    scene_for(cache, request.map)?
+}
