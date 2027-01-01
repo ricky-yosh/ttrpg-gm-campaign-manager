@@ -71,3 +71,31 @@ test "curve road rejects captures outside the stroke bounds" {
     assert (try curve_points(too_many)).is_err()
     assert (try curve_points([maps.Point { x: 0, y: 0 }, maps.Point { x: 1048576, y: 0 }])).is_err()
 }
+
+test "one captured road can populate a private settlement without a preexisting brush" {
+    let c = road_client()?
+    let _ = c.cache.rows.remove("scene:m")
+    let s = open()
+    let plans = structure.Plans {}
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Curve road"))?
+    fill(mut s.draft, "Homes", "both")
+    let id = required(s.draft, "Run")?
+    stroke(mut s, c, road_context(), [
+        maps.Point { x: 12, y: 40 }, maps.Point { x: 72, y: 50 }, maps.Point { x: 136, y: 40 },
+    ])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let offer = road_offer(mut plans, mut s, mut c)?
+    let review = road_review(mut plans, mut s, mut c, offer)?
+    assert !c.cache.rows.contains("scene:m")
+    let found = false
+    for put in review.after {
+        if put.id != "scene:m" { continue }
+        let scene = decode<structure.Scene>(put.body)?
+        assert scene.roads.runs.contains(id)
+        assert scene.groups.len() > 1 && scene.frontages.contains("homes-$id")
+        for home in scene.groups.values_view() { assert home.visible.is_empty() }
+        found = true
+    }
+    assert found
+}

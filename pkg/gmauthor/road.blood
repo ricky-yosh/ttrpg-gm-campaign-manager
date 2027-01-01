@@ -11,6 +11,15 @@ priv fn location(d: Draft) -> roads.Point fails { contract.Problem } {
 priv fn line(mut step: Step, d: Draft, id: str) -> Vec<str> fails { contract.Problem } {
     if d.points.is_empty() { return values(d, "Nodes") }
     let points = if d.tool == "Curve road" { curve_points(d.points)? } else { d.points.clone() }
+    if d.tool == "Curve road" {
+        let reserved = step.actions.len() + (if text(d, "Homes") == "none" { 1 } else { 2 })
+        if points.len() + reserved > 64 {
+            let samples: Vec<maps.Point> = []
+            let count = 64 - reserved
+            for index in 0..count { samples.push(points[index * (points.len() - 1) / (count - 1)]) }
+            points = move samples
+        }
+    }
     let first = text(d, "Start node").trim()
     let last = text(d, "End node").trim()
     if d.tool == "Reroute" && (first.is_empty() || last.is_empty()) { fail invalid() }
@@ -33,6 +42,10 @@ priv fn line(mut step: Step, d: Draft, id: str) -> Vec<str> fails { contract.Pro
 priv fn road_step(mut step: Step, d: Draft) fails { contract.Problem } {
     let brush = text(d, "Brush").trim()
     let run = text(d, "Run").trim()
+    if d.tool == "Curve road" && brush.is_empty() {
+        brush = "path-$run"
+        append(mut step, "road", roads.Op { kind: "brush", id: brush.clone(), recipe: .Some(roads.Brush {}) })?
+    }
     let visible = yes(d, "Public")
     let op = match d.tool {
         "New brush" => roads.Op {
@@ -97,4 +110,9 @@ priv fn road_step(mut step: Step, d: Draft) fails { contract.Problem } {
     if op.id.is_empty() { fail invalid() }
     step.label.push("  ${op.id}")
     append(mut step, "road", op)?
+    if d.tool == "Curve road" && text(d, "Homes") != "none" {
+        append(mut step, "street", structure.Street {
+            id: "homes-$run", run: run.clone(), spacing: 16, side: required(d, "Homes")?,
+        })?
+    }
 }

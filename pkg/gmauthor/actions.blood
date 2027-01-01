@@ -96,6 +96,13 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .Tool(name) => {
             s.draft.tool = name.clone()
+            if name == "Curve road" {
+                for field in ["Brush", "Nodes", "Start node", "End node"] { fill(mut s.draft, field, "") }
+                for field in ["Passage", "Supported", "Locked", "Order", "Level"] { fill(mut s.draft, field, default_text(field)) }
+                fill(mut s.draft, "Run", "road-${s.sceneVersion}-${s.draft.serial}")
+            }
+            if name == "Roadside homes" { fill(mut s.draft, "Street", "homes-${s.sceneVersion}-${s.draft.serial}") }
+            if name == "Forest" { fill(mut s.draft, "Forest", "wood-${s.sceneVersion}-${s.draft.serial}") }
             if name == "Atmosphere" && s.scene is .Some(scene) { fill(mut s.draft, "Weather", scene.atmosphere.clone()) }
             s.pieceStart = 0
             if name != "Visibility" { fill(mut s.draft, "Public", "no") }
