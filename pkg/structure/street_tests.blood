@@ -94,6 +94,23 @@ test "street placements avoid private and visible water" {
     }
 }
 
+test "street placements avoid steep relief and can use a marked pass" {
+    let scene = street_scene()
+    scene.landforms.insert("cliff", Landform {
+        id: "cliff", material: "stone", relief: "cliff", elevation: 8,
+        points: [roads.Point { x: 20, y: 8 }, roads.Point { x: 32, y: 8 }, roads.Point { x: 32, y: 32 }, roads.Point { x: 20, y: 32 }],
+    })
+    let dim = Dimensions { width: 100, height: 60 }
+    let candidate = Rect { x: 22, y: 8, width: 8, height: 8 }
+    let roadParts = roads.parts(scene.roads)?
+    assert !street_candidate_clear(scene, dim, roadParts, candidate, [])
+    scene.landforms.insert("pass", Landform {
+        id: "pass", material: "stone", relief: "pass", elevation: 3,
+        points: [roads.Point { x: 20, y: 8 }, roads.Point { x: 32, y: 8 }, roads.Point { x: 32, y: 32 }, roads.Point { x: 20, y: 32 }],
+    })
+    assert street_candidate_clear(scene, dim, roadParts, candidate, [])
+}
+
 test "diagonal road housing stays clear of the road and inside map bounds" {
     let scene = Scene { map: "map:diagonal" }
     scene.roads.nodes.insert("start", roads.Node { site: roads.Point { x: 20, y: 20 } })

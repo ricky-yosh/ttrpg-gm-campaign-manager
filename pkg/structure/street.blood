@@ -166,9 +166,16 @@ priv fn street_candidate_clear(scene: Scene, dim: Dimensions, roadParts: Vec<roa
     for part in roadParts {
         if street_overlap(candidate, Rect { x: part.x, y: part.y, width: part.width, height: part.height }) { return false }
     }
+    let in_pass = false
+    for id in scene.landforms.keys_view() {
+        let .Some(form) = scene.landforms.get_view(id) else { continue }
+        if form.relief == "pass" && land_intersects(form, candidate) { in_pass = true }
+    }
     for id in scene.landforms.keys_view() {
         let .Some(form) = scene.landforms.get_view(id) else { continue }
         if is_water(form) && land_intersects(form, candidate) { return false }
+        if (form.relief == "cliff" || form.relief == "mountain" && form.elevation >= 6 || form.relief == "slope" && form.elevation >= 7) &&
+            land_intersects(form, candidate) && !in_pass { return false }
     }
     true
 }

@@ -31,7 +31,7 @@ priv fn frontage_road_snapshot(scene: Scene, street: Street) -> str fails { cont
     landformIds.sort()
     for id in landformIds {
         let .Some(form) = scene.landforms.get_view(id) else { continue }
-        if is_water(form) { snapshot.push(std.json.encode(form)) }
+        if is_water(form) || !form.relief.is_empty() { snapshot.push(std.json.encode(form)) }
     }
     for stamp in scene.stamps.values_view() {
         if stamp.sprite >= 17 && stamp.sprite <= 32 { snapshot.push(std.json.encode(stamp)) }

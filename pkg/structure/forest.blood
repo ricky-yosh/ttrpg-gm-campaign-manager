@@ -396,6 +396,19 @@ priv fn forest_water_contact(rect: ForestRect, landforms: Map<str, Landform>) ->
     (in_water, riparian)
 }
 
+priv fn forest_relief_effect(rect: ForestRect, landforms: Map<str, Landform>) -> (bool, u64) {
+    let blocked = false
+    let density = 100
+    let bounds = Rect { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    for id in landforms.keys_view() {
+        let .Some(form) = landforms.get_view(id) else { continue }
+        if form.relief.is_empty() || !land_intersects(form, bounds) { continue }
+        if form.relief == "cliff" || form.relief == "mountain" && form.elevation >= 7 { blocked = true }
+        if form.relief == "mountain" { density = std.num.min(density, 100 - form.elevation * 10) }
+    }
+    (blocked, density)
+}
+
 priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSpatialIndex, landforms: Map<str, Landform>, mut candidates: u64, mut checks: u64) -> Vec<Part> fails { contract.Problem } {
     forest_validate(forest, width, height)?
     let min_x = width
@@ -423,12 +436,13 @@ priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSp
             let x = column * FOREST_CELL_SPACING + rng.below(FOREST_CELL_SPACING)
             let y = row * FOREST_CELL_SPACING + rng.below(FOREST_CELL_SPACING)
             let (in_water, riparian) = forest_water_contact(forest_tree_rect(x, y, std.num.min(256, base_size + 1)), landforms)
+            let (in_relief, relief_density) = forest_relief_effect(forest_tree_rect(x, y, std.num.min(256, base_size + 1)), landforms)
             let locked = false
             if forest.overrides.get_view(slot) is .Some(override) { locked = override.locked }
-            if in_water && !locked { continue }
+            if (in_water || in_relief) && !locked { continue }
             let size = if riparian { std.num.min(256, base_size + 1) } else { base_size }
             let tree = forest_tree_rect(x, y, size)
-            let density = std.num.min(100, forest.density * forest_cluster(forest, column, row) / 100 + if riparian { 8 } else { 0 })
+            let density = std.num.min(100, forest.density * forest_cluster(forest, column, row) / 100 + if riparian { 8 } else { 0 }) * relief_density / 100
             let .Some(override) = forest.overrides.get_view(slot) else {
                 if !forest_canopy_inside(forest.points, x, y, size) ||
                     rng.below(100) >= density { continue }
