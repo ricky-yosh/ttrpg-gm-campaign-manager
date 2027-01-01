@@ -152,7 +152,7 @@ test "author preview and released gesture use the same spatially sampled path" {
     assert preview == released && released.len() == 32
     assert released[0] == maps.Point { x: 0, y: 2 }
     assert released[released.len() - 1] == maps.Point { x: 47, y: 19 }
-    assert released[released.len() / 2].x >= 23 && released[released.len() / 2].x <= 25
+    assert released.contains(maps.Point { x: 24, y: 18 })
 }
 
 test "road snap feedback renders explicit junction markers" {

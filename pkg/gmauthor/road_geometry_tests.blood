@@ -67,7 +67,7 @@ test "dense road preview and released geometry use the same bounded path" {
     stroke(mut s, c, road_context(), captured.clone())?
     assert s.draft.points == sampled && sampled.len() == 32
     assert sampled[0] == captured[0] && sampled[sampled.len() - 1] == captured[captured.len() - 1]
-    let preview = canvas_preview_with_stroke(open(), c, road_context(), captured)
+    let preview = canvas_preview_with_stroke(s, c, road_context(), captured)
     assert preview.is_some()
 }
 
