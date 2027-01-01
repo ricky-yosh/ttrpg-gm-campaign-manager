@@ -113,7 +113,7 @@ priv fn gate_image() -> J {
 }
 priv fn gate_scene() -> J {
     let grid = hidden().s("name","Gate").n("width",4).n("height",4).s("image",gate_image().text("digest"))
-        .put("publicImage",flag(false)).n("originX",0).n("originY",0).n("gridSize",2).put("snap",flag(false))
+        .put("publicImage",flag(false)).n("originX",0).n("originY",0).n("gridSize",2).put("distancePerGrid",json("0.0")).s("distanceUnit","").put("snap",flag(false))
         .n("fogWidth",4).n("fogHeight",4).s("publicLabel","").s("publicDescription","")
     let marker = hidden().s("map","map:gate").n("x",1).n("y",1).s("label","")
         .s("publicLabel","").s("publicDescription","").put("hidden",flag(true))
