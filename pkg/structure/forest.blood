@@ -8,6 +8,15 @@ pub struct Forest {
     pub seed: u64,
     pub density: u64,
     pub visible: bool = false,
+    pub clearings: Vec<Clearing> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Clearing {
+    pub forest: str,
+    pub points: Vec<roads.Point>,
+    pub radius: u64,
 }
 
 priv const FOREST_MAX_AXIS: u64 = 1048576
@@ -19,6 +28,8 @@ priv const FOREST_MAX_BIN_REFERENCES: u64 = 262144
 priv const FOREST_BIN_SIZE: u64 = 32
 priv const FOREST_CELL_SPACING: u64 = 12
 priv const FOREST_TREE_CLEARANCE: u64 = 2
+priv const FOREST_MAX_CLEARINGS: u64 = 256
+priv const FOREST_MAX_CLEARING_POINTS: u64 = 256
 
 @derive(Copy)
 priv struct ForestRect {
@@ -136,6 +147,90 @@ priv fn forest_validate(forest: Forest, width: u64, height: u64) fails { contrac
         previous = i
     }
     if area == 0 { fail invalid() }
+    if forest.clearings.len() > FOREST_MAX_CLEARINGS { fail excess() }
+    let tracePoints: u64 = 0
+    for clearing in forest.clearings {
+        forest_validate_clearing(clearing, forest.id, width, height)?
+        tracePoints += clearing.points.len()
+        if tracePoints > 512 { fail excess() }
+    }
+}
+
+priv fn forest_validate_clearing(clearing: Clearing, forest: str, width: u64, height: u64) fails { contract.Problem } {
+    if clearing.forest != forest || clearing.points.is_empty() ||
+        clearing.points.len() > FOREST_MAX_CLEARING_POINTS || clearing.radius == 0 || clearing.radius > 128 {
+        fail invalid()
+    }
+    for point in clearing.points {
+        if point.x >= width || point.y >= height { fail invalid() }
+    }
+}
+
+priv fn forest_clearing_hits(clearing: Clearing, tree: ForestRect) -> bool {
+    let radius_squared = clearing.radius.to_f64() * clearing.radius.to_f64()
+    for i in 0..clearing.points.len() {
+        let start = clearing.points[i]
+        let end = if i + 1 < clearing.points.len() { clearing.points[i + 1] } else { start }
+        if std.num.max(start.x, end.x) + clearing.radius < tree.x ||
+            std.num.max(start.y, end.y) + clearing.radius < tree.y ||
+            std.num.min(start.x, end.x) > tree.x + tree.width + clearing.radius ||
+            std.num.min(start.y, end.y) > tree.y + tree.height + clearing.radius { continue }
+        let sx = start.x.to_f64()
+        let sy = start.y.to_f64()
+        let dx = end.x.to_f64() - sx
+        let dy = end.y.to_f64() - sy
+        let length_squared = dx * dx + dy * dy
+        for point in [start, end] {
+            let nearest_x = std.num.max(tree.x.to_f64(), std.num.min(point.x.to_f64(), (tree.x + tree.width).to_f64()))
+            let nearest_y = std.num.max(tree.y.to_f64(), std.num.min(point.y.to_f64(), (tree.y + tree.height).to_f64()))
+            let distance_x = point.x.to_f64() - nearest_x
+            let distance_y = point.y.to_f64() - nearest_y
+            if distance_x * distance_x + distance_y * distance_y <= radius_squared { return true }
+        }
+        for corner in [
+            roads.Point { x: tree.x, y: tree.y },
+            roads.Point { x: tree.x + tree.width, y: tree.y },
+            roads.Point { x: tree.x, y: tree.y + tree.height },
+            roads.Point { x: tree.x + tree.width, y: tree.y + tree.height },
+        ] {
+            let px = corner.x.to_f64() - sx
+            let py = corner.y.to_f64() - sy
+            let along = if length_squared == 0.0 { 0.0 } else { std.f64.clamp((px * dx + py * dy) / length_squared, 0.0, 1.0) }
+            let nearest_x = sx + along * dx
+            let nearest_y = sy + along * dy
+            let distance_x = corner.x.to_f64() - nearest_x
+            let distance_y = corner.y.to_f64() - nearest_y
+            if distance_x * distance_x + distance_y * distance_y <= radius_squared { return true }
+        }
+        if forest_segment_intersects_rect(start, end, tree) { return true }
+    }
+    false
+}
+
+priv fn forest_segment_intersects_rect(start: roads.Point, end: roads.Point, rect: ForestRect) -> bool {
+    let start_x = start.x.to_f64()
+    let start_y = start.y.to_f64()
+    let delta_x = end.x.to_f64() - start_x
+    let delta_y = end.y.to_f64() - start_y
+    let low = 0.0
+    let high = 1.0
+    for edge in [
+        (-delta_x, start_x - rect.x.to_f64()),
+        (delta_x, (rect.x + rect.width).to_f64() - start_x),
+        (-delta_y, start_y - rect.y.to_f64()),
+        (delta_y, (rect.y + rect.height).to_f64() - start_y),
+    ] {
+        let p = edge.0
+        let q = edge.1
+        if p == 0.0 {
+            if q < 0.0 { return false }
+        } else {
+            let ratio = q / p
+            if p < 0.0 { low = std.f64.max(low, ratio) } else { high = std.f64.min(high, ratio) }
+            if low > high { return false }
+        }
+    }
+    true
 }
 
 priv fn forest_cell_count(length: u64, cell: u64) -> u64 {
@@ -236,6 +331,12 @@ priv fn forest_generate(forest: Forest, width: u64, height: u64, index: ForestSp
             if !forest_canopy_inside(forest.points, x, y, size) || rng.below(100) >= forest.density { continue }
             if x < 2 || y < 2 || x + size > width || y + size > height { continue }
             if forest_blocked(forest_tree_rect(x, y, size), index, mut checks)? { continue }
+            let tree = forest_tree_rect(x, y, size)
+            let cleared = false
+            for clearing in forest.clearings {
+                if forest_clearing_hits(clearing, tree) { cleared = true; break }
+            }
+            if cleared { continue }
             parts.push(Part { x, y, width: size, height: size, color: forest_color(mut rng), kind: "tree" })
             if parts.len() > FOREST_MAX_CANDIDATES { fail excess() }
         }

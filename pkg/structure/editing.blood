@@ -131,6 +131,16 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
         if action == "forest" {
             let forest = decode<Forest>(raw)?
             if !slug(forest.id) { fail invalid() }
+            if scene.forests.get_view(forest.id) is .Some(previous) {
+                forest.clearings = previous.clearings.clone()
+            }
+            scene.forests.insert(forest.id.clone(), move forest)
+        } else if action == "clearTrees" {
+            let clearing = decode<Clearing>(raw)?
+            let .Some(forest) = scene.forests.remove(clearing.forest) else { fail invalid() }
+            if forest.clearings.len() >= FOREST_MAX_CLEARINGS { fail invalid() }
+            forest_validate_clearing(clearing, forest.id, dim.width, dim.height)?
+            forest.clearings.push(clearing)
             scene.forests.insert(forest.id.clone(), move forest)
         } else if action == "removeForest" {
             let id = decode<str>(raw)?

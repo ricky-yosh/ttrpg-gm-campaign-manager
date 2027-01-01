@@ -55,6 +55,25 @@ test "forest blockers clear tree canopies without reshuffling surviving placemen
     for part in base { assert combined.contains(part) }
 }
 
+test "persistent clearing removes trees along a trace without changing other placements" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let clearing = Clearing {
+        forest: "northwood", points: [roads.Point { x: 32, y: 32 }, roads.Point { x: 160, y: 160 }], radius: 8,
+    }
+    assert forest_clearing_hits(clearing, ForestRect { x: 28, y: 28, width: 8, height: 8 })
+    assert !forest_clearing_hits(clearing, ForestRect { x: 80, y: 24, width: 8, height: 8 })
+    let cleared_forest = Forest {
+        id: forest.id.clone(), seed: forest.seed, density: forest.density,
+        points: forest.points.clone(), visible: true, clearings: [clearing],
+    }
+    let cleared_map: Map<str, Forest> = Map.new()
+    cleared_map.insert("northwood", cleared_forest)
+    let cleared = forest_layer(cleared_map, [], 192, 192)?
+    assert cleared.len() < base.len()
+    for part in cleared { assert base.contains(part) }
+}
+
 test "invalid forest geometry and excessive work are rejected" {
     let invalid = Forest { id: "bad", seed: 1, density: 101, points: forest_fixture().points.clone() }
     let invalid_map: Map<str, Forest> = Map.new()
