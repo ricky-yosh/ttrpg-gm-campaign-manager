@@ -144,10 +144,51 @@ priv fn ready_picture(s: State) -> bool {
         !s.thumb.dirty && !s.thumb.texture.is_none()
 }
 
+priv fn artwork_record(id: str) -> bool {
+    model.supports_portrait(kind(id))
+}
+
+priv fn artwork_name(s: State) -> str {
+    if kind(s.form.base.id) == "npc" { "portrait" } else { "banner" }
+}
+
+pub fn artwork_fields<M>(s: State, c: client.State, title: str, mark: f32,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
+    if !artwork_record(s.form.base.id) || kind(s.form.base.id) == "npc" { return }
+    portrait_fields(s, c, title, mark, mut v, send)
+}
+
+priv fn artwork_preview<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let f = s.form
+    let t = s.theme
+    let name = artwork_name(s)
+    if s.portraitHost != .Detached && s.access == .Ready {
+        if portrait_action(s,c,f.base.id) {
+            let focus = v.scope_id().child("show")
+            let eligible = f.publicPortrait == f.portrait
+            gmstyle.action(mut v, t, "show", if eligible { "Preview $name" } else { "Private preview" },
+                gmstyle.Control { role: if eligible && s.portraitHost == .Primary { .Confirm } else { .Command },
+                    name: if eligible { "Preview $name" } else { "Preview $name privately" } },
+                send(.Portrait { id: f.base.id.clone(), focus }))
+        } else { gmstyle.text(mut v, t, "save", "Save to preview", .Status) }
+    } else if f.publicPortrait.is_empty() { gmstyle.text(mut v, t, "private", "GM only", .Status) }
+}
+
+priv fn artwork_read<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if !ready_picture(s) { return }
+    let width = if spread(s) { detail_width(s) * 0.5 } else { detail_width(s) }
+    let scale = std.f32.min(width / s.thumb.width.to_f32(), gmstyle.space(.Spread) * 4.0 * s.theme.scale / s.thumb.height.to_f32())
+    let image = v.open_col("artwork", ui.Box { gap:gmstyle.space(.Related), align:.Center })
+    defer v.end(move image)
+    v.image("picture", ui.Size { w: scale * s.thumb.width.to_f32(), h: scale * s.thumb.height.to_f32() }, s.thumb.texture)
+    v.describe(0, "Record banner")
+    artwork_preview(s,c,mut v,send)
+}
+
 pub fn portrait_action(s: State, c: client.State, id: str) -> bool {
     if s.portraitHost == .Detached || s.access != .Ready || !client.ready(c) { return false }
     let f = s.form
-    if id != f.base.id || !id.starts_with("npc:") || f.deleting || f.editPortrait { return false }
+    if id != f.base.id || !artwork_record(id) || f.deleting || f.editPortrait { return false }
     if compact(s) && (s.directory || s.picker.is_some() || s.newMenu) { return false }
     s.importing.is_none() && ready_picture(s) && !client.has_draft(c,id)
 }
@@ -157,14 +198,15 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
     let f = s.form
     let t = s.theme
     let has = !f.portrait.is_empty()
+    let name = artwork_name(s)
     let loaded = ready_picture(s)
-    let inline = portrait_header(s)
+    let inline = name == "portrait" && portrait_header(s)
     let height = portrait_height(s) + (if inline { title_height(s) + t.gap } else { 0.0 })
     let gap = if inline { gmstyle.space(.Group) } else { t.gap }
     let pane = v.open_row("portrait",ui.Box { h:.Fixed { pt:height },gap,align:.Center })
     defer v.end(move pane)
     let width = detail_width(s)
-    let column = width * (if inline { 0.31 } else { 0.36 })
+    let column = width * (if name == "banner" { 0.7 } else if inline { 0.31 } else { 0.36 })
     let reserved = if has { std.f32.min(height * 0.75,column) } else { 0.0 }
     if loaded {
         let extent = std.num.max(s.thumb.width,s.thumb.height).to_f32()
@@ -177,7 +219,7 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
             w:.Fixed { pt:reserved },h:.Fill,justify:.Center,align:.Start,
         })
         v.image("picture",ui.Size { w:scale*s.thumb.width.to_f32(),h:scale*s.thumb.height.to_f32() },s.thumb.texture)
-        v.describe(0,"NPC portrait")
+        v.describe(0, if name == "portrait" { "NPC portrait" } else { "Record banner" })
         v.end(move frame)
     } else if has {
         v.spacer("frame",.Fixed { pt:reserved },.Fixed { pt:1.0 })
@@ -191,19 +233,20 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
     }
     let bar = v.open_scroll("actions",layout)
     defer v.end(move bar)
-    if s.importing.is_some() { gmstyle.text(mut v, t, "loading", "Loading portrait…", .Pending); return }
+
+    if s.importing.is_some() { gmstyle.text(mut v, t, "loading", "Loading $name…", .Pending); return }
     if has && !loaded {
-        if s.thumb.failed { gmstyle.text(mut v, t, "missing", "Portrait unavailable", .Error) }
-        else { gmstyle.text(mut v, t, "loading", "Loading portrait…", .Pending) }
+        if s.thumb.failed { gmstyle.text(mut v, t, "missing", "$name unavailable", .Error) }
+        else { gmstyle.text(mut v, t, "loading", "Loading $name…", .Pending) }
     }
-    if f.editPortrait {
+    if f.editPortrait && f.page != .Read {
         let group = if has && (inline || narrow(s)) { v.open_col("edit", ui.Box { gap: gmstyle.space(.Tight) }) }
             else { v.open_row("edit", ui.Box { gap: t.gap }) }
         if s.access == .Ready && client.ready(c) {
             gmstyle.button(mut v, t, "select", if has { "Replace" } else { "Choose image" }, send(.PickPortrait))
         }
         if has {
-            gmstyle.action(mut v, t, "remove", "Remove", gmstyle.Control { role: .Danger, name: "Remove portrait" },
+            gmstyle.action(mut v, t, "remove", "Remove", gmstyle.Control { role: .Danger, name: "Remove $name" },
                 send(.RemovePortrait))
         }
         gmstyle.button(mut v, t, "done", "Done", send(.EditPortrait))
@@ -214,22 +257,14 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
             }
         }
     } else {
-        if loaded && s.portraitHost != .Detached && s.access == .Ready {
-            if portrait_action(s,c,f.base.id) {
-                let focus = v.scope_id().child("show")
-                let eligible = f.publicPortrait == f.portrait
-                gmstyle.action(mut v, t, "show", if eligible { "Show portrait" } else { "Private preview" },
-                    gmstyle.Control { role: if eligible && s.portraitHost == .Primary { .Confirm } else { .Command },
-                        name: if eligible { "Show portrait" } else { "Show portrait privately" } },
-                    send(.Portrait { id: f.base.id.clone(), focus }))
-            } else { gmstyle.text(mut v, t, "save", "Save to preview", .Status) }
-        } else if loaded && f.publicPortrait.is_empty() { gmstyle.text(mut v, t, "private", "GM only", .Status) }
+        if loaded { artwork_preview(s,c,mut v,send) }
         if loaded {
             gmstyle.action(mut v,t,"size",if f.expanded { "Compact" } else { "Expand" },
                 gmstyle.Control { role:.Link },send(.ExpandPortrait))
             v.describe(if f.expanded { ui.EXPANDED } else { 0 }, if f.expanded { "Compact portrait" } else { "Expand portrait" })
         }
-        gmstyle.action(mut v, t, "edit", if has { "Edit portrait" } else { "Add portrait" },
+        if f.page == .Read { return }
+        gmstyle.action(mut v, t, "edit", if has { "Edit $name" } else { "Add $name" },
             gmstyle.Control { role: if has { .Link } else { .Button }, disabled: !has && (s.access != .Ready || !client.ready(c)) }, send(.EditPortrait))
     }
 }

@@ -1,0 +1,51 @@
+namespace gmforms;
+
+test "session plan and private journal reopen and save independently" {
+    let fresh = load(contract.Row { id: "session:new", body: "null" }, "null")?
+    assert fresh.page == .Edit && value(fresh, "journal").is_empty()
+    let saved = load(contract.Row { id: "session:night", version: "4", body: "{}" },
+        r#"{"name":"Night watch","text":"Plan","journal":"Private recap"}"#)?
+    assert saved.page == .Read && value(saved, "text") == "Plan" && value(saved, "journal") == "Private recap"
+    assert !shareable(saved).contains("journal")
+    let body = encode(saved)
+    let reopened = load(saved.base, body)?
+    assert value(reopened, "text") == "Plan" && value(reopened, "journal") == "Private recap"
+    assert decode<model.Prep>(body)?.journal == "Private recap"
+}
+
+test "session plan and journal default empty for older saved records" {
+    let saved = load(contract.Row { id: "session:old", version: "2", body: "{}" },
+        r#"{"name":"Old session","text":"Plan"}"#)?
+    assert saved.page == .Read && value(saved, "journal").is_empty()
+    assert !encode(saved).contains("\"journal\":\"\"")
+}
+
+test "split session journal input keeps multiline text and saves with the plan" {
+    let a = fixture()?
+    local(mut a, .New("session"))?
+    assert a.s.form.page == .Edit
+    local(mut a, type_text("name", "Night watch"))?
+    local(mut a, type_text("text", "Plan at dusk"))?
+    local(mut a, .SessionPane("split"))?
+    let scene = ui.Scene.open<Msg>(512, 1120.0, 650.0)
+    scene.prefer(.Instant)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 1120.0, 650.0)
+    let id = selected(a.s)
+    let field = records_root().child(id).child("body").child("page").child("prose")
+        .child("plan-journal").child("journal-pane").child("journal").child("line/0")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(field).is_some()
+    let _ = take_focus(mut a.s)
+    scene.input_with(mut a, .Focus(field), scene_draw, scene_update)
+    scene.input_with(mut a, .Commit { text:"First watch", composed:false }, scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key:.Enter }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.focused() == field_id(a.s,id,"journal",1)
+    scene.input_with(mut a, .Commit { text:"Second watch", composed:false }, scene_draw, scene_update)
+    assert value(a.s.form, "journal") == "First watch\nSecond watch"
+    let edit = command(mut a, .Save)?
+    let session = decode<model.Prep>(edit.rows[0].body)?
+    assert session.text == "Plan at dusk" && session.journal == "First watch\nSecond watch"
+}

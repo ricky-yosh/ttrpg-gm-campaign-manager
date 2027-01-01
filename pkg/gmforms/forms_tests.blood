@@ -192,9 +192,13 @@ priv fn scene_update(mut a: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
 test "native scene routes IME, Enter, typing and explicit Save without writing the cache" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
-    let scene = ui.Scene.open<Msg>(256, 560.0, 380.0)
+    local(mut a, .Document)?
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced:true }), 560.0, 380.0)
+    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let _ = take_focus(mut a.s)
+    assert scene.control(field_id(a.s, "session:s", "text", 0)).is_some()
     scene.input_with(mut a, .Focus { id: field_id(a.s, "session:s", "text", 0) }, scene_draw, scene_update)
     scene.input_with(mut a, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, scene_draw, scene_update)
     assert a.c.drafts.is_empty()
@@ -230,6 +234,7 @@ test "J2.3 receipt advances only the submitted base, retaining later typed text"
 test "wrapped reading leaves the editable paragraph, caret and local draft intact" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     let text = std.text.repeat("A messenger waits at the ferry. Look for blue lanterns. ", 4)
     local(mut a, type_text("text", text))?
     let editor = a.c.editor.clone()
@@ -239,7 +244,7 @@ test "wrapped reading leaves the editable paragraph, caret and local draft intac
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     let pane = ui.key("root").child("workspace").child("forms").child("records").child("session:s").child("body")
-    let .Some(preview) = scene.rect_of(pane.child("preview/text/0")) else { fail invalid() }
+    let .Some(preview) = scene.rect_of(pane.child("page").child("prose").child("preview/text/0")) else { fail invalid() }
     assert preview.h > 34.0 && scene.rect_of(field_id(a.s, "session:s", "text", 0)).is_some()
     local(mut a, .Read("text"))?
     assert a.c.editor == editor && a.c.drafts == drafts && value(a.s.form, "text") == text

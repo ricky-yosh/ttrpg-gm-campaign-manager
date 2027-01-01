@@ -132,7 +132,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .DirectoryKind(k) => {
-            if k != "" && k != "npc" && k != "note" { fail invalid() }
+            if !(k is "" | "session" | "faction" | "location" | "encounter" | "npc" | "note") { fail invalid() }
             s.directoryKind = k
             s.directory = true
             return .None
@@ -192,18 +192,18 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         .Portrait { .. } => fail contract.Problem { kind: "access.denied" }
         .Stats(action) => { change_stats(mut s, mut c, move action)?; return .None }
         .ExpandPortrait => {
-            if kind(id) != "npc" || s.form.editPortrait || s.form.portrait.is_empty() { fail invalid() }
+            if !artwork_record(id) || s.form.editPortrait || s.form.portrait.is_empty() { fail invalid() }
             s.form.expanded = !s.form.expanded
             return .None
         }
         .EditPortrait => {
-            if kind(id) != "npc" || s.form.deleting || s.importing.is_some() { fail invalid() }
+            if !artwork_record(id) || s.form.deleting || s.importing.is_some() { fail invalid() }
             s.form.editPortrait = !s.form.editPortrait
             return .None
         }
         .PickPortrait => {
             if s.access != .Ready { fail contract.Problem { kind: "access.denied" } }
-            if kind(id) != "npc" || !s.form.editPortrait || s.form.deleting || !client.ready(c) ||
+            if !artwork_record(id) || !s.form.editPortrait || s.form.deleting || !client.ready(c) ||
                 s.importing.is_some() || !c.editor.composition.is_empty() { fail invalid() }
             s.importing = .Some(PortraitEdit {
                 id, version: s.form.base.version.clone(), digest: s.form.portrait.clone(), generation: ctx.generation,
@@ -211,7 +211,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .PickImage
         }
         .RemovePortrait => {
-            if kind(id) != "npc" || !s.form.editPortrait || s.form.portrait.is_empty() || s.importing.is_some() {
+            if !artwork_record(id) || !s.form.editPortrait || s.form.portrait.is_empty() || s.importing.is_some() {
                 fail invalid()
             }
             s.form.portrait = ""
@@ -219,7 +219,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         }
         .PublicPortrait(eligible) => {
             if s.access != .Ready { fail contract.Problem { kind: "access.denied" } }
-            if kind(id) != "npc" || !s.form.editPortrait || s.form.portrait.is_empty() || s.importing.is_some() {
+            if !artwork_record(id) || !s.form.editPortrait || s.form.portrait.is_empty() || s.importing.is_some() {
                 fail invalid()
             }
             s.form.publicPortrait = if eligible { s.form.portrait.clone() } else { "" }
@@ -287,6 +287,11 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             } else if !fight {
                 s.focus = .Some(s.scope.child("records").child(id).child("identity").child("tools").child("mode"))
             }
+            return .None
+        }
+        .SessionPane(pane) => {
+            if (kind(id) != "session" || !(pane is "plan" | "journal" | "split")) { fail invalid() }
+            s.form.sessionPane = pane
             return .None
         }
         .Read(key) => {

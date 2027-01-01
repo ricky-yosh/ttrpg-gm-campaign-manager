@@ -228,12 +228,13 @@ priv fn link_scene_update(mut state: LinkScene, move msg: Msg, move cmds: ui.Cmd
 test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share one inert card" {
     let state = LinkScene { fixture: fixture()? }
     local(mut state.fixture, .Open("session:s"))?
+    local(mut state.fixture, .Document)?
     let scene = ui.Scene.open<Msg>(512, 1120.0, 880.0)
     defer scene.close()
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
     let body = link_body(state.fixture.s)
-    let link = body.child("link/npc:ash").child("record").child("action")
+    let link = body.child("page").child("references").child("link/npc:ash").child("record").child("action")
     let .Some(rect) = scene.rect_of(link) else { assert false; return }
     let .Some(area) = scene.rect_of(ui.key("root")) else { assert false; return }
     let scroll = scene.scroll_of(body)
@@ -259,7 +260,7 @@ test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share
     assert scene.a11y.speak(link).contains("npc:ash") && scene.focused() == link
     assert scene.rect_of(link) == .Some(rect) && scene.scroll_of(body) == scroll
     scene.input_with(mut state, .Key { key: .Tab }, draw_link_scene, link_scene_update)
-    assert scene.focused() == body.child("link/npc:ash").child("unlink")
+    assert scene.focused() == body.child("page").child("references").child("link/npc:ash").child("unlink")
     scene.input_with(mut state, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_link_scene, link_scene_update)
     assert scene.focused() == link
     assert dismiss_preview(mut state.fixture.s)
@@ -370,7 +371,6 @@ test "J2-C.3 a saved unlink cannot become local through a lingering dirty source
 test "J2-C.2 reading a session keeps the saved link and omits link editing actions" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
-    local(mut a, .Document)?
     let scene = ui.Scene.open<Msg>(512, 940.0, 900.0)
     defer scene.close()
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -412,13 +412,13 @@ test "J2-C.2 inline note parents and actors expose a saved Preview without chang
                 else { r#"{"text":"Private note","session":"session:s"}"# }
             feed(mut a,source,body)?
             local(mut a,.Open(source.clone()))?
-            if reading { local(mut a,.Document)? }
+            if (!reading && !encounter) || (reading && encounter) { local(mut a,.Document)? }
             let scene = ui.Scene.open<Msg>(1024,940.0,1000.0)
             defer scene.close()
             let window = ui.Window.headless(ui.tokens.Theme.Dark)
             let _ = scene.step_with(a,mut window,ui.OutlineText {},scene_draw)
             let bodyNode = link_body(a.s)
-            let root = if reading && !encounter { bodyNode.child("page").child("prose") } else { bodyNode }
+            let root = if !encounter { bodyNode.child("page").child("prose") } else { bodyNode }
             let node = root.child(if encounter { "actor/npc:ash" } else { "parent" }).child("action")
             assert scene.a11y.node(node) is .Some(button) && button.role is .Button
             if encounter {

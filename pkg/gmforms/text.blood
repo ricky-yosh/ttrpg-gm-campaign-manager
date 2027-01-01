@@ -20,6 +20,10 @@ priv fn lines(value: str) -> Vec<ui.TextField> {
 
 priv fn value(f: Form, key: str) -> str {
     let .Some(items) = f.fields.get_view(key) else { return "" }
+    field_text(items)
+}
+
+priv fn field_text(items: Vec<ui.TextField>) -> str {
     let result = ""
     for i in 0..items.len() {
         if i > 0 { result.push("\n") }
@@ -31,7 +35,18 @@ priv fn value(f: Form, key: str) -> str {
 priv fn field_id(s: State, id: str, key: str, line: u64) -> ui.Id {
     if id == selected(s) && stat_field(key) { return stat_input(body_id(s), key, line) }
     if id == selected(s) && (key == "name" || key == "text") {
+        if key == "text" && kind(id) == "session" && s.form.sessionPane == "split" &&
+            detail_width(s) >= 780.0*s.theme.scale {
+            return page_prose(s).child("plan-journal").child("plan-pane").child("text").child("line/$line")
+        }
         return page_prose(s).child(key).child("line/$line")
+    }
+    if id == selected(s) && key == "journal" && session_page(s) {
+        let prose = page_prose(s)
+        if s.form.sessionPane == "split" && detail_width(s) >= 780.0*s.theme.scale {
+            return prose.child("plan-journal").child("journal-pane").child("journal").child("line/$line")
+        }
+        return prose.child("journal").child("line/$line")
     }
     let body = s.scope.child("records").child(id).child("body")
     if id.starts_with("encounter:") && (key.starts_with("hp/") || key.starts_with("initiative/")) {
@@ -43,6 +58,9 @@ priv fn field_id(s: State, id: str, key: str, line: u64) -> ui.Id {
 
 priv fn reload(previous: Form, current: contract.Row) -> Form fails { contract.Problem } {
     let next = load_previous(current, current.body, previous)?
+    if kind(current.id) == "session" {
+        next.sessionPane = previous.sessionPane.clone()
+    }
     if previous.stats.editing && kind(current.id) == "npc" {
         if std.json.encode(previous.stats.source) == std.json.encode(next.stats.source) {
             next.stats = previous.stats.clone()

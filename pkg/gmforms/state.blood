@@ -54,6 +54,7 @@ pub enum Msg {
     Caption(bool)
     Read(str)
     Document
+    SessionPane(str)
     Visibility(bool)
     Share(str)
     Delete

@@ -28,6 +28,7 @@ test "an empty statblock action stays visible after Name in Edit and before note
         let a = fixture()?
         feed(mut a, "npc:fern", std.json.encode(model.Prep { name: "Fern", text: notes.clone() }))?
         local(mut a, .Open("npc:fern"))?
+        local(mut a, .Document)?
         assert a.s.form.page != .Read
         let scene = ui.Scene.open<Msg>(1536, width, 680.0)
         defer scene.close()
@@ -55,7 +56,6 @@ test "an empty statblock action stays visible after Name in Edit and before note
         let read = fixture()?
         feed(mut read, "npc:fern", std.json.encode(model.Prep { name: "Fern", text: notes }))?
         local(mut read, .Open("npc:fern"))?
-        local(mut read, .Document)?
         assert read.s.form.page == .Read
         let readScene = ui.Scene.open<Msg>(1536, width, 680.0)
         defer readScene.close()
