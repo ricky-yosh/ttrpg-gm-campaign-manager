@@ -97,7 +97,9 @@ priv fn affiliation<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move
     row_button(s, mut v, "faction", "Faction · ${label(s, c, f.faction)}", send(.Pick(.Faction)))
     gmstyle.text(mut v, s.theme, "rule", "Only membership adds the NPC to the roster.", .Status)
     for relation in relations() {
-        gmstyle.check(mut v, s.theme, relation, relation, f.relation == relation, send(.Relation(relation.clone())))
+        gmstyle.action(mut v, s.theme, relation, capitalized(relation), gmstyle.Control {
+            role: .List, w: .Fill, selected: f.relation == relation,
+        }, send(.Relation(relation.clone())))
     }
     input(s, "role", "Role", mut v, send)
 }
