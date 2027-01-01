@@ -143,7 +143,7 @@ priv fn step_detail(tour: DemoTour) -> str {
             .MapPlace => "Choose Add token, click beside Mara, then select Lyra Reed and save. Return to Maps to continue."
             .MapFog => "Choose Reveal and brush a route toward the Tollhouse. The change stays private until you explicitly stage and show it."
             .MapMeasure => "Choose Measure, then Line. Drag six squares east from Mara for 30 ft. Try a 10 ft Radius, then aim a Cone at both sentinels."
-            .MapEntrance => "Choose Move after measuring. Double-click the linked Tollhouse entrance pin to open its interior and meet Orin. Map Back returns to the ford."
+            .MapEntrance => "Double-click Orin to hear the rest of the verse. Open the lock and lantern pins for clues. Use Back on the map to return to the ford."
             .Presenter => "Review Up Next here before Show to Players. If a display is running, Pause holds its last confirmed frame. The tour never starts or publishes a display."
         }
     }
@@ -154,7 +154,7 @@ priv fn step_detail(tour: DemoTour) -> str {
         .MapPlace => "Place Lyra Reed beside Mara with Add token."
         .MapFog => "Choose Reveal to show the route toward the Tollhouse in your private map."
         .MapMeasure => "Choose Measure to compare distances and areas."
-        .MapEntrance => "Find the linked Tollhouse entrance pin on Bellwater Ford."
+        .MapEntrance => "On Bellwater Ford, choose Move. Double-click the Tollhouse entrance pin on the east porch."
         .Presenter => "Open Presenter to see what players can see. The tour never starts a display or publishes a frame."
     }
 }
@@ -205,6 +205,7 @@ priv fn draw_tour<M>(s: DemoTour, campaign: str, epoch: str, hidden: bool, ancho
 priv const GUIDE_SESSION: str = "session:the-bell-below"
 priv const GUIDE_NPC: str = "npc:mara-vale"
 priv const GUIDE_MAP: str = "map:bellwater-ford"
+priv const GUIDE_INTERIOR: str = "map:tollhouse"
 
 priv fn identify_demo(mut s: State, root: str) needs { std.os.Libc, vault.Native } {
     for id in [GUIDE_SESSION, GUIDE_NPC, GUIDE_MAP] {
@@ -240,7 +241,8 @@ priv fn tour_destination_open(s: State) -> bool {
     match s.tour.step {
         .Session => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_SESSION
         .Npc => s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC
-        .MapNavigate | .MapPlace | .MapFog | .MapMeasure | .MapEntrance => s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP
+        .MapNavigate | .MapPlace | .MapFog | .MapMeasure => s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP
+        .MapEntrance => s.tab == .Map && gmmap.selected(s.board) == GUIDE_INTERIOR
         .Presenter => s.tab == .Table
     }
 }
@@ -326,9 +328,11 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
             sidebar.child("Maps").child("action")
         }
         .MapCanvas => {
-            if s.tab == .Map && gmmap.selected(s.board) == GUIDE_MAP {
+            let selected = gmmap.selected(s.board)
+            if s.tab == .Map && (selected == GUIDE_MAP || selected == GUIDE_INTERIOR) {
                 let canvas = workspace.child("map").child("panel").child("canvas")
-                let pin = canvas.child("figures").child("pin:tollhouse").child("label")
+                let marker = if selected == GUIDE_MAP { "pin:tollhouse" } else { "token:orin" }
+                let pin = canvas.child("figures").child(marker).child("label")
                 if scene.rect_of(pin).is_some() { return pin }
                 return map_tool_anchor(s, scene, "Move")
             }

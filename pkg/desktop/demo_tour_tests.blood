@@ -84,9 +84,10 @@ test "Bellwater steps target native map controls and teach each private action" 
     let measure = step_detail(DemoTour { step: .MapMeasure, arrived: true })
     assert measure.contains("Line") && measure.contains("six squares east") && measure.contains("30 ft")
     assert measure.contains("10 ft Radius") && measure.contains("Cone")
-    let entrance = step_detail(DemoTour { step: .MapEntrance, arrived: true })
+    let entrance = step_detail(DemoTour { step: .MapEntrance })
     assert entrance.contains("Move") && entrance.contains("Tollhouse entrance pin")
-    assert entrance.contains("Double-click") && entrance.contains("Orin") && entrance.contains("Back")
+    let inside = step_detail(DemoTour { step: .MapEntrance, arrived: true })
+    assert entrance.contains("Double-click") && inside.contains("Orin") && inside.contains("Back")
     let presenter = step_detail(DemoTour { step: .Presenter, arrived: true })
     assert presenter.contains("Up Next") && presenter.contains("Pause") && presenter.contains("last confirmed frame")
     assert presenter.contains("never starts or publishes")
@@ -354,7 +355,7 @@ test "Bellwater walkthrough follows mounted map tools and the entrance without p
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let anchor = tour_control(s, scene)
-        assert tour_destination_open(s) && tour_target(s, scene).is_some()
+        assert tour_destination_open(s) == (step != .MapEntrance) && tour_target(s, scene).is_some()
         if step == .MapEntrance {
             assert anchor == panel.child("canvas").child("figures").child("pin:tollhouse").child("label")
         } else {
@@ -363,4 +364,14 @@ test "Bellwater walkthrough follows mounted map tools and the entrance without p
         }
         assert s.press.is_none() && s.table.current == stopped() && s.c.drafts.is_empty()
     }
+    s.c.cache.rows.insert(GUIDE_INTERIOR.clone(), contract.Row { id: GUIDE_INTERIOR.clone(), version: "1",
+        body: r#"{"name":"Tollhouse","width":640,"height":448}"# })
+    s.c.cache.rows.insert("token:orin", contract.Row { id: "token:orin", version: "1",
+        body: std.json.encode(maps.Token { map: GUIDE_INTERIOR, label: "Orin", x: 208, y: 208 }) })
+    gmmap.select(mut s.board, s.c, GUIDE_INTERIOR)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert tour_destination_open(s)
+    assert tour_control(s, scene) == panel.child("canvas").child("figures").child("token:orin").child("label")
+    assert s.press.is_none() && s.table.current == stopped()
 }
