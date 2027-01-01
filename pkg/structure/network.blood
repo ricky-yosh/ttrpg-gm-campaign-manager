@@ -92,8 +92,7 @@ priv fn plan_network(mut scene: Scene, mut street: Street, dim: Dimensions) fail
         roadWidth = std.num.max(roadWidth, brush.width)
     }
     let requiredBrush = roads.Brush { width: roadWidth, stones: ["8b8176"], curb: "61564b" }
-    if scene.roads.brushes.contains(brushId) {
-        let .Some(existingBrush) = scene.roads.brushes.get_view(brushId) else { fail invalid() }
+    if scene.roads.brushes.get_view(brushId) is .Some(existingBrush) {
         if existingBrush != requiredBrush { fail stale() }
     } else { scene.roads.brushes.insert(brushId.clone(), requiredBrush) }
     let connected: Set<u64> = Set.new()
