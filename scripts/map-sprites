@@ -6,7 +6,7 @@ trap 'rm -rf "$work"' EXIT
 names="$work/names"
 pixels="$work/pixels"
 index=0
-for set in woodland village props banks landscapes peaks alpine highlands homes shops civic farms forts decor; do
+for set in woodland village props banks landscapes peaks alpine highlands homes shops civic farms forts decor plazas courts furniture; do
     file="assets/maps/$set"
     count=0
     columns=4
@@ -22,7 +22,7 @@ for set in woodland village props banks landscapes peaks alpine highlands homes 
             props) xs=(0 312 622 947 1261); ys=(0 316 628 948 1247) ;;
             banks) xs=(0 313 620 935 1254); ys=(0 330 610 930 1254) ;;
             peaks|homes|shops|civic|farms|forts) xs=(0 314 627 941 1254); ys=(0 314 627 941 1254) ;;
-            alpine|decor) xs=(0 320 640 960 1280); ys=(0 320 640 960 1280) ;;
+            alpine|decor|plazas|courts|furniture) xs=(0 320 640 960 1280); ys=(0 320 640 960 1280) ;;
             landscapes|highlands) xs=(0 418 836 1254); ys=(0 418 836 1254) ;;
         esac
         col=$((count%columns)); row=$((count/columns))
