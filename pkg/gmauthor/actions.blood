@@ -93,9 +93,11 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.page = name.clone()
             s.lifted = .None
             s.draft.tool = ""
+            s.scenery = []
         }
         .Tool(name) => {
             s.draft.tool = name.clone()
+            s.scenery = []
             if name == "Curve road" {
                 for field in ["Brush", "Nodes", "Start node", "End node"] { fill(mut s.draft, field, "") }
                 for field in ["Passage", "Supported", "Locked", "Order", "Level"] { fill(mut s.draft, field, default_text(field)) }
@@ -200,11 +202,15 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             fill(mut s.draft, "Forest", id.clone())
             fill(mut s.draft, "Seed", "${plot.seed}")
             fill(mut s.draft, "Density", "${plot.density}")
+            fill(mut s.draft, "Forest preset", plot.preset.clone())
+            fill(mut s.draft, "Tree size", "${plot.treeSize}")
+            fill(mut s.draft, "Variation", "${plot.variation}")
             fill(mut s.draft, "Public", if plot.visible { "yes" } else { "no" })
             s.draft.points.clear()
             for p in plot.points { s.draft.points.push(maps.Point { x: p.x, y: p.y }) }
             record_base(mut s)
         }
+        .Scenery(action) => scenery_action(mut s, c, action)?,
         .Pick { group, part } => pick(mut s, group, part)?
         .Queue => queue(mut s)?
         .Drop => {

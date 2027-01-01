@@ -17,6 +17,9 @@ priv fn compare_groups(old: structure.Scene, next: structure.Scene, mut lines: V
         if !next.groups.contains(id) { lines.push("Remove group $id") }
     }
     for g in next.groups.values_view() {
+        if g.sprite > 0 && structure.frontage_state(old, g.id) != structure.frontage_state(next, g.id) {
+            lines.push("${structure.sprite_name(g.sprite)} · ${structure.frontage_state(next, g.id)}")
+        }
         if old.groups.get_view(g.id) is .Some(before) {
             if std.json.encode<structure.Group>(before) == std.json.encode<structure.Group>(g) { continue }
             lines.push("${g.id}  ${before.x},${before.y} → ${g.x},${g.y}")
@@ -27,6 +30,7 @@ priv fn compare_groups(old: structure.Scene, next: structure.Scene, mut lines: V
                 if !g.halls.contains(door) { lines.push("Unlink $door") }
             }
         } else { lines.push("Place ${g.id} at ${g.x},${g.y}") }
+        if g.sprite > 0 { lines.push("${structure.sprite_name(g.sprite)} · ${g.turns * 90}°") }
         lines.push("${g.asset}  v${g.sourceVersion}")
         for p in g.parts {
             let tag = if g.visible.contains(p.id) { "eligible" } else { "private" }
@@ -70,6 +74,8 @@ priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Ve
         let .Some(plot) = next.forests.get_view(id) else { continue }
         if old.forests.get_view(id) is .Some(previous) && std.json.encode(previous) == std.json.encode(plot) { continue }
         lines.push("Forest $id · ${plot.points.len()} points · ${plot.density}% density · seed ${plot.seed}")
+        lines.push("${plot.preset} · ${plot.treeSize}px · ${plot.variation}% variation")
+        if old.forests.get_view(id) is .Some(before) { changed(before.overrides, plot.overrides, "tree", mut lines) }
         if !plot.clearings.is_empty() { lines.push("Clearing strokes · ${plot.clearings.len()}") }
         if plot.visible { lines.push("Eligible for player view") }
     }

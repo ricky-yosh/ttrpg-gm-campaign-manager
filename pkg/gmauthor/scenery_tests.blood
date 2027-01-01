@@ -1,0 +1,69 @@
+namespace gmauthor;
+
+priv fn woodland_client() -> client.State fails { contract.Problem } {
+    let c = town()?
+    let scene = structure.Scene { map: "map:m" }
+    scene.forests.insert("grove", structure.Forest {
+        id: "grove", density: 100, seed: 4, treeSize: 4, variation: 0,
+        points: [roads.Point { x: 1, y: 1 }, roads.Point { x: 140, y: 1 },
+            roads.Point { x: 140, y: 80 }, roads.Point { x: 1, y: 80 }],
+    })
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: std.json.encode(scene) })
+    c
+}
+
+priv fn point_on(p: structure.Part) -> maps.Point {
+    maps.Point { x: p.x, y: p.y }
+}
+
+test "scenery selection moves a private tree without changing the campaign or player projection" {
+    let c = woodland_client()?
+    let s = open()
+    let before = structure.gm_parts(c.cache.rows, "map:m")?
+    let _ = update(mut s, mut c, context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, context(), .Tool("Select scenery"))?
+    let first = before[before.len() - 1]
+    assert first.kind == "tree" && first.sprite >= 1 && first.sprite <= 16
+    let end = maps.Point { x: 147, y: 76 }
+    stroke(mut s, c, context(), [point_on(first), end])?
+    assert s.draft.steps.len() == 1 && s.scenery.len() == 1
+    assert s.scenery[0].x == end.x && s.scenery[0].y == end.y
+    let _ = update(mut s, mut c, context(), .Scenery("turn"))?
+    assert s.scenery[0].turns == (first.turns + 1) % 4
+    assert structure.gm_parts(c.cache.rows, "map:m")? == before
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts.is_empty()
+    paint(s, c)
+    let _ = update(mut s, mut c, context(), .Scenery("remove"))?
+    let .Some(after) = canvas_preview(s, c) else { fail invalid() }
+    assert after.len() + 1 == before.len() && s.scenery.is_empty()
+    let _ = update(mut s, mut c, context(), .Discard)?
+    assert canvas_preview(s, c).is_none()
+}
+
+test "a scenery multi-selection creates one bounded draft step and can be dropped together" {
+    let c = woodland_client()?
+    let s = open()
+    let parts = structure.gm_parts(c.cache.rows, "map:m")?
+    let _ = update(mut s, mut c, context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, context(), .Tool("Select scenery"))?
+    let _ = update(mut s, mut c, context(), .Scenery("multiple"))?
+    stroke(mut s, c, context(), [point_on(parts[0])])?
+    stroke(mut s, c, context(), [point_on(parts[parts.len() - 1])])?
+    assert s.scenery.len() == 2 && !dirty(s)
+    let _ = update(mut s, mut c, context(), .Scenery("larger"))?
+    assert s.draft.steps.len() == 1 && s.draft.steps[0].actions.len() == 2
+    let _ = update(mut s, mut c, context(), .Drop)?
+    assert canvas_preview(s, c).is_none()
+}
+
+test "an illustrated forest preview updates from the inspector without creating a plan" {
+    let c = woodland_client()?
+    let s = open()
+    let _ = update(mut s, mut c, context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, context(), .EditForest("grove"))?
+    let _ = update(mut s, mut c, context(), .Choose { id: "Forest preset", value: "autumn" })?
+    let .Some(after) = canvas_preview(s, c) else { fail invalid() }
+    assert !after.is_empty() && after != structure.gm_parts(c.cache.rows, "map:m")?
+    assert s.pending.is_none() && s.draft.steps.is_empty()
+    paint(s, c)
+}

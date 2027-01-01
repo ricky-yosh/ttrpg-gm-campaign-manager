@@ -1,0 +1,148 @@
+namespace gmauthor;
+
+priv fn scenery_parts(s: State, c: client.State) -> Vec<structure.Part> fails { contract.Problem } {
+    if s.pending.is_some() || behind(s) || !client.ready(c) { fail stale() }
+    if s.draft.steps.is_empty() { return structure.gm_parts(c.cache.rows, s.map)? }
+    sketch(s, c)?
+}
+
+priv fn scenery_index(items: Vec<structure.Part>, p: structure.Part) -> u64 {
+    for i in 0..items.len() {
+        if items[i].owner == p.owner && items[i].slot == p.slot { return i }
+    }
+    items.len()
+}
+
+priv fn scenery_stroke(mut s: State, c: client.State, first: maps.Point, last: maps.Point) fails { contract.Problem } {
+    let parts = scenery_parts(s, c)?
+    let hit: Option<structure.Part> = .None
+    for part in parts {
+        if part.owner.is_empty() || first.x < part.x || first.y < part.y { continue }
+        if first.x - part.x < part.width && first.y - part.y < part.height { hit = .Some(part.clone()) }
+    }
+    let .Some(target) = move hit else {
+        s.scenery.clear()
+        s.notice = "Select a tree or rooftop."
+        return
+    }
+    let i = scenery_index(s.scenery, target)
+    if first == last && s.multiple && i < s.scenery.len() {
+        s.scenery.retain { p => p.owner != target.owner || p.slot != target.slot }
+        return
+    }
+    if i == s.scenery.len() || first == last && !s.multiple {
+        if !s.multiple { s.scenery.clear() }
+        if s.scenery.len() >= 64 { fail limit() }
+        s.scenery.push(target.clone())
+    }
+    if first == last { return }
+    let dx = last.x.to_i64() - first.x.to_i64()
+    let dy = last.y.to_i64() - first.y.to_i64()
+    if s.snapScenery {
+        let x = target.x.to_i64() + dx
+        let y = target.y.to_i64() + dy
+        dx = ((x + 2) / 4) * 4 - target.x.to_i64()
+        dy = ((y + 2) / 4) * 4 - target.y.to_i64()
+    }
+    if dx != 0 || dy != 0 { scenery_change(mut s, c, "move", dx, dy)? }
+}
+
+priv fn scenery_action(mut s: State, c: client.State, action: str) fails { contract.Problem } {
+    if s.draft.tool != "Select scenery" { fail invalid() }
+    if action == "multiple" { s.multiple = !s.multiple; s.scenery.clear(); return }
+    if action == "snap" { s.snapScenery = !s.snapScenery; return }
+    if action == "clear" { s.scenery.clear(); return }
+    scenery_change(mut s, c, action, 0, 0)?
+}
+
+priv fn scenery_change(mut s: State, c: client.State, action: str, dx: i64, dy: i64) fails { contract.Problem } {
+    if s.scenery.is_empty() { fail invalid() }
+    let parts = scenery_parts(s, c)?
+    let step = Step { label: "$action · ${s.scenery.len()} selected" }
+    for i in 0..s.scenery.len() {
+        let index = scenery_index(parts, s.scenery[i])
+        if index == parts.len() { fail stale() }
+        let p = parts[index]
+        let x = p.x.to_i64() + dx
+        let y = p.y.to_i64() + dy
+        if x < 0 || y < 0 { fail invalid() }
+        let change = structure.SceneryEdit {
+            owner: p.owner.clone(), slot: p.slot.clone(), action: "lock",
+            x: x.to_u64(), y: y.to_u64(), size: p.width, sprite: p.sprite, turns: p.turns,
+        }
+        let tree = !p.slot.is_empty()
+        match action {
+            "move" | "lock" => {}
+            "remove" => {
+                if !tree {
+                    append(mut step, "remove", structure.Remove { group: p.owner.clone() })?
+                    continue
+                }
+                change.action = "remove"
+            }
+            "reset" => change.action = "reset"
+            "turn" => change.turns = (p.turns + 1) % 4
+            "replace" => change.sprite = if tree { p.sprite % 16 + 1 } else { 17 + (p.sprite - 16) % 16 }
+            "larger" | "smaller" => {
+                if !tree { fail invalid() }
+                change.size = if action == "larger" { std.num.min(256, p.width + 1) } else { std.num.max(2, p.width - 1) }
+            }
+            "duplicate" => {
+                let copy = "copy-${s.sceneVersion}-${s.draft.serial}-$i"
+                if tree {
+                    append(mut step, "stamp", structure.Stamp {
+                        id: copy, x: p.x + p.width + 2, y: p.y, size: p.width, sprite: p.sprite, turns: p.turns,
+                    })?
+                    continue
+                }
+                change.action = "duplicate"
+                change.copy = copy
+                change.x += p.width + 2
+            }
+            _ => fail invalid()
+        }
+        append(mut step, "scenery", change)?
+    }
+    if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
+    let candidate = s.clone()
+    candidate.draft.steps.push(step.clone())
+    let after = sketch(candidate, c)?
+    let selection: Vec<structure.Part> = []
+    for part in after {
+        if !part.owner.is_empty() && scenery_index(s.scenery, part) < s.scenery.len() { selection.push(part.clone()) }
+    }
+    record_base(mut s)
+    s.scenery = move selection
+    s.draft.steps.push(move step)
+    s.draft.serial += 1
+    s.notice = "Scenery change added to private draft"
+}
+
+priv fn scenery_panel<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    button(mut v, t, "multiple", if s.multiple { "Select one" } else { "Select multiple" }, send(.Scenery("multiple")))
+    button(mut v, t, "snap", if s.snapScenery { "Snap: 4 px" } else { "Snap: off" }, send(.Scenery("snap")))
+    if s.scenery.is_empty() {
+        caption(mut v, t, "Select a tree or rooftop. Drag to move it.")
+        return
+    }
+    let first = s.scenery[0]
+    if s.scenery.len() == 1 { caption(mut v, t, structure.sprite_name(first.sprite)) }
+    else { caption(mut v, t, "${s.scenery.len()} selected") }
+    button(mut v, t, "turn", "Turn artwork 90°", send(.Scenery("turn")))
+    button(mut v, t, "replace", "Next artwork", send(.Scenery("replace")))
+    let trees = true
+    for p in s.scenery { if p.slot.is_empty() { trees = false } }
+    if trees {
+        button(mut v, t, "smaller", "Smaller", send(.Scenery("smaller")))
+        button(mut v, t, "larger", "Larger", send(.Scenery("larger")))
+    }
+    button(mut v, t, "lock", "Lock in place", send(.Scenery("lock")))
+    button(mut v, t, "reset", "Reset to generated", send(.Scenery("reset")))
+    button(mut v, t, "duplicate", "Duplicate", send(.Scenery("duplicate")))
+    gmstyle.action(mut v, t, "remove", "Delete", gmstyle.Control { role: .Danger, w: .Fill }, send(.Scenery("remove")))
+    button(mut v, t, "clear", "Clear selection", send(.Scenery("clear")))
+}
+
+pub fn selected_scenery(s: State) -> Vec<structure.Part> {
+    if s.draft.tool == "Select scenery" { s.scenery.clone() } else { [] }
+}

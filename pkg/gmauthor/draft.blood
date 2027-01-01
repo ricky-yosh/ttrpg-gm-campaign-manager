@@ -5,6 +5,9 @@ priv fn default_text(id: str) -> str {
         "X" | "Y" | "Offset X" | "Offset Y" | "Level" | "Scale" | "Order" | "Lamp spacing" => "0"
         "Width" | "Height" | "Version" | "Short end" => "1"
         "Density" => "60"
+        "Forest preset" => "mixed"
+        "Tree size" => "7"
+        "Variation" => "40"
         "Radius" => "12"
         "Seed" => "1"
         "Spacing" => "16"
@@ -201,6 +204,7 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
         "Forest" => {
             let plot = structure.Forest {
                 id: required(d, "Forest")?, seed: number(d, "Seed")?, density: number(d, "Density")?,
+                preset: text(d, "Forest preset"), treeSize: number(d, "Tree size")?, variation: number(d, "Variation")?,
                 visible: yes(d, "Public"), points: [],
             }
             if d.points.len() < 3 { fail invalid() }

@@ -69,6 +69,9 @@ pub struct State {
     priv illustrationFilter: ui.TextField = ui.TextField {},
     priv selectedSprite: u64 = 1,
     priv selectedStamp: str = "",
+    priv scenery: Vec<structure.Part> = [],
+    priv multiple: bool = false,
+    priv snapScenery: bool = false,
 }
 
 pub enum Msg {
@@ -101,6 +104,7 @@ pub enum Msg {
     Sprite(u64)
     SelectStamp(str)
     TurnStamp
+    Scenery(str)
     StampEligibility
     ClearForest(str)
     ResizeStamp(bool)
@@ -200,6 +204,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     let key = scene_id(s.map)
     let next = version(c, key)
     if switched || rebound || next != s.sceneVersion || version(c, s.map) != map_version(s) {
+        s.scenery.clear()
         s.current = c.cache.rows.lookup(s.map)
         if s.current is .Some(row) && row.body == "null" { s.current = .None }
         s.lifted = .None
