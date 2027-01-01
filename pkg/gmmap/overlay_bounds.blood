@@ -11,7 +11,7 @@ priv const INSET: f32 = 16.0
 priv fn tool_rect(s: State) -> ui.Rect {
     let scale = s.theme.scale
     let inset = INSET * scale
-    let count = (on_bar(s) + 2).to_f32()
+    let count = (on_bar(s) + 3).to_f32()
     let span = (2.0 * PAD + count * (TOOL_SIZE + GAP) - GAP) * scale
     let side = (2.0 * PAD + TOOL_SIZE) * scale
     if s.vertical { return ui.Rect.new(inset, s.height - inset - span, side, span) }

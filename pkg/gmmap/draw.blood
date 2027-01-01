@@ -98,6 +98,11 @@ priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, s
                 (!ready && tool != .Pan),
         }, send(.Choose(tool)))
     }
+    gmstyle.action(mut v, t, "mode", if s.buildMode { "Play" } else { "Build" }, gmstyle.Control {
+        role: .Tab, w: width, selected: s.buildMode,
+        disabled: s.board.id.is_empty() || s.access != .Ready || c.isolated || !s.layers.form.method.is_empty() || (!ready && s.tool != .Pan),
+        name: if s.buildMode { "Switch to Play mode" } else { "Switch to Build mode" },
+    }, send(.Mode(!s.buildMode)))
     if (s.vertical || s.width >= 840.0 * t.scale) != overflow {
         gmstyle.action(mut v, t, "grid", "Grid", gmstyle.Control { w: width, selected: s.grid }, send(.Grid))
         gmstyle.action(mut v, t, "out", "Zoom −", item, send(.Zoom(false)))

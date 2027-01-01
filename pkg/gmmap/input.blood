@@ -3,6 +3,15 @@ namespace gmmap;
 priv fn choose(mut s: State, tool: Tool) {
     cancel(mut s)
     s.tool = tool
+    s.buildMode = tool == .Author || tool is .Artwork | .Paint | .Erase
+    s.status = ""
+}
+
+priv fn choose_mode(mut s: State, build: bool) {
+    if s.buildMode == build { return }
+    cancel(mut s)
+    s.buildMode = build
+    s.tool = if build { .Author } else { .Move }
     s.status = ""
 }
 
@@ -267,6 +276,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
         }
         .Choose(tool) => choose(mut s, tool)
+        .Mode(build) => choose_mode(mut s, build)
         .Marker(next) => focus_marker(mut s, next)
         .EditMap if !s.board.id.is_empty() => return .Select(s.board.id.clone())
         .EditMarker if !s.marker.is_empty() => return .Select(s.marker.clone())

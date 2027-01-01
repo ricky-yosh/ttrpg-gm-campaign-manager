@@ -13,7 +13,7 @@ test "J2-U.7 wide Map reserves the painted rail including its gaps and keeps Mor
     let tools = root.child("dock").child("tools")
     let more = tools.child("more")
     let .Some(bar) = scene.rect_of(tools) else { fail invalid() }
-    assert bar == ui.Rect.new(568.0, 794.0, 364.0, 40.0)
+    assert bar == ui.Rect.new(550.0, 794.0, 400.0, 40.0)
     assert bar == tool_rect(f.s) && zoom_rect(f.s).right() < bar.x
     let .Some(first) = scene.rect_of(tools.child("Move").child("action")) else { fail invalid() }
     let .Some(last) = scene.rect_of(more) else { fail invalid() }
@@ -67,10 +67,10 @@ test "J2-U.7 Map rail sizing stays compact across pane sizes and orientations" {
     let f = fixture()?
     let theme = gmstyle.sea_glass(gmstyle.Preferences {})
     configure(mut f.s, theme, 1280.0, 720.0)
-    assert tool_rect(f.s).w == 364.0
+    assert tool_rect(f.s).w == 400.0
     configure(mut f.s, theme, 1500.0, 480.0)
-    assert tool_rect(f.s).w == 364.0
+    assert tool_rect(f.s).w == 400.0
     configure(mut f.s, theme, 1500.0, 850.0)
     f.s.vertical = true
-    assert tool_rect(f.s).h == 364.0 && tool_rect(f.s).w == 40.0
+    assert tool_rect(f.s).h == 400.0 && tool_rect(f.s).w == 40.0
 }

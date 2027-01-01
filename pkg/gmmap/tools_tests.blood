@@ -29,9 +29,10 @@ test "J2-U.7 both tool orientations retain the canvas, every tool and full map n
     assert row.w == 320.0 && more.x + more.w <= row.w && top.y > 0.0 && top.h == f.s.camera.h
     event(mut scene, mut f, .Activate(tools.child("more")))
     assert f.s.more && !f.s.vertical
-    for name in ["Move", "Pan", "Reveal", "Conceal", "Author"] {
+    for name in ["Move", "Pan", "Reveal", "Conceal", "Author", "Add token", "Measure"] {
         assert scene.rect_of(options.child(name)).is_some()
     }
+    assert scene.rect_of(options.child("mode")).is_some()
     event(mut scene, mut f, .Activate(options.child("Reveal")))
     assert f.s.tool == .Reveal
     event(mut scene, mut f, .Activate(tools.child("orientation")))
@@ -39,10 +40,12 @@ test "J2-U.7 both tool orientations retain the canvas, every tool and full map n
     let .Some(rail) = scene.rect_of(tools) else { fail invalid() }
     let .Some(side) = scene.rect_of(canvas) else { fail invalid() }
     assert rail.x + rail.w == side.x && side.y == 0.0 && side.h == 480.0 && side.w == f.s.camera.w
-    for name in ["Move", "Pan", "Reveal", "Conceal", "Author", "grid", "in", "out", "fit"] {
+    for name in ["Move", "Pan", "Reveal", "Conceal", "Author", "Add token", "Measure", "grid", "in", "out", "fit"] {
         let .Some(control) = scene.rect_of(tools.child(name)) else { fail invalid() }
         assert control.x >= rail.x && control.x + control.w <= side.x
     }
+    event(mut scene, mut f, .Activate(tools.child("mode")))
+    assert f.s.buildMode && f.s.tool == .Author && scene.rect_of(tools.child("Author")).is_some()
     let title = tools.child("picker").child("title")
     let .Some(name) = scene.rect_of(title) else { fail invalid() }
     assert name.h > theme.control && name.w <= rail.w
