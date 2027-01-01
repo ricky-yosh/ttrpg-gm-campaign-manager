@@ -129,7 +129,14 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
         if operation.len() != 1 { fail invalid() }
         let action = operation.keys_view()[0]
         let raw = std.json.encode(operation.values_view()[0])
-        if action == "forest" {
+        if action == "landform" {
+            let form = decode<Landform>(raw)?
+            validate_landform(form, dim)?
+            scene.landforms.insert(form.id.clone(), move form)
+        } else if action == "removeLandform" {
+            let id = decode<str>(raw)?
+            if scene.landforms.remove(id).is_none() { fail invalid() }
+        } else if action == "forest" {
             let forest = decode<Forest>(raw)?
             if !slug(forest.id) { fail invalid() }
             if scene.forests.get_view(forest.id) is .Some(previous) {

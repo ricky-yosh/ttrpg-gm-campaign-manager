@@ -99,7 +99,18 @@ pub struct Group {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
+pub struct Landform {
+    pub id: str,
+    pub material: str,
+    pub points: Vec<roads.Point>,
+    pub width: u64 = 0,
+    pub visible: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
 pub struct Scene {
+    pub landforms: Map<str, Landform> = Map.new(),
     pub map: str,
     pub groups: Map<str, Group> = Map.new(),
     pub sites: Map<str, Site> = Map.new(),
@@ -114,6 +125,8 @@ pub struct Scene {
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Part {
+    pub points: Vec<roads.Point> = [],
+    pub channel: u64 = 0,
     pub owner: str = "",
     pub slot: str = "",
     pub x: u64,
