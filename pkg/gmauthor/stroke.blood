@@ -77,7 +77,7 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
     let roadDrawing = s.draft.tool == "Draw road" || s.draft.tool == "Curve road" || s.draft.tool == "Reroute"
     if points.len() > 32 && !roadDrawing { fail limit() }
     if s.map != ctx.map || s.generation != ctx.generation || s.current.is_none() || !client.ready(c) { fail stale() }
-    let points = if roadDrawing { bounded_road_points(points, 32) } else { points }
+    let points = if roadDrawing { maps.sample_path(points, 32) } else { points }
     let first = points[0]
     let last = points[points.len() - 1]
     if s.draft.tool == "District" {

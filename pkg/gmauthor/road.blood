@@ -40,41 +40,6 @@ priv fn nearest_road_node(scene: structure.Scene, point: maps.Point) -> Option<s
     if nearest.is_empty() { .None } else { .Some(nearest) }
 }
 
-priv fn bounded_road_points(points: Vec<maps.Point>, maximum: u64) -> Vec<maps.Point> {
-    let result: Vec<maps.Point> = []
-    if points.is_empty() || maximum == 0 { return result }
-    let count = std.num.min(points.len(), maximum)
-    if count == 1 { result.push(points[0]); return result }
-    let cumulative: Vec<u64> = [0]
-    for index in 1..points.len() {
-        let before = points[index - 1]
-        let point = points[index]
-        let dx = if point.x >= before.x { point.x - before.x } else { before.x - point.x }
-        let dy = if point.y >= before.y { point.y - before.y } else { before.y - point.y }
-        cumulative.push(cumulative[cumulative.len() - 1] + dx + dy)
-    }
-    let total = cumulative[cumulative.len() - 1]
-    if total == 0 { result.push(points[0]); return result }
-    result.push(points[0])
-    let previous = 0u64
-    for target in 1..count - 1 {
-        let targetDistance = total * target / (count - 1)
-        let chosen = previous + 1
-        let best = total
-        let lastAllowed = points.len() - count + target
-        for index in previous + 1..lastAllowed + 1 {
-            let distance = if cumulative[index] > targetDistance {
-                cumulative[index] - targetDistance
-            } else { targetDistance - cumulative[index] }
-            if distance < best { chosen = index; best = distance }
-        }
-        if chosen > previous && points[chosen] != result[result.len() - 1] { result.push(points[chosen]) }
-        previous = chosen
-    }
-    if points[points.len() - 1] != result[result.len() - 1] { result.push(points[points.len() - 1]) }
-    result
-}
-
 priv fn road_brush(mut step: Step, d: Draft, run: str) -> str fails { contract.Problem } {
     let brush = text(d, "Brush").trim()
     if !brush.is_empty() { return brush }
@@ -105,10 +70,10 @@ priv fn line(mut step: Step, d: Draft, id: str) -> Vec<str> fails { contract.Pro
     if d.points.is_empty() { return values(d, "Nodes") }
     let curve = d.tool == "Curve road" || d.tool == "Draw road" && text(d, "Shape") == "curve"
     let count = if curve { 32u64 } else if d.tool == "Draw road" && text(d, "Shape") == "straight" { 2u64 } else { 63u64 }
-    let captured = bounded_road_points(d.points, count)
+    let captured = maps.sample_path(d.points, count)
     let points = if curve && (d.tool == "Curve road" || captured.len() > 2) { curve_points(captured)? } else { captured }
     let reserved = step.actions.len() + (if d.tool == "Curve road" && text(d, "Homes") != "none" { 2 } else { 1 })
-    let points = bounded_road_points(points, 64 - reserved)
+    let points = maps.sample_path(points, 64 - reserved)
     if points.len() < 2 { fail invalid() }
     let first = text(d, "Start node").trim()
     let last = text(d, "End node").trim()

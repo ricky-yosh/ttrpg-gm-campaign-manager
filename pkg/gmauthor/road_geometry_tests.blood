@@ -24,11 +24,11 @@ test "direct road defaults use a private dirt brush and stable draft identity" {
 test "road capture sampling keeps endpoints and respects a small action budget" {
     let points: Vec<maps.Point> = []
     for index in 0..100 { points.push(maps.Point { x: index, y: index % 7 }) }
-    let sampled = bounded_road_points(points, 5)
+    let sampled = maps.sample_path(points, 5)
     assert sampled.len() == 5
     assert sampled[0] == maps.Point { x: 0, y: 0 }
     assert sampled[4] == maps.Point { x: 99, y: 1 }
-    assert bounded_road_points(points, 0).is_empty()
+    assert maps.sample_path(points, 0).is_empty()
 }
 
 test "dense road captures are spatially thinned and preserve the exact endpoints" {
@@ -36,7 +36,7 @@ test "dense road captures are spatially thinned and preserve the exact endpoints
     for index in 0..100 {
         points.push(maps.Point { x: index, y: if index < 50 { 4 } else { 40 } })
     }
-    let sampled = bounded_road_points(points, 8)
+    let sampled = maps.sample_path(points, 8)
     assert sampled.len() == 8
     assert sampled[0] == maps.Point { x: 0, y: 4 }
     assert sampled[sampled.len() - 1] == maps.Point { x: 99, y: 40 }
@@ -48,7 +48,7 @@ test "road sampling reserves enough interior points after a long final segment" 
         maps.Point { x: 0, y: 0 }, maps.Point { x: 1, y: 0 }, maps.Point { x: 2, y: 0 },
         maps.Point { x: 3, y: 0 }, maps.Point { x: 1000, y: 0 },
     ]
-    let sampled = bounded_road_points(points.clone(), points.len())
+    let sampled = maps.sample_path(points.clone(), points.len())
     assert sampled == points
 }
 
@@ -63,7 +63,7 @@ test "dense road preview and released geometry use the same bounded path" {
     for index in 0..100 {
         captured.push(maps.Point { x: index, y: 40 + index % 3 })
     }
-    let sampled = bounded_road_points(captured.clone(), 32)
+    let sampled = maps.sample_path(captured.clone(), 32)
     stroke(mut s, c, road_context(), captured.clone())?
     assert s.draft.points == sampled && sampled.len() == 32
     assert sampled[0] == captured[0] && sampled[sampled.len() - 1] == captured[captured.len() - 1]
