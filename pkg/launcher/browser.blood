@@ -210,7 +210,7 @@ priv fn item<M>(entry: Entry, images: bool, key: str, t: gmstyle.Theme, mut v: u
     let ink = gmstyle.appearance(t, .Link).color ?? ui.Color.clear()
     let style = gmstyle.appearance(t, .List).with_focus_for(v.scope_id().child(key))
     style.pressed_bg = style.hover_bg
-    let inset = ui.Insets.xy(t.gap, gmstyle.space(.Tight))
+    let inset = ui.Insets.xy(gmstyle.space(.Related), gmstyle.space(.Tight))
     v.row(key, ui.Box { style: v.style(style), gap: gmstyle.space(.Group), pad: inset, align: .Center }) { mut row =>
         gmstyle.symbol(mut row, "kind", mark, t.scale * 18.0, ink)
         let name = if campaign { entry.name[0..entry.name.len() - ".campaign".len()].clone() } else { entry.name.clone() }
@@ -244,13 +244,13 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
     let page = "files-${s.folder}-${s.offset}"
     let key = if status.error.is_empty() { page } else { "$page-recovery" }
     let pad = if s.images { ui.Insets.unset() } else { ui.Insets { bottom: gmstyle.space(.Tight) } }
-    let files = v.open_scroll(key, ui.Box { h: .Fill, gap: t.gap, pad, style: panel })
+    let files = v.open_scroll(key, ui.Box { h: .Fill, gap: gmstyle.space(.Group), pad, style: panel })
     defer v.end(move files)
     if status.opening {
         gmstyle.text(mut v, t, "opening", "Opening campaign…", .Pending)
         return
     }
-    v.row("folders", ui.Box.row(t.gap)) { mut v =>
+    v.row("folders", ui.Box.row(gmstyle.space(.Related))) { mut v =>
         let root = s.folder == "/" || s.pending
         navigation_tool(mut v, t, "home", "house", "Home", s.pending, send(.Home))
         navigation_tool(mut v, t, "up", "chevron.up", "Up one folder", root, send(.Up))
@@ -268,7 +268,7 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
     }
     let end = std.num.min(s.entries.len(), s.offset + PAGE)
     if s.entries.len() > PAGE {
-        v.row("pages", ui.Box.row(t.gap)) { mut v =>
+        v.row("pages", ui.Box.row(gmstyle.space(.Related))) { mut v =>
             let first = s.offset == 0
             let last = end == s.entries.len()
             if s.images {

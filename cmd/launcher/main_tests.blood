@@ -78,15 +78,16 @@ test "the launcher starts at a private welcome page with New, Open and Try demo 
         let actions = body.child("actions")
         assert scene.control(actions.child("new")).is_some()
         assert scene.control(actions.child("open")).is_some()
-        assert scene.control(actions.child("demo")).is_some()
+        assert scene.control(body.child("demo").child("try")).is_some()
         assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("New campaign")
         assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Open campaign")
-        assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Try demo")
-        assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Recent campaigns")
-        assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Campaigns you open")
+        assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Try the Bellwater Ford demo")
+        assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Sample campaign")
+        assert !(std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Recent campaigns")
+        assert !(std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Campaigns you open")
         assert !(std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("GM only")
         assert scene.control(body.child("files-/GM-0").child("folders").child("home").child("action")).is_none()
-        scene.input_with(mut s, .Activate(actions.child("demo")), chooser, handle)
+        scene.input_with(mut s, .Activate(body.child("demo").child("try")), chooser, handle)
         assert s.screen == .New && s.demoMode && s.name.value == "Bellwater Ford"
         scene.invalidate()
         let host = ui.FakeShell {}
@@ -129,6 +130,33 @@ test "Try demo submits an independent demo request after the name and destinatio
     }
 }
 
+test "creation pages show a labeled Back action and recent campaigns only appear when available" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Available.campaign")?
+        let s = welcome_launcher("/GM")
+        s.recent = ["/GM/Available.campaign"]
+        refresh_recent(mut s)
+        let scene = ui.Scene.open<Msg>(256, 620.0, 540.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let body = ui.key("launcher").child("content")
+        let text = std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? ""
+        assert text.contains("Recent campaigns") && text.contains("Available")
+        assert text.contains("Sample campaign") && text.contains("Try the Bellwater Ford demo")
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Show(.New), mut cmds)
+        scene.invalidate()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let back = body.child("navigation").child("back")
+        assert scene.control(back).is_some() && scene.a11y.speak(back).contains("Back")
+        scene.input_with(mut s, .Activate(back), chooser, handle)
+        assert s.screen == .Welcome
+    }
+}
+
 test "welcome actions stack at narrow and enlarged text sizes and remain separate at wide size" {
     let s = welcome_launcher("/GM")
     let scene = ui.Scene.open<Msg>(256, 620.0, 720.0)
@@ -144,8 +172,10 @@ test "welcome actions stack at narrow and enlarged text sizes and remain separat
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
         let new_id = root.child("actions").child("new")
         let open_id = root.child("actions").child("open")
-        let demo_id = root.child("actions").child("demo")
-        assert scene.control(new_id).is_some() && scene.control(open_id).is_some() && scene.control(demo_id).is_some()
+        let demo_id = root.child("demo").child("try")
+        assert scene.control(new_id).is_some()
+        assert scene.control(open_id).is_some()
+        assert scene.control(demo_id).is_some()
         let new_box = scene.rect_of(new_id) ?? fail invalid()
         let open_box = scene.rect_of(open_id) ?? fail invalid()
         let demo_box = scene.rect_of(demo_id) ?? fail invalid()
@@ -153,14 +183,12 @@ test "welcome actions stack at narrow and enlarged text sizes and remain separat
         assert new_box.h == s.theme.control && open_box.h == new_box.h && demo_box.h == new_box.h
         assert new_box.x >= 0.0 && new_box.right() <= width && open_box.x >= 0.0 && open_box.right() <= width
         assert demo_box.x >= 0.0 && demo_box.right() <= width
-        if width < 420.0 * scale { assert new_box.bottom() <= open_box.y && open_box.bottom() <= demo_box.y }
+        assert demo_box.y >= new_box.bottom() && demo_box.y >= open_box.bottom()
+        if width < 420.0 * scale { assert new_box.bottom() <= open_box.y }
         else {
-            assert new_box.right() <= open_box.x && open_box.right() <= demo_box.x
-            assert (new_box.x + demo_box.right() - width).abs() < 1.0
+            assert new_box.right() <= open_box.x
+            assert (new_box.x + open_box.right() - width).abs() < 1.0
             assert demo_box.right() - new_box.x <= 672.0 * s.theme.scale
-            let recent_box = scene.rect_of(root.child("recent")) ?? fail invalid()
-            let empty_box = scene.rect_of(root.child("empty")) ?? fail invalid()
-            assert recent_box.y >= demo_box.bottom() && empty_box.y >= recent_box.bottom()
         }
     }
 }
