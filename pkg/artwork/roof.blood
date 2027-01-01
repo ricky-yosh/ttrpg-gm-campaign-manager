@@ -1,0 +1,53 @@
+namespace artwork;
+
+priv fn roof_shade(channel: u8, factor: u64) -> u8 {
+    std.num.min(255, channel.to_u64() * factor / 100).to_u8()
+}
+
+priv fn roof_top(width: u64, x: u64, height: u64) -> u64 {
+    let center = width / 2
+    let half = std.num.max(1, width - center)
+    let distance = if x < center { center - x } else { x - center }
+    height * 38 / 100 * distance / half
+}
+
+priv fn roof_edge(x: u64, y: u64, width: u64, height: u64) -> bool {
+    let top = roof_top(width, x, height)
+    let bottom = height * 88 / 100
+    let side = std.num.max(1, width / 32)
+    let fascia = std.num.max(1, height / 28)
+    x < side || x + side >= width || y < top + fascia || y + fascia >= bottom
+}
+
+priv fn roof_shingle_seam(x: u64, y: u64, width: u64, height: u64) -> bool {
+    let rowHeight = std.num.max(2, height / 9)
+    let columnWidth = std.num.max(3, width / 8)
+    let row = y / rowHeight
+    let offset = if row % 2 == 0 { 0 } else { columnWidth / 2 }
+    let across = (x + offset) % columnWidth
+    let horizontal = y % rowHeight == 0
+    let vertical = across == 0 && y % rowHeight > height / 100
+    horizontal || vertical
+}
+
+priv fn roof_pixel(base: [u8], x: u64, y: u64, width: u64, height: u64) -> Option<[u8; 3]> {
+    if width == 0 || height == 0 || x >= width || y >= height { return .None }
+    let top = roof_top(width, x, height)
+    let bottom = height * 88 / 100
+    if y < top || y >= bottom { return .None }
+    if roof_edge(x, y, width, height) {
+        return .Some([
+            roof_shade(base[0], 48), roof_shade(base[1], 48), roof_shade(base[2], 48),
+        ])
+    }
+    let ridgeDistance = if x < width / 2 { width / 2 - x } else { x - width / 2 }
+    let pitchShade = if x < width / 2 { 109 } else { 91 }
+    let ridge = ridgeDistance <= std.num.max(1, width / 36) && y < height * 52 / 100
+    let seam = roof_shingle_seam(x, y, width, height)
+    let mottled = (x * 13 + y * 7) % 19 < 3
+    let shade = if ridge { 142 } else if seam { 57 } else if mottled { pitchShade * 86 / 100 }
+        else if y < height * 48 / 100 { pitchShade + 7 } else { pitchShade }
+    .Some([
+        roof_shade(base[0], shade), roof_shade(base[1], shade), roof_shade(base[2], shade),
+    ])
+}
