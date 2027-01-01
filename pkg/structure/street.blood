@@ -12,6 +12,7 @@ pub struct Street {
 priv const STREET_WIDTH: u64 = 8
 priv const STREET_HEIGHT: u64 = 8
 priv const MAX_STREET_SITES: u64 = 256
+priv const MAX_STREET_CANDIDATES: u64 = 2048
 priv const STREET_OUTSIDE: u64 = 1048576
 
 priv fn street_valid_id(value: str) -> bool {
@@ -39,12 +40,17 @@ pub fn street_asset(street: Street) -> Asset fails { contract.Problem } {
             Piece { id: "yard", kind: "floor", x: 0, y: 0, width: 8, height: 8, color: "9b896f" },
             Piece { id: "ground", kind: "floor", x: 1, y: 1, width: 6, height: 6, color: "b9a583" },
             Piece { id: "upper", kind: "floor", x: 2, y: 2, width: 4, height: 3, color: "cfbd99" },
-            Piece { id: "walls", kind: "wall", x: 0, y: 0, width: 8, height: 8, color: "c7b99c" },
-            Piece { id: "roof", kind: "roof", x: 0, y: 0, width: 8, height: 3, color: "704c3e" },
+            Piece { id: "north-wall", kind: "wall", x: 0, y: 0, width: 8, height: 1, color: "c7b99c" },
+            Piece { id: "south-wall", kind: "wall", x: 0, y: 7, width: 8, height: 1, color: "c7b99c" },
+            Piece { id: "west-wall", kind: "wall", x: 0, y: 1, width: 1, height: 6, color: "c7b99c" },
+            Piece { id: "east-wall", kind: "wall", x: 7, y: 1, width: 1, height: 6, color: "c7b99c" },
             Piece { id: "window", kind: "window", x: 1, y: 3, width: 2, height: 2, color: "83aab0" },
-            Piece { id: "entry", kind: "door", x: 3, y: 6, width: 2, height: 2, color: "493526" },
+            Piece { id: "entry", kind: "door", x: 3, y: 6, width: 2, height: 1, color: "493526" },
             Piece { id: "step", kind: "steps", x: 0, y: 0, width: 2, height: 1, color: "8a7963", parent: "entry" },
             Piece { id: "chimney", kind: "mark", x: 6, y: 1, width: 1, height: 2, color: "8c6657" },
+            Piece { id: "bed", kind: "mark", x: 2, y: 4, width: 2, height: 2, color: "806070" },
+            Piece { id: "table", kind: "mark", x: 5, y: 4, width: 1, height: 1, color: "70523c" },
+            Piece { id: "roof", kind: "roof", x: 0, y: 0, width: 8, height: 3, color: "704c3e" },
         ],
     }
 }
@@ -74,47 +80,55 @@ priv fn street_position(point: roads.Point, from: roads.Point, to: roads.Point, 
     let dy = to.y.to_i64() - from.y.to_i64()
     let halfRoad = ((roadWidth - 1) / 2 + 1).to_i64()
     let left = side == "left"
-    if (if dx < 0 { -dx } else { dx }) >= (if dy < 0 { -dy } else { dy }) {
-        let sign = if dx >= 0 { 1 } else { -1 }
-        let direction = if left { -sign } else { sign }
-        let y = point.y.to_i64() + direction * (halfRoad + if direction < 0 { STREET_HEIGHT.to_i64() } else { 0 })
-        (if point.x >= (STREET_WIDTH - 1) / 2 { point.x - (STREET_WIDTH - 1) / 2 } else { STREET_OUTSIDE }, if y < 0 { STREET_OUTSIDE } else { y.to_u64() })
+    let absDx = if dx < 0 { -dx } else { dx }
+    let absDy = if dy < 0 { -dy } else { dy }
+    if dx == 0 || dy == 0 {
+        if absDx >= absDy {
+            let sign = if dx >= 0 { 1 } else { -1 }
+            let direction = if left { -sign } else { sign }
+            let y = point.y.to_i64() + direction * (halfRoad + if direction < 0 { STREET_HEIGHT.to_i64() } else { 0 })
+            (if point.x >= (STREET_WIDTH - 1) / 2 { point.x - (STREET_WIDTH - 1) / 2 } else { STREET_OUTSIDE }, if y < 0 { STREET_OUTSIDE } else { y.to_u64() })
+        } else {
+            let sign = if dy >= 0 { 1 } else { -1 }
+            let direction = if left { sign } else { -sign }
+            let x = point.x.to_i64() + direction * (halfRoad + if direction < 0 { STREET_WIDTH.to_i64() } else { 0 })
+            (if x < 0 { STREET_OUTSIDE } else { x.to_u64() }, if point.y >= (STREET_HEIGHT - 1) / 2 { point.y - (STREET_HEIGHT - 1) / 2 } else { STREET_OUTSIDE })
+        }
     } else {
-        let sign = if dy >= 0 { 1 } else { -1 }
-        let direction = if left { sign } else { -sign }
-        let x = point.x.to_i64() + direction * (halfRoad + if direction < 0 { STREET_WIDTH.to_i64() } else { 0 })
-        (if x < 0 { STREET_OUTSIDE } else { x.to_u64() }, if point.y >= (STREET_HEIGHT - 1) / 2 { point.y - (STREET_HEIGHT - 1) / 2 } else { STREET_OUTSIDE })
+        let sideSign = if left { 1 } else { -1 }
+        let normalX = if dy >= 0 { sideSign } else { -sideSign }
+        let normalY = if dx >= 0 { -sideSign } else { sideSign }
+        let clearance = STREET_WIDTH.to_i64() + halfRoad
+        let x = point.x.to_i64() + normalX * clearance - ((STREET_WIDTH - 1) / 2).to_i64()
+        let y = point.y.to_i64() + normalY * clearance - ((STREET_HEIGHT - 1) / 2).to_i64()
+        (if x < 0 { STREET_OUTSIDE } else { x.to_u64() }, if y < 0 { STREET_OUTSIDE } else { y.to_u64() })
     }
 }
 
-priv fn street_with_side(mut asset: Asset, from: roads.Point, to: roads.Point, side: str) -> Vec<Piece> {
+priv fn street_with_side(mut asset: Asset, from: roads.Point, to: roads.Point, side: str) -> Vec<Piece> fails { contract.Problem } {
+    let doorIndex = index_of(asset.parts, "entry")?
+    let stepsIndex = index_of(asset.parts, "step")?
     let dx = to.x.to_i64() - from.x.to_i64()
     let dy = to.y.to_i64() - from.y.to_i64()
     if (if dx < 0 { -dx } else { dx }) >= (if dy < 0 { -dy } else { dy }) {
         let left = if dx >= 0 { side == "left" } else { side == "right" }
-        if left {
-            asset.parts[6].x = 3
-            asset.parts[6].y = 6
-        } else {
-            asset.parts[6].x = 3
-            asset.parts[6].y = 0
-        }
+        asset.parts[doorIndex].x = 3
+        asset.parts[doorIndex].width = 2
+        asset.parts[doorIndex].height = 1
+        asset.parts[doorIndex].y = if left { 6 } else { 0 }
     } else {
         let left = if dy >= 0 { side == "right" } else { side == "left" }
-        if left {
-            asset.parts[6].x = 6
-            asset.parts[6].y = 3
-        } else {
-            asset.parts[6].x = 0
-            asset.parts[6].y = 3
-        }
+        asset.parts[doorIndex].x = if left { 6 } else { 0 }
+        asset.parts[doorIndex].y = 3
+        asset.parts[doorIndex].width = 1
+        asset.parts[doorIndex].height = 2
     }
-    asset.parts[7].x = 0
-    asset.parts[7].y = 0
+    asset.parts[stepsIndex].x = 0
+    asset.parts[stepsIndex].y = 0
     asset.parts.clone()
 }
 
-priv fn street_candidate_clear(scene: Scene, dim: Dimensions, candidate: Rect, prior: Vec<Rect>) -> bool fails { contract.Problem } {
+priv fn street_candidate_clear(scene: Scene, dim: Dimensions, roadParts: Vec<roads.Part>, candidate: Rect, prior: Vec<Rect>) -> bool {
     if !in_bounds(candidate.x, candidate.y, candidate.width, candidate.height, dim) { return false }
     for group in scene.groups.values_view() {
         if street_overlap(candidate, Rect { x: group.x, y: group.y, width: group.width, height: group.height }) { return false }
@@ -125,7 +139,7 @@ priv fn street_candidate_clear(scene: Scene, dim: Dimensions, candidate: Rect, p
     for rect in prior {
         if street_overlap(candidate, rect) { return false }
     }
-    for part in roads.parts(scene.roads)? {
+    for part in roadParts {
         if street_overlap(candidate, Rect { x: part.x, y: part.y, width: part.width, height: part.height }) { return false }
     }
     true
@@ -152,25 +166,30 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
     let .Some(run) = scene.roads.runs.get_view(street.run) else { fail invalid() }
     if run.legs.is_empty() { fail invalid() }
     let asset = street_asset(street)?
+    let roadParts = roads.parts(scene.roads)?
     let added: Vec<Rect> = []
     let placement = 0
+    let candidateCount: u64 = 0
     for leg in run.legs {
         let .Some(from) = scene.roads.nodes.get_view(leg.a) else { fail invalid() }
         let .Some(to) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
         let dx = if from.site.x < to.site.x { to.site.x - from.site.x } else { from.site.x - to.site.x }
         let dy = if from.site.y < to.site.y { to.site.y - from.site.y } else { from.site.y - to.site.y }
         let length = std.num.max(dx, dy)
+        if length == 0 { continue }
         let roadWidth = 1
         for piece in leg.pieces { roadWidth = std.num.max(roadWidth, piece.width) }
         let at = 0
         while at <= length {
             let point = street_sample(from.site, to.site, at, length)
             for sideIndex in 0..street_side_count(street) {
+                candidateCount += 1
+                if candidateCount > MAX_STREET_CANDIDATES { fail excess() }
                 let side = street_side(street, sideIndex)
                 let (x, y) = street_position(point, from.site, to.site, side, roadWidth)
                 if x == STREET_OUTSIDE || y == STREET_OUTSIDE { continue }
                 let candidate = street_rect(x, y)
-                if !street_candidate_clear(scene, dim, candidate, added)? { continue }
+                if !street_candidate_clear(scene, dim, roadParts, candidate, added) { continue }
                 if scene.groups.len() >= 256 || placement >= MAX_STREET_SITES { return }
                 let groupId = "${street.id}-${placement}"
                 if groupId.len() > 64 || scene.groups.contains(groupId) { fail invalid() }
@@ -182,7 +201,7 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
                     height: asset.height,
                     x,
                     y,
-                    parts: street_with_side(mut asset, from.site, to.site, side),
+                    parts: street_with_side(mut asset, from.site, to.site, side)?,
                 })
                 added.push(candidate)
                 placement += 1
@@ -192,4 +211,5 @@ priv fn populate_street(mut scene: Scene, street: Street, dim: Dimensions) fails
             at += street.spacing
         }
     }
+    if placement == 0 { fail invalid() }
 }

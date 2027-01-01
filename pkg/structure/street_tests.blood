@@ -33,10 +33,11 @@ test "street asset has editable validated floors walls roof door and original de
     assert asset.id == "asset:street-market"
     assert asset.kind == "group" && asset.origin == "manual"
     assert asset.parts.filter { part => part.kind == "floor" }.len() == 3
-    assert asset.parts.filter { part => part.kind == "wall" }.len() == 1
+    assert asset.parts.filter { part => part.kind == "wall" }.len() == 4
     assert asset.parts.filter { part => part.kind == "roof" }.len() == 1
     assert asset.parts.filter { part => part.kind == "door" }.len() == 1
-    assert asset.parts.filter { part => part.kind == "window" || part.kind == "mark" }.len() == 2
+    assert asset.parts.filter { part => part.id == "bed" || part.id == "table" || part.id == "chimney" }.len() == 3
+    assert asset.parts[asset.parts.len() - 1].id == "roof"
 }
 
 test "street placements are deterministic spaced on both sides and avoid existing art" {
@@ -57,6 +58,8 @@ test "street placements are deterministic spaced on both sides and avoid existin
     populate_street(mut second, street, Dimensions { width: 100, height: 60 })?
     assert std.json.encode(first) == std.json.encode(second)
     assert first.groups.len() > 3
+    let dim = Dimensions { width: 100, height: 60 }
+    let _ = layout(first, dim, false)?
     let generated: Vec<Rect> = []
     for group in first.groups.values_view() {
         if group.id == "obstacle" { continue }
@@ -66,10 +69,48 @@ test "street placements are deterministic spaced on both sides and avoid existin
         assert !street_overlap(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, Rect { x: 10, y: 19, width: 57, height: 3 })
         for prior in generated {
             assert !street_overlap(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, prior)
+            if group.y == prior.y { assert group.x >= prior.x + 12 || prior.x >= group.x + 12 }
         }
         generated.push(Rect { x: group.x, y: group.y, width: group.width, height: group.height })
     }
     assert generated.len() > 3
+}
+
+test "diagonal road housing stays clear of the road and inside map bounds" {
+    let scene = Scene { map: "map:diagonal" }
+    scene.roads.nodes.insert("start", roads.Node { site: roads.Point { x: 20, y: 20 } })
+    scene.roads.nodes.insert("end", roads.Node { site: roads.Point { x: 60, y: 60 } })
+    scene.roads.brushes.insert("stone", roads.Brush { width: 3 })
+    scene.roads.runs.insert("diagonal", roads.Run {
+        legs: [roads.Leg {
+            a: "start",
+            b: "end",
+            brush: "stone",
+            pieces: [roads.Piece {
+                id: "diagonal-road",
+                kind: "road",
+                start: roads.Point { x: 20, y: 20 },
+                last: roads.Point { x: 60, y: 60 },
+                vertical: false,
+                width: 3,
+                color: "908070",
+            }],
+        }],
+        access: roads.Pass { mode: "foot", supported: true },
+        visible: true,
+    })
+    let street = Street { id: "diagonal", run: "diagonal", spacing: 8, side: "both" }
+    populate_street(mut scene, street, Dimensions { width: 100, height: 100 })?
+    assert scene.groups.len() > 2
+    let roadParts = roads.parts(scene.roads)?
+    for group in scene.groups.values_view() {
+        let house = Rect { x: group.x, y: group.y, width: group.width, height: group.height }
+        assert in_bounds(group.x, group.y, group.width, group.height, Dimensions { width: 100, height: 100 })
+        for part in roadParts {
+            assert !street_overlap(house, Rect { x: part.x, y: part.y, width: part.width, height: part.height })
+        }
+    }
+    let _ = layout(scene, Dimensions { width: 100, height: 100 }, false)?
 }
 
 test "street rejects malformed requests and unknown runs" {
@@ -83,4 +124,5 @@ test "street rejects malformed requests and unknown runs" {
     ] {
         assert (try populate_street(mut scene.clone(), invalidStreet, dim)).is_err()
     }
+    assert (try populate_street(mut street_scene(), Street { id: "market", run: "main", spacing: 12, side: "both" }, Dimensions { width: 16, height: 16 })).is_err()
 }
