@@ -62,6 +62,14 @@ test "J3-V.2 exposure contains only approved ground and never unmasks another ac
     assert only.pixels.starts_with("616161") && !only.dependencies.contains("token:t")
 }
 
+test "approved live maps apply committed scene atmosphere to the raster" {
+    let rows = bridge("weather")
+    let day = approved(rows, "", true)?
+    set_row(mut rows, "scene:m", std.json.encode(structure.Scene { map: "map:m", atmosphere: "night" }))
+    let night = approved(rows, "", true)?
+    assert day.exposed != night.exposed && day.dependencies.contains("scene:m") && night.dependencies.contains("scene:m")
+}
+
 test "live fog style blends once and opacity zero never adds concealed markers" {
     let rows = bridge("STYLE")
     let samples = std.bytes.of_str("P6\n4 4\n255\naaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll")
