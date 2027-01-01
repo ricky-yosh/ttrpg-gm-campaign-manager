@@ -145,8 +145,26 @@ priv fn visit<M>(mut v: ui.View<M>, source: ui.Id, target: ui.Id, back: bool, se
     v.on_key(.Tab, ui.Mods { shift:back }, send(.Visit { source, target }))
 }
 
-priv fn control(parent: ui.Id, field: str) -> ui.Id {
-    parent.child("input-$field").child(if options(field).is_empty() { "value" } else { "pick" })
+priv fn choice_key(i: u64) -> str {
+    if i == 0 { "pick" } else { "choice-$i" }
+}
+
+priv fn control(parent: ui.Id, field: str, last: bool) -> ui.Id {
+    let count = options(field).len()
+    let key = if count == 0 { "value" } else { choice_key(if last { count - 1 } else { 0 }) }
+    parent.child("input-$field").child(key)
+}
+
+priv fn field_edges<M>(mut v: ui.View<M>, group: ui.Id, names: Vec<str>, at: u64,
+    index: u64, choices: u64, send: |move Msg| -> M) {
+    let here = v.scope_id().child(if choices == 0 { "value" } else { choice_key(index) })
+    if index == 0 {
+        let before = if at == 0 { group.child("menu") } else { control(group, names[at-1], true) }
+        visit(mut v, here, before, true, send)
+    }
+    if index+1 >= choices && at+1 < names.len() {
+        visit(mut v, here, control(group, names[at+1], false), false, send)
+    }
 }
 
 priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -171,27 +189,17 @@ priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui
             send(.Edit { id: id.clone(), change: move change })
         }
         v.describe_label(label)
-        let here = control(group, id)
-        if at == 0 || id == "Exclusions" {
-            let before = if at == 0 { group.child("menu") } else { control(group, names[at-1]) }
-            visit(mut v, here, before, true, send)
-        }
-        if at+1 < names.len() && (names[at+1] == "Public" || names[at+1] == "Exclusions") {
-            visit(mut v, here, control(group, names[at+1]), false, send)
-        }
+        field_edges(mut v, group, names, at, 0, 0, send)
         return
     }
     let value = text(d, id)
     for i in 0..choices.len() {
         let choice = choices[i]
-        let key = if i == 0 { "pick" } else { "choice-$i" }
+        let key = choice_key(i)
         gmstyle.action(mut v, t, key, choice, gmstyle.Control {
             role: .List, w: .Fill, selected: choice == value, name: "$label: $choice",
         }, send(.Choose { id: id.clone(), value: choice.clone() }))
-        if i == 0 && (at == 0 || id == "Public") {
-            let before = if at == 0 { group.child("menu") } else { control(group, names[at-1]) }
-            visit(mut v, control(group, id), before, true, send)
-        }
+        field_edges(mut v, group, names, at, i, choices.len(), send)
     }
 }
 
@@ -256,7 +264,7 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
     let names = fields(d.tool)
     if !names.is_empty() {
         let parent = v.scope_id()
-        visit(mut v, parent.child("menu"), control(parent, names[0]), false, send)
+        visit(mut v, parent.child("menu"), control(parent, names[0], false), false, send)
     }
     gmstyle.text(mut v, t, "heading", "${d.page} · ${d.tool}", .Section)
     let info = hint(d.tool)
