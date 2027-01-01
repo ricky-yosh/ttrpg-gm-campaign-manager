@@ -205,7 +205,7 @@ pub fn composite_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u6
     private_region(rows, stack, left, top, mut image, assets, [], [])?
 }
 
-priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>) fails { contract.Problem } {
+priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>, mut sprites: SpriteCache) fails { contract.Problem } {
     let area: u64 = 0
     for p in parts {
         if p.x >= m.width || p.y >= m.height || p.width > m.width - p.x || p.height > m.height - p.y ||
@@ -214,14 +214,16 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
         area += p.width * p.height
         if area > 33554432 { fail limit() }
         if clip.width == 0 || clip.height == 0 { continue }
-        let sprite = illustration(p)?
+        let spriteLevel = illustration(p, mut sprites)?
         let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
         let pixel = rgba(color[0], color[1], color[2], 255)
         for y in clip.y..clip.y + clip.height {
             let start = (y - plane.top) * plane.width + (clip.x - plane.left)
             for col in 0..clip.width {
-                if p.kind == "illustration" {
-                    blend(mut plane, start + col, illustration_pixel(sprite, p, clip.x + col - p.x, y - p.y))
+                if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) {
+                    let .Some(sprite) = sprites.sprites.get_view(p.sprite) else { fail invalid() }
+                    blend(mut plane, start + col, illustration_pixel(sprite.levels[spriteLevel].view_of(), p, spriteLevel,
+                        clip.x + col - p.x, y - p.y))
                 } else if p.kind == "tree" || p.kind == "roof" {
                     let localX = clip.x + col - p.x
                     let localY = y - p.y
@@ -255,7 +257,7 @@ pub fn private_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64,
     plane.top = top
     plane.cached = true
     if !underlay.is_empty() { draw_pixels(mut plane, underlay, 0, 0, m.width, m.height, .None)? }
-    draw_parts(mut plane, m, parts)?
+    draw_parts(mut plane, m, parts, mut SpriteCache {})?
     let deps: Map<str, str> = Map.new()
     draw_stack(rows, stack, [], false, mut plane, mut deps, assets) { _hash =>
         .Err(contract.Problem { kind: "record.missing" })
@@ -281,7 +283,7 @@ priv fn layered_base(rows: Map<str, contract.Row>, id: str, m: maps.MapRecord, o
         }
         draw_pixels(mut plane, bytes, 0, 0, m.width, m.height, .None)?
     }
-    draw_parts(mut plane, m, parts)?
+    draw_parts(mut plane, m, parts, mut SpriteCache {})?
     draw_stack(rows, maps.tree(rows, id)?, selected, true, mut plane, mut deps, Map.new(), read)?
     art_rgb(plane, mut image)
     image

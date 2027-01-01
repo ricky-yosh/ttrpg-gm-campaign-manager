@@ -186,6 +186,7 @@ priv fn overlays(
 
 priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Problem } {
     let area: u64 = 0
+    let sprites = SpriteCache {}
     for p in parts {
         if p.x >= image.width || p.y >= image.height || p.width == 0 || p.height == 0 ||
             p.width > image.width - p.x || p.height > image.height - p.y || p.color.len() != 6 {
@@ -193,13 +194,14 @@ priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Pr
         }
         area += p.width * p.height
         if area > 33554432 { fail limit() }
-        let sprite = illustration(p)?
+        let spriteLevel = illustration(p, mut sprites)?
         let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
         for y in p.y..p.y + p.height {
             for x in p.x..p.x + p.width {
-                if p.kind == "illustration" {
+                if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) {
                     let back = 3 * (y * image.width + x)
-                    let result = over(illustration_pixel(sprite, p, x - p.x, y - p.y),
+                    let .Some(sprite) = sprites.sprites.get_view(p.sprite) else { fail invalid() }
+                    let result = over(illustration_pixel(sprite.levels[spriteLevel].view_of(), p, spriteLevel, x - p.x, y - p.y),
                         rgba(image.rgb[back], image.rgb[back + 1], image.rgb[back + 2], 255))
                     image.rgb[back] = srgb(result.r)
                     image.rgb[back + 1] = srgb(result.g)

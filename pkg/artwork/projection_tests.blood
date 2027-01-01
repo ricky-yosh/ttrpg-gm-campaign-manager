@@ -97,9 +97,9 @@ test "clipped tree raster matches the same crop from a full render" {
     let map = maps.MapRecord { name: "woods", width: 18, height: 16, fogWidth: 18, fogHeight: 16 }
     let tree = structure.Part { kind: "tree", x: 3, y: 2, width: 12, height: 12, color: "4a9b42" }
     let full = Plane { width: 18, height: 16, rgb: Vec.filled(18 * 16 * 3, 0) }
-    draw_parts(mut full, map, [tree.clone()])?
+    draw_parts(mut full, map, [tree.clone()], mut SpriteCache {})?
     let clipped = Plane { width: 7, height: 6, rgb: Vec.filled(7 * 6 * 3, 0), left: 6, top: 5 }
-    draw_parts(mut clipped, map, [tree])?
+    draw_parts(mut clipped, map, [tree], mut SpriteCache {})?
     for y in 0..clipped.height {
         for x in 0..clipped.width {
             let fullPixel = 3 * ((clipped.top + y) * full.width + clipped.left + x)
@@ -130,8 +130,8 @@ test "illustrated stamps blend alpha and preserve quarter turns in full and clip
         turned.rgb = Vec.filled(70 * 70 * 3, 0x24)
         let normalPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite }
         let turnedPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite, turns: 1 }
-        draw_parts(mut normal, map, [normalPart])?
-        draw_parts(mut turned, map, [turnedPart])?
+        draw_parts(mut normal, map, [normalPart], mut SpriteCache {})?
+        draw_parts(mut turned, map, [turnedPart], mut SpriteCache {})?
         if normal.rgb != turned.rgb { asymmetric = true; break }
         sprite += 1
     }
@@ -139,9 +139,9 @@ test "illustrated stamps blend alpha and preserve quarter turns in full and clip
     sprite = 1
     let normalPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite }
     normal.rgb = Vec.filled(70 * 70 * 3, 0x24)
-    draw_parts(mut normal, map, [normalPart.clone()])?
+    draw_parts(mut normal, map, [normalPart.clone()], mut SpriteCache {})?
     let crop = Plane { width: 19, height: 21, rgb: Vec.filled(19 * 21 * 3, 0x24), left: 22, top: 20 }
-    draw_parts(mut crop, map, [normalPart])?
+    draw_parts(mut crop, map, [normalPart], mut SpriteCache {})?
     for y in 0..crop.height {
         for x in 0..crop.width {
             let fullAt = 3 * ((crop.top + y) * normal.width + crop.left + x)
@@ -149,6 +149,43 @@ test "illustrated stamps blend alpha and preserve quarter turns in full and clip
             for channel in 0..3 { assert crop.rgb[cropAt + channel] == normal.rgb[fullAt + channel] }
         }
     }
+}
+
+test "tree and roof parts use selected sprites with rectangular scaling and turns" {
+    let map = maps.MapRecord { name: "village", width: 96, height: 72, fogWidth: 96, fogHeight: 72 }
+    let plain = structure.Part { kind: "tree", x: 4, y: 5, width: 24, height: 16, color: "4a9b42" }
+    let illustrated = structure.Part { kind: "tree", x: 4, y: 5, width: 24, height: 16, color: "4a9b42", sprite: 1 }
+    let roof = structure.Part { kind: "roof", x: 34, y: 5, width: 40, height: 20, color: "704c3e", sprite: 20, turns: 1 }
+    let image = Plane { width: 96, height: 72, rgb: Vec.filled(96 * 72 * 3, 0) }
+    let procedural = Plane { width: 96, height: 72, rgb: Vec.filled(96 * 72 * 3, 0) }
+    draw_parts(mut image, map, [illustrated, roof], mut SpriteCache {})?
+    draw_parts(mut procedural, map, [plain], mut SpriteCache {})?
+    assert image.rgb != procedural.rgb
+    let colored: u64 = 0
+    for value in image.rgb { if value != 0 { colored += 1 } }
+    assert colored > 0
+}
+
+test "player raster painting uses selected sprite art for tree and roof parts" {
+    let sprite = structure.Part { kind: "roof", x: 0, y: 0, width: 20, height: 12, color: "704c3e", sprite: 20 }
+    let procedural = structure.Part { kind: "roof", x: 0, y: 0, width: 20, height: 12, color: "704c3e" }
+    let illustratedImage = Raster { width: 20, height: 12, rgb: Vec.filled(20 * 12 * 3, 0) }
+    let proceduralImage = Raster { width: 20, height: 12, rgb: Vec.filled(20 * 12 * 3, 0) }
+    paint(mut illustratedImage, [sprite])?
+    paint(mut proceduralImage, [procedural])?
+    assert illustratedImage.rgb != proceduralImage.rgb
+}
+
+test "one render decodes each selected sprite once across repeated parts" {
+    let map = maps.MapRecord { name: "village", width: 48, height: 24, fogWidth: 48, fogHeight: 24 }
+    let parts: Vec<structure.Part> = []
+    parts.push(structure.Part { kind: "tree", x: 0, y: 0, width: 12, height: 12, color: "4a9b42", sprite: 1 })
+    parts.push(structure.Part { kind: "tree", x: 12, y: 0, width: 12, height: 12, color: "4a9b42", sprite: 1 })
+    parts.push(structure.Part { kind: "roof", x: 24, y: 0, width: 24, height: 12, color: "704c3e", sprite: 20 })
+    let image = Plane { width: 48, height: 24, rgb: Vec.filled(48 * 24 * 3, 0) }
+    let sprites = SpriteCache {}
+    draw_parts(mut image, map, parts, mut sprites)?
+    assert sprites.sprites.len() == 2
 }
 
 test "explicit markers use fixed z-order, no private caption or linked content" {

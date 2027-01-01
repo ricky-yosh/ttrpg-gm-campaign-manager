@@ -1,21 +1,100 @@
 namespace artwork;
 
-priv fn illustration(p: structure.Part) -> Vec<u8> fails { contract.Problem } {
-    if p.kind != "illustration" { return [] }
-    if p.width == 0 || p.width != p.height || p.turns > 3 { fail invalid() }
-    let bytes = std.text.from_hex(structure.sprite_rgba(p.sprite)) catch { std.Malformed { .. } => fail invalid() }
-    if bytes.len() != 64 * 64 * 4 { fail invalid() }
-    bytes
+priv const SPRITE_SIDE: u64 = 64
+
+priv struct Sprite {
+    levels: Vec<Vec<u8>> = [],
 }
 
-priv fn illustration_pixel(sprite: Vec<u8>, p: structure.Part, x: u64, y: u64) -> Linear {
-    let last = p.width - 1
-    let (sx, sy) = match p.turns {
-        1 => (y, last - x)
-        2 => (last - x, last - y)
-        3 => (last - y, x)
-        _ => (x, y)
+priv struct SpriteCache {
+    sprites: Map<u64, Sprite> = Map.new(),
+}
+
+priv fn downsample(source: [u8], side: u64) -> Vec<u8> {
+    let nextSide = std.num.max(1, side / 2)
+    let output: Vec<u8> = Vec.with_capacity(nextSide * nextSide * 4)
+    for y in 0..nextSide {
+        for x in 0..nextSide {
+            let alpha: u64 = 0
+            let red: u64 = 0
+            let green: u64 = 0
+            let blue: u64 = 0
+            let count: u64 = 0
+            for sourceY in y * 2..std.num.min(side, y * 2 + 2) {
+                for sourceX in x * 2..std.num.min(side, x * 2 + 2) {
+                    let index = 4 * (sourceY * side + sourceX)
+                    let pixelAlpha = source[index + 3].to_u64()
+                    alpha += pixelAlpha
+                    red += source[index].to_u64() * pixelAlpha
+                    green += source[index + 1].to_u64() * pixelAlpha
+                    blue += source[index + 2].to_u64() * pixelAlpha
+                    count += 1
+                }
+            }
+            let averageAlpha = alpha / count
+            output.push(if alpha == 0 { 0 } else { (red / alpha).to_u8() })
+            output.push(if alpha == 0 { 0 } else { (green / alpha).to_u8() })
+            output.push(if alpha == 0 { 0 } else { (blue / alpha).to_u8() })
+            output.push(averageAlpha.to_u8())
+        }
     }
-    let at = 4 * ((sy * 64 / p.width) * 64 + sx * 64 / p.width)
+    output
+}
+
+priv fn decode_sprite(id: u64) -> Sprite fails { contract.Problem } {
+    if id == 0 { fail invalid() }
+    let bytes = std.text.from_hex(structure.sprite_rgba(id)) catch { std.Malformed { .. } => fail invalid() }
+    if bytes.len() != SPRITE_SIDE * SPRITE_SIDE * 4 { fail invalid() }
+    let sprite = Sprite { levels: [bytes] }
+    let side = SPRITE_SIDE
+    while side > 1 {
+        let previous = sprite.levels[sprite.levels.len() - 1].clone()
+        side = std.num.max(1, side / 2)
+        sprite.levels.push(downsample(previous, side * 2))
+    }
+    sprite
+}
+
+priv fn cached_sprite(mut cache: SpriteCache, id: u64) fails { contract.Problem } {
+    if cache.sprites.contains(id) { return }
+    let sprite = decode_sprite(id)?
+    cache.sprites.insert(id, move sprite)
+}
+
+priv fn sprite_level(p: structure.Part) -> u64 {
+    let shortest = std.num.min(p.width, p.height)
+    let level: u64 = 0
+    let side = SPRITE_SIDE
+    while level < 6 && side >= shortest * 2 {
+        level += 1
+        side /= 2
+    }
+    level
+}
+
+priv fn sprite_side(level: u64) -> u64 {
+    SPRITE_SIDE >> level
+}
+
+priv fn illustration(p: structure.Part, mut cache: SpriteCache) -> u64 fails { contract.Problem } {
+    if p.kind != "illustration" && !((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) { return 0 }
+    if p.width == 0 || p.height == 0 || p.turns > 3 { fail invalid() }
+    cached_sprite(mut cache, p.sprite)?
+    sprite_level(p)
+}
+
+priv fn illustration_pixel(sprite: [u8], p: structure.Part, level: u64, x: u64, y: u64) -> Linear {
+    let side = sprite_side(level)
+    let px = x.to_f64() / p.width.to_f64()
+    let py = y.to_f64() / p.height.to_f64()
+    let (u, v) = match p.turns {
+        1 => (py, 1.0 - px)
+        2 => (1.0 - px, 1.0 - py)
+        3 => (1.0 - py, px)
+        _ => (px, py)
+    }
+    let sx = std.num.min(side - 1, (u * side.to_f64()).to_u64())
+    let sy = std.num.min(side - 1, (v * side.to_f64()).to_u64())
+    let at = 4 * (sy * side + sx)
     rgba(sprite[at], sprite[at + 1], sprite[at + 2], sprite[at + 3])
 }
