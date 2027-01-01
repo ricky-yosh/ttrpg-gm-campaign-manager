@@ -207,12 +207,17 @@ pub fn composite_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u6
 
 priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>, mut sprites: SpriteCache) fails { contract.Problem } {
     let area: u64 = 0
+    let landWork: u64 = 0
     for p in parts {
         if p.x >= m.width || p.y >= m.height || p.width > m.width - p.x || p.height > m.height - p.y ||
-            p.color.len() != 6 { fail invalid() }
+            p.width == 0 || p.height == 0 || p.color.len() != 6 { fail invalid() }
         let clip = intersection(plane, p.x, p.y, p.width, p.height)?
-        area += p.width * p.height
+        area += clip.width * clip.height
         if area > 33554432 { fail limit() }
+        if p.kind == "landform" {
+            if p.points.len() > 64 || clip.width * clip.height * p.points.len() > 33554432 - landWork { fail limit() }
+            landWork += clip.width * clip.height * p.points.len()
+        }
         if clip.width == 0 || clip.height == 0 { continue }
         let spriteLevel = illustration(p, mut sprites)?
         let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
@@ -220,7 +225,9 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
         for y in clip.y..clip.y + clip.height {
             let start = (y - plane.top) * plane.width + (clip.x - plane.left)
             for col in 0..clip.width {
-                if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) {
+                if p.kind == "landform" {
+                    blend(mut plane, start + col, landform_pixel(p, clip.x + col, y, mut sprites)?)
+                } else if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof") && p.sprite != 0) {
                     let .Some(sprite) = sprites.sprites.get_view(p.sprite) else { fail invalid() }
                     blend(mut plane, start + col, illustration_pixel(sprite.levels[spriteLevel].view_of(), p, spriteLevel,
                         clip.x + col - p.x, y - p.y))

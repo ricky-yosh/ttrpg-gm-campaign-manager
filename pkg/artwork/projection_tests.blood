@@ -111,6 +111,49 @@ test "clipped tree raster matches the same crop from a full render" {
     }
 }
 
+test "landform textures feather their edges and render identically in a clipped plane" {
+    let map = maps.MapRecord { name: "shore", width: 48, height: 40, fogWidth: 48, fogHeight: 40 }
+    let land = structure.Part {
+        kind: "landform", x: 4, y: 5, width: 32, height: 27, color: "000000", sprite: 65,
+        points: [roads.Point { x: 8, y: 8 }, roads.Point { x: 30, y: 9 }, roads.Point { x: 29, y: 27 }, roads.Point { x: 9, y: 26 }],
+    }
+    let full = Plane { width: 48, height: 40, rgb: Vec.filled(48 * 40 * 3, 0x24) }
+    draw_parts(mut full, map, [land.clone()], mut SpriteCache {})?
+    let crop = Plane { width: 19, height: 18, rgb: Vec.filled(19 * 18 * 3, 0x24), left: 13, top: 10 }
+    draw_parts(mut crop, map, [land], mut SpriteCache {})?
+    let changed: u64 = 0
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * full.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == full.rgb[fullAt + channel] }
+            if crop.rgb[cropAt] != 0x24 || crop.rgb[cropAt + 1] != 0x24 || crop.rgb[cropAt + 2] != 0x24 { changed += 1 }
+        }
+    }
+    assert changed > 0
+}
+
+test "landform textures mirror at repeat seams and water receives shallow and sandy edge bands" {
+    let texture = decode_sprite(65)?.levels[0].view_of()
+    for y in 0..64 {
+        assert mirrored_texture_pixel(texture, 0, y) == mirrored_texture_pixel(texture, 127, y)
+        assert mirrored_texture_pixel(texture, 63, y) == mirrored_texture_pixel(texture, 64, y)
+    }
+    assert terrain_bank_coverage(0.0) > terrain_bank_coverage(3.9)
+    assert terrain_shallow_coverage(-0.1) > terrain_shallow_coverage(-3.9)
+    assert terrain_coverage(-2.0) > terrain_coverage(2.0)
+    let deep = structure.Part {
+        kind: "landform", x: 4, y: 10, width: 32, height: 20, color: "000000", sprite: 71, channel: 12,
+        points: [roads.Point { x: 8, y: 20 }, roads.Point { x: 32, y: 20 }],
+    }
+    let cache = SpriteCache {}
+    let middle = landform_pixel(deep, 20, 23, mut cache)?
+    let deepTexture = decode_sprite(71)?.levels[0].view_of()
+    assert middle != mirrored_texture_pixel(deepTexture, 20, 23)
+    assert landform_pixel(deep, 20, 28, mut cache)?.a > 0
+    assert landform_pixel(deep, 20, 31, mut cache)?.a == 0
+}
+
 test "illustrated stamps blend alpha and preserve quarter turns in full and clipped renders" {
     let map = maps.MapRecord { name: "woods", width: 70, height: 70, fogWidth: 70, fogHeight: 70 }
     let sample = std.text.from_hex(structure.sprite_rgba(1))?
@@ -125,7 +168,7 @@ test "illustrated stamps blend alpha and preserve quarter turns in full and clip
     let normal = Plane { width: 70, height: 70, rgb: Vec.filled(70 * 70 * 3, 0x24) }
     let turned = Plane { width: 70, height: 70, rgb: Vec.filled(70 * 70 * 3, 0x24) }
     let asymmetric = false
-    while sprite <= 48 {
+    while sprite <= 64 {
         normal.rgb = Vec.filled(70 * 70 * 3, 0x24)
         turned.rgb = Vec.filled(70 * 70 * 3, 0x24)
         let normalPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite }
