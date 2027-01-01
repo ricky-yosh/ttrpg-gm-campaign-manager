@@ -77,7 +77,10 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         s.draft.page = "Parts"
     }
     let tool = s.draft.tool.clone()
-    if tool == "Draw road" || tool == "Reroute" {
+    if tool == "Forest" && points.len() == 2 {
+        if first.x == last.x || first.y == last.y { fail invalid() }
+        s.draft.points = [first, maps.Point { x: last.x, y: first.y }, last, maps.Point { x: first.x, y: last.y }]
+    } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" {
         if points.len() < 2 { fail invalid() }
         s.draft.points = points.clone()
     } else {

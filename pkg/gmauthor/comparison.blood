@@ -56,6 +56,16 @@ priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Ve
         lines.push("Patch ${patch.id} at ${patch.x},${patch.y}")
         lines.push("${patch.width}×${patch.height} · #${patch.color}")
     }
+    if next.atmosphere != old.atmosphere { lines.push("Atmosphere · ${next.atmosphere}") }
+    for id in old.forests.keys_view() {
+        if !next.forests.contains(id) { lines.push("Remove forest $id") }
+    }
+    for id in next.forests.keys_view() {
+        let .Some(plot) = next.forests.get_view(id) else { continue }
+        if old.forests.get_view(id) is .Some(previous) && std.json.encode(previous) == std.json.encode(plot) { continue }
+        lines.push("Forest $id · ${plot.points.len()} points · ${plot.density}% density · seed ${plot.seed}")
+        if plot.visible { lines.push("Eligible for player view") }
+    }
     let a = old.roads
     let b = next.roads
     changed(a.nodes, b.nodes, "junction", mut lines)
@@ -117,8 +127,13 @@ priv fn comparison(s: State, item: structure.Comparison, offer: structure.Offer)
             rows.insert(s.map.clone(), row.clone())
             rows.insert(key.clone(), contract.Row { id: key.clone(), body: p.body.clone() })
             let next = decode<structure.Scene>(p.body)?
-            if s.scene is .Some(old) { compare_scene(old, next, mut r.lines) }
-            else { compare_scene(structure.Scene { map: s.map.clone() }, next, mut r.lines) }
+            if s.scene is .Some(old) {
+                compare_scene(old, next, mut r.lines)
+                if next.atmosphere != old.atmosphere { r.atmosphere = .Some(next.atmosphere.clone()) }
+            } else {
+                compare_scene(structure.Scene { map: s.map.clone() }, next, mut r.lines)
+                if next.atmosphere != "day" { r.atmosphere = .Some(next.atmosphere.clone()) }
+            }
             r.parts = .Some(structure.gm_parts(rows, s.map)?)
         } else if p.id.starts_with("asset:") {
             let asset = decode<structure.Asset>(p.body)?

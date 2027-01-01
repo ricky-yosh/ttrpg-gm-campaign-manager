@@ -36,6 +36,7 @@ priv struct Review {
     expected: Map<str, str>,
     lines: Vec<str>,
     parts: Option<Vec<structure.Part>> = .None,
+    atmosphere: Option<str> = .None,
     before: bool = false,
     page: u64 = 0,
 }
@@ -75,6 +76,7 @@ pub enum Msg {
     Lift(str)
     Lower
     Pieces(bool)
+    EditForest(str)
     Pick { pub group: str, pub part: str }
     Queue
     Drop
@@ -202,5 +204,10 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
 pub fn preview(s: State) -> Option<Vec<structure.Part>> {
     if s.draft.page == "Parts" && s.lifted is .Some(view) { return .Some(view.parts.clone()) }
     if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.parts.clone() }
+    .None
+}
+
+pub fn preview_atmosphere(s: State) -> Option<str> {
+    if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.atmosphere.clone() }
     .None
 }

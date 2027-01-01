@@ -96,6 +96,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .Tool(name) => {
             s.draft.tool = name.clone()
+            if name == "Atmosphere" && s.scene is .Some(scene) { fill(mut s.draft, "Weather", scene.atmosphere.clone()) }
             s.pieceStart = 0
             if name != "Visibility" { fill(mut s.draft, "Public", "no") }
             s.draft.points.clear()
@@ -128,6 +129,18 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Pieces(forward) => {
             if forward { s.pieceStart += 6 }
             else if s.pieceStart >= 6 { s.pieceStart -= 6 }
+        }
+        .EditForest(id) => {
+            let .Some(scene) = s.scene else { fail stale() }
+            let .Some(plot) = scene.forests.get_view(id) else { fail stale() }
+            s.draft.tool = "Forest"
+            fill(mut s.draft, "Forest", id.clone())
+            fill(mut s.draft, "Seed", "${plot.seed}")
+            fill(mut s.draft, "Density", "${plot.density}")
+            fill(mut s.draft, "Public", if plot.visible { "yes" } else { "no" })
+            s.draft.points.clear()
+            for p in plot.points { s.draft.points.push(maps.Point { x: p.x, y: p.y }) }
+            record_base(mut s)
         }
         .Pick { group, part } => pick(mut s, group, part)?
         .Queue => queue(mut s)?

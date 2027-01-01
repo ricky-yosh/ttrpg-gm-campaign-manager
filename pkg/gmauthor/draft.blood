@@ -4,6 +4,11 @@ priv fn default_text(id: str) -> str {
     match id {
         "X" | "Y" | "Offset X" | "Offset Y" | "Level" | "Scale" | "Order" | "Lamp spacing" => "0"
         "Width" | "Height" | "Version" | "Short end" => "1"
+        "Density" => "60"
+        "Seed" => "1"
+        "Spacing" => "16"
+        "Side" => "both"
+        "Weather" => "day"
         "Road width" => "3"
         "Paving" | "Left curb" | "Right curb" => "4"
         "Part kind" => "wall"
@@ -191,6 +196,20 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
                 width: number(d, "Width")?, height: number(d, "Height")?, color: required(d, "Color")?, image: m.image,
             })?
         }
+        "Forest" => {
+            let plot = structure.Forest {
+                id: required(d, "Forest")?, seed: number(d, "Seed")?, density: number(d, "Density")?,
+                visible: yes(d, "Public"), points: [],
+            }
+            if d.points.len() < 3 { fail invalid() }
+            for point in d.points { plot.points.push(roads.Point { x: point.x, y: point.y }) }
+            append(mut step, "forest", plot)?
+        }
+        "Remove forest" => append(mut step, "removeForest", required(d, "Forest")?)?
+        "Atmosphere" => append(mut step, "atmosphere", required(d, "Weather")?)?
+        "Roadside homes" => append(mut step, "street", structure.Street {
+            id: required(d, "Street")?, run: required(d, "Run")?, spacing: number(d, "Spacing")?, side: required(d, "Side")?,
+        })?
         "Set plot" => append(mut step, "site", plot(d)?)?
         _ => road_step(mut step, d)?
     }
