@@ -145,10 +145,12 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Page(name) => {
             if name != "Review" { s.review = .None }
             s.draft.page = name.clone()
+            s.toolGroup = ""
             s.lifted = .None
             s.draft.tool = ""
             s.scenery = []
         }
+        .ToolGroup(name) => s.toolGroup = if s.toolGroup == name { "" } else { name.clone() }
         .Tool(name) => {
             s.draft.editingExisting = false
             s.draft.tool = name.clone()

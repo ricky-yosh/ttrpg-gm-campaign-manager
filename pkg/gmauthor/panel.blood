@@ -8,38 +8,25 @@ priv struct ToolRow {
 priv fn tool_rows(page: str) -> Vec<ToolRow> {
     match page {
         "Parts" => [
-            ToolRow { heading: "Buildings", tools: ["New building", "Place"] },
-            ToolRow { heading: "Shape and connect", tools: ["Move group", "Move part"] },
-            ToolRow { tools: ["Add part", "Swap part"] },
-            ToolRow { tools: ["Link hall", "Visibility"] },
+            ToolRow { heading: "Create and place", tools: ["New building", "Place", "Flat stamp"] },
+            ToolRow { heading: "Edit buildings", tools: ["Move group", "Move part", "Add part", "Swap part", "Link hall", "Visibility"] },
             ToolRow { heading: "Save and reuse", tools: ["New part", "Save variant"] },
-            ToolRow { tools: ["Flat stamp"] },
             ToolRow { heading: "Remove", tools: ["Remove part", "Remove group"] },
         ]
         "Roads" => [
-            ToolRow { heading: "Build a route", tools: ["Draw road"] },
-            ToolRow { tools: ["New junction", "New brush"] },
-            ToolRow { tools: ["Reroute"] },
-            ToolRow { tools: ["Move junction", "Sample road"] },
-            ToolRow { heading: "Connections", tools: ["Passage", "Check route"] },
-            ToolRow { tools: ["Disconnect", "Keep clear"] },
-            ToolRow { heading: "Openings and details", tools: ["Release opening", "Place detail"] },
-            ToolRow { tools: ["Release detail", "Omit piece"] },
-            ToolRow { tools: ["Protect piece"] },
-            ToolRow { heading: "Settlement", tools: ["Curve road", "Roadside homes"] },
-            ToolRow { tools: ["Select", "District", "Select scenery"] },
+            ToolRow { heading: "Build routes", tools: ["Curve road", "Roadside homes"] },
+            ToolRow { heading: "Junctions and brushes", tools: ["New junction", "Move junction", "New brush", "Sample road"] },
+            ToolRow { heading: "Edit routes", tools: ["Reroute", "Passage", "Check route", "Disconnect"] },
+            ToolRow { heading: "Openings and details", tools: ["Keep clear", "Release opening", "Place detail", "Release detail", "Omit piece", "Protect piece"] },
+            ToolRow { heading: "Districts and scenery", tools: ["District", "Select scenery"] },
         ]
         "Sites" => [
-            ToolRow { heading: "Selection", tools: ["Select"] },
-            ToolRow { heading: "Terrain", tools: ["Terrain", "Raise", "Lower"] },
-            ToolRow { tools: ["Mountain", "Cliff", "Plateau"] },
-            ToolRow { tools: ["Slope", "Pass", "Remove landform"] },
+            ToolRow { heading: "Plots", tools: ["Set plot", "Find assets", "Patch scan"] },
+            ToolRow { heading: "Terrain and relief", tools: ["Terrain", "Raise", "Lower", "Mountain", "Cliff", "Plateau", "Slope", "Pass", "Remove landform"] },
             ToolRow { heading: "Water", tools: ["River", "Lake", "Coast"] },
-            ToolRow { heading: "Nature", tools: ["Forest", "Remove forest", "Clear trees"] },
-            ToolRow { heading: "Construction", tools: ["Find assets", "Set plot", "Patch scan"] },
-            ToolRow { tools: ["District"] },
-            ToolRow { heading: "Objects", tools: ["Illustration", "Select scenery"] },
-            ToolRow { heading: "Environment", tools: ["Sun", "Light", "Atmosphere"] },
+            ToolRow { heading: "Forests", tools: ["Forest", "Remove forest", "Clear trees"] },
+            ToolRow { heading: "Objects and districts", tools: ["Illustration", "Select scenery", "District"] },
+            ToolRow { heading: "Lighting and weather", tools: ["Sun", "Light", "Atmosphere"] },
         ]
         _ => []
     }
@@ -189,18 +176,33 @@ priv fn button<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, title: str, mov
     gmstyle.action(mut v, t, key, title, gmstyle.Control { w: .Fill }, move message)
 }
 
-priv fn tool_menu<M>(page: str, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn tool_menu<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let page = s.draft.page
+    v.row("quick-tools", ui.Box.row(t.gap)) { mut v =>
+        if page == "Roads" {
+            gmstyle.action(mut v, t, "quick-draw-road", "Draw road", gmstyle.Control { role: .Confirm, w: .Fill }, send(.Tool("Draw road")))
+        }
+        gmstyle.action(mut v, t, "quick-select", "Select on map", gmstyle.Control { role: .Button, w: .Fill }, send(.Tool("Select")))
+    }
     let rows = tool_rows(page)
     for i in 0..rows.len() {
         let row = rows[i]
-        if !row.heading.is_empty() {
-            gmstyle.text(mut v, t, "heading-$i", row.heading, .PanelTitle)
-        }
-        v.row("tools-$i", ui.Box.row(t.gap)) { mut v =>
-            for j in 0..row.tools.len() {
-                let tool = row.tools[j]
-                let role = if i == 0 && j == 0 { gmstyle.Role.Confirm } else { gmstyle.Role.Button }
-                gmstyle.action(mut v, t, tool, tool, gmstyle.Control { role, w: .Fill }, send(.Tool(tool.clone())))
+        let expanded = s.toolGroup == row.heading || s.toolGroup.is_empty() && i == 0
+        let label = if expanded { "⌄ ${row.heading}" } else { "› ${row.heading}" }
+        gmstyle.action(mut v, t, "tool-group-$i", label, gmstyle.Control { role: .Tool, w: .Fill },
+            send(.ToolGroup(if expanded { "__closed" } else { row.heading.clone() })))
+        v.describe(if expanded { ui.EXPANDED } else { 0 }, row.heading)
+        if expanded {
+            for pair in 0..(row.tools.len() + 1) / 2 {
+                v.row("tools-$i-$pair", ui.Box.row(t.gap)) { mut section =>
+                    for column in 0..2 {
+                        let index = pair * 2 + column
+                        if index >= row.tools.len() { continue }
+                        let tool = row.tools[index]
+                        let role = if expanded && i == 0 && index == 0 { gmstyle.Role.Confirm } else { gmstyle.Role.Button }
+                        gmstyle.action(mut section, t, tool, tool, gmstyle.Control { role, w: .Fill }, send(.Tool(tool.clone())))
+                    }
+                }
             }
         }
     }
@@ -354,24 +356,60 @@ priv fn catalog<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, s
         for item in hits.candidates {
             let kind = if item.editable { "editable" } else { "decoration" }
             let fit = if item.fits { "fits" } else { "too large" }
-            caption(mut v, t, cut("${item.name} · v${item.version}"))
-            caption(mut v, t, "${item.width}×${item.height} · $kind · $fit")
-            caption(mut v, t, "${item.origin} · ${item.permission}")
-            if item.entrance { caption(mut v, t, "Includes a door") }
-            if item.uncertain { caption(mut v, t, "Provenance uncertain") }
-            if !item.r#match { caption(mut v, t, "Some parts still needed") }
-            button(mut v, t, item.id, "Place this copy", send(.Choose { id: "Asset", value: item.id.clone() }))
-            if item.kind == "part" {
-                button(mut v, t, "swap-${item.id}", "Swap selected part", send(.Choose { id: "Swap", value: item.id.clone() }))
+            let card = v.open_row("asset-${item.id}", ui.Box { w: .Fill, align: .Center, gap: gmstyle.space(.Tight) })
+            let thumbnail = asset_thumbnail_key(item.id, item.version)
+            if s.assetThumbnails.get_view(thumbnail) is .Some(image) {
+                v.image("thumbnail", ui.Size { w: 64.0, h: 64.0 }, image)
+                v.decorative()
             }
+            v.col("details", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
+                caption(mut v, t, cut("${item.name} · v${item.version}"))
+                caption(mut v, t, "${item.width}×${item.height} · $kind · $fit")
+                caption(mut v, t, "${item.origin} · ${item.permission}")
+                if item.entrance { caption(mut v, t, "Includes a door") }
+                if item.uncertain { caption(mut v, t, "Provenance uncertain") }
+                if !item.r#match { caption(mut v, t, "Some parts still needed") }
+                button(mut v, t, item.id, "Place this copy", send(.Choose { id: "Asset", value: item.id.clone() }))
+                if item.kind == "part" {
+                    button(mut v, t, "swap-${item.id}", "Swap selected part", send(.Choose { id: "Swap", value: item.id.clone() }))
+                }
+            }
+            v.end(move card)
         }
+    }
+}
+
+priv fn road_inspector<M>(s: State, c: client.State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if s.draft.page != "Roads" || s.draft.tool != "Reroute" && s.draft.tool != "Passage" && s.draft.tool != "Check route" { return }
+    let runId = text(s.draft, "Run")
+    if runId.is_empty() { return }
+    let .Some(scene) = (try working_scene(s, c)).ok() else { return }
+    let .Some(run) = scene.roads.runs.get_view(runId) else { return }
+    if run.legs.is_empty() { return }
+    let first = run.legs[0]
+    let last = run.legs[run.legs.len() - 1]
+    let brushSummary = if scene.roads.brushes.get_view(first.brush) is .Some(brush) {
+        "${brush.kit} width ${brush.width}"
+    } else {
+        "brush ${first.brush}"
+    }
+    let visibility = if run.visible { "visible after publish" } else { "private" }
+    gmstyle.text(mut v, t, "road-inspector", cut("$brushSummary · ${run.access.mode} access"), .RowTitle)
+    gmstyle.text(mut v, t, "road-details", cut("$runId · ${run.legs.len()} legs · ${first.a} to ${last.b}"), .Caption)
+    caption(mut v, t, visibility)
+    v.row("road-context-actions-0", ui.Box.row(t.gap)) { mut v =>
+        button(mut v, t, "road-edit-route", "Edit route", send(.Tool("Reroute")))
+        button(mut v, t, "road-edit-access", "Edit access", send(.Tool("Passage")))
+    }
+    v.row("road-context-actions-1", ui.Box.row(t.gap)) { mut v =>
+        button(mut v, t, "road-check", "Check route", send(.Tool("Check route")))
     }
 }
 
 priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let d = s.draft
     if d.tool.is_empty() {
-        tool_menu(d.page, t, mut v, send)
+        tool_menu(s, t, mut v, send)
         if d.page == "Parts" && s.scene is .Some(scene) {
             for g in scene.groups.values_view() {
                 button(mut v, t, "group-${g.id}", cut("Edit ${g.id}"), send(.Pick { group: g.id.clone(), part: "" }))
@@ -450,6 +488,7 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
         visit(mut v, parent.child("menu"), firstControl, false, send)
     }
     gmstyle.text(mut v, t, "heading", d.tool, .PanelTitle)
+    road_inspector(s, c, t, mut v, send)
     let info = if direct && d.tool == "Draw road" { "Drag to draw. Release to save privately. Esc cancels." }
         else if direct && (d.tool == "Terrain" || d.tool == "Lake" || d.tool == "Forest") { "Drag diagonally or trace an area. Release to save privately." }
         else { hint(d.tool) }

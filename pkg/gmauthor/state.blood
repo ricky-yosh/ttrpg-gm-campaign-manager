@@ -68,6 +68,7 @@ pub struct State {
     priv previewError: str = "",
     priv notice: str = "",
     pub thumbnails: Map<u64, ui.ImageId> = Map.new(),
+    pub assetThumbnails: Map<str, ui.ImageId> = Map.new(),
     priv illustrationFilter: ui.TextField = ui.TextField {},
     priv selectedSprite: u64 = 1,
     priv selectedStamp: str = "",
@@ -79,12 +80,14 @@ pub struct State {
     priv snapScenery: bool = false,
     priv districtAdvanced: bool = false,
     priv pickingRoads: bool = false,
+    priv toolGroup: str = "",
 }
 
 pub enum Msg {
     Visit { pub source: ui.Id, pub target: ui.Id }
     Page(str)
     Tool(str)
+    ToolGroup(str)
     Edit { pub id: str, pub change: ui.FieldChange }
     Choose { pub id: str, pub value: str }
     Lift(str)
