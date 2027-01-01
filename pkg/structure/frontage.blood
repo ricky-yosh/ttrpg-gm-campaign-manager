@@ -86,21 +86,6 @@ priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Pr
             let _ = scene.groups.remove(groupId)
         }
         let _ = scene.frontages.remove(id)
-        let before: Set<str> = Set.new()
-        for groupId in scene.groups.keys_view() { before.insert(groupId.clone()) }
-        populate_street(mut scene, street.clone(), dim)?
-        let generated: Set<str> = Set.new()
-        for groupId in scene.groups.keys_view() {
-            if !before.contains(groupId) { generated.insert(groupId.clone()) }
-        }
-        if generated.is_empty() { fail invalid() }
-        let updatedRoadSnapshot = frontage_road_snapshot(scene, street.clone())?
-        scene.frontages.insert(street.id.clone(), Frontage {
-            street,
-            generated: frontage_snapshot(scene, generated),
-            roadSnapshot: updatedRoadSnapshot,
-            width: dim.width,
-            height: dim.height,
-        })
+        attach_frontage(mut scene, street, dim)?
     }
 }
