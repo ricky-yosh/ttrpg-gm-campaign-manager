@@ -1,0 +1,73 @@
+namespace gmauthor;
+
+test "curve road interpolates a winding capture while keeping its endpoints" {
+    let captured: Vec<maps.Point> = [
+        maps.Point { x: 10, y: 20 },
+        maps.Point { x: 20, y: 20 },
+        maps.Point { x: 20, y: 30 },
+    ]
+    let curved = curve_points(captured)?
+    assert curved.len() == 5
+    assert curved[0] == captured[0] && curved[curved.len() - 1] == captured[captured.len() - 1]
+    assert curved[1] == maps.Point { x: 15, y: 19 }
+    assert curved[3] == maps.Point { x: 21, y: 25 }
+    assert curved[2] == captured[1]
+}
+
+test "curve road collapses repeated samples and stays within the operation budget" {
+    let repeated: Vec<maps.Point> = [
+        maps.Point { x: 12, y: 12 },
+        maps.Point { x: 12, y: 12 },
+        maps.Point { x: 12, y: 12 },
+    ]
+    let collapsed = curve_points(repeated)?
+    assert collapsed == [maps.Point { x: 12, y: 12 }]
+
+    let captured: Vec<maps.Point> = []
+    for index in 0..32 {
+        captured.push(maps.Point { x: index * 8, y: if index % 2 == 0 { 8 } else { 16 } })
+    }
+    let curved = curve_points(captured)?
+    assert curved.len() <= 63
+    assert curved[0] == maps.Point { x: 0, y: 8 }
+    assert curved[curved.len() - 1] == maps.Point { x: 248, y: 16 }
+    let s = open()
+    s.draft.tool = "Curve road"
+    s.draft.points = captured
+    fill(mut s.draft, "Run", "winding")
+    fill(mut s.draft, "Brush", "stone")
+    let step = make_step(s)?
+    assert step.actions.len() == 64
+}
+
+test "curve road queues editable junctions and one ordinary road operation" {
+    let s = open()
+    s.draft.tool = "Curve road"
+    s.draft.points = [
+        maps.Point { x: 10, y: 20 },
+        maps.Point { x: 20, y: 20 },
+        maps.Point { x: 20, y: 30 },
+    ]
+    fill(mut s.draft, "Run", "bend")
+    fill(mut s.draft, "Brush", "stone")
+    let step = make_step(s)?
+    assert step.actions.len() == 6
+    let first = step.actions[0].get("road") ?? fail invalid()
+    let first_op = decode<roads.Op>(std.json.encode(first))?
+    let .Some(first_node) = first_op.node else { fail invalid() }
+    assert first_op.kind == "node" && first_node.site == roads.Point { x: 10, y: 20 }
+    let middle = step.actions[2].get("road") ?? fail invalid()
+    let middle_op = decode<roads.Op>(std.json.encode(middle))?
+    let .Some(middle_node) = middle_op.node else { fail invalid() }
+    assert middle_op.kind == "node" && middle_node.site == roads.Point { x: 20, y: 20 }
+    let final = step.actions[5].get("road") ?? fail invalid()
+    let final_op = decode<roads.Op>(std.json.encode(final))?
+    assert final_op.kind == "draw" && final_op.line.len() == 5
+}
+
+test "curve road rejects captures outside the stroke bounds" {
+    let too_many: Vec<maps.Point> = []
+    for index in 0..33 { too_many.push(maps.Point { x: index, y: 1 }) }
+    assert (try curve_points(too_many)).is_err()
+    assert (try curve_points([maps.Point { x: 0, y: 0 }, maps.Point { x: 1048576, y: 0 }])).is_err()
+}
