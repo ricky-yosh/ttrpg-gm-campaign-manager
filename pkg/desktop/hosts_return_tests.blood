@@ -105,9 +105,11 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
             if route == "narrow" {
                 gmlayout.navigation(mut s.layout, .Left, true)
                 on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:760.0, h:600.0 })), mut cmds)
-                let width = layout_area(s).w
+                let space = layout_area(s)
                 let (returning, _) = workspace_regions(s, layout_theme(s), true)
-                assert width >= 482.0 && returning.w < 482.0
+                let trial = gmlayout.State { tree:s.layout.tree.clone() }
+                assert !gmlayout.restore(mut trial, copy, returning.w, returning.h)
+                assert gmlayout.restore(mut trial, copy, space.w, space.h)
             }
             if route == "away" {
                 assert gmlayout.create(mut s.layout, "Prep", .Book)

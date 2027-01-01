@@ -169,7 +169,7 @@ test "pane dividers have a full drag target and an aligned ratio in either direc
         } else {
             assert first.bottom() <= original.y && second.y >= original.bottom() && first.x == second.x
         }
-        assert (if across { original.w } else { original.h }) == 10.0
+        assert (if across { original.w } else { original.h }) == gmstyle.space(.Group)
         assert scene.rect_of(readout).is_none() && scene.a11y.speak(handle).contains("50%")
         let direction = if across { "left or right" } else { "up or down" }
         assert scene.a11y.speak(handle).contains(direction)
