@@ -1,5 +1,29 @@
 namespace desktop;
 
+test "a single workspace keeps its strip hidden and exposes New workspace in wide and narrow chrome" {
+    for width in [520.0f32, 940.0] {
+        let s = chrome_fixture(width, 600.0, 1.0)?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("root")
+        let frame = root.child("arrangement")
+        let create = if width < 760.0 {
+            root.child("toolbar").child("workspace-create").child("action")
+        } else {
+            root.child("toolbar").child("identity").child("workspace-create").child("action")
+        }
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.rect_of(frame.child("workspaces")).is_none()
+        assert scene.control(create).is_some() && scene.a11y.speak(create).contains("New workspace")
+        scene.input_with(mut s, .Activate(create), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.arrange.panel is .Create && scene.rect_of(frame.child("choices").child("actions").child("create")).is_some()
+        assert scene.rect_of(frame.child("workspaces")).is_none()
+    }
+}
+
 priv fn remember_origin(mut s: State, scene: ui.Scene<Msg>, origin: ui.Id) needs { routing.Native } {
     let native = s.hosts.entries[0]
     let _ = capture_fields(mut s, native, scene, 100)
@@ -847,4 +871,31 @@ test "close confirmation keeps every action reachable at narrow and large text s
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
         assert s.askEditor == 0 && scene.rect_of(card).is_none()
     }
+}
+
+test "narrow workspace creation wraps icons and keeps both decisions inside the sheet" {
+    let s = chrome_fixture(420.0, 900.0, 2.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Menu(.Create), mut cmds)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let sheet = ui.key("root").child("arrangement").child("choices")
+    let list = sheet.child("list")
+    assert scene.rect_of(list).is_some()
+    let body = scene.rect_of(list) ?? fail mismatch()
+    let icons = list.child("icons")
+    for name in ["Globe", "Book", "Map", "People", "Star", "House"] {
+        let item = icons.child(name).child("action")
+        assert scene.rect_of(item).is_some()
+        let tile = scene.rect_of(item) ?? fail mismatch()
+        assert tile.x >= body.x && tile.right() <= body.right() && scene.control(item).is_some()
+    }
+    let actions = sheet.child("actions")
+    assert scene.rect_of(actions.child("cancel")).is_some() && scene.rect_of(actions.child("create")).is_some()
+    let cancel = scene.rect_of(actions.child("cancel")) ?? fail mismatch()
+    let create = scene.rect_of(actions.child("create")) ?? fail mismatch()
+    assert cancel.bottom() <= create.y && body.bottom() <= cancel.y
+    assert create.x >= body.x && create.right() <= body.right() && create.bottom() <= s.height
 }

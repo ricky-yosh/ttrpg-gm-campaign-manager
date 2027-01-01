@@ -1,7 +1,11 @@
 namespace desktop;
 
 priv fn canvas_focus(s: State) -> bool {
-    if !s.layout.focus || s.layout.maximized != 0 || s.tab != .Map || notes(s) || plans(s) ||
+    s.layout.focus && s.layout.maximized == 0 && focus_map_ready(s)
+}
+
+priv fn focus_map_ready(s: State) -> bool {
+    if s.tab != .Map || notes(s) || plans(s) ||
         s.active == 0 || s.active != gmlayout.active(s.layout) || panel(s) || layout_pending(s) ||
         has_notice(s) || s.closeAsked || s.askEditor != 0 || s.reverse.is_some() || s.back.is_some() ||
         !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.c.shielded || s.c.isolated ||
@@ -12,6 +16,10 @@ priv fn canvas_focus(s: State) -> bool {
         if space.id == s.layout.tree.current { return space.active == space.root }
     }
     false
+}
+
+priv fn expand_solo_map(s: State) -> bool {
+    !s.layout.focus && s.layout.maximized == 0 && focus_map_ready(s)
 }
 
 priv fn focus_canvas_id(s: State) -> ui.Id {
@@ -41,7 +49,8 @@ priv fn focus_strip(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     if room > 0.0 { commands(t, room, true, mut v) }
     else { v.key(.Char { ch:107 }, ui.Mods { cmd:true }, .Find) }
     let label = if s.palette.open || !gmmap.focus_idle(s.board) { "Exit focus mode" } else { "Exit focus mode   Esc" }
-    gmstyle.action(mut v, t, "exit", label, gmstyle.Control {
-        w:.Fixed {pt:exit}, h:.Fixed {pt:r.h},
+    gmstyle.icon_label(mut v, t, "exit", "arrow.down.right.and.arrow.up.left",
+        if exit < 160.0 * t.scale { "" } else { label }, gmstyle.Control {
+        w:.Fixed {pt:exit}, h:.Fixed {pt:r.h}, name: label.clone(),
     }, .Layout(.Focus))
 }

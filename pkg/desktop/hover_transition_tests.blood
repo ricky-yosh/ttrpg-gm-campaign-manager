@@ -1,0 +1,42 @@
+namespace desktop;
+
+test "keyboard Notes help yields to pointer hover over Puzzles" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let area = ui.key("root").child("arrangement")
+    let card = area.child("icon-help").child("card")
+    let side = area.child("nav-frame").child("navigation").child("destinations")
+    let notes = side.child("Notes").child("action")
+    let puzzles = side.child("Puzzles").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(notes), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == notes && scene.focus_visible()
+    assert !hint_feedback(mut s, scene, true, 20)
+    assert hint_feedback(mut s, scene, true, 470)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.rect_of(card).is_some() && s.hint.label.contains("Notes")
+    let puzzle = scene.rect_of(puzzles) ?? fail mismatch()
+    scene.input_with(mut s, .Move { x: puzzle.x + puzzle.w * 0.5, y: puzzle.y + puzzle.h * 0.5 }, command_view, command_input)
+    assert scene.hovered() == puzzles && scene.focused() == notes
+    let _ = hint_feedback(mut s, scene, true, 471)
+    assert s.hint.target == puzzles && !s.hint.label.contains("Notes")
+    let _ = hint_feedback(mut s, scene, true, 921)
+    assert s.hint.label.contains("Puzzles")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == notes && scene.rect_of(card).is_some()
+    assert !s.hint.label.contains("Notes")
+    scene.input_with(mut s, .Move { x: 1.0, y: 1.0 }, command_view, command_input)
+    let _ = hint_feedback(mut s, scene, true, 930)
+    let _ = hint_feedback(mut s, scene, true, 1500)
+    assert s.hint.target.is_none() && s.hint.label.is_empty()
+    scene.input_with(mut s, .Focus(puzzles), command_view, command_input)
+    let _ = hint_feedback(mut s, scene, true, 1510)
+    let _ = hint_feedback(mut s, scene, true, 1960)
+    assert s.hint.target == puzzles && s.hint.label.contains("Puzzles")
+}

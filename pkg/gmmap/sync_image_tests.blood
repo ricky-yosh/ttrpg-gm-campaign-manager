@@ -1,0 +1,71 @@
+namespace gmmap;
+
+test "ready sync ready keeps the authorized map image without reloading" {
+    let f = fixture()?
+    let bytes = std.bytes.of_str("P6\n2 2\n255\nabcdefghijkl")
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    f.s.board.map = maps.MapRecord { name: "Map", width: 2, height: 2, image: digest.clone() }
+    reset_art(mut f.s.art, digest)
+    let .Call { method, .. } = media(mut f.s, f.c) else { fail invalid() }
+    reply(mut f.s, gmview.Reply {
+        method,
+        value: std.json.encode(Chunk {
+            digest: f.s.art.digest.clone(),
+            offset: 0,
+            size: bytes.len(),
+            hex: std.enc.hex_str(bytes),
+        }),
+    })?
+    assert !f.s.art.pixels.is_empty() && f.s.art.canonical == bytes
+    assert media(mut f.s, f.c) is .Call { method: "media.release", .. }
+    assert media(mut f.s, f.c) is .None
+    f.s.art.texture = ui.ImageId { raw: 17 }
+    f.s.art.dirty = false
+    f.s.art.pixels = []
+    accessible(mut f.s, .Syncing)
+    assert f.s.art.texture.raw == 17 && !f.s.art.dirty && f.s.art.canonical == bytes
+    accessible(mut f.s, .Ready)
+    assert f.s.art.texture.raw == 17 && !f.s.art.dirty && f.s.art.canonical == bytes
+    assert media(mut f.s, f.c) is .None
+}
+
+test "unavailable access invalidates a retained map image" {
+    let f = fixture()?
+    let digest = std.text.repeat("a", 64)
+    f.s.board.map.image = digest.clone()
+    f.s.art.digest = digest.clone()
+    f.s.art.canonical = [1, 2, 3]
+    f.s.art.texture = ui.ImageId { raw: 17 }
+    accessible(mut f.s, .Syncing)
+    accessible(mut f.s, .Unavailable)
+    assert f.s.art.dirty && f.s.art.canonical.is_empty() && f.s.art.digest == digest
+}
+
+test "shielded and isolated refreshes invalidate a retained map image" {
+    for isolated in [false, true] {
+        let f = fixture()?
+        let digest = std.text.repeat("a", 64)
+        f.s.board.map.image = digest.clone()
+        f.s.art.digest = digest.clone()
+        f.s.art.canonical = [1, 2, 3]
+        f.s.art.texture = ui.ImageId { raw: 17 }
+        f.c.isolated = isolated
+        f.c.shielded = !isolated
+        refresh(mut f.s, f.c, f.ctx)
+        assert f.s.art.dirty && f.s.art.canonical.is_empty()
+        assert f.s.art.digest.is_empty()
+    }
+}
+
+test "map digest change invalidates a retained map image" {
+    let f = fixture()?
+    let digest = std.text.repeat("a", 64)
+    f.s.art.digest = digest.clone()
+    f.s.art.canonical = [1, 2, 3]
+    f.s.art.texture = ui.ImageId { raw: 17 }
+    f.s.board.map.image = digest.clone()
+    let next = project(f.c, f.s.board.id)?
+    next.map.image = std.text.repeat("b", 64)
+    install(mut f.s, move next)
+    assert f.s.art.dirty && f.s.art.canonical.is_empty() && f.s.art.digest != digest
+}

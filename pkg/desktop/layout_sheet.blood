@@ -87,7 +87,8 @@ priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
             for p in s.layout.tree.panes { if p.id == id { count = p.tabs.len() } }
             count
         }
-        .NewTab(_) | .Create => 5
+        .NewTab(_) => 5
+        .Create => if layout_frame(s).w < 360.0 * t.scale { 8 } else { 5 }
         .Divider(_) => 2
         .Closed | .Dock(_) => 0
     }
@@ -99,7 +100,13 @@ priv fn workspace_icons(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<M
     let span = (width - t.gap * 5.0) / 6.0
     let h = t.control * 2.0 + t.gap
     let compact = span < t.scale * 58.0
-    let row = v.open_row("icons",ui.Box { gap:t.gap, justify:.Center })
+    let box = ui.Box { gap:t.gap, justify:.Center }
+    let row = if span >= t.control { v.open_row("icons", box) } else {
+        let tracks: Vec<ui.GridTrack> = []
+        let count = std.f32.clamp((width + t.gap) / (t.control + t.gap), 1.0, 3.0).to_u64()
+        for _ in 0..count { tracks.push(ui.GridTrack.fr(1.0)) }
+        v.open_grid("icons", box, tracks)
+    }
     defer v.end(move row)
     for icon in icons {
         let name = layout_symbol_name(icon)

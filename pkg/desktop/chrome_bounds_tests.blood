@@ -357,7 +357,8 @@ test "the campaign, history, search and saved preview keep a visible keyboard ro
     let brand = identity.child("campaign").child("action")
     scene.input_with(mut s, .Focus(brand), command_view, command_input)
     assert scene.focused() == brand
-    for id in [identity.child("undo").child("action"), identity.child("redo").child("action"), cue_id(), preview] {
+    for id in [identity.child("undo").child("action"), identity.child("redo").child("action"),
+        identity.child("workspace-create").child("action"), cue_id(), preview] {
         scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert scene.focused() == id && scene.focus_visible()

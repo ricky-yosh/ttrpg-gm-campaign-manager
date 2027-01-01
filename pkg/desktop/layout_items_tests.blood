@@ -80,6 +80,7 @@ test "mounted tabs retain the saved title and editor kind while private document
     assert name.contains("Inn") && name.contains("Records") && name.contains("selected")
     let face = shown_style(scene, tab)?
     assert face.bg == .Some(ui.Color.clear()) && face.hover_bg != face.pressed_bg
+    assert face.hover_bg == face.bg && face.focus_for == tab
     assert savedMap.contains("Mill") && savedMap.contains("Map")
     let .Some(strip) = scene.rect_of(list) else { fail mismatch() }
     let .Some(box) = scene.rect_of(tab) else { fail mismatch() }

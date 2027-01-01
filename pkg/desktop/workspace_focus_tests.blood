@@ -1,0 +1,43 @@
+namespace desktop;
+
+test "workspace name leaves room for the focus outline inside the scroll clip" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Menu(.Create), mut cmds)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let list = ui.key("root").child("arrangement").child("choices").child("list")
+    let name = list.child("name")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(name), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == name && scene.focus_visible()
+    let clip = scene.rect_of(list) ?? fail mismatch()
+    let field = scene.rect_of(name) ?? fail mismatch()
+    assert field.x > clip.x && field.right() < clip.right()
+}
+
+test "expanding a solo map fills the window and restoring recovers its original viewport" {
+    let s = focus_fixture()?
+    let tree = s.layout.tree.clone()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let canvas = focus_canvas_id(s)
+    let tabs = ui.key("root").child("arrangement").child("heading").index(gmlayout.current_pane(s.layout)).child("tabs")
+    let expand = tabs.child("max").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let original = scene.rect_of(canvas) ?? fail mismatch()
+    assert scene.control(expand).is_some() && scene.a11y.speak(expand).contains("Maximize")
+    scene.input_with(mut s, .Activate(expand), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.layout.maximized != 0 || s.layout.focus
+    let expanded = scene.rect_of(canvas) ?? fail mismatch()
+    assert expanded == ui.Rect.new(0.0, 0.0, s.width, s.height)
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.rect_of(canvas) == .Some(original) && s.layout.tree == tree
+}
