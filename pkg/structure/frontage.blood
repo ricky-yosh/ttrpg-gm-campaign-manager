@@ -1,0 +1,106 @@
+namespace structure;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Frontage {
+    pub street: Street,
+    pub generated: Map<str, Rect>,
+    pub roadSnapshot: str,
+    pub width: u64,
+    pub height: u64,
+}
+
+priv fn frontage_snapshot(scene: Scene, ids: Set<str>) -> Map<str, Rect> {
+    let snapshots: Map<str, Rect> = Map.new()
+    for id in ids.items_view() {
+        let .Some(group) = scene.groups.get_view(id) else { continue }
+        snapshots.insert(id.clone(), Rect { x: group.x, y: group.y, width: group.width, height: group.height })
+    }
+    snapshots
+}
+
+priv fn frontage_road_snapshot(scene: Scene, street: Street) -> str fails { contract.Problem } {
+    let .Some(run) = scene.roads.runs.get_view(street.run) else { fail invalid() }
+    let snapshot = ""
+    for leg in run.legs {
+        let .Some(from) = scene.roads.nodes.get_view(leg.a) else { fail invalid() }
+        let .Some(to) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
+        snapshot = "${snapshot}|${leg.a}:${from.site.x},${from.site.y}:${leg.b}:${to.site.x},${to.site.y}"
+    }
+    snapshot
+}
+
+priv fn frontage_owned_groups(scene: Scene, frontage: Frontage) -> bool {
+    for id in frontage.generated.keys_view() {
+        let .Some(expected) = frontage.generated.get_view(id) else { continue }
+        let .Some(group) = scene.groups.get_view(id) else { return false }
+        if group.x != expected.x || group.y != expected.y || group.width != expected.width || group.height != expected.height { return false }
+    }
+    true
+}
+
+pub fn detach_frontage(mut scene: Scene, groupId: str) {
+    for frontageId in scene.frontages.keys_view().to_vec() {
+        let .Some(frontage) = scene.frontages.get_view(frontageId) else { continue }
+        if frontage.generated.contains(groupId) {
+            let _ = scene.frontages.remove(frontageId)
+        }
+    }
+}
+
+priv fn attach_frontage(mut scene: Scene, street: Street, dim: Dimensions) fails { contract.Problem } {
+    if scene.frontages.contains(street.id) { fail invalid() }
+    let existing: Set<str> = Set.new()
+    for id in scene.groups.keys_view() { existing.insert(id.clone()) }
+    populate_street(mut scene, street, dim)?
+    let generated: Set<str> = Set.new()
+    for id in scene.groups.keys_view() {
+        if !existing.contains(id) { generated.insert(id.clone()) }
+    }
+    if generated.is_empty() { fail invalid() }
+    let roadSnapshot = frontage_road_snapshot(scene, street)?
+    scene.frontages.insert(street.id.clone(), Frontage {
+        street: street.clone(),
+        generated: frontage_snapshot(scene, generated),
+        roadSnapshot,
+        width: dim.width,
+        height: dim.height,
+    })
+}
+
+priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Problem } {
+    for id in scene.frontages.keys_view().to_vec() {
+        let .Some(frontage) = scene.frontages.get_view(id) else { continue }
+        if !frontage_owned_groups(scene, frontage) {
+            let _ = scene.frontages.remove(id)
+            continue
+        }
+        let street = frontage.street.clone()
+        if !scene.roads.runs.contains(street.run) {
+            let _ = scene.frontages.remove(id)
+            continue
+        }
+        let roadSnapshot = frontage_road_snapshot(scene, street.clone())?
+        if roadSnapshot == frontage.roadSnapshot && dim.width == frontage.width && dim.height == frontage.height { continue }
+        for groupId in frontage.generated.keys_view().to_vec() {
+            let _ = scene.groups.remove(groupId)
+        }
+        let _ = scene.frontages.remove(id)
+        let before: Set<str> = Set.new()
+        for groupId in scene.groups.keys_view() { before.insert(groupId.clone()) }
+        populate_street(mut scene, street.clone(), dim)?
+        let generated: Set<str> = Set.new()
+        for groupId in scene.groups.keys_view() {
+            if !before.contains(groupId) { generated.insert(groupId.clone()) }
+        }
+        if generated.is_empty() { fail invalid() }
+        let updatedRoadSnapshot = frontage_road_snapshot(scene, street.clone())?
+        scene.frontages.insert(street.id.clone(), Frontage {
+            street,
+            generated: frontage_snapshot(scene, generated),
+            roadSnapshot: updatedRoadSnapshot,
+            width: dim.width,
+            height: dim.height,
+        })
+    }
+}

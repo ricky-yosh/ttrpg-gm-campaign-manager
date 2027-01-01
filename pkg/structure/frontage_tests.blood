@@ -1,0 +1,60 @@
+namespace structure;
+
+test "attached frontage refresh preserves deterministic placements" {
+    let scene = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, street, dim)?
+    let attached = std.json.encode(scene)
+    let generatedCount = scene.groups.len()
+    assert scene.frontages.contains("market")
+    assert generatedCount > 2
+    refresh_frontages(mut scene, dim)?
+    assert scene.groups.len() == generatedCount
+    assert std.json.encode(scene) == attached
+}
+
+test "frontage refresh regenerates when road anchors change" {
+    let scene = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, street, dim)?
+    let before = std.json.encode(scene.groups)
+    let .Some(endpointView) = scene.roads.nodes.get_view("east") else { fail invalid() }
+    let endpoint = endpointView.to_owned()
+    endpoint.site.x = 74
+    scene.roads.nodes.insert("east", move endpoint)
+    refresh_frontages(mut scene, dim)?
+    assert std.json.encode(scene.groups) != before
+    assert scene.frontages.contains("market")
+}
+
+test "frontage detaches after a generated group is edited or removed" {
+    let scene = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, street, dim)?
+    let ids = scene.groups.keys_view().to_vec()
+    assert ids.len() > 2
+    let editedId = ids[0].clone()
+    let removedId = ids[1].clone()
+    let edited = scene.groups.get(editedId) ?? fail invalid()
+    edited.x += 1
+    scene.groups.insert(editedId.clone(), move edited)
+    let _ = scene.groups.remove(removedId)
+    let afterEdit = std.json.encode(scene.groups.get(editedId)?)
+    refresh_frontages(mut scene, dim)?
+    assert !scene.frontages.contains("market")
+    assert scene.groups.contains(editedId)
+    assert !scene.groups.contains(removedId)
+    assert std.json.encode(scene.groups.get(editedId)?) == afterEdit
+}
+
+test "frontage rejects duplicate attachment and invalid street" {
+    let scene = street_scene()
+    let dim = Dimensions { width: 100, height: 60 }
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    attach_frontage(mut scene, street, dim)?
+    assert (try attach_frontage(mut scene.clone(), street, dim)).is_err()
+    assert (try attach_frontage(mut street_scene(), Street { id: "bad/id", run: "main", spacing: 12, side: "left" }, dim)).is_err()
+}
