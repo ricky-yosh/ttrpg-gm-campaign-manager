@@ -5,6 +5,17 @@ priv fn selected_marker(s: State) -> Option<Marker> {
     .Some(s.board.markers[i].clone())
 }
 
+pub fn selected_token(s: State) -> str {
+    let .Some(a) = selected_marker(s) else { return "" }
+    if a.id.starts_with("token:") { a.id.clone() } else { "" }
+}
+
+pub fn selected_token_visibility(s: State, c: client.State) -> str {
+    let .Some(a) = selected_marker(s) else { return "" }
+    if !a.id.starts_with("token:") { return "" }
+    visibility_reason(s, c, a)
+}
+
 priv fn marker_visibility(a: Marker) -> str {
     if a.hidden { return "GM only" }
     "Eligible for player view"
@@ -12,7 +23,8 @@ priv fn marker_visibility(a: Marker) -> str {
 
 priv fn visibility_reason(s: State, c: client.State, a: Marker) -> str {
     if a.hidden { return marker_visibility(a) }
-    if !artwork.marker_uncovered(s.board.map, s.board.cells, a.point) { return "Hidden by fog" }
+    let radius = std.num.min(s.board.map.width, s.board.map.height) / 80
+    if !artwork.marker_footprint_uncovered(s.board.map, s.board.cells, a.point, radius) { return "Hidden by fog" }
     if !artwork.target_publishable(c.cache.rows, selected_target(s, c)) { return "Private record" }
     marker_visibility(a)
 }
@@ -28,7 +40,8 @@ priv fn marker_visibility_action<M>(s: State, c: client.State, a: Marker, mut v:
 
 priv fn marker_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let .Some(a) = selected_marker(s) else { return }
-    let row = v.open_row("marker-controls", ui.Box { w: .Fill, h: .Fixed { pt: s.theme.control }, gap: gmstyle.space(.Tight), align: .Center })
+    let row = v.open_col("marker-controls", ui.Box { w: .Fill, gap: gmstyle.space(.Tight), align: .Start })
+    let details = v.open_row("marker-details", ui.Box { w: .Fill, h: .Fixed { pt: s.theme.control }, gap: gmstyle.space(.Tight), align: .Center })
     marker_visibility_action(s, c, a, mut v, send)
     if !selected_target(s, c).is_empty() {
         gmstyle.icon_label(mut v, s.theme, "open-marker", "arrow.uturn.forward", "Open", gmstyle.Control {
@@ -36,6 +49,18 @@ priv fn marker_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |
         }, send(.OpenSelected))
     } else {
         gmstyle.action(mut v, s.theme, "link", "Edit link", gmstyle.Control {}, send(.EditMarker))
+    }
+    v.end(move details)
+    if a.id.starts_with("token:") {
+        let visibility = selected_token_visibility(s, c)
+        let shared = player_token_visible(s, a.id)
+        let label = if shared { "Hide from players" } else { "Show to players" }
+        gmstyle.action(mut v, s.theme, "player-visibility", label, gmstyle.Control {
+            w: .Fill, disabled: !shared && visibility != "Eligible for player view",
+            name: if shared { "Prepare to hide this token from players" }
+                else if visibility == "Eligible for player view" { "Prepare this token to show to players" }
+                else { "Token cannot be shown: $visibility" },
+        }, send(.ShareToken(!shared)))
     }
     v.end(move row)
 }
