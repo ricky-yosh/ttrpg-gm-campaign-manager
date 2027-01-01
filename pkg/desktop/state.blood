@@ -182,7 +182,9 @@ priv fn notes(s: State) -> bool { s.tab == .Map && s.notes }
 
 priv fn display_plan(mut s: State) {
     if plans(s) {
-        gmmap.overlay(mut s.board, gmauthor.canvas_preview(s.author, s.c))
+        let preview = gmauthor.canvas_preview_result(s.author, s.c)
+        gmauthor.record_preview_problem(mut s.author, preview.problem)
+        if preview.parts.is_some() || preview.problem.is_none() { gmmap.overlay(mut s.board, preview.parts) }
         gmmap.overlay_atmosphere(mut s.board, gmauthor.preview_atmosphere(s.author))
         gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
         gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))

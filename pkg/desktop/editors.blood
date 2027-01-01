@@ -139,7 +139,9 @@ priv fn editor_refresh(mut s: State) {
             e.ctx.map = gmmap.selected(e.board)
             gmauthor.refresh(mut e.author, s.c, e.ctx)
             if e.tab == .Map && e.authoring {
-                gmmap.overlay(mut e.board, gmauthor.canvas_preview(e.author, s.c))
+                let preview = gmauthor.canvas_preview_result(e.author, s.c)
+                gmauthor.record_preview_problem(mut e.author, preview.problem)
+                if preview.parts.is_some() || preview.problem.is_none() { gmmap.overlay(mut e.board, preview.parts) }
                 gmmap.overlay_atmosphere(mut e.board, gmauthor.preview_atmosphere(e.author))
             }
         }

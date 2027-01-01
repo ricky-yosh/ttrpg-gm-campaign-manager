@@ -36,11 +36,48 @@ pub fn boundary_closed(s: State) -> bool {
     s.draft.tool == "District" || s.draft.tool == "Edit boundary" && !boundary_has_width(text(s.draft, "Boundary kind"))
 }
 
-pub fn canvas_preview(s: State, c: client.State) -> Option<Vec<structure.Part>> {
-    if s.draft.page != "Sites" && s.draft.page != "Roads" { return preview(s) }
+pub struct PreviewOutcome {
+    pub parts: Option<Vec<structure.Part>>,
+    pub problem: Option<contract.Problem>,
+}
+
+pub struct DragPreviewOutcome {
+    pub preview: PreviewOutcome,
+    pub scenery: Vec<structure.Part>,
+    pub handles: Vec<maps.Point>,
+}
+
+pub fn preview_problem_message(problem: contract.Problem) -> str {
+    match problem.kind {
+        "invalid.params" => "This drawing cannot be previewed. Adjust the points or drawing settings and try again."
+        "limit.exceeded" => "This drawing is too detailed to preview. Simplify the outline or use fewer points."
+        "conflict.version" => "The map changed while drawing. Refresh the map before continuing."
+        "access.denied" => "The current map state does not allow this preview."
+        "owner.busy" => "A map change is already being processed. Try again when it finishes."
+        _ => "The drawing preview could not be generated. Your draft is still available."
+    }
+}
+
+pub fn record_preview_problem(mut s: State, problem: Option<contract.Problem>) {
+    s.previewError = if problem is .Some(issue) { preview_problem_message(issue) } else { "" }
+}
+
+pub fn canvas_preview_result(s: State, c: client.State) -> PreviewOutcome {
+    if s.draft.page != "Sites" && s.draft.page != "Roads" {
+        return PreviewOutcome { parts: preview(s), problem: .None }
+    }
     if s.pending.is_some() || behind(s) || !client.ready(c) ||
-        !district_active(s.draft) && s.draft.steps.is_empty() && s.draft.points.is_empty() && !(s.draft.changed && (s.draft.tool == "Sun" || s.draft.tool == "Light")) { return .None }
-    (try sketch(s, c)).ok()
+        !district_active(s.draft) && s.draft.steps.is_empty() && s.draft.points.is_empty() && !(s.draft.changed && (s.draft.tool == "Sun" || s.draft.tool == "Light")) {
+        return PreviewOutcome { parts: .None, problem: .None }
+    }
+    match try sketch(s, c) {
+        .Ok(parts) => PreviewOutcome { parts: .Some(parts), problem: .None }
+        .Err(problem) => PreviewOutcome { parts: preview(s), problem: .Some(problem) }
+    }
+}
+
+pub fn canvas_preview(s: State, c: client.State) -> Option<Vec<structure.Part>> {
+    canvas_preview_result(s, c).parts
 }
 
 pub fn district_proposal(s: State, c: client.State) -> Vec<structure.Part> {
@@ -95,10 +132,26 @@ pub fn canvas_preview_with_stroke(s: State, c: client.State, ctx: gmview.Context
 
 pub fn drag_preview(s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) ->
     (Option<Vec<structure.Part>>, Vec<structure.Part>, Vec<maps.Point>) {
-    if points.is_empty() { return (canvas_preview(s, c), selected_scenery(s), boundary_handles(s)) }
+    let outcome = drag_preview_result(s, c, ctx, points)
+    (outcome.preview.parts, outcome.scenery, outcome.handles)
+}
+
+pub fn drag_preview_result(s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) -> DragPreviewOutcome {
+    if points.is_empty() {
+        return DragPreviewOutcome {
+            preview: canvas_preview_result(s, c), scenery: selected_scenery(s), handles: boundary_handles(s),
+        }
+    }
     let temporary = s.clone()
     let _ = stroke(mut temporary, c, ctx, points) catch {
-        contract.Problem { .. } => return (canvas_preview(s, c), selected_scenery(s), boundary_handles(s))
+        contract.Problem { kind, .. } => return DragPreviewOutcome {
+            preview: PreviewOutcome { parts: canvas_preview_result(s, c).parts,
+                problem: .Some(contract.Problem { kind }) },
+            scenery: selected_scenery(s), handles: boundary_handles(s),
+        }
     }
-    (canvas_preview(temporary, c), selected_scenery(temporary), boundary_handles(temporary))
+    DragPreviewOutcome {
+        preview: canvas_preview_result(temporary, c), scenery: selected_scenery(temporary),
+        handles: boundary_handles(temporary),
+    }
 }

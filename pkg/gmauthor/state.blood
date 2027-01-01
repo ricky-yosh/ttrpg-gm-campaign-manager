@@ -64,6 +64,7 @@ pub struct State {
     priv brief: Option<structure.Brief> = .None,
     priv lifted: Option<RoofPreview> = .None,
     priv pieceStart: u64 = 0,
+    priv previewError: str = "",
     priv notice: str = "",
     pub thumbnails: Map<u64, ui.ImageId> = Map.new(),
     priv illustrationFilter: ui.TextField = ui.TextField {},
