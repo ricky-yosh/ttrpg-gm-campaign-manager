@@ -43,6 +43,7 @@ priv struct EditorMount {
     strip: Option<bool>,
     inspecting: bool = false,
     quiet: bool = false,
+    proposalBar: bool,
 }
 
 priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
@@ -55,7 +56,8 @@ priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
     gmmap.accessible(mut board, mount.access)
     let fw = if body.notes && !body.below { body.side } else { body.w }
     let side = if body.below { body.side } else { body.h }
-    let fh = if !body.notes { std.num.max(1.0, body.h - proposal_bar_height(t)) }
+    let proposalHeight = if mount.proposalBar { proposal_bar_height(t) } else { 0.0 }
+    let fh = if !body.notes { std.num.max(1.0, body.h - proposalHeight) }
         else if body.plans { std.num.max(1.0, (side - body.gap) * 0.5) }
         else { side }
     gmforms.configure(mut forms, t, fw, fh)
@@ -75,7 +77,7 @@ priv fn resize(mut s: State) {
         let .Some(area) = editor_area(s, id) else { continue }
         let primary = gmlayout.host(s.layout, id) == 1
         let mount = EditorMount {
-            editor: id, shortcuts: !primary || active == id, access,
+            editor: id, shortcuts: !primary || active == id, access, proposalBar: proposal_bar_visible(s, id),
             strip: if primary { .Some(strip) } else { .None },
         }
         if id == s.active {

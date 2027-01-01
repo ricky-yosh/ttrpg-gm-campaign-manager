@@ -110,7 +110,7 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let .Some(bounds) = scene.rect_of(records) else { fail mismatch() }
     let .Some(form) = scene.rect_of(records.child("forms")) else { fail mismatch() }
-    assert form.w == bounds.w && form.y == bounds.y + layout_theme(s).control + 4.0
+    assert form == bounds && scene.rect_of(records.child("proposal-bar")).is_none()
     scene.input_with(mut s, .Focus(field), command_view, command_input)
     scene.input_with(mut s, .Commit { text: "AB", composed: false }, command_view, command_input)
     scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, command_view, command_input)

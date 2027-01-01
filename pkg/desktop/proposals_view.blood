@@ -147,71 +147,91 @@ priv fn proposal_panel(s: State, forms: gmforms.State, t: gmstyle.Theme, p: Prop
 
 priv fn proposal_bar_height(t: gmstyle.Theme) -> f32 { t.control + gmstyle.space(.Tight) }
 
-priv fn proposal_bar(s: State, t: gmstyle.Theme, editor: u64, target: str, w: f32, mut v: ui.View<Msg>) -> bool {
+priv fn proposal_bar_visible(s: State, editor: u64) -> bool {
     let list = s.proposals
+    if list.storeBlocked { return true }
     let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
-    let active = proposal_host(s, owner) && list.connection == s.ctx.generation &&
-        !list.scope.is_empty() && !list.storeBlocked
-    let empty = s.c.cache.rows.is_empty() && list.offers.is_empty() && list.panel.is_none() &&
-        list.pending.is_none() && !list.unavailable
-    if target.is_empty() && !list.storeBlocked && (!active || empty) { return false }
-    let bar = v.open_row("proposal-bar", ui.Box { h: .Fixed { pt: proposal_bar_height(t) }, gap: t.gap, align: .Center })
+    if list.pending.is_some() {
+        return accepts(s, owner) && s.ctrl.trusted && !s.c.shielded && !s.c.isolated &&
+            gmlayout.binding(s.layout, editor).kind == .Records
+    }
+    if list.scope.is_empty() || list.connection != s.ctx.generation || !proposal_host(s, owner) { return false }
+    if list.unavailable || !list.offers.is_empty() { return true }
+    if list.panel is .Some(p) && p.ticket == owner { return true }
+    if list.restore is .Some(saved) && saved.owner == owner { return true }
+    if editor == s.active && (s.focus == proposal_controls(editor).child("inbox") ||
+        s.notice == "Change accepted · Saved" || s.notice == "Proposal rejected") { return true }
+    owner.host > 1 && !s.c.cache.rows.is_empty()
+}
+
+priv fn proposal_sheet_visible(s: State, owner: Ticket) -> bool {
+    let list = s.proposals
+    !list.storeBlocked && !list.scope.is_empty() && list.connection == s.ctx.generation &&
+        proposal_host(s, owner) && list.panel is .Some(p) && p.ticket == owner
+}
+
+priv fn proposal_bar(s: State, t: gmstyle.Theme, owner: Ticket, target: str, w: f32, mut v: ui.View<Msg>) {
+    let list = s.proposals
+    let editor = owner.editor
+    let bar = v.open_row("proposal-bar", ui.Box {
+        h: .Fixed(proposal_bar_height(t)), gap: t.gap, align: .Center,
+        pad: ui.Insets.xy(gmstyle.space(.Group), 0.0), style: gmstyle.style(mut v, t, .Panel),
+    })
     let scope = v.scope_id()
-    if active && list.panel is .Some(p) && p.ticket == owner {
+    if proposal_sheet_visible(s, owner) && list.panel is .Some(p) {
         gmstyle.button(mut v, t, "close", "Close", .Proposal(.Dismiss(list.stamp)))
         if list.pending.is_some() { gmstyle.text(mut v, t, "waiting", "Confirming…", .Pending) }
         else if p.summary.is_some() { gmstyle.button(mut v, t, "list", "Proposals", .Proposal(.Inbox(list.stamp, scope))) }
         else { gmstyle.button(mut v, t, "refresh", "Refresh", .Proposal(.Refresh(list.stamp))) }
         v.end(move bar)
-        return true
+        return
     }
     defer v.end(move bar)
-    if active && list.pending is .Some(d) {
+    if !list.storeBlocked && list.pending is .Some(d) {
         if d.phase == .Unconfirmed || d.phase == .Checking {
             gmstyle.action(mut v, t, "receipt", "Unconfirmed · Check receipt",
-                gmstyle.Control { disabled: d.phase == .Checking }, .Proposal(.Refresh(list.stamp)))
+                gmstyle.Control { disabled: d.phase == .Checking || !proposal_host(s, owner) ||
+                    list.connection != s.ctx.generation }, .Proposal(.Refresh(list.stamp)))
         } else { gmstyle.text(mut v, t, "saving", "Waiting for confirmation…", .Pending) }
-        return false
+        return
     }
     if list.storeBlocked {
         gmstyle.text(mut v, t, "unavailable", "Proposals unavailable", .Error)
-        return false
+        return
     }
-    let count = if active && !list.offers.is_empty() { " · ${list.offers.len()}" } else { "" }
+    let count = if !list.offers.is_empty() { " · ${list.offers.len()}" } else { "" }
     let compact = w < 300.0 * t.scale
     let inbox = if editor == s.active && (s.notice == "Change accepted · Saved" || s.notice == "Proposal rejected") {
         "Proposals$count · ${s.notice}"
     } else { "Proposals$count" }
-    let disabled = !active || !client.ready(s.c) || client.composing(s.c, editor)
-    if active {
-        for item in list.offers {
-            if item.target != target { continue }
-            if !compact {
-                gmstyle.action(mut v, t, "inbox", "Proposals$count", gmstyle.Control { name:inbox.clone(), disabled }, .Proposal(.Inbox(list.stamp, scope)))
-            }
-            gmstyle.action(mut v, t, "review", if compact { "Review$count" } else { "Review record proposal" },
-                gmstyle.Control { role: .Command, name: if editor == s.active &&
-                    s.notice == "Finish the overlapping draft, then review again." {
-                        "Review record proposal · $target · ${s.notice}"
-                    } else { "Review record proposal · $target" }, disabled },
-                .Proposal(.Inspect(list.stamp, item.clone(), scope)))
-            return false
+    let disabled = !client.ready(s.c) || client.composing(s.c, editor)
+    for item in list.offers {
+        if item.target != target { continue }
+        if !compact {
+            gmstyle.action(mut v, t, "inbox", "Proposals$count", gmstyle.Control { name:inbox.clone(), disabled }, .Proposal(.Inbox(list.stamp, scope)))
         }
+        gmstyle.action(mut v, t, "review", if compact { "Review$count" } else { "Review record proposal" },
+            gmstyle.Control { role: .Command, name: if editor == s.active &&
+                s.notice == "Finish the overlapping draft, then review again." {
+                    "Review record proposal · $target · ${s.notice}"
+                } else { "Review record proposal · $target" }, disabled },
+            .Proposal(.Inspect(list.stamp, item.clone(), scope)))
+        return
     }
     gmstyle.action(mut v, t, "inbox", "Proposals$count", gmstyle.Control { name:inbox.clone(), disabled }, .Proposal(.Inbox(list.stamp, scope)))
-    false
 }
 
 priv fn proposal_records(s: State, editor: u64, forms: gmforms.State, ctx: gmview.Context, w: f32, mut v: ui.View<Msg>) {
     let bar = v.scope_id().child("proposal-bar")
     let t = layout_theme(s)
-    let visible = proposal_bar(s, t, editor, gmforms.selected(forms), w, mut v)
+    let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
     let surface = v.open_stack("forms", ui.Box.fill())
-    defer v.end(move surface)
-    if visible && s.proposals.panel is .Some(p) {
+    if proposal_sheet_visible(s, owner) && s.proposals.panel is .Some(p) {
         proposal_sheet(s, forms, t, p, w, bar, mut v)
     }
     gmforms.draw(forms, s.c, ctx, mut v) { move m => .Form(move m) }
+    v.end(move surface)
+    if proposal_bar_visible(s, editor) { proposal_bar(s, t, owner, gmforms.selected(forms), w, mut v) }
 }
 
 priv fn proposal_sheet(s: State, forms: gmforms.State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar: ui.Id, mut v: ui.View<Msg>) {

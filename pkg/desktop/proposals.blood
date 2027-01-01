@@ -114,6 +114,7 @@ priv fn proposal_cancel(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
         (t.editor == 0 && gmlayout.active(s.layout) != panel.ticket.editor) ||
         (t.editor != 0 && t != panel.ticket) || !proposal_host(s, panel.ticket) ||
         client.composing(s.c, panel.ticket.editor) { return false }
+    s.focus = panel.focus
     cmds.focus(panel.focus)
     proposal_close(mut s.proposals)
     true
@@ -222,6 +223,22 @@ priv fn open_map_plans(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.changed = true
 }
 
+priv fn record_inbox_available(s: State) -> bool {
+    if s.tab != .Records || s.active == 0 || s.active != gmlayout.active(s.layout) ||
+        s.hosts.dispatch.host > 1 || s.proposals.scope.is_empty() || s.proposals.storeBlocked { return false }
+    let action = ProposalMsg.Inbox(s.proposals.stamp, proposal_controls(s.active))
+    proposal_origin(s, ticket(s, 1, s.active), action)
+}
+
+priv fn open_record_inbox(mut s: State, owner: Ticket, bar: ui.Id, returnFocus: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    let focus = if s.proposals.panel is .Some(old) && old.ticket == owner { old.focus }
+        else if returnFocus.is_none() { bar.child("inbox") } else { returnFocus }
+    cmds.focus(bar.child("close"))
+    proposal_close(mut s.proposals)
+    s.proposals.panel = .Some(ProposalPanel { ticket: owner, record: gmforms.selected(s.forms), focus })
+    s.proposals.reload = true
+}
+
 priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg>) {
     let t = s.hosts.dispatch
     if !proposal_origin(s, t, m) { return }
@@ -242,11 +259,7 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
         return
     }
     if m is .Inbox(_, bar) {
-        let focus = if s.proposals.panel is .Some(old) && old.ticket == t { old.focus } else { bar.child("inbox") }
-        cmds.focus(bar.child("close"))
-        proposal_close(mut s.proposals)
-        s.proposals.panel = .Some(ProposalPanel { ticket: t, record: gmforms.selected(s.forms), focus })
-        s.proposals.reload = true
+        open_record_inbox(mut s, t, bar, ui.Id.none(), mut cmds)
         return
     }
     if m is .Inspect(_, offer, bar) {
