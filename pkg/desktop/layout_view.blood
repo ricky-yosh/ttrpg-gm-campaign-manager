@@ -236,7 +236,7 @@ priv fn pane_tools(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, active: u64,
     }
     v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut row =>
         row.decorative()
-        gmstyle.symbol(mut row, "icon", "ellipsis", t.control * 0.55, gmstyle.appearance(t, .Tool).color ?? ui.Color.clear())
+        gmstyle.symbol(mut row, "icon", "ellipsis", gmstyle.icon_size(t.control), gmstyle.appearance(t, .Tool).color ?? ui.Color.clear())
     }
 }
 
@@ -258,18 +258,23 @@ priv fn tab_entry(s: State, t: gmstyle.Theme, tab: gmlayout.Tab, width: f32, cho
     entry
 }
 
-priv fn tab_surface(mut v: ui.View<Msg>, t: gmstyle.Theme, strip: TabStrip) {
+priv fn tab_surface(mut v: ui.View<Msg>, t: gmstyle.Theme, strip: TabStrip, current: bool) {
     let gap = gmstyle.space(.Tight)
     let face = gmstyle.appearance(t, .Selected)
     let left = gap + (strip.selected - strip.first).to_f32() * strip.width
     let width = strip.width - gap
-    let fill = face.bg ?? ui.Color.clear()
+    let fill = gmstyle.appearance(t, .Panel).bg ?? ui.Color.clear()
     let _ = v.paint_rect(ui.PaintRect {
         at: ui.Rect.new(left, gap, width, t.control), radius: face.radius, fill,
     })
     let _ = v.paint_rect(ui.PaintRect {
-        pin_y: .End, at: ui.Rect.new(left, 0.0, width, face.radius), fill,
+        pin_y: .End, at: ui.Rect.new(left, 0.0, width, face.radius + gap), fill,
     })
+    if current {
+        let _ = v.paint_rect(ui.PaintRect {
+            pin_y: .End, at: ui.Rect.new(left, 0.0, width, ui.tokens.BORDER_FOCUS), fill: face.color ?? ui.Color.clear(),
+        })
+    }
 }
 
 priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Rect, mut v: ui.View<Msg>) {
@@ -283,7 +288,7 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
     let active = p.active
     let edge = gmstyle.appearance(t, .Rule).bg ?? ui.Color.clear()
     let _ = v.paint_rect(ui.PaintRect {
-        pin_y: .End, at: ui.Rect.new(0.0, 0.0, r.w, 1.0), fill: edge,
+        pin_y: .End, at: ui.Rect.new(0.0, 0.0, r.w, ui.tokens.BORDER_HAIRLINE), fill: edge,
     })
     if layout_compact(t, r) {
         let menu: LayoutPanel = if active == 0 { .NewTab(p.id) } else { .Tools(active) }
@@ -300,7 +305,7 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         return
     }
     let strip = layout_strip(p, t, r.w)
-    if active != 0 && strip.count > 0 { tab_surface(mut v, t, strip) }
+    if active != 0 && strip.count > 0 { tab_surface(mut v, t, strip, current) }
     let entries: Vec<LayoutItem> = []
     for i in strip.first..strip.first + strip.count {
         let tab = p.tabs[i]
@@ -319,7 +324,7 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         let title = if max { "Restore Layout" } else { "Maximize" }
         let room = r.w - 2.0 * gap - strip.width * strip.count.to_f32() - 2.0 * t.control - 3.0 * gap
         let caption = v.measure_text(title, gmstyle.appearance(t,.Link).font) + 2.0 * t.gap + gap
-        if room >= caption {
+        if max && room >= caption {
             let box = v.open_stack("max",ui.Box.fixed(caption,t.control))
             gmstyle.action(mut v,t,"action",title,gmstyle.Control {
                 role:.Link, w:.Fill, h:.Fixed { pt:t.control }, name:title.clone(),

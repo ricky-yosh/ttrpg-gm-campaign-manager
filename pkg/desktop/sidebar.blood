@@ -99,8 +99,7 @@ priv fn campaign_sidebar(s: State, theme: gmstyle.Theme, area: gmlayout.Rect, mu
     let current = current_destination(s)
     for name in sidebar_names() {
         if name == "Presenter" || name == "Settings" {
-            v.rect("rule-$name", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
-            v.decorative()
+            gmstyle.divider(mut v, t, "rule-$name")
         }
         let chosen = if name == "Activity" { panel(s) } else { name == current }
         let mark = sidebar_symbol(name)

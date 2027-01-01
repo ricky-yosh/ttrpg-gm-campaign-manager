@@ -89,7 +89,7 @@ priv fn palette(contrast: bool) -> Palette {
         raised: ink(0xffffff), primary: ink(0x006d60), activeHover: ink(0x005548),
         hover: ink(0xe2ebe9), pressed: ink(0xc3e3da), focus: ink(0x00473e),
         warning: ink(0x804409), danger: ink(0x973647), dangerHover: ink(0xffeef0), dangerPressed: ink(0xf8dbe1),
-        tint: ink(0xd5ebe5), line: ink(0xcdd9d6), wash: ink(0xf5f7f6),
+        tint: ink(0xd5ebe5), line: ink(0xcdd9d6), wash: ink(0xe7eeec),
     }
 }
 

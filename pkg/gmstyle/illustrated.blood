@@ -13,20 +13,27 @@ pub fn illustrated_choice<M>(mut v: ui.View<M>, t: Theme, name: str, selected: b
     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
-pub fn icon_label<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, label: str, move msg: M) {
-    let st = appearance(t, .Button)
+pub fn icon_label<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, label: str, spec: Control, move msg: M) {
+    let st = appearance(t, if spec.disabled { Role.Disabled } else { spec.role })
+    if spec.role is .Link | .Tool { st.bg = .Some(ui.Color.clear()) }
+    if !spec.disabled { st.focus_for = v.scope_id().child(key) }
     let side = icon_size(t.control)
-    let inset = space(.Group)
-    let leading = inset + side + t.gap
-    let width = leading + v.measure_text(label, st.font) + inset + ui.tokens.BORDER_FOCUS
-    let card = v.open_stack(key, ui.Box.fixed(width, t.control))
-    defer v.end(move card)
-    target(mut v, t, "action", label, Control { w: .Fill, h: .Fill }, move msg)
-    v.row("leading", ui.Box { h: .Fill, align: .Center, gap: t.gap, pad: ui.Insets.xy(inset, 0.0) }) { mut row =>
-        row.decorative()
-        symbol(mut row, "icon", mark, side, st.color ?? ui.Color.clear())
-        let face = ui.Style { font: st.font, color: st.color }
-        row.text_box("caption", label, .Fill, .Hug, row.style(face))
-        row.decorative()
+    let compact = label.is_empty()
+    let gap = if spec.role == .Link { space(.Tight) } else { space(.Related) }
+    let inset = if spec.role == .Link { space(.Tight) } else { space(.Group) }
+    let width = if compact { t.control } else { side + gap + v.measure_text(label, st.font) + inset * 2.0 }
+    st.pad = ui.Insets.zero()
+    let button = v.open_row(key, ui.Box {
+        w: .Fixed(width), h: .Fixed(t.control), gap, align: .Center, justify: .Center, style: v.style(st),
+    })
+    symbol(mut v, "icon", mark, side, st.color ?? ui.Color.clear())
+    if !compact {
+        let face = ui.Style { font: st.font, color: st.color, text_trim: .Cap }
+        v.text_box("caption", label, .Hug, .Hug, v.style(face))
+        v.decorative()
     }
+    v.end(move button)
+    if !spec.disabled { v.on_click(move msg) }
+    v.describe_label(if spec.name.is_empty() { label } else { spec.name })
+    if spec.disabled { v.describe(ui.DISABLED, "") }
 }

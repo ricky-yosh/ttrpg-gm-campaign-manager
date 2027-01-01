@@ -185,7 +185,7 @@ test "Keyboard selection preserves sized choices and composite targets without d
 
 priv fn inspect_preview(s: Sample, mut v: ui.View<u64>) {
     v.row("examples", ui.Box.fill().with_pad_all(s.theme.gap)) { mut row =>
-        icon_label(mut row, s.theme, "preview", "eye", "Player preview", 1)
+        icon_label(mut row, s.theme, "preview", "eye", "Player preview", Control {}, 1)
     }
 }
 
@@ -196,10 +196,9 @@ test "clicking a leading image or activating the caption uses a single accessibl
         defer scene.close()
         let shell = ui.FakeShell {}
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, inspect_preview)
-        let root = ui.key("examples").child("preview")
-        let action = root.child("action")
-        let icon = root.child("leading").child("icon")
-        let caption = root.child("leading").child("caption")
+        let action = ui.key("examples").child("preview")
+        let icon = action.child("icon")
+        let caption = action.child("caption")
         let ids = [action, icon, caption]
         let before = ui.snapshot_rects(scene, ids)
         assert before.len() == 3 && scene.a11y.speak(action).contains("Player preview")

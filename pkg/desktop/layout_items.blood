@@ -9,19 +9,19 @@ priv struct LayoutItem {
     underline: bool = false,
     marker: bool = false,
     dirty: bool = false,
-    selectable: bool = true,
+    role: gmstyle.Role = .List,
 }
 
 priv fn item_button(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutItem, move action: Msg) {
     gmstyle.target(mut v, t, key, item.meaning, gmstyle.Control {
-        role: if item.selectable { .Tab } else { .Tool }, selected: item.selected,
+        role: item.role, selected: item.selected,
         w: .Fixed { pt: item.width }, h: .Fixed { pt: t.control },
     }, move action)
 }
 
 priv fn item_face(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutItem) {
     let st = gmstyle.appearance(t, if item.selected { .Selected } else { .Tab })
-    let inset = if item.width < 2.0 * t.gap { 0.0 } else { t.gap }
+    let inset = if item.width < 2.0 * t.gap { 0.0 } else if item.marker { gmstyle.space(.Group) } else { t.gap }
     let icon = gmstyle.icon_size(t.control)
     let gap = gmstyle.space(.Related)
     let dot = if item.dirty { gmstyle.space(.Related) * t.scale } else { 0.0 }
@@ -38,7 +38,7 @@ priv fn item_face(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutI
     v.decorative()
     if item.underline {
         let _ = v.paint_rect(ui.PaintRect {
-            pin_y: .End, at: ui.Rect.new(0.0, 0.0, item.width, 2.0), fill: edge,
+            pin_y: .End, at: ui.Rect.new(0.0, 0.0, item.width, ui.tokens.BORDER_FOCUS), fill: edge,
         })
     }
     if item.marker {
@@ -61,16 +61,6 @@ priv fn item_face(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutI
 priv fn named_item(mut v: ui.View<Msg>, t: gmstyle.Theme, item: LayoutItem, move action: Msg) {
     item_button(mut v, t, "action", item, move action)
     item_face(mut v, t, "face", item)
-}
-
-priv fn tab_symbol(kind: gmlayout.Kind) -> str {
-    match kind {
-        .Records => "book"
-        .Map => "map"
-        .Puzzle => sidebar_symbol("Puzzles")
-        .Table => "display"
-        .Settings => "gearshape"
-    }
 }
 
 priv fn saved_caption(s: State, editor: u64, b: gmlayout.Binding) -> str {
@@ -97,5 +87,6 @@ priv fn tab_item(s: State, editor: u64, width: f32, selected: bool, current: boo
     let meaning = if name == kind { kind.clone() } else { "$name · $kind" }
     if current { meaning.push(" · Active pane") }
     if dirty { meaning.push(" · Unsaved changes") }
-    LayoutItem { name, meaning, symbol: tab_symbol(binding.kind), width, selected, marker: current, dirty }
+    let symbol = sidebar_symbol(if binding.kind == .Map { "Maps" } else { kind })
+    LayoutItem { name, meaning, symbol, width, selected, role: .Tab, dirty }
 }
