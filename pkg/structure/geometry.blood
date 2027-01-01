@@ -122,7 +122,7 @@ priv fn check_group(g: Group, dim: Dimensions, cache: Map<str, contract.Row>) fa
 }
 
 priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
-    if scene.sites.len() > 64 || scene.patches.len() > 256 || scene.groups.len() > 256 { fail excess() }
+    if scene.sites.len() > 64 || scene.patches.len() > 256 || scene.stamps.len() > 256 || scene.groups.len() > 256 { fail excess() }
     for id in scene.sites.keys_view() {
         let .Some(site) = scene.sites.get_view(id) else { fail invalid() }
         if site.id != id { fail invalid() }
@@ -132,6 +132,12 @@ priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.R
         let .Some(p) = scene.patches.get_view(id) else { fail invalid() }
         if dim.publicImage || !slug(id) || p.id != id || !hex(p.image, 64) || p.image != dim.image ||
             !in_bounds(p.x, p.y, p.width, p.height, dim) || !hex(p.color, 6) { fail invalid() }
+    }
+    for id in scene.stamps.keys_view() {
+        let .Some(stamp) = scene.stamps.get_view(id) else { fail invalid() }
+        if !slug(id) || stamp.id != id || stamp.sprite < 1 || stamp.sprite > 48 ||
+            stamp.turns > 3 || !dimension(stamp.size) ||
+            !in_bounds(stamp.x, stamp.y, stamp.size, stamp.size, dim) { fail invalid() }
     }
     for id in scene.groups.keys_view() {
         let .Some(g) = scene.groups.get_view(id) else { fail invalid() }

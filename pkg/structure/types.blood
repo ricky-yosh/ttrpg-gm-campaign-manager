@@ -69,6 +69,18 @@ pub struct Patch {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
+pub struct Stamp {
+    pub id: str,
+    pub sprite: u64,
+    pub x: u64,
+    pub y: u64,
+    pub size: u64,
+    pub turns: u64,
+    pub visible: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
 pub struct Group {
     pub id: str,
     pub asset: str,
@@ -90,6 +102,7 @@ pub struct Scene {
     pub groups: Map<str, Group> = Map.new(),
     pub sites: Map<str, Site> = Map.new(),
     pub patches: Map<str, Patch> = Map.new(),
+    pub stamps: Map<str, Stamp> = Map.new(),
     pub frontages: Map<str, Frontage> = Map.new(),
     pub forests: Map<str, Forest> = Map.new(),
     pub atmosphere: str = "day",
@@ -105,6 +118,8 @@ pub struct Part {
     pub height: u64,
     pub color: str,
     pub kind: str,
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
 }
 
 pub struct Layer {

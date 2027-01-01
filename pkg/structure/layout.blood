@@ -65,6 +65,22 @@ priv fn draw_roads(mut parts: Vec<Part>, road: Vec<roads.Part>, dim: Dimensions)
     }
 }
 
+priv fn draw_stamps(mut parts: Vec<Part>, stamps: Map<str, Stamp>, visible_only: bool, dim: Dimensions) fails { contract.Problem } {
+    let ids: Vec<str> = []
+    for id in stamps.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(stamp) = stamps.get_view(id) else { fail invalid() }
+        if visible_only && !stamp.visible { continue }
+        if !slug(id) || stamp.id != id || stamp.sprite < 1 || stamp.sprite > 48 || stamp.turns > 3 ||
+            !in_bounds(stamp.x, stamp.y, stamp.size, stamp.size, dim) { fail invalid() }
+        parts.push(Part {
+            x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size,
+            color: "ffffff", kind: "illustration", sprite: stamp.sprite, turns: stamp.turns,
+        })
+    }
+}
+
 pub fn gm_parts(cache: Map<str, contract.Row>, map: str) -> Vec<Part> fails { contract.Problem } {
     let dim = dimensions(cache, map)?
     let scene = scene_for(cache, map)?
@@ -79,6 +95,7 @@ pub fn gm_parts(cache: Map<str, contract.Row>, map: str) -> Vec<Part> fails { co
     for tree in forest_parts(scene, dim.width, dim.height)? { result.push(tree.clone()) }
     draw_roads(mut result, roads.parts(scene.roads)?, dim)?
     for p in art.parts { result.push(p.clone()) }
+    draw_stamps(mut result, scene.stamps, false, dim)?
     result
 }
 
@@ -103,5 +120,6 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
         }
         for tree in forest_layer(forests, obstacles, dim.width, dim.height)? { layer.parts.push(tree.clone()) }
     }
+    draw_stamps(mut layer.parts, scene.stamps, true, dim)?
     layer
 }

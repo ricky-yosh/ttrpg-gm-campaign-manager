@@ -158,6 +158,13 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
             let patch = decode<Patch>(raw)?
             if scene.patches.contains(patch.id) { fail invalid() }
             scene.patches.insert(patch.id.clone(), move patch)
+        } else if action == "stamp" {
+            let stamp = decode<Stamp>(raw)?
+            if !slug(stamp.id) { fail invalid() }
+            scene.stamps.insert(stamp.id.clone(), move stamp)
+        } else if action == "removeStamp" {
+            let id = decode<str>(raw)?
+            if scene.stamps.remove(id).is_none() { fail invalid() }
         } else if action == "road" {
             let op = decode<roads.Op>(raw)?
             let art = layout(scene, dim, false)?

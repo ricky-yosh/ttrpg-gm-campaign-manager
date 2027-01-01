@@ -37,6 +37,44 @@ test "typed proposal accepts one operation per object and rejects raw edits" {
     }
 }
 
+test "stamps upsert and remove with bounded square sprite data" {
+    let cache = town()
+    let add = changes(request("0", r#"{"stamp":{"id":"marker","sprite":48,"x":12,"y":8,"size":9,"turns":3}}"#)?, cache)?
+    install(mut cache, add, "3")?
+    let scene = scene_for(cache, "map:m")?
+    let stamp = scene.stamps.get("marker")?
+    assert stamp.sprite == 48 && stamp.size == 9 && stamp.turns == 3 && !stamp.visible
+    let drawing = gm_parts(cache, "map:m")?
+    assert drawing[0].kind == "illustration" && drawing[0].width == 9 && drawing[0].height == 9
+    assert drawing[0].color == "ffffff" && drawing[0].sprite == 48 && drawing[0].turns == 3
+    for raw in [
+        r#"{"stamp":{"id":"bad","sprite":0,"x":1,"y":1,"size":4,"turns":0}}"#,
+        r#"{"stamp":{"id":"bad","sprite":49,"x":1,"y":1,"size":4,"turns":0}}"#,
+        r#"{"stamp":{"id":"bad","sprite":1,"x":1,"y":1,"size":4,"turns":4}}"#,
+        r#"{"stamp":{"id":"bad","sprite":1,"x":159,"y":1,"size":4,"turns":0}}"#,
+    ] { assert (try changes(request("3", raw)?, cache)).is_err() }
+    let update = changes(request("3", r#"{"stamp":{"id":"marker","sprite":2,"x":20,"y":10,"size":3,"turns":1,"visible":true}}"#)?, cache)?
+    install(mut cache, update, "4")?
+    let visible = public_parts(cache, "map:m")?
+    assert visible.parts.len() == 1
+    assert visible.parts[0].kind == "illustration" && visible.parts[0].sprite == 2 && visible.parts[0].turns == 1
+    let remove = changes(request("4", r#"{"removeStamp":"marker"}"#)?, cache)?
+    install(mut cache, remove, "5")?
+    assert scene_for(cache, "map:m")?.stamps.is_empty()
+}
+
+test "hidden stamps do not appear in public layers or affect forest gaps" {
+    let cache = town()
+    let puts = changes(request("0", r#"{"stamp":{"id":"secret","sprite":4,"x":40,"y":30,"size":12,"turns":2}}, {"forest":{"id":"woods","points":[{"x":30,"y":20},{"x":70,"y":20},{"x":70,"y":50},{"x":30,"y":50}],"density":100,"seed":7,"visible":true}}"#)?, cache)?
+    install(mut cache, puts, "3")?
+    let public = public_parts(cache, "map:m")?
+    for part in public.parts { assert part.kind != "illustration" }
+    let private_parts = gm_parts(cache, "map:m")?
+    let found = false
+    for part in private_parts { if part.kind == "illustration" { found = true } }
+    assert found
+}
+
 test "two moves preserve the entrance, attached steps, original patch and independent copies" {
     let cache = town()
     let first = changes(request("0", inn())?, cache)?
