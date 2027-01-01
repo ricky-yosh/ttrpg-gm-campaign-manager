@@ -18,7 +18,7 @@ pub fn sample_path(points: Vec<Point>, maximum: u64) -> Vec<Point> {
     if points.is_empty() || maximum == 0 { return sampled }
     let count = std.num.min(points.len(), maximum)
     if count == 1 { sampled.push(points[0]); return sampled }
-    if count == points.len() { return points }
+    if count == points.len() { return points.clone() }
     let cumulative: Vec<u64> = [0]
     for index in 1..points.len() {
         let before = points[index - 1]
