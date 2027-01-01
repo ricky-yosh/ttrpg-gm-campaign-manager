@@ -1,0 +1,41 @@
+namespace gmmap;
+
+priv fn selected_marker(s: State) -> Option<Marker> {
+    let .Some(i) = find(s.board, s.marker) else { return .None }
+    .Some(s.board.markers[i].clone())
+}
+
+priv fn marker_visibility(a: Marker) -> str {
+    if a.hidden { return "GM only" }
+    "Eligible for player view"
+}
+
+priv fn visibility_reason(s: State, c: client.State, a: Marker) -> str {
+    if a.hidden { return marker_visibility(a) }
+    if !artwork.marker_uncovered(s.board.map, s.board.cells, a.point) { return "Hidden by fog" }
+    if !artwork.target_publishable(c.cache.rows, selected_target(s, c)) { return "Private record" }
+    marker_visibility(a)
+}
+
+priv fn marker_visibility_action<M>(s: State, c: client.State, a: Marker, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let label = visibility_reason(s, c, a)
+    let private = a.hidden || label != marker_visibility(a)
+    let icon = if private { "eye.slash" } else { "eye" }
+    gmstyle.icon_label(mut v, s.theme, "visibility", icon, label, gmstyle.Control {
+        role: .Button, name: "$label · Edit visibility",
+    }, send(.EditMarker))
+}
+
+priv fn marker_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let .Some(a) = selected_marker(s) else { return }
+    let row = v.open_row("marker-controls", ui.Box { w: .Fill, h: .Fixed { pt: s.theme.control }, gap: gmstyle.space(.Tight), align: .Center })
+    marker_visibility_action(s, c, a, mut v, send)
+    if !selected_target(s, c).is_empty() {
+        gmstyle.icon_label(mut v, s.theme, "open-marker", "arrow.uturn.forward", "Open", gmstyle.Control {
+            role: .Button, name: "Open linked record or map",
+        }, send(.OpenSelected))
+    } else {
+        gmstyle.action(mut v, s.theme, "link", "Edit link", gmstyle.Control {}, send(.EditMarker))
+    }
+    v.end(move row)
+}
