@@ -47,6 +47,7 @@ priv fn crossing_span(form: Landform, road: roads.Part, centerX: u64, centerY: u
 pub fn bridge_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> fails { contract.Problem } {
     if width == 0 || height == 0 || width > 1048576 || height > 1048576 { fail invalid() }
     let suggestions: Vec<Stamp> = []
+    if scene.landforms.is_empty() { return suggestions }
     let roadParts = roads.parts(scene.roads)?
     let landIds: Vec<str> = []
     for id in scene.landforms.keys_view() { landIds.push(id.clone()) }
@@ -54,12 +55,13 @@ pub fn bridge_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> f
     for landId in landIds {
         let .Some(form) = scene.landforms.get_view(landId) else { fail invalid() }
         if !is_water(form) { continue }
+        let waterKey = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(landId)))[0..12]
         for road in roadParts {
             if road.kind != "paving" { continue }
             let centerX = road.x + road.width / 2
             let centerY = road.y + road.height / 2
             if !land_intersects(form, crossing_rect(road.x, road.y, road.width, road.height)) { continue }
-            let horizontal = road.width > road.height
+            let horizontal = !road.vertical
             let spanLimit = if horizontal { width } else { height }
             let span = crossing_span(form, road, centerX, centerY, horizontal, spanLimit)
             if span.1 == 0 { continue }
@@ -68,7 +70,7 @@ pub fn bridge_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> f
             let bridgeCenterX = if horizontal { span.0 } else { centerX }
             let bridgeCenterY = if horizontal { centerY } else { span.0 }
             if bridgeCenterX < bridgeSize / 2 || bridgeCenterY < bridgeSize / 2 ||
-                bridgeCenterX + bridgeSize / 2 > width || bridgeCenterY + bridgeSize / 2 > height { continue }
+                bridgeCenterX + (bridgeSize + 1) / 2 > width || bridgeCenterY + (bridgeSize + 1) / 2 > height { continue }
             let x = bridgeCenterX - bridgeSize / 2
             let y = bridgeCenterY - bridgeSize / 2
             if (suggestions.any { existing =>
@@ -76,7 +78,6 @@ pub fn bridge_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> f
                 let dy = if existing.y > y { existing.y - y } else { y - existing.y }
                 dx <= bridgeSize && dy <= bridgeSize
             }) { continue }
-            let waterKey = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(landId)))[0..12]
             let id = "bridge-${waterKey}-${bridgeCenterX}-${bridgeCenterY}"
             if (scene.stamps.values_view().any { existing =>
                 existing.sprite >= 49 && existing.sprite <= 52 &&
@@ -92,6 +93,7 @@ pub fn bridge_suggestions(scene: Scene, width: u64, height: u64) -> Vec<Stamp> f
 }
 
 pub fn water_conflicts(scene: Scene) -> Vec<str> {
+    if scene.landforms.is_empty() { return [] }
     let conflicts: Set<str> = Set.new()
     for id in scene.groups.keys_view() {
         let .Some(group) = scene.groups.get_view(id) else { continue }

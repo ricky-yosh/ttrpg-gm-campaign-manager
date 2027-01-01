@@ -10,6 +10,7 @@ pub struct Point {
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Part {
+    pub vertical: bool = false,
     pub x: u64,
     pub y: u64,
     pub width: u64,

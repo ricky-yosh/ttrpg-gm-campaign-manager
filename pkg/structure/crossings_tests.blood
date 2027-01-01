@@ -7,13 +7,13 @@ priv fn crossing_water() -> Landform {
     }
 }
 
-priv fn crossing_network() -> roads.Network fails { contract.Problem } {
+priv fn crossing_network(endY: u64 = 24) -> roads.Network fails { contract.Problem } {
     let network = roads.Network {}
     network = roads.edit(network, roads.Op {
         kind: "node", id: "west", node: .Some(roads.Node { site: roads.Point { x: 8, y: 24 } }),
     }, 64, 64, Map.new())?
     network = roads.edit(network, roads.Op {
-        kind: "node", id: "east", node: .Some(roads.Node { site: roads.Point { x: 56, y: 24 } }),
+        kind: "node", id: "east", node: .Some(roads.Node { site: roads.Point { x: 56, y: endY } }),
     }, 64, 64, Map.new())?
     network = roads.edit(network, roads.Op { kind: "brush", id: "stone", recipe: .Some(roads.Brush { width: 3 }) }, 64, 64, Map.new())?
     network = roads.edit(network, roads.Op {
@@ -108,4 +108,12 @@ test "pinned frontage groups intersecting water are reported" {
         slots, roadSnapshot: "", width: 64, height: 64,
     })
     assert water_conflicts(scene) == ["home:home"]
+}
+
+test "a sloped road keeps its dominant direction when rasterized into short strips" {
+    let scene = Scene { map: "map:test", roads: crossing_network(36)? }
+    scene.landforms.insert("river", crossing_water())
+    let suggestions = bridge_suggestions(scene, 64, 64)?
+    assert suggestions.len() == 1
+    assert suggestions[0].turns == 1 && suggestions[0].size == 15
 }
