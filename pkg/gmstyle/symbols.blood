@@ -17,11 +17,12 @@ priv enum Mark {
     Undo, Redo, Return, Globe, Book, Folder, Photo, Map, People, House, Search, ZoomIn, ZoomOut, Plus, Minus,
     Private, Locked, Open, Eye, Hide, Blank, Pause, Stop, Play, StopFill, Display, Terminal, Frames, Portrait, Share, Edit,
     Brush, Move, Left, Right, Up, Down, More, Expand, Restore,
-    Pointer, Pan, Reveal, Conceal, Grid, Vertical, Horizontal, Refresh,
+    Pointer, Pan, Ruler, Reveal, Conceal, Grid, Vertical, Horizontal, Refresh,
 }
 
 priv fn linux_mark(name: str) -> Option<Mark> {
     match name {
+        "ruler" => .Some(.Ruler)
         "cursorarrow" => .Some(.Pointer)
         "hand.raised" => .Some(.Pan)
         "sun.max" => .Some(.Reveal)
@@ -196,6 +197,10 @@ priv fn draw_mark(mut c: ui.canvas.Ctx, mark: Mark, side: f32, ink: ui.Color) {
             p.line(mut c, 15.0, 15.0, 21.0, 21.0)
             if mark != .Search { p.line(mut c, 7.0, 10.0, 13.0, 10.0) }
             if mark == .ZoomIn { p.line(mut c, 10.0, 7.0, 10.0, 13.0) }
+        }
+        .Ruler => {
+            p.rect(mut c, 2.0, 7.0, 22.0, 17.0)
+            for x in [6.0f32, 10.0, 14.0, 18.0] { p.line(mut c, x, 7.0, x, 11.0) }
         }
         .Plus | .Minus => {
             p.line(mut c, 4.0, 12.0, 20.0, 12.0)

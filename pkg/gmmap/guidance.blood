@@ -11,7 +11,7 @@ priv fn hover_target(s: State, c: client.State, e: ui.InputEvent) -> str {
 }
 
 priv fn move_guidance(s: State) -> str {
-    if s.board.markers.is_empty() { return "No markers to move. Add a pin or token in Records." }
+    if s.board.markers.is_empty() { return "No markers yet. Choose Add token or create a pin in Records." }
     if s.missedMarker { return "No marker here. Choose Pan to move the map." }
     if find(s.board, s.hoveredMarker) is .Some(i) { return "Drag ${s.board.markers[i].name} to move" }
     "Drag a marker · N cycles markers · Arrows move"
@@ -20,24 +20,26 @@ priv fn move_guidance(s: State) -> str {
 priv fn fog_guidance(s: State) -> str {
     if s.fog.failed { return "Fog is unavailable. Reopen the map before painting." }
     if s.board.fog.is_empty() {
-        return if over_map(s) { "Choose More → Add concealed fog" } else { "Choose Add concealed fog to use the brush." }
+        return if over_map(s) { "Choose Add concealed fog" } else { "Choose Add concealed fog to use the brush." }
     }
     let verb = if s.tool == .Reveal { "reveal" } else { "conceal" }
-    "Drag to $verb · Space starts at center · Enter applies · Escape cancels"
+    let scope = if s.gesture.presenting { "Live" } else { "Private" }
+    if s.gesture.active { return "$scope $verb preview · Release to apply · Escape cancels" }
+    "$scope edits · Drag to $verb · Space starts at center · Enter applies · Escape cancels"
 }
 
 priv fn tool_instruction(s: State) -> str {
     if s.gesture.active && s.tool != .Pan { return "Release to apply · Esc cancels" }
     if s.tool == .Pan { return "Drag to pan the camera" }
     if s.tool == .Move {
-        if s.board.markers.is_empty() { return "No markers · Add in Records" }
+        if s.board.markers.is_empty() { return "No markers · Add token or open Records" }
         if s.missedMarker { return "No marker here · Pan moves the map" }
         if !s.hoveredMarker.is_empty() { return move_guidance(s) }
-        return "Drag a marker · N cycles markers"
+        return "Drag a marker · Space-drag to pan · Ctrl-scroll to zoom"
     }
     if s.fog.failed { return "Fog unavailable · Reopen map" }
     if s.board.fog.is_empty() { return fog_guidance(s) }
-    if s.tool == .Reveal { "Drag to reveal fog" } else { "Drag to conceal with fog" }
+    fog_guidance(s)
 }
 
 priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, labels: Vec<ui.Rect>,
@@ -72,7 +74,7 @@ priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transf
                 color: gmstyle.appearance(s.theme, .Text).color, font,
                 pad: ui.Insets.xy(s.theme.gap, gmstyle.space(.Tight) * scale),
             })
-            caption(mut v, s.theme, at, "guidance", text, style, true)
+            caption(mut v, s.theme, at, "guidance", text, text, style, true)
             v.decorative()
             return
         }

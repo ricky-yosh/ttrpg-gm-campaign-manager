@@ -1,7 +1,7 @@
 namespace gmmap;
 
 @derive(Copy, std.Eq)
-pub enum Tool { Move, Pan, Reveal, Conceal, Author, Artwork, Paint, Erase }
+pub enum Tool { Move, Pan, Add, Measure, Reveal, Conceal, Author, Artwork, Paint, Erase }
 
 pub enum Msg {
     Input(ui.InputEvent)
@@ -15,6 +15,9 @@ pub enum Msg {
     Zoom(bool)
     Fit
     Grid
+    Snap
+    OpenSelected
+    Shape(MeasureKind)
     Orientation
     More
     Adjust(ui.KeyIn)
@@ -65,8 +68,11 @@ pub struct State {
     quietCanvas: bool = false,
     more: bool = false,
     grid: bool = true,
+    spaceHeld: bool = false,
+    measure: MeasureState = MeasureState {},
     tool: Tool = .Move,
     radius: u64 = 0,
+    markerActions: bool = false,
     marker: str = "",
     hoveredMarker: str = "",
     missedMarker: bool = false,
@@ -129,7 +135,9 @@ pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
 priv fn release_capture(mut s: State) {
     s.hoveredMarker = ""
     s.missedMarker = false
+    s.spaceHeld = false
     s.gesture = Gesture {}
+    s.measure = MeasureState { kind: s.measure.kind }
     s.layers.drag = Organizing {}
     s.layers.hover = .None
     s.layers.choosingTexture = false
@@ -222,6 +230,7 @@ priv fn install(mut s: State, move next: Board) {
         s.fogColor = gmstyle.FOG_CHARCOAL
         s.author = .None
         s.path = []
+        s.markerActions = false
         s.marker = ""
         fit(mut s.camera)
         s.status = ""
@@ -231,6 +240,7 @@ priv fn install(mut s: State, move next: Board) {
     }
     if s.board.map.image != next.map.image { reset_art(mut s.art, next.map.image) }
     if find(next, s.marker).is_none() {
+        s.markerActions = false
         s.marker = if next.markers.is_empty() { "" } else { next.markers[0].id.clone() }
     }
     s.board = move next

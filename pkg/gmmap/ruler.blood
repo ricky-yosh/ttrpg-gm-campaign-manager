@@ -1,5 +1,16 @@
 namespace gmmap;
 
+@derive(Copy, std.Eq)
+pub enum MeasureKind { Line, Radius, Cone }
+
+@derive(Copy)
+priv struct MeasureState {
+    kind: MeasureKind = .Line,
+    start: Option<maps.Sample> = .None,
+    end: Option<maps.Sample> = .None,
+    active: bool = false,
+}
+
 priv fn covers(a: ui.Rect, b: ui.Rect) -> bool {
     b.w > 0.0 && a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
 }
@@ -49,7 +60,7 @@ priv fn ruler<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, spa
     let margin = HIT_RADIUS.to_f32()
     let path = ui.Rect.new(std.f32.min(start.x,end.x)-margin, std.f32.min(start.y,end.y)-margin,
         std.f32.abs(dx)+2.0*margin, std.f32.abs(dy)+2.0*margin)
-    let text = "${span.pixels} px"
+    let text = maps.distance_label(s.board.map, span.length)
     let inset = gmstyle.space(.Group) * s.theme.scale
     let width = v.measure_text(text, font) + 2.0 * inset
     let labels = marker_labels(mut v,s,t,path)

@@ -3,6 +3,7 @@ namespace gmmap;
 priv fn accepts(e: ui.InputEvent, active: bool) -> bool {
     match e.kind {
         .Down { button: .Left, .. } | .Up { button: .Left } | .Wheel { .. } => true
+        .KeyUp { key: .Space } => true
         .Move | .Cancel | .Blur => active
         .Key { key, repeat } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match key {
             .Escape | .Home | .Left | .Right | .Up | .Down => true
@@ -26,6 +27,7 @@ priv fn hint(s: State, c: client.State) -> str {
     if !s.pending.method.is_empty() { return "Waiting for the saved artwork." }
     if !s.sheet.error.is_empty() { return "Artwork unavailable. Open Layers to retry." }
     if loading_layers(s) { return "Loading artwork…" }
+    if !s.gesture.keyboard && s.gesture.active && s.tool is .Reveal | .Conceal { return fog_guidance(s) }
     if s.gesture.active && map_tool(s.tool) {
         return "Private preview · ${tool_name(s.tool)} · (${s.gesture.cursor.x}, ${s.gesture.cursor.y})"
     }
@@ -38,7 +40,9 @@ priv fn hint(s: State, c: client.State) -> str {
     }
     match s.tool {
         .Move => move_guidance(s)
-        .Pan => "Drag, scroll, or use arrows to pan · + and − zoom · Home fits"
+        .Add => "Click the map to place a character · Escape cancels"
+        .Measure => measure_guidance(s)
+        .Pan => "Scroll to pan · ⌘ or Ctrl + scroll to zoom · Home fits"
         .Reveal | .Conceal => fog_guidance(s)
         .Author => "Mark a point or draw a path to send to the authoring panel."
         .Artwork => "Drag a drawing on the selected layer. Escape cancels."
@@ -47,18 +51,20 @@ priv fn hint(s: State, c: client.State) -> str {
 }
 
 priv fn marker_label(s: State) -> str {
-    let .Some(i) = find(s.board, s.marker) else { return "Add pins and tokens in Records." }
+    let .Some(i) = find(s.board, s.marker) else { return "Choose Add token or create a pin in Records." }
     let a = s.board.markers[i]
     let name = a.name
     let kind = if a.id.starts_with("token:") { "Token" } else { "Pin" }
-    let hidden = if a.hidden { " · Hidden" } else { "" }
-    "$kind · $name (${a.point.x}, ${a.point.y})$hidden"
+    let status = marker_visibility(a)
+    "$kind · $name (${a.point.x}, ${a.point.y}) · $status"
 }
 
 priv fn tool_name(tool: Tool) -> str {
     match tool {
         .Move => "Move"
         .Pan => "Pan"
+        .Measure => "Measure"
+        .Add => "Add token"
         .Reveal => "Reveal"
         .Conceal => "Conceal"
         .Author => "Author"
@@ -74,8 +80,8 @@ priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, s
     let width: ui.Sizing = if vertical { .Fill } else { .Hug }
     let item = gmstyle.Control { w: width }
     let ready = s.access == .Ready && client.ready(c) && !c.isolated
-    let count = if s.vertical { 5 } else { std.f32.clamp((s.width / t.scale - 160.0) / 86.0, 0.0, 5.0).to_u64() }
-    let choices = [Tool.Move, .Pan, .Reveal, .Conceal, .Author]
+    let count = if s.vertical { 7 } else { std.f32.clamp((s.width / t.scale - 160.0) / 86.0, 0.0, 5.0).to_u64() }
+    let choices = [Tool.Move, .Pan, .Reveal, .Conceal, .Author, .Add, .Measure]
     if !overflow {
         let axis = if s.vertical { "Horizontal" } else { "Vertical" }
         gmstyle.action(mut v, t, "orientation", axis, gmstyle.Control {
@@ -97,6 +103,11 @@ priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, s
         gmstyle.action(mut v, t, "out", "Zoom −", item, send(.Zoom(false)))
         gmstyle.action(mut v, t, "fit", "Fit", item, send(.Fit))
         gmstyle.action(mut v, t, "in", "Zoom +", item, send(.Zoom(true)))
+    }
+    if overflow {
+        gmstyle.action(mut v, t, "snap", "Snap to grid", gmstyle.Control {
+            w: width, selected: s.board.map.snap, disabled: !ready || s.board.id.is_empty(),
+        }, send(.Snap))
     }
     if !overflow {
         let label = if s.more { "Less" } else { "More" }
@@ -201,10 +212,19 @@ priv fn selection<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| 
         if s.board.fog.is_empty() {
             if ready { option(s, mut v, "fog", "Add concealed fog", send(.AddFog)) }
         } else {
+            let modes = group(s, "fog-modes", mut v)
+            for tool in [Tool.Reveal, .Conceal] {
+                let label = tool_name(tool)
+                gmstyle.action(mut v, t, "mode-$label", label, gmstyle.Control {
+                    role: .Tab, w: if stacked(s) { .Fill } else { .Hug },
+                    selected: s.tool == tool, name: "$label fog",
+                }, send(.Choose(tool)))
+            }
+            v.end(move modes)
             let span = s.radius * 2 + 1
             let actions = group(s, "fog-actions", mut v)
             option(s, mut v, "smaller", "Smaller brush", send(.Radius(false)))
-            gmstyle.text(mut v, t, "radius", "$span × $span cells", .Text)
+            gmstyle.text(mut v, t, "radius", "Brush footprint · $span × $span cells", .Text)
             option(s, mut v, "larger", "Larger brush", send(.Radius(true)))
             option(s, mut v, "reveal-all", "Reveal all", send(.RevealAll))
             option(s, mut v, "conceal-all", "Conceal all", send(.ConcealAll))
@@ -217,9 +237,29 @@ priv fn selection<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| 
         if !s.marker.is_empty() {
             option(s, mut v, "prevMarker", "Prev marker", send(.Marker(false)))
             option(s, mut v, "nextMarker", "Next marker", send(.Marker(true)))
-            option(s, mut v, "editMarker", "Edit marker", send(.EditMarker))
         }
     }
+}
+
+priv fn fog_controls<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let ready = s.access == .Ready && !s.board.fog.is_empty()
+    let row = v.open_row("fog-controls", ui.Box { w: .Fill, gap: gmstyle.space(.Tight), align: .Center })
+    gmstyle.action(mut v, t, "smaller", "−", gmstyle.Control {
+        w: .Fixed { pt: 32.0 * t.scale }, name: "Smaller fog brush", disabled: !ready,
+    }, send(.Radius(false)))
+    let span = s.radius * 2 + 1
+    gmstyle.text(mut v, t, "footprint", "$span × $span", .Caption)
+    gmstyle.action(mut v, t, "larger", "+", gmstyle.Control {
+        w: .Fixed { pt: 32.0 * t.scale }, name: "Larger fog brush", disabled: !ready,
+    }, send(.Radius(true)))
+    for tool in [Tool.Reveal, .Conceal] {
+        let label = tool_name(tool)
+        gmstyle.action(mut v, t, "mode-$label", label, gmstyle.Control {
+            role: .Tab, w: .Fill, selected: s.tool == tool, name: "$label fog", disabled: !ready,
+        }, send(.Choose(tool)))
+    }
+    v.end(move row)
 }
 
 priv fn fog_settings<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -299,13 +339,17 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     }
     let ready = client.ready(c)
     let editing = !s.layers.form.method.is_empty()
-    let adjustable = ready && !editing && !s.board.id.is_empty() && (s.tool != .Move || !s.marker.is_empty())
+    let adjustable = ready && s.tool != .Add && s.tool != .Measure && !editing && !s.board.id.is_empty() && (s.tool != .Move || !s.marker.is_empty())
+    if !over_map(s) && s.tool == .Move && !s.marker.is_empty() {
+        marker_controls(s, c, mut v, send)
+    }
     if token_link(s, c, ctx) is .Some(link) {
         let key = "inspect/${link.context.generation}/${link.marker}/${link.version}/${link.target}/${link.targetVersion}"
         gmstyle.action(mut v, s.theme, key, "Inspect NPC", gmstyle.Control {
             role: .List, w: .Fill, name: "Open private NPC record and statblock for ${marker_label(s)}",
         }, send(.Inspect(move link)))
     }
+    if s.tool == .Measure { measure_controls(s, mut v, send) }
     if s.more {
         if over_map(s) { choices(s, c, true, mut v, send) }
         else { tools(s, c, true, mut v, send) }
@@ -409,7 +453,8 @@ priv fn canvas<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View
             if e.kind is .Blur | .Cancel && !s.hoveredMarker.is_empty() { return .Send(send(.Input(move e))) }
         }
         let hover = (s.tool is .Paint | .Erase) && (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel))
-        if s.access == .Ready && (accepts(e, s.gesture.active) || hover) { .Send(send(.Input(move e))) } else { .Pass }
+        let tracking = s.gesture.active || s.measure.active || s.spaceHeld
+        if s.access == .Ready && (accepts(e, tracking) || hover) { .Send(send(.Input(move e))) } else { .Pass }
     }
 }
 

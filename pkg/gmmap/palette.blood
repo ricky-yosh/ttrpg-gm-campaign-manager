@@ -34,7 +34,8 @@ priv fn on_bar(s: State) -> u64 {
     let span = if s.vertical { s.height } else { s.width }
     let space = span / s.theme.scale - 2.0 * (INSET + PAD)
     let available = if s.vertical { space + GAP } else { space }
-    std.f32.clamp(available / (TOOL_SIZE + GAP) - 2.0, 0.0, 6.0).to_u64()
+    let reserved = if s.vertical && zoom_pad(s) { 128.0 } else { 0.0 }
+    std.f32.clamp((available - reserved) / (TOOL_SIZE + GAP) - 2.0, 0.0, 8.0).to_u64()
 }
 
 priv fn zoom_pad(s: State) -> bool {
@@ -47,6 +48,8 @@ priv fn instrument(tool: Tool) -> str {
     match tool {
         .Move => "cursorarrow"
         .Pan => "hand.raised"
+        .Measure => "ruler"
+        .Add => "person.2"
         .Reveal => "sun.max"
         .Conceal => "cloud"
         .Author => "square.and.pencil"
@@ -59,7 +62,7 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
     let t = s.theme
     let side = TOOL_SIZE * t.scale
     let count = on_bar(s)
-    let list = [Tool.Move, .Pan, .Reveal, .Conceal, .Author]
+    let list = [Tool.Move, .Pan, .Add, .Measure, .Reveal, .Conceal, .Author]
     let ready = client.ready(c)
     for i in 0..list.len() {
         if (i >= count) != overflow { continue }
@@ -76,9 +79,10 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
         }
     }
     if overflow {
-        if count < 6 {
-            gmstyle.action(mut v, t, "grid", "Grid", gmstyle.Control { role: .List, w: .Fill, selected: s.grid }, send(.Grid))
+        if count < 8 {
+            gmstyle.action(mut v, t, "snap", "Snap to grid", gmstyle.Control { role: .List, w: .Fill, selected: s.board.map.snap, disabled: !ready }, send(.Snap))
         }
+        gmstyle.action(mut v, t, "grid", "Grid", gmstyle.Control { role: .List, w: .Fill, selected: s.grid }, send(.Grid))
         if !zoom_pad(s) {
             option(s, mut v, "in", "Zoom +", send(.Zoom(true)))
             option(s, mut v, "fit", "Fit", send(.Fit))
@@ -86,8 +90,8 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
         }
         return
     }
-    if count == 6 {
-        gmstyle.icon(mut v, t, "grid", "square.grid.3x3", "Grid", s.grid, side, send(.Grid))
+    if count == 8 {
+        gmstyle.tool(mut v, t, "snap", "square.grid.3x3", "Snap to grid", gmstyle.Instrument { selected: s.board.map.snap, disabled: !ready || s.board.id.is_empty() }, side, send(.Snap))
     }
     let (axis, mark) = if s.vertical { ("Horizontal", "arrow.left.arrow.right") }
         else { ("Vertical", "arrow.up.arrow.down") }
@@ -192,7 +196,16 @@ priv fn map_controls<M>(s: State, c: client.State, ctx: gmview.Context, mut v: u
             w: .Fixed { pt: notice.w }, h: .Fixed { pt: notice.h }, pad: ui.Insets.all(t.gap),
             style: gmstyle.floating(mut v, t), snap: true,
         }) { mut v =>
-            gmstyle.text(mut v, t, "hint", hint(s, c), if error { .Error } else if pending { .Pending } else { .Status })
+            if contextual(s, c) {
+                if s.tool == .Measure { measure_controls(s, mut v, send) }
+                else if s.tool is .Reveal | .Conceal {
+                    if s.board.fog.is_empty() { option(s, mut v, "add-fog", "Add concealed fog", send(.AddFog)) }
+                    else { fog_controls(s, mut v, send) }
+                } else if s.tool == .Move { marker_controls(s, c, mut v, send) }
+                if s.tool != .Move { gmstyle.text(mut v, t, "hint", hint(s, c), .Status) }
+            } else {
+                gmstyle.text(mut v, t, "hint", hint(s, c), if error { .Error } else if pending { .Pending } else { .Status })
+            }
         }
     }
 }

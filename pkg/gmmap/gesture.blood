@@ -4,7 +4,13 @@ priv struct Gesture {
     active: bool = false,
     presenting: bool = false,
     keyboard: bool = false,
+    navigation: bool = false,
+    moved: bool = false,
     valid: bool = false,
+    startX: f32 = 0.0,
+    startY: f32 = 0.0,
+    pointerX: f32 = 0.0,
+    pointerY: f32 = 0.0,
     stroke: Option<Stroke> = .None,
     id: str = "",
     version: str = "",
@@ -84,6 +90,7 @@ priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: map
         let .Some(index) = chosen else { s.missedMarker = true; return }
         let a = s.board.markers[index]
         s.marker = a.id.clone()
+        s.markerActions = true
         g.id = a.id.clone()
         g.version = a.version.clone()
         let token = a.id.starts_with("token:")
@@ -115,7 +122,8 @@ priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Samp
     if map_tool(s.tool) { return release_art(mut s, c, ctx, p)? }
     let valid = current(s, c, ctx) && inside(s.board.map, p)
     let g = std.mem.replace(mut s.gesture, Gesture {})
-    if !g.active || g.presenting || !valid || s.tool == .Pan { return .None }
+    if !g.active || g.presenting || !valid || s.tool == .Pan ||
+        (s.tool == .Move && !g.keyboard && !g.moved) { return .None }
     if s.tool == .Author {
         trace(mut g.points, p)
         s.path = move g.points

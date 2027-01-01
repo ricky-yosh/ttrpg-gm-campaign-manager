@@ -51,6 +51,15 @@ test "Map guidance distinguishes empty Move, camera and unavailable fog before a
     assert hint(f.s, f.c).contains("unavailable") && f.c.cache.cursor == 1
 }
 
+test "fog guidance states whether brush edits are private or live" {
+    let f = fixture()?
+    choose(mut f.s, .Reveal)
+    assert fog_guidance(f.s).contains("Private edits") && fog_guidance(f.s).contains("reveal")
+    f.s.gesture.presenting = true
+    f.s.gesture.active = true
+    assert fog_guidance(f.s).contains("Live reveal preview") && fog_guidance(f.s).contains("Escape cancels")
+}
+
 test "Fog previews cancel outside the canvas, on blur or Escape and keyboard release sends one edit" {
     let f = fixture()?
     for tool in [Tool.Reveal, .Conceal] {

@@ -26,11 +26,15 @@ test "J2-U.7 J2-M.7 Watermill private captions clear both badges and each other"
         let figures = ui.key("panel").child("canvas").child("figures")
         let pin = figures.child("pin:mill").child("label")
         let token = figures.child("token:mill").child("label")
+        let pinPrivacy = figures.child("private-marker/pin:mill").child("icon")
+        let tokenPrivacy = figures.child("private-marker/token:mill").child("icon")
         let .Some(area) = scene.rect_of(figures) else { fail invalid() }
         let .Some(a) = scene.rect_of(pin) else { fail invalid() }
         let .Some(b) = scene.rect_of(token) else { fail invalid() }
         assert accessible_caption(scene,pin) == "GM only · pin:mill"
         assert accessible_caption(scene,token) == "GM only · token:mill"
+        assert scene.rect_of(pinPrivacy) is .Some(pinIcon) && pinIcon.w == 16.0 && pinIcon.h == 16.0
+        assert scene.rect_of(tokenPrivacy) is .Some(tokenIcon) && tokenIcon.w == 16.0 && tokenIcon.h == 16.0
         assert scene.a11y.node(pin) is .Some(pn) && pn.role is .Label
         assert scene.a11y.node(token) is .Some(tn) && tn.role is .Label
         assert a.w > 1.0 && b.w > 1.0
