@@ -104,6 +104,25 @@ pub fn marker_uncovered(m: maps.MapRecord, fog: maps.Fog, point: maps.Point) -> 
     point.x < m.width && point.y < m.height && open_pixel(m, fog, point.x, point.y)
 }
 
+pub fn marker_footprint_uncovered(m: maps.MapRecord, fog: maps.Fog, point: maps.Point, radius: u64) -> bool {
+    if m.width == 0 || m.height == 0 || radius > point.x || radius > point.y ||
+        point.x >= m.width || point.y >= m.height { return false }
+    let x = point.x - radius
+    let y = point.y - radius
+    let width = radius * 2 + 1
+    if width > m.width - x || width > m.height - y { return false }
+    let left = x * m.fogWidth / m.width
+    let right = ((x + width) * m.fogWidth + m.width - 1) / m.width
+    let top = y * m.fogHeight / m.height
+    let bottom = ((y + width) * m.fogHeight + m.height - 1) / m.height
+    for row in top..bottom {
+        for column in left..right {
+            if !maps.revealed(m, fog, column, row) { return false }
+        }
+    }
+    true
+}
+
 pub fn target_publishable(rows: Map<str, contract.Row>, target: str) -> bool {
     let dependencies: Map<str, str> = Map.new()
     let .Ok(allowed) = try public_target(rows, target, mut dependencies) else { return false }
