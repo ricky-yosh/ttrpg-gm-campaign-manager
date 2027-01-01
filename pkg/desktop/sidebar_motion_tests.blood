@@ -209,3 +209,28 @@ test "saved collapsed navigation starts compact at 600pt and expands when toggle
     assert (expanded.right() - content.x).abs() < 0.1
     assert s.layout.tree.sidebarWidth == saved && s.c.drafts == drafts
 }
+
+test "sidebar toggles keep the map canvas aligned with its editor on every frame" {
+    let s = focus_fixture()?
+    s.hosts.preferences.reduced = false
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Full)
+    let host = ui.FakeShell {}
+    let editor = layout_parent(s.active)
+    let canvas = focus_canvas_id(s)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    for step in [0u64, 1] {
+        ui.dispatch_with(mut scene, mut s, .Layout(.Retract), command_view, command_input)
+        resize(mut s)
+        for frame in 1..31 {
+            let now = (step * 30 + frame) * SIDEBAR_MOTION_FRAME_NS
+            scene.input_with(mut s, .Tick { now_ns: now }, command_view, command_input)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            let pane = scene.rect_of(editor) ?? fail mismatch()
+            let map = scene.rect_of(canvas) ?? fail mismatch()
+            assert (pane.right() - map.right()).abs() < 1.0
+        }
+    }
+}
