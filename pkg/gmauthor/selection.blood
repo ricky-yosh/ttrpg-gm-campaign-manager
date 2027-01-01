@@ -1,0 +1,309 @@
+namespace gmauthor;
+
+priv struct SelectionHit {
+    kind: str,
+    id: str,
+    slot: str = "",
+}
+
+pub fn selecting(s: State) -> bool { s.draft.tool == "Select" }
+
+priv fn within(part: structure.Part, point: maps.Point) -> bool {
+    point.x >= part.x && point.y >= part.y && point.x - part.x < part.width && point.y - part.y < part.height
+}
+
+priv fn outline_part(points: Vec<roads.Point>, channel: u64, kind: str) -> structure.Part {
+    let minX = points[0].x
+    let maxX = points[0].x
+    let minY = points[0].y
+    let maxY = points[0].y
+    for point in points {
+        minX = std.num.min(minX, point.x)
+        maxX = std.num.max(maxX, point.x)
+        minY = std.num.min(minY, point.y)
+        maxY = std.num.max(maxY, point.y)
+    }
+    let margin = channel / 2
+    let x = if minX >= margin { minX - margin } else { 0 }
+    let y = if minY >= margin { minY - margin } else { 0 }
+    let width = std.num.max(1, maxX + margin - x + 1)
+    let height = std.num.max(1, maxY + margin - y + 1)
+    structure.Part { x, y, width, height, color: "ffffff", kind: kind.clone(), points: points.clone(), channel }
+}
+
+priv fn inside(points: Vec<roads.Point>, point: maps.Point) -> bool {
+    if points.len() < 3 { return false }
+    let contained = false
+    let previous = points.len() - 1
+    for current in 0..points.len() {
+        let a = points[current]
+        let b = points[previous]
+        if (a.y > point.y) != (b.y > point.y) {
+            let cross = (b.x.to_i64() - a.x.to_i64()) * (point.y.to_i64() - a.y.to_i64())
+            let rise = b.y.to_i64() - a.y.to_i64()
+            if rise != 0 && (if rise > 0 { cross < (point.x.to_i64() - a.x.to_i64()) * rise } else { cross > (point.x.to_i64() - a.x.to_i64()) * rise }) {
+                contained = !contained
+            }
+        }
+        previous = current
+    }
+    contained
+}
+
+priv fn append_hit(mut hits: Vec<SelectionHit>, kind: str, id: str, slot: str) {
+    hits.push(SelectionHit { kind: kind.clone(), id: id.clone(), slot: slot.clone() })
+}
+
+priv fn selectable_parts(s: State, c: client.State) -> Vec<structure.Part> fails { contract.Problem } {
+    if s.draft.steps.is_empty() { return structure.gm_parts(c.cache.rows, s.map)? }
+    structure.draft_parts(queued_proposal(s), c.cache.rows)?
+}
+
+priv fn road_distance(a: roads.Point, b: roads.Point, point: maps.Point) -> f64 {
+    let ax = a.x.to_f64()
+    let ay = a.y.to_f64()
+    let dx = b.x.to_f64() - ax
+    let dy = b.y.to_f64() - ay
+    let length = dx * dx + dy * dy
+    let amount = if length == 0.0 { 0.0 } else {
+        std.f64.clamp(((point.x.to_f64() - ax) * dx + (point.y.to_f64() - ay) * dy) / length, 0.0, 1.0)
+    }
+    let x = point.x.to_f64() - (ax + amount * dx)
+    let y = point.y.to_f64() - (ay + amount * dy)
+    std.f64.sqrt(x * x + y * y)
+}
+
+priv fn hit_list(s: State, c: client.State, point: maps.Point) -> Vec<SelectionHit> fails { contract.Problem } {
+    let scene = working_scene(s, c)?
+    let hits: Vec<SelectionHit> = []
+    let ids: Vec<str> = []
+    for id in scene.lights.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(lamp) = scene.lights.get_view(id) else { continue }
+        let radius = std.num.max(8, lamp.radius / 4)
+        let x = if point.x >= lamp.x { point.x - lamp.x } else { lamp.x - point.x }
+        let y = if point.y >= lamp.y { point.y - lamp.y } else { lamp.y - point.y }
+        if x <= radius && y <= radius { append_hit(mut hits, "light", id, "") }
+    }
+    let parts = selectable_parts(s, c)?
+    let scenery: Vec<structure.Part> = []
+    for part in parts {
+        if part.owner.is_empty() || part.kind != "tree" && part.kind != "peak" && part.kind != "foothill" && part.kind != "roof" { continue }
+        if within(part, point) { scenery.push(part.clone()) }
+    }
+    scenery.sort_by { a, b =>
+        if a.owner == b.owner { a.slot.cmp(b.slot) } else { a.owner.cmp(b.owner) }
+    }
+    for part in scenery { append_hit(mut hits, "scenery", part.owner, part.slot) }
+    ids.clear()
+    for id in scene.groups.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(group) = scene.groups.get_view(id) else { continue }
+        let part = structure.Part { x: group.x, y: group.y, width: group.width, height: group.height, color: "ffffff", kind: "building", owner: group.id.clone() }
+        if within(part, point) { append_hit(mut hits, "building", group.id, "") }
+    }
+    ids.clear()
+    for id in scene.stamps.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(stamp) = scene.stamps.get_view(id) else { continue }
+        let part = structure.Part { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size, color: "ffffff", kind: "illustration" }
+        if within(part, point) { append_hit(mut hits, "stamp", stamp.id, "") }
+    }
+    ids.clear()
+    for id in scene.landforms.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(form) = scene.landforms.get_view(id) else { continue }
+        let hit = if form.width > 0 { structure.land_distance(form.points, form.width, point.x, point.y) <= 0.0 } else { inside(form.points, point) }
+        if hit { append_hit(mut hits, "landform", id, "") }
+    }
+    ids.clear()
+    for id in scene.forests.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(forest) = scene.forests.get_view(id) else { continue }
+        if inside(forest.points, point) { append_hit(mut hits, "forest", id, "") }
+    }
+    ids.clear()
+    for id in scene.roads.nodes.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(node) = scene.roads.nodes.get_view(id) else { continue }
+        if node.door.is_empty() {
+            let dx = node.site.x.to_i64() - point.x.to_i64()
+            let dy = node.site.y.to_i64() - point.y.to_i64()
+            if (dx * dx + dy * dy).to_u64() <= 64 { append_hit(mut hits, "junction", id, "") }
+        }
+    }
+    let roadParts = roads.parts(scene.roads)?
+    let roadHit = for part in roadParts {
+        if point.x >= part.x && point.y >= part.y && point.x - part.x < part.width && point.y - part.y < part.height {
+            break true
+        }
+    } else { false }
+    if roadHit {
+        ids.clear()
+        for id in scene.roads.runs.keys_view() { ids.push(id.clone()) }
+        ids.sort()
+        let selectedRun = ""
+        let distance = std.f64.sqrt(1.0e30)
+        for id in ids {
+            let .Some(run) = scene.roads.runs.get_view(id) else { continue }
+            for leg in run.legs {
+                let .Some(a) = scene.roads.nodes.get_view(leg.a) else { continue }
+                let .Some(b) = scene.roads.nodes.get_view(leg.b) else { continue }
+                let candidate = road_distance(a.site, b.site, point)
+                if candidate < distance { distance = candidate; selectedRun = id.clone() }
+            }
+        }
+        if !selectedRun.is_empty() && distance <= 16.0 { append_hit(mut hits, "road", selectedRun, "") }
+    }
+    hits
+}
+
+priv fn choose_hit(mut s: State, c: client.State, hit: SelectionHit) fails { contract.Problem } {
+    s.scenery.clear()
+    s.selectedStamp = ""
+    s.draft.points.clear()
+    match hit.kind {
+        "light" => {
+            let scene = working_scene(s, c)?
+            let .Some(lamp) = scene.lights.get_view(hit.id) else { fail stale() }
+            s.draft.tool = "Light"
+            s.draft.points = [maps.Point { x: lamp.x, y: lamp.y }]
+            fill_light(mut s.draft, lamp)
+        }
+        "landform" => {
+            s.draft.tool = "Edit boundary"
+            fill(mut s.draft, "Boundary owner", hit.id)
+            fill(mut s.draft, "Boundary kind", "Landform")
+            fill(mut s.draft, "Landform", hit.id)
+            restore_boundary(mut s, c)?
+        }
+        "forest" => {
+            s.draft.tool = "Edit boundary"
+            fill(mut s.draft, "Boundary owner", hit.id)
+            fill(mut s.draft, "Boundary kind", "Forest")
+            fill(mut s.draft, "Forest", hit.id)
+            restore_boundary(mut s, c)?
+        }
+        "scenery" => {
+            let parts = selectable_parts(s, c)?
+            for part in parts {
+                if part.owner == hit.id && part.slot == hit.slot {
+                    s.draft.tool = "Select scenery"
+                    s.scenery = [part.clone()]
+                    return
+                }
+            }
+            fail stale()
+        }
+        "building" => {
+            pick(mut s, c, hit.id, "")?
+            s.draft.page = "Parts"
+        }
+        "stamp" => {
+            let stamp = placed(s, c)?.get(hit.id) ?? fail stale()
+            s.draft.page = "Sites"
+            s.draft.tool = "Illustration"
+            s.selectedSprite = stamp.sprite
+            s.selectedStamp = stamp.id.clone()
+            s.draft.points.clear()
+        }
+        "junction" => {
+            s.draft.tool = "Move junction"
+            fill(mut s.draft, "Node", hit.id)
+        }
+        "road" => {
+            let scene = working_scene(s, c)?
+            let .Some(run) = scene.roads.runs.get_view(hit.id) else { fail stale() }
+            if run.legs.is_empty() { fail stale() }
+            let first = run.legs[0]
+            let last = run.legs[run.legs.len() - 1]
+            s.draft.tool = "Reroute"
+            fill(mut s.draft, "Run", hit.id)
+            fill(mut s.draft, "Brush", first.brush)
+            fill(mut s.draft, "Nodes", "")
+            fill(mut s.draft, "Start node", first.a)
+            fill(mut s.draft, "End node", last.b)
+        }
+        _ => fail invalid(),
+    }
+}
+
+pub fn select_at(mut s: State, c: client.State, point: maps.Point) fails { contract.Problem } {
+    let hits = hit_list(s, c, point)?
+    if hits.is_empty() {
+        s.selectionHits.clear()
+        s.selectionIndex = 0
+        s.selectionOrigin = .None
+        s.notice = "Nothing selectable here."
+        return
+    }
+    s.selectionHits = hits.clone()
+    s.selectionIndex = 0
+    s.selectionOrigin = .Some(point)
+    choose_hit(mut s, c, hits[0])?
+}
+
+pub fn cycle_selection(mut s: State, c: client.State) fails { contract.Problem } {
+    if s.selectionHits.is_empty() && s.selectionOrigin is .Some(point) { s.selectionHits = hit_list(s, c, point)? }
+    if s.selectionHits.is_empty() { s.notice = "Select an object on the map first."; return }
+    s.selectionIndex = (s.selectionIndex + 1) % s.selectionHits.len()
+    choose_hit(mut s, c, s.selectionHits[s.selectionIndex])?
+}
+
+pub fn selection_hover(s: State, c: client.State, point: maps.Point) -> Option<structure.Part> {
+    let hits = (try hit_list(s, c, point)).ok() ?? []
+    if hits.is_empty() { return .None }
+    let hit = hits[0]
+    let scene = (try working_scene(s, c)).ok() ?? return .None
+    match hit.kind {
+        "light" => {
+            if scene.lights.get_view(hit.id) is .Some(lamp) { return .Some(structure.Part { x: lamp.x, y: lamp.y, width: 16, height: 16, color: "ffffff", kind: "light" }) }
+            .None
+        }
+        "landform" => {
+            if scene.landforms.get_view(hit.id) is .Some(form) && !form.points.is_empty() { return .Some(outline_part(form.points, form.width, "landform")) }
+            .None
+        }
+        "forest" => {
+            if scene.forests.get_view(hit.id) is .Some(forest) && !forest.points.is_empty() { return .Some(outline_part(forest.points, 0, "forest")) }
+            .None
+        }
+        "scenery" => {
+            let parts = (try selectable_parts(s, c)).ok() ?? return .None
+            for part in parts { if part.owner == hit.id && part.slot == hit.slot { return .Some(part.clone()) } }
+            .None
+        }
+        "building" => {
+            if scene.groups.get_view(hit.id) is .Some(group) { return .Some(structure.Part { x: group.x, y: group.y, width: group.width, height: group.height, color: "ffffff", kind: "building", owner: group.id.clone() }) }
+            .None
+        }
+        "stamp" => {
+            if scene.stamps.get_view(hit.id) is .Some(stamp) { return .Some(structure.Part { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size, color: "ffffff", kind: "illustration" }) }
+            .None
+        }
+        "junction" => {
+            if scene.roads.nodes.get_view(hit.id) is .Some(node) {
+                let x = if node.site.x >= 8 { node.site.x - 8 } else { 0 }
+                let y = if node.site.y >= 8 { node.site.y - 8 } else { 0 }
+                return .Some(structure.Part { x, y, width: 16, height: 16, color: "ffffff", kind: "junction" })
+            }
+            .None
+        }
+        "road" => {
+            let parts = (try roads.parts(scene.roads)).ok() ?? return .None
+            for part in parts {
+                if point.x >= part.x && point.y >= part.y && point.x - part.x < part.width && point.y - part.y < part.height {
+                    return .Some(structure.Part { x: part.x, y: part.y, width: part.width, height: part.height, color: part.color.clone(), kind: part.kind.clone() })
+                }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}

@@ -117,7 +117,13 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     s.notice = ""
     let reliefSuggestion = msg is .ReliefSuggestion(_)
     let forestBoundary = msg is .EditForestBoundary(_)
+    if msg is .Tool(_) | .Page(_) | .Drop | .Queue | .Discard | .EditDistrict(_) {
+        s.selectionHits.clear()
+        s.selectionOrigin = .None
+    }
     match msg {
+        .SelectionCycle => cycle_selection(mut s, c)?
+        .EditDistrict(id) => edit_district(mut s, c, id)?
         .Page(name) => {
             if name != "Review" { s.review = .None }
             s.draft.page = name.clone()
@@ -128,6 +134,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Tool(name) => {
             s.draft.tool = name.clone()
             s.scenery = []
+            if name == "District" { start_district(mut s, c)? }
             if name == "Curve road" {
                 for field in ["Brush", "Nodes", "Start node", "End node"] { fill(mut s.draft, field, "") }
                 for field in ["Passage", "Supported", "Locked", "Order", "Level"] { fill(mut s.draft, field, default_text(field)) }
@@ -171,7 +178,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.points.clear()
         }
         .SelectStamp(id) => {
-            let stamp = placed(s)?.get(id) ?? fail stale()
+            let stamp = placed(s, c)?.get(id) ?? fail stale()
             s.draft.page = "Sites"
             s.draft.tool = "Illustration"
             s.selectedSprite = stamp.sprite
@@ -187,22 +194,22 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.points.clear()
         }
         .StampEligibility => {
-            let stamp = selected_stamp(s)?
+            let stamp = selected_stamp(s, c)?
             stamp.visible = !stamp.visible
             queue_illustration(mut s, stamp)?
         }
         .TurnStamp => {
-            let stamp = selected_stamp(s)?
+            let stamp = selected_stamp(s, c)?
             stamp.turns = (stamp.turns + 1) % 4
             queue_illustration(mut s, stamp)?
         }
         .ResizeStamp(larger) => {
-            let stamp = selected_stamp(s)?
+            let stamp = selected_stamp(s, c)?
             stamp.size = if larger { std.num.min(1024, stamp.size + 1) } else { std.num.max(1, stamp.size - 1) }
             queue_illustration(mut s, stamp)?
         }
         .DeleteStamp => {
-            let stamp = selected_stamp(s)?
+            let stamp = selected_stamp(s, c)?
             let step = Step { label: "Remove illustration · ${stamp.id}" }
             append(mut step, "removeStamp", stamp.id.clone())?
             if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
@@ -247,6 +254,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .Choose { id, value } => {
             fill(mut s.draft, id, value)
+            if id == "Preset" && s.draft.tool == "District" { district_defaults(mut s.draft, value) }
             if id == "Swap" {
                 fill(mut s.draft, "Asset", value)
                 s.draft.tool = "Swap part"
@@ -305,10 +313,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .Scenery(action) => scenery_action(mut s, c, action)?,
         .RestoreScenery { owner, slot } => restore_scenery(mut s, c, owner, slot)?,
-        .Pick { group, part } => pick(mut s, group, part)?
+        .Pick { group, part } => pick(mut s, c, group, part)?
         .Queue => {
             let tool = s.draft.tool.clone()
-            if relief_tool(tool) || tool == "Sun" || tool == "Light" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || tool == "Edit boundary" {
+            if tool == "District" || relief_tool(tool) || tool == "Sun" || tool == "Light" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || tool == "Edit boundary" {
                 let candidate = s.clone()
                 queue(mut candidate)?
                 let _ = working_scene(candidate, c)?

@@ -1,24 +1,11 @@
 namespace gmauthor;
 
-priv fn placed(s: State) -> Map<str, structure.Stamp> fails { contract.Problem } {
-    let items: Map<str, structure.Stamp> = Map.new()
-    if s.scene is .Some(scene) { items = scene.stamps.clone() }
-    for step in s.draft.steps {
-        for op in step.actions {
-            if op.get_view("stamp") is .Some(value) {
-                let stamp = decode<structure.Stamp>(std.json.encode(value))?
-                items.insert(stamp.id.clone(), move stamp)
-            }
-            if op.get_view("removeStamp") is .Some(value) {
-                let _ = items.remove(decode<str>(std.json.encode(value))?)
-            }
-        }
-    }
-    items
+priv fn placed(s: State, c: client.State) -> Map<str, structure.Stamp> fails { contract.Problem } {
+    working_scene(s, c)?.stamps
 }
 
-priv fn selected_stamp(s: State) -> structure.Stamp fails { contract.Problem } {
-    placed(s)?.get(s.selectedStamp) ?? fail stale()
+priv fn selected_stamp(s: State, c: client.State) -> structure.Stamp fails { contract.Problem } {
+    placed(s, c)?.get(s.selectedStamp) ?? fail stale()
 }
 
 priv fn queue_illustration(mut s: State, stamp: structure.Stamp) fails { contract.Problem } {
@@ -35,8 +22,8 @@ priv fn queue_illustration(mut s: State, stamp: structure.Stamp) fails { contrac
     s.notice = "Illustration change added to private draft"
 }
 
-priv fn illustration_palette<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let items = placed(s) ?? Map.new()
+priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let items = placed(s, c) ?? Map.new()
     if items.get_view(s.selectedStamp) is .Some(stamp) {
         caption(mut v, t, "${structure.sprite_name(stamp.sprite)} · ${stamp.size}px · ${stamp.turns * 90}°")
         let label = if stamp.visible { "Keep private" } else { "Allow in player view" }
@@ -81,8 +68,8 @@ priv fn illustration_palette<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, s
     }
 }
 
-priv fn place_art(mut s: State, first: maps.Point, last: maps.Point) fails { contract.Problem } {
-    let items = placed(s)?
+priv fn place_art(mut s: State, c: client.State, first: maps.Point, last: maps.Point) fails { contract.Problem } {
+    let items = placed(s, c)?
     let hit = ""
     for stamp in items.values_view() {
         if first.x >= stamp.x && first.x - stamp.x < stamp.size &&
@@ -92,7 +79,7 @@ priv fn place_art(mut s: State, first: maps.Point, last: maps.Point) fails { con
     }
     if !hit.is_empty() {
         s.selectedStamp = hit
-        let stamp = selected_stamp(s)?
+        let stamp = selected_stamp(s, c)?
         s.selectedSprite = stamp.sprite
         if first == last {
             s.notice = "Drag to move this illustration."

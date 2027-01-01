@@ -1,0 +1,37 @@
+namespace gmauthor;
+
+test "a district follows a staged road through preview regeneration review and private apply" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let before = structure.public_parts(c.cache.rows, "map:m")?.parts
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Draw road"))?
+    fill(mut s.draft, "Run", "market-road")
+    fill(mut s.draft, "Brush", "stone")
+    stroke(mut s, c, road_context(), [maps.Point { x: 70, y: 55 }, maps.Point { x: 145, y: 55 }])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .Tool("District"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Preset", value: "market" })?
+    let id = text(s.draft, "District")
+    assert text(s.draft, "Run") == "market-road"
+    stroke(mut s, c, road_context(), [maps.Point { x: 62, y: 24 }, maps.Point { x: 158, y: 87 }])?
+    assert district_summary(s, c).contains("buildings")
+    assert sketch(s, c)?.any { part => part.kind == "roof" && part.sprite >= 115 }
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let staged = working_scene(s, c)?
+    assert staged.frontages.contains(id) && !staged.groups.is_empty()
+    assert !staged.stamps.is_empty() && placed(s, c)?.len() == staged.stamps.len()
+    let _ = update(mut s, mut c, road_context(), .EditDistrict(id.clone()))?
+    assert s.draft.points.len() == 4
+    fill(mut s.draft, "Seed", "33")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    assert road_scene(c)?.frontages.is_empty()
+    let offer = village_offer(mut plans, mut s, mut c, "66666666666666666666666666666666")?
+    let comparison = road_review(mut plans, mut s, mut c, offer)?
+    let after = village_after_scene(comparison)?
+    assert after.frontages.get(id)?.street.seed == 33
+    village_apply(mut plans, mut s, mut c, offer, "market-district")?
+    assert road_scene(c)?.frontages.get(id)?.street.seed == 33
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == before
+}

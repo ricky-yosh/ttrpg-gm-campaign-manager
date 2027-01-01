@@ -44,6 +44,13 @@ priv fn compare_groups(old: structure.Scene, next: structure.Scene, mut lines: V
 }
 
 priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Vec<str>) {
+    for front in next.frontages.values_view() {
+        let street = front.street
+        if street.preset.is_empty() { continue }
+        if old.frontages.get_view(street.id) is .Some(previous) && std.json.encode(previous.street) == std.json.encode(street) { continue }
+        lines.push("District ${street.id} · ${street.preset} · ${street.zone} · road ${street.run}")
+        lines.push("Density ${street.density}% · size ${street.size} · setback ${street.setback} · seed ${street.seed}")
+    }
     compare_groups(old, next, mut lines)
     changed(old.landforms, next.landforms, "landscape", mut lines)
     for form in next.landforms.values_view() {

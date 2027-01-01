@@ -6,6 +6,10 @@ pub fn slider_range(tool: str, field: str) -> Option<(u64, u64)> {
         ("Cliff" | "Pass", "Width") => .Some((2, 512))
         ("Raise" | "Lower" | "Mountain" | "Cliff" | "Plateau" | "Slope" | "Pass" | "Edit boundary", "Elevation") => .Some((1, 8))
         ("Mountain", "Density") => .Some((1, 100))
+        ("District", "Density") => .Some((1, 100))
+        ("District", "Size") => .Some((8, 32))
+        ("District", "Variation") => .Some((0, 100))
+        ("District", "Setback") => .Some((0, 48))
         ("Mountain", "Roughness") => .Some((0, 100))
         ("Sun", "Direction") => .Some((0, 359))
         ("Sun", "Altitude") => .Some((1, 90))
@@ -20,10 +24,11 @@ pub fn slider_range(tool: str, field: str) -> Option<(u64, u64)> {
 pub fn slider_label(tool: str, field: str, value: str) -> str {
     let unit = match field {
         "Width" | "Radius" => " px"
-        "Density" | "Roughness" | "Softness" | "Ambient" => "%"
+        "Density" | "Variation" | "Roughness" | "Softness" | "Ambient" => "%"
         "Direction" => "°"
         "Altitude" => "°"
         "Intensity" => "%"
+        "Setback" | "Size" => " px"
         _ => ""
     }
     let subject = if field == "Width" && tool == "River" { "River width" }

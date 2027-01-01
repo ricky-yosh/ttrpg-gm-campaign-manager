@@ -69,6 +69,9 @@ pub struct State {
     priv illustrationFilter: ui.TextField = ui.TextField {},
     priv selectedSprite: u64 = 1,
     priv selectedStamp: str = "",
+    priv selectionHits: Vec<SelectionHit> = [],
+    priv selectionIndex: u64 = 0,
+    priv selectionOrigin: Option<maps.Point> = .None,
     priv scenery: Vec<structure.Part> = [],
     priv multiple: bool = false,
     priv snapScenery: bool = false,
@@ -116,6 +119,8 @@ pub enum Msg {
     DeleteStamp
     Bridge(u64)
     ReliefSuggestion(u64)
+    SelectionCycle
+    EditDistrict(str)
     EditLight(str)
     RemoveLight(str)
     ResetSun
@@ -214,6 +219,8 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     let key = scene_id(s.map)
     let next = version(c, key)
     if switched || rebound || next != s.sceneVersion || version(c, s.map) != map_version(s) {
+        s.selectionHits.clear()
+        s.selectionOrigin = .None
         s.scenery.clear()
         s.current = c.cache.rows.lookup(s.map)
         if s.current is .Some(row) && row.body == "null" { s.current = .None }
@@ -238,4 +245,10 @@ pub fn preview(s: State) -> Option<Vec<structure.Part>> {
 pub fn preview_atmosphere(s: State) -> Option<str> {
     if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.atmosphere.clone() }
     .None
+}
+
+pub fn cancel_selection(mut s: State) {
+    s.selectionOrigin = .None
+    s.selectionHits.clear()
+    if s.draft.tool == "Select" { s.draft.tool = "" }
 }

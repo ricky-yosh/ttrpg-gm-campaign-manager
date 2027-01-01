@@ -295,14 +295,14 @@ test "illustrations keep the drag offset and stay out of the player layer during
     let _ = update(mut s, mut c, ctx, .Sprite(17))?
     stroke(mut s, c, ctx, [maps.Point { x: 4, y: 4 }])?
     stroke(mut s, c, ctx, [maps.Point { x: 6, y: 7 }, maps.Point { x: 32, y: 27 }])?
-    let stamp = selected_stamp(s)?
+    let stamp = selected_stamp(s, c)?
     assert stamp.x == 30 && stamp.y == 24 && stamp.size == 32
-    assert placed(s)?.len() == 1 && !stamp.visible
+    assert placed(s, c)?.len() == 1 && !stamp.visible
     let _ = update(mut s, mut c, ctx, .StampEligibility)?
-    assert selected_stamp(s)?.visible
+    assert selected_stamp(s, c)?.visible
     assert structure.public_parts(c.cache.rows, "map:m")?.parts.is_empty()
     let _ = update(mut s, mut c, ctx, .Discard)?
-    assert placed(s)?.is_empty() && canvas_preview(s, c).is_none()
+    assert placed(s, c)?.is_empty() && canvas_preview(s, c).is_none()
 }
 
 test "a brush clears private woodland only in the draft" {

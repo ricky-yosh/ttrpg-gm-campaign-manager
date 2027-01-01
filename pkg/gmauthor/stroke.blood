@@ -1,7 +1,7 @@
 namespace gmauthor;
 
-priv fn pick(mut s: State, group: str, part: str) fails { contract.Problem } {
-    let .Some(scene) = s.scene else { fail invalid() }
+priv fn pick(mut s: State, c: client.State, group: str, part: str) fails { contract.Problem } {
+    let scene = working_scene(s, c)?
     let .Some(g) = scene.groups.get_view(group) else { fail invalid() }
     record_base(mut s)
     fill(mut s.draft, "Group", group)
@@ -66,6 +66,30 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
     if s.map != ctx.map || s.generation != ctx.generation || s.current.is_none() || !client.ready(c) { fail stale() }
     let first = points[0]
     let last = points[points.len() - 1]
+    if s.draft.tool == "Select" {
+        if first == last {
+            select_at(mut s, c, first)?
+            return
+        }
+        let hits = hit_list(s, c, first)?
+        if hits.is_empty() { s.notice = "Nothing selectable here."; return }
+        s.selectionHits = hits.clone()
+        s.selectionIndex = 0
+        s.selectionOrigin = .Some(first)
+        choose_hit(mut s, c, hits[0])?
+        if hits[0].kind == "scenery" {
+            scenery_stroke(mut s, c, first, last)?
+            return
+        }
+        if hits[0].kind == "stamp" {
+            let stamp = selected_stamp(s, c)?
+            stamp.x = last.x - std.num.min(last.x, first.x - stamp.x)
+            stamp.y = last.y - std.num.min(last.y, first.y - stamp.y)
+            queue_illustration(mut s, stamp)?
+            return
+        }
+        s.draft.tool = if hits[0].kind == "building" { "Move group" } else { s.draft.tool.clone() }
+    }
     if s.draft.tool.is_empty() || s.draft.tool == "Move group" && text(s.draft, "Group").is_empty() {
         let .Some(scene) = s.scene else { fail invalid() }
         let id = ""
@@ -73,7 +97,7 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
             if at(g, first) && g.id > id { id = g.id.clone() }
         }
         if id.is_empty() { fail invalid() }
-        pick(mut s, id, "")?
+        pick(mut s, c, id, "")?
         s.draft.page = "Parts"
     }
     let tool = s.draft.tool.clone()
@@ -148,19 +172,21 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
         return
     }
     if tool == "Illustration" {
-        place_art(mut s, first, last)?
+        place_art(mut s, c, first, last)?
         return
     }
     if tool == "Light" {
         fill(mut s.draft, "X", "${last.x}")
         fill(mut s.draft, "Y", "${last.y}")
         s.draft.points = [last]
-    } else if (tool == "Forest" || tool == "Terrain" || tool == "Lake" || relief_tool(tool) && tool != "Cliff" && tool != "Pass") && points.len() == 2 {
+    } else if (tool == "Forest" || tool == "District" || tool == "Terrain" || tool == "Lake" || relief_tool(tool) && tool != "Cliff" && tool != "Pass") && points.len() == 2 {
         if first.x == last.x || first.y == last.y { fail invalid() }
         s.draft.points = [first, maps.Point { x: last.x, y: first.y }, last, maps.Point { x: first.x, y: last.y }]
-    } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || relief_tool(tool) {
+    } else if tool == "Draw road" || tool == "Curve road" || tool == "Reroute" || tool == "Forest" || tool == "District" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || relief_tool(tool) {
         if points.len() < 2 { fail invalid() }
         s.draft.points = points.clone()
+        if tool == "District" && first == last { let _ = s.draft.points.pop() ?? fail invalid() }
+        if tool == "District" && s.draft.points.len() < 3 { fail invalid() }
         if (tool == "Lake" || tool == "Terrain" || tool == "Coast" || relief_tool(tool) && !boundary_has_width(tool)) && first == last { let _ = s.draft.points.pop() ?? fail invalid() }
     } else {
         let area = tool == "Patch scan" || tool == "New building" || tool == "Flat stamp" ||

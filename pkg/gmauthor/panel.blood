@@ -26,15 +26,17 @@ priv fn tool_rows(page: str) -> Vec<ToolRow> {
             ToolRow { tools: ["Release detail", "Omit piece"] },
             ToolRow { tools: ["Protect piece"] },
             ToolRow { heading: "Settlement", tools: ["Curve road", "Roadside homes"] },
-            ToolRow { tools: ["Select scenery"] },
+            ToolRow { tools: ["Select", "District", "Select scenery"] },
         ]
         "Sites" => [
+            ToolRow { heading: "Selection", tools: ["Select"] },
             ToolRow { heading: "Terrain", tools: ["Terrain", "Raise", "Lower"] },
             ToolRow { tools: ["Mountain", "Cliff", "Plateau"] },
             ToolRow { tools: ["Slope", "Pass", "Remove landform"] },
             ToolRow { heading: "Water", tools: ["River", "Lake", "Coast"] },
             ToolRow { heading: "Nature", tools: ["Forest", "Remove forest", "Clear trees"] },
             ToolRow { heading: "Construction", tools: ["Find assets", "Set plot", "Patch scan"] },
+            ToolRow { tools: ["District"] },
             ToolRow { heading: "Objects", tools: ["Illustration", "Select scenery"] },
             ToolRow { heading: "Environment", tools: ["Sun", "Light", "Atmosphere"] },
         ]
@@ -81,6 +83,7 @@ priv fn fields(tool: str) -> Vec<str> {
         "Sun" => ["Direction","Altitude","Ambient","Warmth","Softness","Public"]
         "Light" => ["Light","Fixture","Radius","Intensity","Color","Flicker","Public"]
         "Roadside homes" => ["Street","Run","Spacing","Side"]
+        "District" => ["District","Run","Preset","Zone","Density","Size","Variation","Setback","Seed","Details"]
         "Curve road" => ["Run","Brush","Homes","Public"]
         "Draw road" => ["Run","Brush","Nodes","Start node","End node","Level","Passage","Supported","Locked","Order","Public"]
         "Reroute" => ["Run","Brush","Nodes","Start node","End node","Level","Public"]
@@ -129,6 +132,8 @@ priv fn hint(tool: str) -> str {
         "Sun" => "Set directional daylight for the private draft."
         "Light" => "Place a fixture or edit a selected light in the private draft."
         "Roadside homes" => "Choose a road ID and name this street. Homes become individually editable buildings."
+        "Select" => "Click an object to edit it. Drag to move it."
+        "District" => "Draw an optional boundary polygon, or leave it empty to use the selected road frontage."
         "Curve road" => "Draw a path. Leave Brush blank for stone. Homes face the road and stay private."
         "Draw road" | "Reroute" => "Draw on the map with Author, or list junction IDs separated by commas."
         "Sample road" => "Copy the style between two adjacent junctions."
@@ -146,11 +151,13 @@ priv fn options(id: str) -> Vec<str> {
         "Side" => ["both","left","right"]
         "Weather" => ["day","dusk","night","rain","snow"]
         "Forest preset" => ["mixed","evergreen","deciduous","autumn"]
+        "Preset" => ["hamlet","village","market","fishing","farming","fortified","ruins"]
+        "Zone" => ["mixed","residential","commercial","industrial","agricultural","religious","military","open"]
         "Material" | "Boundary material" => ["grass","earth","sand","stone","marsh","shallow","deep","bank","woodland","scree","granite","snow","alpine","cliff","ash","moss","slate","ice"]
         "Boundary kind" => ["Landform","River","Raise","Lower","Mountain","Cliff","Plateau","Slope","Pass","Forest"]
         "Fixture" => ["campfire","lantern","brazier","crystal","torch","window","blue crystal","bonfire"]
         "Part kind" => ["wall","floor","roof","window","door","steps","mark"]
-        "Public" | "Uncertain" | "Supported" | "Locked" | "Blend" | "Flicker" => ["no","yes"]
+        "Public" | "Uncertain" | "Supported" | "Locked" | "Blend" | "Flicker" | "Details" => ["no","yes"]
         "Provenance" => ["manual","tracing"]
         "Passage" => ["unknown","foot","cart","stairs","blocked"]
         "Detail" => ["lamp","sign","mark"]
@@ -244,6 +251,13 @@ priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui
         "Landform" => "Landform name"
         "Light" => "Light ID"
         "Street" => "Street name"
+        "District" => "District name"
+        "Preset" => "District preset"
+        "Zone" => "Primary zone"
+        "Size" => "Building size"
+        "Variation" => "Variation (%)"
+        "Setback" => "Road setback"
+        "Details" => "Additional details"
         "Node" => "Junction ID"
         "Nodes" => "Junction IDs"
         "Start node" => "From junction"
@@ -362,6 +376,14 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
                 button(mut v, t, "remove-landform-$id", cut("Remove landform · $id"), send(.RemoveLandform(id.clone())))
             }
             for id in scene.sites.keys_view() { caption(mut v, t, cut("Plot $id")) }
+            if d.page == "Sites" {
+                for id in scene.frontages.keys_view() {
+                    let frontage = scene.frontages.get_view(id) ?? continue
+                    if !frontage.street.preset.is_empty() {
+                        button(mut v, t, "district-$id", cut("Edit district · $id · ${frontage.street.run}"), send(.EditDistrict(id.clone())))
+                    }
+                }
+            }
         }
         return
     }
@@ -375,11 +397,18 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
     let info = hint(d.tool)
     if !info.is_empty() { caption(mut v, t, info) }
     if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
+    if s.selectionHits.len() > 1 {
+        button(mut v, t, "selection-cycle", "Next overlapping object (${s.selectionIndex + 1} of ${s.selectionHits.len()})", send(.SelectionCycle))
+    }
+    if d.tool == "Select" { return }
+    if d.tool == "Reroute" && !text(d, "Run").is_empty() {
+        button(mut v, t, "plan-district", "Plan district along this road", send(.Tool("District")))
+    }
     if d.tool == "Edit boundary" {
         button(mut v, t, "snap-boundary", if s.snapScenery { "Snap boundary handles: 4 px" } else { "Snap boundary handles: off" }, send(.Scenery("snap")))
     }
     if d.tool == "Illustration" {
-        illustration_palette(s, t, mut v, send)
+        illustration_palette(s, c, t, mut v, send)
         return
     }
     if d.tool == "Select scenery" {
@@ -423,6 +452,21 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
         if id == "Public" { caption(mut v, t, "Players see changes only after you publish.") }
         if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
         input(d, names, at, t, mut v, send)
+        if d.tool == "District" && id == "Run" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
+            for roadId in scene.roads.runs.keys_view() {
+                button(mut v, t, "road-choice-$roadId", cut("Use road · $roadId"), send(.Choose { id: "Run", value: roadId.clone() }))
+            }
+        }
+    }
+    if d.tool == "District" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
+        if (scene.frontages.values_view().any { front => !front.street.preset.is_empty() }) { gmstyle.text(mut v, t, "district-options", "Existing districts", .RowTitle) }
+        for id in scene.frontages.keys_view() {
+            let frontage = scene.frontages.get_view(id) ?? continue
+            if !frontage.street.preset.is_empty() {
+                button(mut v, t, "edit-district-$id", cut("Edit $id · ${frontage.street.run}"), send(.EditDistrict(id.clone())))
+            }
+        }
+        caption(mut v, t, district_summary(s, c))
     }
     if d.tool == "Sun" { button(mut v, t, "reset-sun", "Reset sun", send(.ResetSun)) }
     if d.tool == "Clear trees" { return }
