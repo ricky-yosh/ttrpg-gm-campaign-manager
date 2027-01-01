@@ -297,7 +297,7 @@ priv fn tour_control(s: State, scene: ui.Scene<Msg>) -> ui.Id {
             if scene.control(mode).is_some() { return mode }
             let row = records.child("browser").child("index").child(GUIDE_SESSION).child("action")
             if scene.control(row).is_some() { return row }
-            sidebar.child("Records").child("action")
+            sidebar.child("All records").child("action")
         }
         .SessionLink => {
             if s.tab == .Records && gmforms.selected(s.forms) == GUIDE_NPC {

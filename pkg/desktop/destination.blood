@@ -6,8 +6,12 @@ priv fn directory_caption(s: State, editor: u64) -> str {
     if binding.kind != .Records { return layout_kind_name(binding.kind) }
     match binding.directory {
         "npc" => "NPCs"
+        "session" => "Sessions"
+        "faction" => "Factions"
+        "location" => "Locations"
+        "encounter" => "Encounters"
         "note" => "Notes"
-        _ => "Records"
+        _ => "All records"
     }
 }
 
@@ -27,6 +31,11 @@ priv fn destination_kind(name: str) -> gmlayout.Kind {
 
 priv fn destination_directory(name: str) -> str {
     match name {
+        "All records" | "Records" => ""
+        "Sessions" => "session"
+        "Factions" => "faction"
+        "Locations" => "location"
+        "Encounters" => "encounter"
         "NPCs" => "npc"
         "Notes" => "note"
         _ => ""
@@ -61,7 +70,8 @@ priv fn visit_destination(mut s: State, name: str, route: DestinationRoute, mut 
         if result != .Rejected { s.changed = true }
         return
     }
-    if !(name is "Records" | "NPCs" | "Notes" | "Maps" | "Puzzles" | "Presenter") { return }
+    if !(name is "Records" | "All records" | "Sessions" | "Notes" | "NPCs" | "Factions" | "Locations" |
+        "Maps" | "Encounters" | "Puzzles" | "Presenter") { return }
     let binding = gmlayout.Binding { kind: destination_kind(name), directory: destination_directory(name) }
     let pane = gmlayout.current_pane(s.layout)
     let editor: u64 = 0
@@ -74,7 +84,7 @@ priv fn visit_destination(mut s: State, name: str, route: DestinationRoute, mut 
         }
         break
     }
-    let resumeRecord = name == "Records" && !gmforms.selected(s.forms).is_empty()
+    let resumeRecord = (name == "Records" || name == "All records") && !gmforms.selected(s.forms).is_empty()
     if route is .Command && s.active != 0 && s.active == gmlayout.active(s.layout) &&
         s.forms.directoryKind.is_empty() && binding.directory.is_empty() && (editor == 0 || resumeRecord) {
         navigate(mut s, editor_pane(binding.kind))

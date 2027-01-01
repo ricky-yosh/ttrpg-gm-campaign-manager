@@ -163,7 +163,7 @@ test "browsing from a restored record to Maps and back preserves the selected dr
     scene.input_with(mut s, .Activate(maps), command_view, command_input)
     assert s.tab == .Map && gmlayout.active(s.layout) != editor
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    scene.input_with(mut s, .Activate(start_sidebar().child("Records").child("action")), command_view, command_input)
+    scene.input_with(mut s, .Activate(start_sidebar().child("All records").child("action")), command_view, command_input)
     assert s.tab == .Records
     assert gmlayout.active(s.layout) == editor
     assert gmlayout.binding(s.layout, editor).target == "session:s"
