@@ -44,6 +44,40 @@ test "Q61 attachment is private, requires an explicit Save and never inherits th
     assert (try local(mut a, .Portrait { id: "npc:ash", focus: ui.Id.none() })).is_err()
 }
 
+test "#97 location and faction banners use the private import and explicit review grant flow" {
+    for id in ["location:river", "faction:oak", "session:summer"] {
+        let a = fixture()?
+        feed(mut a, id.clone(), std.json.encode(model.Prep { name: "Record" }))?
+        local(mut a, .Open(id.clone()))?
+        local(mut a, .EditPortrait)?
+        assert update(mut a.s, mut a.c, context(), .PickPortrait)? is .PickImage
+        let digest = std.text.repeat(if id.starts_with("location:") { "b" } else if id.starts_with("faction:") { "c" } else { "d" }, 64)
+        imported(mut a.s, mut a.c, context(), test_portrait(digest.clone()))?
+        assert a.s.form.portrait == digest && a.s.form.publicPortrait.is_empty()
+        let saved = command(mut a, .Save)?
+        assert decode<model.Prep>(saved.rows[0].body)?.portrait == digest
+        local(mut a, .PublicPortrait(true))?
+        let approved = command(mut a, .Save)?
+        let record = decode<model.Prep>(approved.rows[0].body)?
+        assert record.publicPortrait == digest && model.portrait_eligibility(a.c.cache.rows, approved)?
+    }
+}
+
+test "#97 faction and session images are eligible for one explicit presenter inspection" {
+    let hash = std.text.repeat("e", 64)
+    for id in ["faction:oak", "session:summer"] {
+        let a = fixture()?
+        feed(mut a, id.clone(), std.json.encode(model.Prep { name: "Record", portrait: hash.clone(), publicPortrait: hash.clone() }))?
+        local(mut a, .Open(id.clone()))?
+        portrait_host(mut a.s, .Primary)
+        let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+        a.s.thumb = Thumbnail { digest: hash.clone(), generation: context().generation, width: 4, height: 3,
+            texture: ui.ImageId.external(slot) }
+        assert portrait_action(a.s, a.c, id.clone())
+        assert !portrait_action(a.s, a.c, "npc:other")
+    }
+}
+
 test "Q61 import and thumbnail replies never target a different record, version or connection" {
     let hash = std.text.repeat("a", 64)
     for change in ["record", "version", "generation", "digest"] {
@@ -105,6 +139,7 @@ test "J2-U.7 two private portrait size changes and Edit preserve draft text, sel
     let npc = model.Prep { name: "Mara", portrait: hash.clone(), publicPortrait: hash.clone() }
     feed(mut a, "npc:ash", std.json.encode(npc))?
     local(mut a, .Open("npc:ash"))?
+    local(mut a, .Document)?
     local(mut a, type_text("text", "Private notes"))?
     let old = a.c.editor.clone()
     let pending = a.c.drafts.clone()
@@ -167,7 +202,7 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     let privateNpc = model.Prep { publicPortrait: "", ..npc.clone() }
     feed(mut a, "npc:ash", std.json.encode(privateNpc))?
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
-    assert scene.a11y.speak(show).contains("Show portrait privately")
+    assert scene.a11y.speak(show).contains("Preview portrait privately")
     assert a.c.drafts.is_empty() && a.s.form.publicPortrait.is_empty() && !a.sent
     feed(mut a, "npc:ash", std.json.encode(npc))?
     for host in ["secondary", "lost", "main", "dirty"] {
@@ -179,7 +214,7 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
         assert scene.rect_of(show).is_some() == (host == "main")
         assert portrait_action(a.s,a.c,"npc:ash") == (host == "main")
         assert !portrait_action(a.s,a.c,"npc:other")
-        if host == "main" { assert scene.a11y.speak(show).contains("Show portrait") }
+        if host == "main" { assert scene.a11y.speak(show).contains("Preview portrait") }
     }
     assert !a.sent && a.c.cache.cursor == 4
     feed(mut a, "npc:ash", "null")?
@@ -202,6 +237,7 @@ test "UX-26 and UX-27 put the portrait beside its identity without moving the no
         }
         feed(mut a,"npc:ash",std.json.encode(npc))?
         local(mut a,.Open("npc:ash"))?
+        local(mut a,.Document)?
         portrait_host(mut a.s,.Primary)
         let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
         a.s.thumb = Thumbnail { digest:hash.clone(), generation:1, dirty:true }
@@ -244,7 +280,7 @@ test "UX-26 and UX-27 put the portrait beside its identity without moving the no
         assert bar.right() <= width && body.x == pic.x
         assert button.y >= bar.y && button.bottom() <= bar.bottom() && button.right() <= bar.right()
         assert scene.a11y.node(show) is .Some(node) && node.role is .Button
-        assert scene.a11y.speak(show).contains("Show portrait")
+        assert scene.a11y.speak(show).contains("Preview portrait")
         assert scene.control(actions.child("edit").child("remove")).is_none()
         let notes = field_id(a.s,"npc:ash","text",0)
         let .Some(anchor) = scene.rect_of(notes) else { fail invalid() }
@@ -348,6 +384,7 @@ test "Q05 Read record is local to a saved NPC and waits for marked text" {
     assert (try local(mut a,.Document)).is_err()
     local(mut a,.Discard)?
     local(mut a,.Open("npc:ash"))?
+    local(mut a,.Document)?
     client.set_input(mut a.c,0,client.Editor { composition:"ゆき",focus:"npc:ash/text/0" })
     assert (try local(mut a,.Document)).is_err()
     assert a.s.form.page != .Read && client.input(a.c,0).composition == "ゆき"
@@ -370,6 +407,7 @@ test "J2-U.7 Read and Edit record keep the NPC identity, links and unsaved note 
         }
         feed(mut a,id,std.json.encode(npc))?
         local(mut a,.Open(id.clone()))?
+        local(mut a,.Document)?
         portrait_host(mut a.s,.Primary)
         let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
         a.s.thumb = Thumbnail { digest:hash.clone(),generation:1,texture:ui.ImageId.external(slot),width:187,height:256 }
@@ -443,7 +481,9 @@ test "J2-U.7 Read and Edit record keep the NPC identity, links and unsaved note 
             let kept = a.s.form.fields.get("text")?[0].selection
             assert kept.anchor == selection.anchor && kept.caret == selection.caret
             assert a.c.drafts == draft && value(a.s.form,"text") == "Hides the key."
-            assert !a.s.form.editPortrait && !picking(a.s) && scene.control(photo.child("actions").child("show")).is_none()
+            let actions = photo.child("actions")
+            assert !a.s.form.editPortrait && !picking(a.s) && scene.control(actions.child("show")).is_none()
+            assert scene.control(actions.child("edit")).is_some() == !reading
             assert a.s.form.portrait == hash && a.s.form.publicPortrait == hash
             assert !a.sent && a.c.cache.cursor == 2 && row(a.c,id).body == std.json.encode(npc)
         }
@@ -453,6 +493,7 @@ test "J2-U.7 Read and Edit record keep the NPC identity, links and unsaved note 
 test "J2-U.7 a short private NPC with no notes has a reachable return and no empty sections" {
     let a = fixture()?
     local(mut a,.Open("npc:fern"))?
+    local(mut a,.Document)?
     configure(mut a.s,a.s.theme.clone(),328.0,400.0)
     let scene = ui.Scene.open<Msg>(768,328.0,400.0)
     defer scene.close()
@@ -516,6 +557,7 @@ test "Q05 Q58 Q61 Tab and keyboard activation keep portrait changes local and an
         let npc = model.Prep { name:"Ash",text:"Private notes",portrait:hash.clone(),publicPortrait:hash.clone() }
         feed(mut a,id,std.json.encode(npc))?
         local(mut a,.Open(id.clone()))?
+        local(mut a,.Document)?
         portrait_host(mut a.s,.Primary)
         if has {
             let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }

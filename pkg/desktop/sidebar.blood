@@ -112,6 +112,7 @@ priv fn campaign_sidebar(s: State, theme: gmstyle.Theme, area: gmlayout.Rect, mu
     let current = current_destination(s)
     for name in sidebar_names() {
         let section = sidebar_section(name)
+        if name == "All records" { gmstyle.divider(mut v, t, "utilities") }
         if !section.is_empty() {
             if name != "Sessions" { gmstyle.divider(mut v, t, "rule-$name") }
             if wide { gmstyle.text(mut v, t, "section-$section", section, .Caption) }
