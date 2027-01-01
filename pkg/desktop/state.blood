@@ -317,7 +317,7 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
     }
     if !result.error.is_empty() {
         s.notice = explain(result.error)
-    } else if result.method == "history.clearActivity" || result.method == "map.apply" ||
+    } else if result.method == "history.clearActivity" || result.method == "map.apply" || result.method == "map.draw" ||
         result.method == "history.undo" || result.method == "history.redo" {
         s.checking = true
     } else if result.method == "campaign.edit" { s.notice = EDIT_SAVED }
@@ -368,7 +368,10 @@ priv fn enqueue(mut s: State, port: Port, method: str, move effect: gmview.Effec
 priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.Cmds<Msg>)
     fails { contract.Problem } {
     if effect is .Call { method, .. } && method.starts_with("proposal.") { fail issue("access.denied") }
-    if proposal_blocks(s, effect) { fail issue("proposal.pending") }
+    if proposal_blocks(s, effect) {
+        if effect is .Call { method, .. } && method == "map.draw" { refused(mut s, port, method, "proposal.pending"); return }
+        fail issue("proposal.pending")
+    }
     match move effect {
         .None => {}
         .Save(edit) => enqueue(mut s, port, "campaign.edit", .Save(move edit))

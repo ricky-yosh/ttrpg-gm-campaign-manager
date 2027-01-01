@@ -8,6 +8,7 @@ priv struct Step {
 priv struct Draft {
     fields: Map<str, ui.TextField> = Map.new(),
     changed: bool = false,
+    editingExisting: bool = false,
     tool: str = "",
     page: str = "Parts",
     points: Vec<maps.Point> = [],

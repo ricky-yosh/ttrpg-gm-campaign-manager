@@ -42,7 +42,7 @@ priv fn privileged(port: Port, method: str) -> bool {
             method == "puzzle.reset" || method == "puzzle.finish"
         .Activity => method == "access.status" || method == "access.restrict" || method == "access.grant" ||
             method == "access.revoke" || method == "history.clearActivity" || method == "history.clearUndo" || method == "media.collect"
-        .Author => method == "map.offers" || method == "map.review" || method == "map.apply" ||
+        .Author => method == "map.offers" || method == "map.review" || method == "map.apply" || method == "map.draw" ||
             method == "map.cancel"
         _ => false
     }

@@ -258,7 +258,7 @@ priv fn step_detail(tour: DemoTour) -> str {
             .ValleyReshape => "Open Design → Sites → Edit district · valley-market. Drag a corner of the district boundary to make room for new stalls."
             .ValleyDensity => "In District, adjust Density and choose Regenerate with new seed to compare layouts. Review the regenerated district before adding it to the draft."
             .ValleyForest => "Open Design → Sites → Clear trees, choose the eastern forest and set Radius, then drag across the trees to open a clearing. Keep fishing access clear."
-            .ValleyRoad => "Open Design → Roads → Draw road or Reroute, draw from the market toward the river bridge, then choose Add to draft. Avoid the protected inn."
+            .ValleyRoad => "Choose Design → Roads → Draw road. Drag from the market toward the river bridge, avoiding the inn. If a plan is open, choose Add to draft. Otherwise release to save privately."
             .ValleyDusk => "Open Design → Sites → Atmosphere and set Weather to dusk. Choose Add to draft to include the private atmosphere change."
             .ValleyPreview => "Open Plans to review the district, forest clearing, road, and dusk changes together. Propose draft starts review; Apply requires a separate GM decision. Nothing is staged or shown to players."
             .ChoosePath => "Choose Explore the world, Build your world, or Run a session. Each tour waits for your navigation and never changes map data on its own."

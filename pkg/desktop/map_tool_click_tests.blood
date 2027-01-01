@@ -27,3 +27,30 @@ test "switching Pan and Move with Design open keeps the live frame and tool targ
         assert scene.rect_of(tools) == .Some(before) && s.table.current == held && s.press.is_none()
     }
 }
+
+test "drawing a road activates the map and sends one private stroke without changing the live frame" {
+    let s = focus_fixture()?
+    s.authoring = true
+    s.table.current = frame_test()
+    let held = s.table.current.clone()
+    resize(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Plan(.Page("Roads")), mut cmds)?
+    update(mut s, .Plan(.Tool("Draw road")), mut cmds)?
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+    let rect = scene.rect_of(canvas) ?? fail mismatch()
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    scene.input_with(mut s, .Down { x: x - 100.0, y }, command_view, command_input)
+    scene.input_with(mut s, .Move { x: x + 100.0, y }, command_view, command_input)
+    assert s.privateCall.is_none() && s.table.current == held
+    scene.input_with(mut s, .Up { x: x + 100.0, y }, command_view, command_input)
+    let .Some(call) = s.privateCall else { fail mismatch() }
+    assert call.method == "map.draw" && call.port == .Author
+    assert s.ordinary.is_none() && s.table.current == held && s.press.is_none()
+}

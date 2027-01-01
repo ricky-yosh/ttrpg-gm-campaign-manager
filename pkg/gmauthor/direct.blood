@@ -1,0 +1,75 @@
+namespace gmauthor;
+
+priv fn direct_tool(d: Draft) -> bool {
+    if d.editingExisting || !d.steps.is_empty() || d.own.is_some() { return false }
+    match d.tool {
+        "Draw road" | "Forest" | "Terrain" | "Lake" | "River" | "Coast" | "Illustration" | "Light" => true
+        _ => relief_tool(d.tool)
+    }
+}
+
+priv fn next_shape(mut d: Draft, sceneVersion: str) {
+    let serial = d.serial
+    match d.tool {
+        "Draw road" => {
+            road_refresh_id(mut d, sceneVersion)
+            fill(mut d, "Start node", "")
+            fill(mut d, "End node", "")
+        }
+        "Forest" => fill(mut d, "Forest", "wood-$sceneVersion-$serial")
+        "Light" => fill(mut d, "Light", "light-$sceneVersion-$serial")
+        "Illustration" => {}
+        _ => fill(mut d, "Landform", "${std.text.lower(d.tool)}-$sceneVersion-$serial")
+    }
+}
+
+priv fn finish_drawing(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) -> gmview.Effect fails { contract.Problem } {
+    if s.pending.is_some() { fail contract.Problem { kind: "owner.busy" } }
+    if c.isolated || c.shielded || ctx.key.is_empty() || ctx.campaign != s.campaign || ctx.epoch != s.epoch { fail denied() }
+    if s.sceneVersion != version(c, scene_id(s.map)) || map_version(s) != version(c, s.map) { fail stale() }
+    let candidate = s.clone()
+    candidate.draft.baseMap = ""
+    stroke(mut candidate, c, ctx, points)?
+    if candidate.draft.tool == "Illustration" {
+        if candidate.draft.steps.is_empty() || s.scene is .Some(scene) && scene.stamps.contains(candidate.selectedStamp) {
+            s.selectedStamp = candidate.selectedStamp
+            s.selectedSprite = candidate.selectedSprite
+            s.draft = move candidate.draft
+            s.notice = candidate.notice
+            return .None
+        }
+    } else { queue(mut candidate)? }
+    let proposal = queued_proposal(candidate)
+    let _ = structure.draft_scene(proposal, c.cache.rows)?
+    let request = structure.Draw {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(), proposal,
+    }
+    let effect = call(mut candidate, "map.draw", request, ctx.key, .None)?
+    next_shape(mut candidate.draft, s.sceneVersion)
+    s.pending = move candidate.pending
+    s.draft = move candidate.draft
+    s.selectedStamp = ""
+    s.notice = "Saving privately…"
+    effect
+}
+
+pub fn release_stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) -> gmview.Effect fails { contract.Problem } {
+    if s.pending is .Some(p) && p.method == "map.draw" {
+        s.notice = "Finishing the previous stroke. Draw again when saved."
+        return .None
+    }
+    if !direct_tool(s.draft) {
+        stroke(mut s, c, ctx, points)?
+        return .None
+    }
+    finish_drawing(mut s, c, ctx, points) catch {
+        problem => {
+            s.notice = if problem.kind == "invalid.params" && s.draft.tool == "Draw road" {
+                "Drag between two distinct points to draw a road."
+            } else if problem.kind == "invalid.params" && s.draft.tool == "Illustration" {
+                "Place the whole illustration inside the map."
+            } else { preview_problem_message(problem) }
+            gmview.Effect.None
+        }
+    }
+}

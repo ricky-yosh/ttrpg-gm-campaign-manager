@@ -1,0 +1,74 @@
+namespace gmauthor;
+
+priv fn drawing_context() -> structure.Context {
+    structure.Context {
+        caller: "gm", generation: "1", campaign: "town", epoch: "e",
+        nonce: "owner", window: 1, trusted: true, editor: true,
+    }
+}
+
+test "one drag creates a private road and the next drag uses a fresh id with the same style" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Page("Roads"))?
+    let _ = update(mut s, mut c, ctx, .Tool("Draw road"))?
+    let _ = update(mut s, mut c, ctx, .Choose { id: "Surface", value: "stone" })?
+    assert !dirty(s)
+    let points: Vec<maps.Point> = [maps.Point { x: 14, y: 24 }, maps.Point { x: 64, y: 40 }, maps.Point { x: 120, y: 52 }]
+    let effect = release_stroke(mut s, c, ctx, points)?
+    let .Call { method, params, key } = effect else { fail invalid() }
+    assert method == "map.draw" && key == ctx.key && s.draft.steps.len() == 1
+    let edit = structure.draw(drawing_context(), params, c.cache.rows)?
+    let scene = decode<structure.Scene>(edit.rows[0].body)?
+    assert scene.roads.runs.len() == 1
+    for run in scene.roads.runs.values_view() { assert !run.visible }
+    assert release_stroke(mut s, c, ctx, points)? is .None
+    assert s.draft.steps.len() == 1
+    let receipt = contract.Receipt { key, revision: "2", versions: Map.new(), undoable: true }
+    reply(mut s, gmview.Reply { method, value: std.json.encode(receipt) })?
+    assert !dirty(s) && can_reverse(s, ctx, ctx.key, false)
+    assert s.draft.tool == "Draw road" && text(s.draft, "Surface") == "stone"
+    assert !scene.roads.runs.contains(text(s.draft, "Run"))
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: edit.rows[0].body.clone() })
+    refresh(mut s, c, ctx)
+    ctx.key = "next"
+    let .Call { params: second, .. } = release_stroke(mut s, c, ctx, [
+        maps.Point { x: 120, y: 52 }, maps.Point { x: 146, y: 66 },
+    ])? else { fail invalid() }
+    let next = structure.draw(drawing_context(), second, c.cache.rows)?
+    assert decode<structure.Scene>(next.rows[0].body)?.roads.runs.len() == 2
+}
+
+test "basic area and illustration gestures create validated scene edits without field entry" {
+    for tool in ["Terrain", "Forest", "Lake", "River", "Illustration", "Light"] {
+        let s = open()
+        let c = town()?
+        let ctx = context()
+        let _ = update(mut s, mut c, ctx, .Page("Sites"))?
+        let _ = update(mut s, mut c, ctx, .Tool(tool.clone()))?
+        let effect = release_stroke(mut s, c, ctx, [maps.Point { x: 20, y: 20 }, maps.Point { x: 60, y: 55 }])?
+        let .Call { method, params, .. } = effect else { fail invalid() }
+        assert method == "map.draw"
+        let edit = structure.draw(drawing_context(), params, c.cache.rows)?
+        assert edit.rows[0].id == "scene:m"
+        reply(mut s, gmview.Reply { method, error: "conflict.version" })?
+        assert dirty(s) && s.draft.steps.len() == 1 && !s.notice.is_empty()
+    }
+}
+
+test "short strokes stay local and pre-existing plans are never auto-applied" {
+    let s = open()
+    let c = town()?
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Page("Roads"))?
+    let _ = update(mut s, mut c, ctx, .Tool("Draw road"))?
+    assert release_stroke(mut s, c, ctx, [maps.Point { x: 20, y: 20 }])? is .None
+    assert s.notice.contains("Drag") && !dirty(s) && s.pending.is_none()
+    building(mut s, mut c)?
+    let _ = update(mut s, mut c, ctx, .Tool("Draw road"))?
+    let count = s.draft.steps.len()
+    assert count > 0
+    assert release_stroke(mut s, c, ctx, [maps.Point { x: 24, y: 20 }, maps.Point { x: 40, y: 32 }])? is .None
+    assert s.draft.steps.len() == count && s.pending.is_none()
+}

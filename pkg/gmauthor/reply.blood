@@ -3,6 +3,11 @@ namespace gmauthor;
 priv fn completed(mut d: Draft, p: Pending, receipt: contract.Receipt) {
     d.undo = ""
     d.redo = ""
+    if p.method == "map.draw" && p.serial == d.serial {
+        d.steps.clear()
+        d.baseMap = ""
+        d.baseScene = ""
+    }
     if receipt.undoable { d.undo = receipt.key.clone() }
     if p.selected is .Some(o) && d.own is .Some(own) && matches(o, own) {
         if d.offered == d.serial {
@@ -36,6 +41,14 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     if p.generation != s.generation { return }
     if !result.error.is_empty() {
         if result.method == "map.apply" || result.method == "map.review" { s.review = .None }
+        if p.method == "map.draw" {
+            s.notice = match result.error {
+                "conflict.version" => "Map changed. Review your stroke against the updated map."
+                "ipc.closed" | "ipc.timeout" | "write.uncertain" => "Save uncertain. Check the map before retrying."
+                _ => "Stroke not saved. Kept as a private draft."
+            }
+            return
+        }
         s.notice = match result.error {
             "conflict.version" => "Conflict. Compare a fresh plan."
             "access.denied" => "Plan or control unavailable."

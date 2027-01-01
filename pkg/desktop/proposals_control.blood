@@ -9,7 +9,7 @@ priv fn proposal_blocks(s: State, effect: gmview.Effect) -> bool {
         for id in edit.expected.keys_view() { if d.dependencies.contains(id) { return true } }
     }
     if effect is .Call { method, .. } {
-        return method == "history.undo" || method == "history.redo" || method == "map.apply"
+        return method == "history.undo" || method == "history.redo" || method == "map.apply" || method == "map.draw"
     }
     false
 }

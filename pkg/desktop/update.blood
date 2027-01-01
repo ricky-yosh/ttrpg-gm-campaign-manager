@@ -260,7 +260,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             if !path.is_empty() {
                 s.authoring = true
                 client.advance_draft(mut s.c, s.active)
-                gmauthor.stroke(mut s.author, s.c, s.ctx, path)?
+                let drawing = gmauthor.release_stroke(mut s.author, s.c, s.ctx, path)?
+                act(mut s, .Author, move drawing, mut cmds)?
                 if wasSelecting && !gmauthor.selecting(s.author) { gmmap.set_selection_mode(mut s.board, false) }
                 display_plan(mut s)
             }
@@ -275,7 +276,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             client.advance_draft(mut s.c, s.active)
             let drawing = m is .EditDistrict(_) | .EditLight(_) | .EditLandform(_) | .EditForestBoundary(_) | .Sprite(_)
             if m is .Tool(name) {
-                drawing = name == "Select" || name == "District" || gmauthor.relief_tool(name) || name == "Light" || name == "Select scenery" ||
+                drawing = name == "Draw road" || name == "Curve road" || name == "New junction" || name == "Select" || name == "District" || gmauthor.relief_tool(name) || name == "Light" || name == "Select scenery" ||
                     name == "Forest" || name == "Terrain" || name == "River" || name == "Lake" || name == "Coast"
             }
             plan_action(mut s, move m, mut cmds)?
