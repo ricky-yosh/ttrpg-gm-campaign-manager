@@ -60,14 +60,14 @@ test "J2-U.7 short Map panes keep the tools without stacking rows over the artwo
                 for name in ["Move","Pan","Reveal","Conceal","Author","grid"] {
                     let direct = bar.child(name).child("action")
                     let viaMore = options.child(name)
+                    if scene.rect_of(viaMore).is_some() { reveal(mut scene,mut g,options,viaMore)? }
                     assert scene.control(direct).is_some() != scene.control(viaMore).is_some()
-                    if scene.control(viaMore).is_some() { reveal(mut scene,mut g,options,viaMore)? }
                 }
                 if vertical {
                     for name in ["in","fit","out"] {
                         let target = options.child(name)
-                        assert scene.control(target).is_some()
                         reveal(mut scene,mut g,options,target)?
+                        assert scene.control(target).is_some()
                     }
                 }
                 press_control(mut scene,mut g,more)?

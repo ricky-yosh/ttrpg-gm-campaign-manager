@@ -33,6 +33,7 @@ test "J2-U.7 both tool orientations retain the canvas, every tool and full map n
         assert scene.rect_of(options.child(name)).is_some()
     }
     assert scene.rect_of(options.child("mode")).is_some()
+    reveal(mut scene, mut f, options, options.child("Reveal"))?
     event(mut scene, mut f, .Activate(options.child("Reveal")))
     assert f.s.tool == .Reveal
     event(mut scene, mut f, .Activate(tools.child("orientation")))
