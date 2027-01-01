@@ -35,14 +35,17 @@ priv fn native_resources(mut board: gmmap.State, mut forms: gmforms.State, mut a
         .Upload => {
             gmmap.resources(mut board, mut w)
             gmforms.resources(mut forms, mut w)
+            gmauthor.thumbnail_resources(mut author, mut w)
         }
         .Move => {
             gmmap.rehost(mut board, mut w)
             gmforms.close(mut forms, mut w)
+            gmauthor.release_thumbnails(mut author, mut w)
         }
         .Close => {
             gmmap.close(mut board, mut w)
             gmforms.close(mut forms, mut w)
+            gmauthor.release_thumbnails(mut author, mut w)
         }
     }
 }

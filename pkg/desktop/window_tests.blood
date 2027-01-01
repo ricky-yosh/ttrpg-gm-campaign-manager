@@ -387,3 +387,20 @@ test "Activity takes keyboard focus beside Notes with and without a stacked Plan
         }
     }
 }
+
+test "map windows upload illustration thumbnails and retire them before moving hosts" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let s = initial("/", "test")
+        r.set_idle_wait_ms(0)
+        r.wake_now()
+        assert r.next(mut s, shell, draw, on)
+        let _ = gmauthor.update(mut s.author, mut s.c, s.ctx, .Tool("Illustration"))?
+        let active = s.active
+        let _ = r.with_window(1) { mut w => editor_resource(mut s, active, mut w, .Upload) }
+        assert s.author.thumbnails.len() == 48
+        let _ = r.with_window(1) { mut w => editor_resource(mut s, active, mut w, .Move) }
+        assert s.author.thumbnails.is_empty()
+    }
+}
