@@ -100,3 +100,25 @@ test "scene forests clear roads group footprints and site exclusions" {
         }
     }
 }
+
+test "dense 1024 by 768 forest indexes many road parts without exhausting collision work" {
+    let scene = Scene { map: "map:large" }
+    let forest = Forest {
+        id: "large", seed: 908, density: 100,
+        points: [
+            roads.Point { x: 8, y: 8 },
+            roads.Point { x: 1015, y: 8 },
+            roads.Point { x: 1015, y: 759 },
+            roads.Point { x: 8, y: 759 },
+        ],
+    }
+    scene.forests.insert("large", forest)
+    for index in 0..2000 {
+        scene.roads.details.insert("road-${index}", roads.Detail {
+            site: roads.Point { x: 4 + index * 37 % 1016, y: 4 + index * 89 % 760 },
+            kind: "marker", color: "746251",
+        })
+    }
+    let parts = forest_parts(scene, 1024, 768)?
+    assert parts.len() > 3000 && parts.len() <= FOREST_MAX_CANDIDATES
+}
