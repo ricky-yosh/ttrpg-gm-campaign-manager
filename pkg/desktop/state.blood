@@ -40,6 +40,10 @@ priv enum Msg {
     PaletteMove(bool)
     PalettePick(str)
     PaletteClear
+    PresentationMore
+    PresentationMoreClose
+    PresentationMoreMove(bool)
+    PresentationMorePick(u32)
     Review(Direction)
     Reverse(Reversal)
     Query(ui.FieldChange)
@@ -131,6 +135,7 @@ priv struct State {
     commandFeedbackRevision: u64 = 0,
     query: ui.TextField = ui.TextField {},
     palette: ui.kit.MenuState = ui.kit.MenuState {},
+    presentationMore: ui.kit.MenuState = ui.kit.MenuState {},
     paletteReturn: ui.Id = ui.Id.none(),
     revealCommand: bool = false,
     tab: Pane = .Records,
@@ -206,6 +211,9 @@ priv fn refresh(mut s: State) {
         gmmap.refresh(mut s.board, s.c, s.ctx)
     }
     s.ctx.map = gmmap.selected(s.board)
+    let scope = reviewed_scope(s.table.current.liveScope)
+    let playerTokens = if scope.map == s.ctx.map { presenter.approved_tokens(scope) } else { [] }
+    gmmap.set_player_tokens(mut s.board, move playerTokens)
     gmauthor.refresh(mut s.author, s.c, s.ctx)
     display_plan(mut s)
     gmactivity.refresh(mut s.activity, s.c, s.ctx)

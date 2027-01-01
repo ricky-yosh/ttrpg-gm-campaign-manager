@@ -84,24 +84,28 @@ test "live and paused output survive repeated editing and tiny resizes in both p
     }
 }
 
-test "compact windows retain keyboard access to clear the display during live play and Pause" {
-    for (width, height, scale) in [(160.0f32,36.0f32,1.0f32),(348.0,340.0,1.0),(348.0,340.0,2.0)] {
+test "compact windows keep confirmed presentation actions and Clear Display in More" {
+    for (width, height, scale) in [(160.0f32,36.0f32,1.0f32),(348.0,340.0,1.0),(348.0,340.0,2.0),(1440.0,700.0,1.0)] {
         for paused in [false,true] {
             let s = chrome_fixture(width, height, scale)?
             s.ctrl.trusted = true
             s.table.current = frame_test()
-            if paused { s.table.current.mode = "paused" }
+            if paused {
+                s.table.current.mode = "paused"
+                s.table.current.canContinue = true
+            }
             resize(mut s)
-            let current = s.table.current.clone()
             let scene = ui.Scene.open<Msg>(1024, width, height)
             defer scene.close()
             let host = ui.FakeShell {}
             let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-            let bar = ui.key("compact").child("player")
+            let root = if width < 400.0 || height < 240.0 { ui.key("compact") } else { ui.key("root") }
+            let bar = root.child("player")
             let right: f32 = 0.0
-            for (key,name) in [("pause","Pause"),("blank","Clear Display"),("stop","End Show")] {
-                let id = bar.child(key).child("action")
-                if paused && key == "pause" { continue }
+            let pauseName = if paused { "Resume" } else { "Pause" }
+            let blackoutName = if s.table.current.blackout { "Restore" } else { "Blackout" }
+            for (key,name) in [("pause",pauseName),("blank",blackoutName),("stop","End Show"),("more","More presentation actions")] {
+                let id = if key == "more" || width < 1040.0 { bar.child(key).child("action") } else { bar.child(key) }
                 let rect = scene.rect_of(id) ?? fail mismatch()
                 assert scene.control(id).is_some() && scene.a11y.speak(id).contains(name)
                 assert rect.x >= right && rect.right() <= width && rect.y >= 0.0 && rect.bottom() <= height
@@ -112,13 +116,51 @@ test "compact windows retain keyboard access to clear the display during live pl
                 }
                 right = rect.right()
             }
-            let blank = bar.child("blank").child("action")
-            scene.input_with(mut s, .Focus(blank), command_view, command_input)
-            scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
-            assert s.press is .Some(p) && p.action is .Blank && p.seen == current
-            assert s.table.current == current
         }
     }
+    let s = chrome_fixture(348.0,340.0,1.0)?
+    s.ctrl.trusted = true
+    s.table.current = frame_test()
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let root = ui.key("compact")
+    let more = root.child("player").child("more").child("action")
+    scene.input_with(mut s, .Focus(more), command_view, command_input)
+    scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
+    assert s.presentationMore.open
+    scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
+    assert s.press.is_none()
+    let entries = presentation_more_entries(s)
+    let clearIndex: u64 = 0
+    for i in 0..entries.len() {
+        if entries[i] is ui.kit.MenuEntry.Action { id: "clear", .. } { clearIndex = i }
+    }
+    let clear = root.child("presentation-more-overlay").child("presentation-more-menu")
+        .child("frame").child("middle").child("panel").index(clearIndex).child("box").child("item")
+    assert scene.control(clear).is_some() && scene.a11y.speak(clear).contains("Clear Display")
+    scene.input_with(mut s, .Activate(clear), command_view, command_input)
+    assert s.press is .Some(p) && p.action is .Blank
+}
+
+test "Clear Display stays directly available while the presenter has a pending publication" {
+    let s = chrome_fixture(1440.0,700.0,1.0)?
+    s.ctrl.trusted = true
+    s.table.current = frame_test()
+    s.table.current.pending = true
+    s.table.current.action = "publish"
+    s.table.current.pendingFrame = 2
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let clear = ui.key("root").child("player").child("blank")
+    assert scene.control(clear).is_some() && scene.a11y.speak(clear).contains("Clear Display")
+    scene.input_with(mut s, .Activate(clear), command_view, command_input)
+    assert s.press is .Some(p) && p.action is .Blank
 }
 
 test "narrow GM windows keep command search and player safety actions in bounds" {

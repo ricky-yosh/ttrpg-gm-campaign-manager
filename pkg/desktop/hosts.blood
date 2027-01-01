@@ -388,7 +388,10 @@ priv fn compact_view(s: State, width: f32, height: f32, mut v: ui.View<Msg>) {
     if width < 160.0 || height < 36.0 { return }
     let player = session_bar(s)
     let bar = if player { std.num.min(session_height(t), height) } else { 0.0 }
-    if player { safety_bar(s, bar, mut v) }
+    if player {
+        safety_bar(s, bar, mut v)
+        presentation_more_draw(s, mut v)
+    }
     if height >= bar + t.control {
         v.text_box("restore", "Enlarge window to edit", .Fill, .Hug, gmstyle.style(mut v, t, .Status))
     }

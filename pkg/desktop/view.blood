@@ -120,6 +120,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     let root = if quiet { v.open_stack("root", frame) } else { v.open_col("root", frame) }
     defer v.end(move root)
     let escape: Msg = if s.closeAsked { .KeepEditing(s.closeSerial) }
+        else if s.presentationMore.open { .PresentationMoreClose }
         else if s.palette.open { .PaletteClose }
         else if layout_pending(s) { .Cancel } else { .Escape(layout_visit(s)) }
     v.key(.Escape, ui.Mods {}, move escape)
@@ -127,6 +128,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
         gmstyle.text(mut v, t, "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
         if s.closeAsked { status(s, mut v) }
         safety_bar(s, session_height(t), mut v)
+        presentation_more_draw(s, mut v)
         return
     }
     presentation_keys(s, mut v)
@@ -146,6 +148,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     layout_draw(s, mut v)
     gmstyle.divider(mut v, t, "status-edge")
     if !host_recovery(s, mut v) { status(s, mut v) }
+    presentation_more_draw(s, mut v)
 }
 
 priv fn image(picture: Picture, width: f32, height: f32, mut v: ui.View<Msg>) {
@@ -349,57 +352,132 @@ priv fn duration(s: State) -> str {
     "${seconds / 60}:$zero$last"
 }
 
-priv fn bar_action(mut v: ui.View<Msg>, theme: gmstyle.Theme, key: str, label: str, symbol: str, move msg: Msg) {
-    if theme.scale > 1.15 { gmstyle.icon(mut v, theme, key, symbol, label, false, ui.kit.ButtonSize.Md.metrics().h, move msg) }
-    else { gmstyle.button(mut v, theme, key, label, move msg) }
+priv fn presentation_more_entries(s: State) -> Vec<ui.kit.MenuEntry> {
+    let entries: Vec<ui.kit.MenuEntry> = []
+    let t = s.table
+    let x = t.current
+    entries.push(ui.kit.MenuEntry.SectionHeader { label: "Presentation" })
+    if player_window_ready(x) && s.ctrl.method != "presenter.show" && t.motion.tool.is_empty() && !fence_waiting(s) {
+        entries.push(ui.kit.MenuEntry.Action { id: "show-window", label: "Show Window" })
+    }
+    entries.push(ui.kit.MenuEntry.Action { id: "clear", label: "Clear Display",
+        disabled: !settled(x) || x.frame == 0 })
+    if !t.motion.tool.is_empty() {
+        entries.push(ui.kit.MenuEntry.Action { id: "cancel", label: "Cancel Live" })
+        return entries
+    }
+    if !x.blackout && !fence_waiting(s) && !t.check && t.inspect.is_none() {
+        if !x.stage.is_empty() && s.tab != .Table {
+            entries.push(ui.kit.MenuEntry.Action { id: "inspect-next", label: if x.stale { "Open stale private Next preview" } else { "Open private Next preview" } })
+        }
+        if x.canReturn && settled(x) {
+            entries.push(ui.kit.MenuEntry.Action { id: "return", label: "Return to map" })
+        }
+        if x.frame > 0 && s.tab != .Table { entries.push(ui.kit.MenuEntry.Action { id: "check", label: "Check Live" }) }
+        if available(s, "move") { entries.push(ui.kit.MenuEntry.Action { id: "move", label: "Live move" }) }
+        if available(s, "reveal") { entries.push(ui.kit.MenuEntry.Action { id: "reveal", label: "Live reveal" }) }
+        if available(s, "conceal") { entries.push(ui.kit.MenuEntry.Action { id: "conceal", label: "Live conceal" }) }
+        let id = selected(s)
+        if preview_ready(s, id) {
+            entries.push(ui.kit.MenuEntry.Action { id: "preview", label: "Preview" })
+            if portrait_shortcut(s, id) { entries.push(ui.kit.MenuEntry.Action { id: "portrait", label: "Preview Portrait" }) }
+            if settled(x) && x.stage.is_empty() {
+                if id.starts_with("map:") {
+                    let scene = "scene:${id[4..id.len()]}"
+                    if allowed_source(s, scene) { entries.push(ui.kit.MenuEntry.Action { id: "trace", label: "Stage tracing" }) }
+                }
+                entries.push(ui.kit.MenuEntry.Action { id: "stage", label: if s.tab == .Puzzle { "Stage puzzle still" } else { "Prepare privately" } })
+            }
+        }
+    }
+    entries
 }
 
-priv fn private_preview_action(mut v: ui.View<Msg>, theme: gmstyle.Theme, key: str, label: str, spoken: str,
-    move msg: Msg) {
-    if theme.scale > 1.15 {
-        let symbol = if key == "inspect" { "rectangle.on.rectangle" } else { "square.and.arrow.up" }
-        gmstyle.icon(mut v, theme, key, symbol, spoken, false, ui.kit.ButtonSize.Md.metrics().h, move msg)
-    } else {
-        gmstyle.action(mut v, theme, key, label, gmstyle.Control { name: spoken.clone() }, move msg)
+priv fn presentation_more_draw(s: State, mut v: ui.View<Msg>) {
+    if !s.presentationMore.open { return }
+    let entries = presentation_more_entries(s)
+    if entries.is_empty() { return }
+    let theme = layout_theme(s)
+    let compact = s.width < 400.0 || s.height < 240.0
+    let top = if compact { 0.0 } else {
+        std.num.min(header_height(theme) + session_height(theme), std.num.max(0.0, s.height - 80.0 * theme.scale))
     }
+    let overlay = v.open_col("presentation-more-overlay", ui.Box.fill().with_pad(ui.Insets { top }))
+    defer v.end(move overlay)
+    v.key(.Down, ui.Mods {}, .PresentationMoreMove(true))
+    v.key(.Up, ui.Mods {}, .PresentationMoreMove(false))
+    if s.presentationMore.select_highlighted(entries.view_of()) is .Some(index) {
+        v.key(.Enter, ui.Mods {}, .PresentationMorePick(index))
+    }
+    ui.kit.menu_with(mut v, "presentation-more-menu", s.presentationMore, entries.view_of(),
+        gmstyle.window_theme(), ui.kit.MenuConfig {
+            width: std.num.min(224.0 * theme.scale, std.num.max(1.0, s.width - 16.0 * theme.scale)),
+            max_height: std.num.min(360.0 * theme.scale, std.num.max(80.0, s.height - top - 16.0 * theme.scale)),
+            radius: gmstyle.sheet_style(theme).radius, side: .Top, align: .End,
+            dismiss_on_outside: true, dismiss_on_escape: true,
+        }, .PresentationMoreClose, |index| .PresentationMorePick(index))
+}
+
+priv fn presentation_more_button(s: State, theme: gmstyle.Theme, mut v: ui.View<Msg>) {
+    if presentation_more_entries(s).len() == 0 { return }
+    gmstyle.icon(mut v, theme, "more", "ellipsis", "More presentation actions", false,
+        ui.kit.ButtonSize.Md.metrics().h, .PresentationMore)
+}
+
+priv fn presentation_more_toggle(mut s: State) {
+    let entries = presentation_more_entries(s)
+    if entries.is_empty() { s.presentationMore.close(); return }
+    if s.presentationMore.open { s.presentationMore.close() }
+    else { s.presentationMore.set_open(true) }
+}
+
+priv fn presentation_more_move(mut s: State, forward: bool) {
+    let entries = presentation_more_entries(s)
+    if !s.presentationMore.open { return }
+    if forward { let _ = s.presentationMore.move_next(entries.view_of()) }
+    else { let _ = s.presentationMore.move_prev(entries.view_of()) }
 }
 
 priv fn emergency(s: State, theme: gmstyle.Theme, compact: bool, mut v: ui.View<Msg>) {
-    presentation_controls(s, theme, compact, true, mut v)
+    presentation_controls(s, theme, compact, mut v)
 }
 
-priv fn presentation_controls(s: State, theme: gmstyle.Theme, compact: bool, safety: bool, mut v: ui.View<Msg>) {
+priv fn presentation_controls(s: State, theme: gmstyle.Theme, compact: bool, mut v: ui.View<Msg>) {
     let t = s.table
     let x = t.current
     if x.mode == "stopped" && s.ctrl.method != "presenter.start" { return }
     let waiting = s.ctrl.method == "presenter.publish" || s.ctrl.method == "presenter.resume"
-    let pause = !t.stop && !fence_waiting(s) && (pausable(x) || waiting)
+    let resume = x.mode == "paused" && x.canContinue
+    let pause = !t.stop && !fence_waiting(s) && (pausable(x) || waiting || resume)
     let toggling = x.action == "blackout" || x.action == "restore" || s.ctrl.method == "presenter.blackout"
-    let clear = safety || (!toggling && (!t.motion.tool.is_empty() || !client.ready(s.c) || fence_waiting(s) || x.pending))
-    let blankReady = if clear { !t.stop && !blank_waiting(s) && !x.generation.is_empty() && x.mode != "starting" }
-        else { can_blackout(s) }
-    let label = if clear { "Clear Display" } else if x.blackout { "Restore" } else { "Blackout" }
-    let action = if clear { Action.Blank } else { Action.Blackout }
-    if compact && (!safety || theme.scale > 1.15 || v.width() < 368.0) {
+    let blackoutReady = !toggling && can_blackout(s)
+    let clearReady = !toggling && !t.stop && !blank_waiting(s) && !x.generation.is_empty() && x.mode != "starting"
+    let clear = !blackoutReady && clearReady
+    let blackoutLabel = if clear { "Clear Display" } else if x.blackout { "Restore" } else { "Blackout" }
+    let pauseLabel = if resume { "Resume" } else { "Pause" }
+    let pauseAction = if resume { Action.Continue } else { Action.Pause }
+    if compact {
         let side = ui.kit.ButtonSize.Md.metrics().h
-        let symbol = if !clear && x.blackout { "eye" } else { "eye.slash.circle" }
-        if pause { gmstyle.icon(mut v, theme, "pause", "pause.circle", "Pause", false, side, press(t, .Pause)) }
-        if blankReady { gmstyle.icon(mut v, theme, "blank", symbol, label, false, side, press(t, move action)) }
-        if safety && !t.stop {
+        let pauseSymbol = if resume { "play.fill" } else { "pause.circle" }
+        let blackoutSymbol = if clear { "eye.slash.circle" } else if x.blackout { "eye" } else { "eye.slash.circle" }
+        if pause { gmstyle.icon(mut v, theme, "pause", pauseSymbol, pauseLabel, false, side, press(t, move pauseAction)) }
+        if blackoutReady || clear { gmstyle.icon(mut v, theme, "blank", blackoutSymbol, blackoutLabel, false, side,
+            press(t, if clear { .Blank } else { .Blackout })) }
+        if !t.stop {
             gmstyle.tool(mut v, theme, "stop", "stop.fill", "End Show", gmstyle.Instrument { destructive: true }, side, .Stop)
         }
+        presentation_more_button(s, theme, mut v)
         return
     }
-    gmstyle.action(mut v, theme, "pause", "Pause", gmstyle.Control {
-        disabled: !pause, name: "Pause at the last publication",
-    }, press(t, .Pause))
-    gmstyle.action(mut v, theme, "blank", label, gmstyle.Control {
-        disabled: !blankReady, name: label.clone(),
-    }, press(t, move action))
-    if safety {
-        gmstyle.action(mut v, theme, "stop", "End Show",
-            gmstyle.Control { role: .Danger, disabled: t.stop, name: "End Show" }, .Stop)
-    }
+    gmstyle.action(mut v, theme, "pause", pauseLabel, gmstyle.Control {
+        disabled: !pause, name: if resume { "Resume the confirmed frame" } else { "Pause at the last publication" },
+    }, press(t, move pauseAction))
+    gmstyle.action(mut v, theme, "blank", blackoutLabel, gmstyle.Control {
+        disabled: !(blackoutReady || clear), name: blackoutLabel.clone(),
+    }, press(t, if clear { .Blank } else { .Blackout }))
+    gmstyle.action(mut v, theme, "stop", "End Show",
+        gmstyle.Control { role: .Danger, disabled: t.stop, name: "End Show" }, .Stop)
+    presentation_more_button(s, theme, mut v)
 }
 
 priv fn transition_label(s: State) -> str {
@@ -437,63 +515,8 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
     v.text_box("state", label, .Fill, .Fixed { pt: std.num.min(32.0, 20.0 * theme.scale) }, ink)
     if !s.ctrl.trusted || stopping(s) { return }
     if s.arrange.panel is .Navigation | .Create {
-        emergency(s, theme, s.width < 760.0, mut v)
+        emergency(s, theme, true, mut v)
         return
     }
-    if (s.tab != .Table || s.unavailable) && player_window_ready(x) && s.ctrl.method != "presenter.show" &&
-        t.motion.tool.is_empty() && !fence_waiting(s) {
-        if s.width < 760.0 {
-            gmstyle.icon(mut v, theme, "show-window", "rectangle.on.rectangle", "Show Window", false, ui.kit.ButtonSize.Md.metrics().h, press(t, .ShowView))
-        } else {
-            bar_action(mut v, theme, "show-window", "Show Window", "rectangle.on.rectangle", press(t, .ShowView))
-        }
-    }
-    if s.width < 760.0 {
-        let id = selected(s)
-        if preview_ready(s, id) {
-            gmstyle.icon(mut v, theme, "preview", "eye", "Preview", false, ui.kit.ButtonSize.Md.metrics().h, inspect_choice(t, selection(s, id)))
-        }
-        presentation_controls(s, theme, true, s.tab == .Import, mut v)
-        return
-    }
-    let compact = s.width < 1040.0 * theme.scale
-    if !t.motion.tool.is_empty() {
-        bar_action(mut v, theme, "cancel", "Cancel Live  ·  Esc", "xmark.circle", press(t, .CancelLive))
-    } else if !x.blackout && !fence_waiting(s) && !t.check && t.inspect.is_none() {
-        if !x.stage.is_empty() && s.tab != .Table {
-            let nextName = if x.stale { "Open stale private Next preview" } else { "Open private Next preview" }
-            let nextLabel = if x.stale { "Stale Next · Private" } else { "Next · Private" }
-            private_preview_action(mut v, theme, "inspect", nextLabel, nextName, .Open(.Table))
-        }
-        if x.canReturn && settled(x) {
-            bar_action(mut v, theme, "return", "Return to map", "arrow.uturn.backward.circle", press(t, .Return))
-        }
-        if x.frame > 0 && s.tab != .Table { bar_action(mut v, theme, "check", "Check Live", "display", press(t, .Check)) }
-        if available(s, "move") { bar_action(mut v, theme, "move", "Live move", "arrow.up.and.down.and.arrow.left.and.right", press(t, .Arm("move"))) }
-        if available(s, "reveal") { bar_action(mut v, theme, "reveal", "Live reveal", "paintbrush", press(t, .Arm("reveal"))) }
-        if available(s, "conceal") { bar_action(mut v, theme, "conceal", "Live conceal", "paintbrush.pointed", press(t, .Arm("conceal"))) }
-        let id = selected(s)
-        if preview_ready(s, id) {
-            let candidate = selection(s, id)
-            if portrait_shortcut(s,id) {
-                let photo = candidate.clone()
-                photo.portrait = "image"
-                bar_action(mut v, theme, "portrait", "Preview Portrait", "person.crop.square", inspect_choice(t, move photo))
-            }
-            bar_action(mut v, theme, "preview", "Preview", "eye",
-                inspect_choice(t, move candidate))
-            if settled(x) && x.stage.is_empty() {
-                if id.starts_with("map:") {
-                    let scene = "scene:${id[4..id.len()]}"
-                    if allowed_source(s, scene) { bar_action(mut v, theme, "trace", "Stage tracing", "square.and.pencil", press(t, .Stage(scene))) }
-                }
-                let stage = if s.tab == .Puzzle { "Stage puzzle still" } else if compact { "Prepare" } else { "Prepare privately" }
-                let stageName = if s.tab == .Puzzle { stage } else {
-                    "Prepare a private preview. Players see it only after you approve it and choose Show to Players."
-                }
-                private_preview_action(mut v, theme, "stage", stage, stageName, press(t, .Stage(id)))
-            }
-        }
-    }
-    presentation_controls(s, theme, false, s.tab == .Import, mut v)
+    presentation_controls(s, theme, s.width < 1040.0 * theme.scale, mut v)
 }

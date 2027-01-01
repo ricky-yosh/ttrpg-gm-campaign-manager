@@ -37,6 +37,31 @@ priv fn update_drag_preview(mut s: State) {
     s.dragPreviewSerial = gmmap.transient_serial(s.board)
 }
 
+priv fn share_selected_token(mut s: State, show: bool, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    if s.tab != .Map || !s.safe || !s.ctrl.trusted || s.c.isolated || s.c.shielded || !client.ready(s.c) {
+        fail blocked()
+    }
+    let token = gmmap.selected_token(s.board)
+    if token.is_empty() { fail blocked() }
+    let visibility = gmmap.selected_token_visibility(s.board, s.c)
+    let approved = reviewed_scope(s.table.current.liveScope)
+    let map = gmmap.selected(s.board)
+    let scope = if approved.map == map { approved } else { presenter.LiveScope { map: map.clone() } }
+    let included = presenter.includes_token(scope, token)
+    if show && visibility != "Eligible for player view" { fail issue("access.denied") }
+    if show == included {
+        s.notice = if show { "This token is already approved for player view." }
+            else { "This token is already private from player view." }
+        return
+    }
+    if s.table.inspect is .Some(existing) && existing.source.source != gmmap.selected(s.board) { fail blocked() }
+    let candidate = selection(s, map)
+    candidate.scope = token_scope(scope, map, token, show)
+    let inspected = if s.table.inspect is .Some(existing) { existing.status.stage.clone() } else { "" }
+    present(mut s, Press { action:.Inspect(move candidate), seen:s.table.current.clone(), inspected }, mut cmds)?
+    s.notice = "Review the private player preview, then choose Show to Players to confirm."
+}
+
 priv fn cancel(mut s: State) {
     if s.closeAsked { s.closeAsked = false; return }
     if layout_composing(s) || dismiss_link(mut s) { return }
@@ -126,6 +151,7 @@ priv fn toggle_map_panel(mut s: State, panel: MapPanel) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    let confirmedDisplay = s.table.current.clone()
     command_feedback_clear(mut s)
     s.serial += 1
     s.ctx.key = "${s.session}-${s.serial}"
@@ -164,6 +190,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             palette_clear(mut s)
             cmds.focus(query_id())
         }
+        .PresentationMore => presentation_more_toggle(mut s)
+        .PresentationMoreClose => s.presentationMore.close()
+        .PresentationMoreMove(forward) => presentation_more_move(mut s, forward)
+        .PresentationMorePick(index) => presentation_more_pick(mut s, index, mut cmds)?
         .Review(direction) => review(mut s, direction)?
         .Reverse(seen) => reverse(mut s, seen)?
         .Query(change) => {
@@ -231,7 +261,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
-            if (m is .Inspect(_) || m is .OpenSelected) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
+            if (m is .Inspect(_) || m is .OpenSelected || m is .ShareToken(_)) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
+            if m is .ShareToken(show) {
+                share_selected_token(mut s, show, mut cmds)?
+                return
+            }
             if m is .Input(e) && canvas_focus(s) &&
                 e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. } &&
                 focus_bounds(s,layout_theme(s)).contains(e.x,e.y) {
@@ -268,6 +302,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 if wasSelecting && !gmauthor.selecting(s.author) { gmmap.set_selection_mode(mut s.board, false) }
                 display_plan(mut s)
             }
+            let effect = live_move_effect(mut s, move effect)
             act(mut s, .Map, move effect, mut cmds)?
         }
         .Plan(m) => {
@@ -367,4 +402,50 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             cmds.quit()
         }
     }
+    if s.table.current != confirmedDisplay { s.presentationMore.close() }
+}
+
+priv fn presentation_more_pick(mut s: State, index: u32, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    let entries = presentation_more_entries(s)
+    let ix = index.to_u64()
+    if !s.presentationMore.open || ix >= entries.len() || !entries[ix].is_selectable() { return }
+    let id = match entries[ix] {
+        ui.kit.MenuEntry.Action { id, label: _, shortcut: _, disabled: _, destructive: _ } => id
+        _ => return
+    }
+    s.presentationMore.close()
+    let t = s.table
+    match id {
+        "clear" => present(mut s, presentation_intent(t, .Blank), mut cmds)?
+        "show-window" => present(mut s, presentation_intent(t, .ShowView), mut cmds)?
+        "return" => present(mut s, presentation_intent(t, .Return), mut cmds)?
+        "check" => present(mut s, presentation_intent(t, .Check), mut cmds)?
+        "move" => present(mut s, presentation_intent(t, .Arm("move")), mut cmds)?
+        "reveal" => present(mut s, presentation_intent(t, .Arm("reveal")), mut cmds)?
+        "conceal" => present(mut s, presentation_intent(t, .Arm("conceal")), mut cmds)?
+        "preview" => present(mut s, presentation_inspect_intent(t, selection(s, selected(s))), mut cmds)?
+        "portrait" => {
+            let choice = selection(s, selected(s))
+            let photo = choice
+            photo.portrait = "image"
+            present(mut s, presentation_inspect_intent(t, move photo), mut cmds)?
+        }
+        "trace" => {
+            let id = selected(s)
+            let scene = "scene:${id[4..id.len()]}"
+            present(mut s, presentation_intent(t, .Stage(scene)), mut cmds)?
+        }
+        "stage" => present(mut s, presentation_intent(t, .Stage(selected(s))), mut cmds)?
+        "inspect-next" => navigate(mut s, .Table)
+        "cancel" => present(mut s, presentation_intent(t, .CancelLive), mut cmds)?
+        _ => {}
+    }
+}
+
+priv fn presentation_intent(t: Table, move action: Action) -> Press {
+    Press { action: move action, seen: t.current.clone() }
+}
+
+priv fn presentation_inspect_intent(t: Table, move candidate: presenter.Stage) -> Press {
+    Press { action: .Inspect(move candidate), seen: t.current.clone() }
 }
