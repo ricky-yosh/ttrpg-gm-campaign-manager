@@ -41,3 +41,22 @@ test "landform insertion order cannot bury water beneath a terrain material" {
     assert one == two && one[0].sprite == 65 && one[1].sprite == 70
     assert one[0].x == 0 && one[0].y == 0 && one[0].width == 65
 }
+
+test "private mountains leave public trees intact and public peaks omit editor identifiers" {
+    let cache = town()
+    let grove = r#"{"forest":{"id":"grove","seed":12,"density":100,"visible":true,"points":[{"x":1,"y":1},{"x":158,"y":1},{"x":158,"y":88},{"x":1,"y":88}]}}"#
+    install(mut cache, changes(request("0", grove)?, cache)?, "1")?
+    let original = public_parts(cache, "map:m")?.parts
+    assert original.any { p => p.kind == "tree" }
+    let ridge = r#"{"landform":{"id":"secret","material":"snow","relief":"mountain","seed":918,"density":100,"elevation":7,"points":[{"x":0,"y":0},{"x":159,"y":0},{"x":159,"y":89},{"x":0,"y":89}]}}"#
+    install(mut cache, changes(request("1", ridge)?, cache)?, "2")?
+    assert gm_parts(cache, "map:m")?.any { p => p.kind == "peak" && p.owner == "secret" }
+    assert public_parts(cache, "map:m")?.parts == original
+    let form = scene_for(cache, "map:m")?.landforms.get("secret")?
+    form.visible = true
+    let publish = request("2", "{\"landform\":${std.json.encode(form)}}")?
+    install(mut cache, changes(publish, cache)?, "3")?
+    let visible = public_parts(cache, "map:m")?.parts
+    assert visible.any { p => p.kind == "peak" }
+    for part in visible { assert part.owner.is_empty() && part.slot.is_empty() }
+}

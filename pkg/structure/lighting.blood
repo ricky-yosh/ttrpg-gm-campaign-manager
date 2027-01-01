@@ -46,7 +46,7 @@ priv fn draw_lighting(mut parts: Vec<Part>, scene: Scene, dim: Dimensions, publi
         })
     }
     if scene.sun is .Some(sun) && (!publicOnly || sun.visible) {
-        parts.push(Part { kind: "sun", x: 0, y: 0, width: dim.width, height: dim.height, color: "ffffff", sun: sun.clone() })
+        parts.push(Part { kind: "sun", x: 0, y: 0, width: dim.width, height: dim.height, color: "ffffff", sun })
     }
     for glow in glows { parts.push(glow.clone()) }
 }
