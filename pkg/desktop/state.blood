@@ -384,6 +384,13 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             navigate(mut s, .Records)
         }
         .ShowMap(id) => show_map(mut s, port, id)?
+        .PlaceToken { map, x, y } => {
+            if port != .Map || s.tab != .Map || map != gmmap.selected(s.board) || !s.ctrl.trusted || !s.safe {
+                fail issue("access.denied")
+            }
+            gmforms.place_token(mut s.forms, mut s.c, map, x, y)?
+            navigate(mut s, .Records)
+        }
         .Back => back(mut s, mut cmds)
         .Copy(text) => {
             if port != .Activity || !settings_active(s) { fail issue("access.denied") }

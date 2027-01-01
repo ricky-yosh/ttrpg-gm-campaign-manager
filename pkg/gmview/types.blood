@@ -18,6 +18,7 @@ pub enum Effect {
     CreateFog(contract.Edit)
     Call { pub method: str, pub params: str, pub key: str = "" }
     ShowMap(str)
+    PlaceToken { pub map: str, pub x: u64, pub y: u64 }
     Select(str)
     Back
     Copy(str)

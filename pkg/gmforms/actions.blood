@@ -1,5 +1,36 @@
 namespace gmforms;
 
+priv fn finish_placement(mut s: State, mut c: client.State, npc: str, createdNpc: bool) fails { contract.Problem } {
+    let .Some(place) = s.placement.take() else { fail invalid() }
+    if !npc.starts_with("npc:") || !client.ready(c) { fail invalid() }
+    if !createdNpc {
+        let .Some(committed) = c.cache.rows.get_view(npc) else { fail invalid() }
+        if committed.body == "null" { fail invalid() }
+    }
+    if c.cache.rows.get_view(npc) is .Some(npcRow) {
+        if npcRow.body == "null" && client.draft(c, s.editor, npc).is_none() { fail invalid() }
+    } else if client.draft(c, s.editor, npc).is_none() { fail invalid() }
+    let token = fresh(c, "token")?
+    let form = load(contract.Row { id: token.clone() }, "null")?
+    form.map = place.map
+    form.target = npc.clone()
+    form.fields.insert("x", lines("${place.x}"))
+    form.fields.insert("y", lines("${place.y}"))
+    form.fields.insert("label", lines(record_name(s, c, npc)))
+    let body = encode(form)
+    client.edit_for(mut c, s.editor, token.clone(), body)?
+    s.started.insert(token.clone(), c.cache.cursor)
+    s.group.clear()
+    if createdNpc { s.group.push(npc.clone()) }
+    s.group.push(token.clone())
+    s.directory = false
+    s.directoryKind = ""
+    s.newMenu = false
+    s.picker = .None
+    select(mut s, c, if createdNpc { npc.clone() } else { token.clone() })?
+    s.saved = .None
+}
+
 priv fn discard(mut s: State, mut c: client.State, id: str) fails { contract.Problem } {
     client.discard_for(mut c, s.editor, id)?
     forget(mut s, id)
@@ -88,8 +119,18 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .CancelLink => { let _ = dismiss_preview(mut s); return .None }
-        .Open(record) => { select(mut s, c, record)?; s.saved = .None; return .None }
-        .Directory => { s.directory = !s.directory; return .None }
+        .Open(record) => {
+            if s.placement.is_some() { finish_placement(mut s, mut c, record, false)? }
+            else { select(mut s, c, record)?; s.saved = .None }
+            return .None
+        }
+        .Directory => {
+            if s.placement.take().is_some() {
+                browse(mut s)
+                s.form = Form {}
+            } else { s.directory = !s.directory }
+            return .None
+        }
         .DirectoryKind(k) => {
             if k != "" && k != "npc" && k != "note" { fail invalid() }
             s.directoryKind = k
@@ -125,6 +166,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .New(k) => {
+            let placingToken = s.placement.is_some() && k == "npc"
             let next = fresh(c, k)?
             let form = load(contract.Row { id: next.clone() }, "null")?
             client.edit_for(mut c, s.editor, next, encode(form))?
@@ -133,7 +175,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             select(mut s, c, next)?
             s.search = search
             s.saved = .None
-            if s.form.fields.contains("name") { s.focus = .Some(field_id(s, next, "name", 0)) }
+            if placingToken {
+                finish_placement(mut s, mut c, selected(s), true)?
+            }
+            if s.form.fields.contains("name") { s.focus = .Some(field_id(s, selected(s), "name", 0)) }
             else if marker(s.form) { s.focus = .Some(field_id(s, next, "label", 0)) }
             return .None
         }
