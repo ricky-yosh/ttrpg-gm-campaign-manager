@@ -114,8 +114,15 @@ test "unavailable GM access explains recovery and keeps an empty private campaig
     assert a.c.drafts.is_empty() && a.c.cache.cursor == 2 && !a.sent
 }
 
-test "empty scoped directories keep one in-context creation action" {
-    for recordKind in ["npc", "note"] {
+test "empty scoped directories explain each record type and keep creation in context" {
+    for (recordKind, title, description, create) in [
+        ("session", "Sessions", "Sessions organize each game night", "New session"),
+        ("faction", "Factions", "Factions track the groups", "New faction"),
+        ("location", "Locations", "Locations keep important places", "New location"),
+        ("encounter", "Encounters", "Encounters help prepare", "New encounter"),
+        ("npc", "NPCs", "NPCs keep track", "New NPC"),
+        ("note", "Notes", "Private notes keep campaign details", "New note"),
+    ] {
         let a = fixture()?
         a.c.cache.rows.clear()
         a.c.cache.cursor = 2
@@ -128,17 +135,34 @@ test "empty scoped directories keep one in-context creation action" {
         let browser = records_root().child("browser")
         let index = browser.child("index")
         let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        assert scene.a11y.speak(browser.child("heading").child("title")).contains(title)
         assert scene.rect_of(browser.child("heading").child("new")).is_none()
         let action = index.child("empty-new")
         assert scene.control(action).is_some()
         assert_action_bounds(scene, action, 288.0, 640.0)?
-        assert scene.a11y.speak(action).contains(if recordKind == "npc" { "New NPC" } else { "New note" })
+        assert scene.a11y.speak(index.child("empty")).contains(description)
+        assert scene.a11y.speak(action).contains(create)
         scene.input_with(mut a, .Focus(action), scene_draw, scene_update)
         scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
-        let expected = if recordKind == "npc" { "npc:gm1" } else { "note:gm1" }
+        let expected = "$recordKind:gm1"
         assert selected(a.s) == expected && a.c.drafts.contains(expected)
         assert a.c.cache.cursor == 2 && !a.sent
     }
+}
+
+test "All records keeps the complete index and identifies its scope" {
+    let a = fixture()?
+    let scene = ui.Scene.open<Msg>(768, 360.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 360.0, 640.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    assert scene.a11y.speak(browser.child("heading").child("title")).contains("All records")
+    assert scene.control(index.child("npc:ash").child("action")).is_some()
+    assert scene.control(index.child("session:s").child("action")).is_some()
 }
 
 test "Records do not show a campaign-empty state before sync is ready" {
@@ -287,7 +311,7 @@ test "Sea Glass Records filters named rows and keeps one accessible selection ac
     let row = index.child("npc:ash")
     let ash = row.child("action")
     let filter = browser.child("filter")
-    assert scene.a11y.speak(title).contains("Records") && scene.a11y.speak(browser.child("footer").child("count")).contains("4 records")
+    assert scene.a11y.speak(title).contains("All records") && scene.a11y.speak(browser.child("footer").child("count")).contains("4 records")
     assert scene.rect_of(browser.child("find")).is_none() && scene.a11y.speak(filter).contains("Find by name or ID")
     let .Some(node) = scene.a11y.node(ash) else { fail invalid() }
     assert node.role is .Button && node.label_len > 0 && (node.flags & ui.SELECTED) != 0
@@ -369,12 +393,15 @@ test "Sea Glass notes keep the field still on first edit and links readable in a
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     let record = records_root().child("session:s")
     let body = record.child("body")
-    let notes = body.child("text")
+    let mode = record.child("identity").child("tools").child("mode")
+    scene.input_with(mut a, .Activate(mode), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let notes = body.child("page").child("prose").child("text")
     let field = notes.child("line/0")
     let .Some(origin) = scene.rect_of(field) else { fail invalid() }
     let .Some(area) = scene.rect_of(body) else { fail invalid() }
-    let .Some(i) = scene.slab.shown.find(notes) else { fail invalid() }
-    assert scene.slab.shown.style[i].bg == gmstyle.appearance(t, .Inset).bg
+    let .Some(i) = scene.slab.shown.find(field) else { fail invalid() }
+    assert scene.slab.shown.style[i].bg == gmstyle.appearance(gmstyle.page_theme(t, 416.0, 770.0), .Panel).bg
     assert origin.y >= area.y && origin.y + origin.h <= area.y + area.h
     scene.input_with(mut a, .Focus(field), scene_draw, scene_update)
     scene.input_with(mut a, .Commit { text: "Ferry", composed: false }, scene_draw, scene_update)
@@ -384,7 +411,7 @@ test "Sea Glass notes keep the field still on first edit and links readable in a
     assert scene.focused() == field && scene.rect_of(body) == .Some(area) && scene.rect_of(field) == .Some(origin)
     assert scene.scroll_of(body) == 0.0
     let draft = a.c.drafts.clone()
-    scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
+    scene.input_with(mut a, .Activate(mode), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     let page = body.child("page")
     let note = page.child("prose").child("notes")
@@ -400,6 +427,7 @@ test "Sea Glass notes keep the field still on first edit and links readable in a
 test "Sea Glass note breaks share a writing surface and retain keyboard and pointer joins" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     local(mut a, type_text("text", "Mara\n left\n at dawn."))?
     let scene = ui.Scene.open<Msg>(768, 420.0, 710.0)
     defer scene.close()
@@ -408,14 +436,14 @@ test "Sea Glass note breaks share a writing surface and retain keyboard and poin
     let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
     configure(mut a.s, t, 420.0, 710.0)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
-    let notes = records_root().child("session:s").child("body").child("text")
+    let notes = records_root().child("session:s").child("body").child("page").child("prose").child("text")
     let first = notes.child("line/0")
     let line = notes.child("line/1")
     let join = notes.child("join/1").child("action")
     let .Some(a0) = scene.rect_of(first) else { fail invalid() }
     let .Some(a1) = scene.rect_of(line) else { fail invalid() }
     let .Some(button) = scene.rect_of(join) else { fail invalid() }
-    assert a0.x == a1.x && a1.y >= a0.bottom() && a1.y - a0.bottom() <= 4.0
+    assert a0.x == a1.x && a1.y >= a0.bottom() && a1.y - a0.bottom() <= gmstyle.space(.Group)
     assert button.x >= a1.x + a1.w && button.y == a1.y && button.h >= 24.0
     let .Some(index) = scene.slab.shown.find(line) else { fail invalid() }
     assert scene.slab.shown.style[index].border_w == 0.0
@@ -451,6 +479,7 @@ priv fn visible_switch(scene: ui.Scene<Msg>, status: ui.Id) fails { contract.Pro
 test "Sea Glass group switch fits beside draft actions at large text and retains keyboard focus when reflowing" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     local(mut a, type_text("text", "Cross the river"))?
     let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true })
     let scene = ui.Scene.open<Msg>(768, 850.0, 285.0)
@@ -541,6 +570,7 @@ test "Sea Glass compares a short NPC conflict without scrolling past the decisio
 test "J2-U.7 a narrow pane retains the field, selection, IME composition and draft through resize" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     let screen = ui.Scene.open<Msg>(512, 820.0, 560.0)
     defer screen.close()
     let host = ui.FakeShell {}
@@ -548,10 +578,10 @@ test "J2-U.7 a narrow pane retains the field, selection, IME composition and dra
     let large = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true })
     let root = records_root()
     let record = root.child("session:s")
-    let text = record.child("body").child("text").child("line/0")
+    let text = record.child("body").child("page").child("prose").child("text").child("line/0")
     configure(mut a.s, regular, 820.0, 560.0)
     let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
-    assert screen.rect_of(root.child("browser")).is_some()
+    assert screen.rect_of(root.child("browser")).is_none()
     screen.input_with(mut a, .Focus(text), scene_draw, scene_update)
     screen.input_with(mut a, .Commit { text: "AC", composed: false }, scene_draw, scene_update)
     screen.input_with(mut a, .Key { key: .Left }, scene_draw, scene_update)
@@ -561,7 +591,7 @@ test "J2-U.7 a narrow pane retains the field, selection, IME composition and dra
     let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert screen.focused() == text && value(a.s.form, "text") == "AC"
     assert screen.rect_of(root.child("browser")).is_none()
-    assert screen.rect_of(record.child("identity").child("directory")).is_some()
+    assert screen.rect_of(record.child("identity").child("tools").child("directory")).is_some()
     let .Some(rect) = screen.rect_of(text) else { fail invalid() }
     assert rect.w > 200.0 && rect.x >= 0.0 && rect.x + rect.w <= 320.0
     screen.input_with(mut a, .Commit { text: "雪", composed: true }, scene_draw, scene_update)
@@ -569,7 +599,7 @@ test "J2-U.7 a narrow pane retains the field, selection, IME composition and dra
     configure(mut a.s, regular, 820.0, 560.0)
     screen.input_with(mut a, .Resize { width: 820.0, height: 560.0 }, scene_draw, scene_update)
     let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
-    assert screen.focused() == text && screen.rect_of(root.child("browser")).is_some()
+    assert screen.focused() == text && screen.rect_of(root.child("browser")).is_none()
     screen.input_with(mut a, .Commit { text: "B", composed: false }, scene_draw, scene_update)
     assert value(a.s.form, "text") == "A雪BC" && !a.sent && a.c.cache.cursor == 1
 }
@@ -620,6 +650,7 @@ test "Records explains disabled save and blocks activation, shortcut and direct 
 test "J2-U.7 the compact filter keeps typing through a resize and can return to the draft" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     local(mut a, type_text("text", "A parked draft"))?
     let screen = ui.Scene.open<Msg>(512, 800.0, 560.0)
     defer screen.close()
@@ -627,6 +658,7 @@ test "J2-U.7 the compact filter keeps typing through a resize and can return to 
     let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
     let browser = records_root().child("browser")
     let filter = browser.child("filter")
+    local(mut a, .Directory)?
     configure(mut a.s, t, 800.0, 560.0)
     let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     screen.input_with(mut a, .Focus(filter), scene_draw, scene_update)
@@ -836,6 +868,7 @@ test "Sea Glass Map note list keeps local names, group state and raw IDs on the 
 test "J2-U.7 resizing Map notes preserves the private selection and input route" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     let scene = ui.Scene.open<Msg>(512, 520.0, 520.0)
     defer scene.close()
     let host = ui.FakeShell {}
@@ -857,14 +890,15 @@ test "J2-U.7 resizing Map notes preserves the private selection and input route"
 test "J2-U.7 a session beside Map owns the available reading width and can return to its draft from Records" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
     let scene = ui.Scene.open<Msg>(768, 570.0, 870.0)
     defer scene.close()
     let host = ui.FakeShell {}
     let record = records_root().child("session:s")
     let browser = records_root().child("browser")
-    let back = record.child("identity").child("directory")
-    let field = record.child("body").child("text").child("line/0")
+    let back = record.child("identity").child("tools").child("directory")
+    let field = record.child("body").child("page").child("prose").child("text").child("line/0")
     configure(mut a.s, t, 570.0, 870.0)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.rect_of(browser).is_none() && scene.a11y.speak(back).contains("Back to Records")
@@ -888,20 +922,21 @@ test "J2-U.7 reflow keeps the composing filter or note even before a first chara
     for filter in [true, false] {
         let a = fixture()?
         local(mut a, .Open("session:s"))?
+        local(mut a, .Document)?
         local(mut a, type_text("text", "Ready"))?
         let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
         let scene = ui.Scene.open<Msg>(768, 820.0, 700.0)
         defer scene.close()
         let host = ui.FakeShell {}
         let find = records_root().child("browser").child("filter")
-        let note = records_root().child("session:s").child("body").child("text").child("line/0")
+        let note = records_root().child("session:s").child("body").child("page").child("prose").child("text").child("line/0")
+        if filter { local(mut a, .Directory)? }
         let target = if filter { find } else { note }
         let other = if filter { note } else { find }
         configure(mut a.s, t, 820.0, 700.0)
         let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
         if !filter {
-            scene.input_with(mut a, .Focus(find), scene_draw, scene_update)
-            scene.input_with(mut a, .Commit { text: "Inn", composed: false }, scene_draw, scene_update)
+            local(mut a, .Filter(ui.FieldChange { operation: .Paste, selection: ui.doc.Selection {}, text: "Inn" }))?
         }
         scene.input_with(mut a, .Focus(target), scene_draw, scene_update)
         scene.input_with(mut a, .Preedit { text: "はる", cursor_start: 3, cursor_end: 6 }, scene_draw, scene_update)
@@ -961,6 +996,7 @@ test "J2-U.7 a linked NPC keeps its saved portrait, Back and an editable line in
     local(mut a, .Open("session:s"))?
     let start = origin(a.s, a.c, context())
     local(mut a, .Open("npc:ash"))?
+    local(mut a, .Document)?
     a.s.inspect.back = .Some(start)
     local(mut a, type_text("text", "Carry this draft"))?
     let .Thumbnail(requested) = media(mut a.s, a.c, context()) else { fail invalid() }
@@ -1012,6 +1048,7 @@ test "Activity beside dirty session notes shows both rows of conflict actions wi
     for scale in sizes {
         let a = fixture()?
         local(mut a, .Open("session:s"))?
+        local(mut a, .Document)?
         let scene = ui.Scene.open<Msg>(768, 390.0, 582.0)
         defer scene.close()
         scene.prefer(.Instant)
@@ -1021,7 +1058,7 @@ test "Activity beside dirty session notes shows both rows of conflict actions wi
         let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
         let record = records_root().child("session:s")
         let status = record.child("status")
-        let field = record.child("body").child("text").child("line/0")
+        let field = record.child("body").child("page").child("prose").child("text").child("line/0")
         let .Some(origin) = scene.rect_of(field) else { fail invalid() }
         scene.input_with(mut a, .Focus(field), scene_draw, scene_update)
         scene.input_with(mut a, .Commit { text: "Unsent", composed: false }, scene_draw, scene_update)
@@ -1052,6 +1089,7 @@ test "J1-G.2 linked Save failure and incoming conflict keep the narrow actions a
         local(mut a, type_text("name", "Brass key"))?
         let item = selected(a.s)
         local(mut a, .Open("session:s"))?
+        local(mut a, .Document)?
         local(mut a, type_text("text", "Use the key at dusk."))?
         pick(mut a, .Link, item)?
         local(mut a, .Include)?
@@ -1062,7 +1100,7 @@ test "J1-G.2 linked Save failure and incoming conflict keep the narrow actions a
         configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { scale, reduced: true }), 390.0, 582.0)
         let record = records_root().child("session:s")
         let status = record.child("status")
-        let field = record.child("body").child("text").child("line/0")
+        let field = record.child("body").child("page").child("prose").child("text").child("line/0")
         let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
         let .Some(origin) = scene.rect_of(field) else { fail invalid() }
         let draft = a.c.drafts.clone()
@@ -1089,12 +1127,14 @@ test "J1-G.2 linked Save failure and incoming conflict keep the narrow actions a
 test "J1-G.2 a long linked failure can scroll to every action while the field stays focused" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
+    local(mut a, .Document)?
     local(mut a, type_text("text", "Keep the notes."))?
     for i in 0..12 {
         local(mut a, .New("item"))?
         local(mut a, type_text("name", "Key $i"))?
         let id = selected(a.s)
         local(mut a, .Open("session:s"))?
+        local(mut a, .Document)?
         pick(mut a, .Link, id)?
     }
     local(mut a, .Include)?
@@ -1106,7 +1146,7 @@ test "J1-G.2 a long linked failure can scroll to every action while the field st
     configure(mut a.s, theme, 390.0, 582.0)
     let record = records_root().child("session:s")
     let status = record.child("status")
-    let field = record.child("body").child("text").child("line/0")
+    let field = record.child("body").child("page").child("prose").child("text").child("line/0")
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     scene.input_with(mut a, .Focus(field), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)

@@ -60,6 +60,9 @@ test "#97 location and faction banners use the private import and explicit revie
         let approved = command(mut a, .Save)?
         let record = decode<model.Prep>(approved.rows[0].body)?
         assert record.publicPortrait == digest && model.portrait_eligibility(a.c.cache.rows, approved)?
+        let comparison = version_rows(id, approved.rows[0].body)
+        assert comparison.values.get("portrait")? == "Banner · $digest"
+        assert comparison.values.get("eligibility")? == "Eligible for review · true"
     }
 }
 
