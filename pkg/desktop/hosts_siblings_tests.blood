@@ -14,6 +14,10 @@ priv fn edit_and_search(mut s: State, mut runner: ui.app.Runner<u64, Msg>, origi
     defer runner.restore_slot(index, move w)
     let field = mara_body(origin.editor).child("text").child("line/0")
     let host = ui.FakeShell {}
+    let mode = mara_body(origin.editor).child("mode")
+    assert w.session.scene.control(mode).is_some()
+    w.session.scene.input_with(mut s, .Activate(mode), { state, mut v => draw(id, state, mut v) }, command_input)
+    let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, { state, mut v => draw(id, state, mut v) })
     assert w.session.scene.control(field).is_some()
     w.session.scene.input_with(mut s, .Focus(field), { state, mut v => draw(id, state, mut v) },
         command_input)

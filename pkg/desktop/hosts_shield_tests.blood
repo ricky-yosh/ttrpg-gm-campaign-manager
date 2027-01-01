@@ -104,6 +104,10 @@ test "J2-U.6 a protected scene cannot consume marked input queued for a returned
         let .Some(at) = runner.find_slot(owner.host) else { fail mismatch() }
         let slot = runner.take_slot(at)
         let .Some(w) = move slot else { fail mismatch() }
+        let mode = mara_body(owner.editor).child("mode")
+        w.session.scene.input_with(mut s, .Activate(mode), replay_side, command_input)
+        let host = ui.FakeShell {}
+        let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, replay_side)
         w.session.scene.input_with(mut s, .Focus(field), replay_side, command_input)
         w.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, replay_side, command_input)
         w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)

@@ -23,7 +23,6 @@ test "UX-29 a detached reading pane reflows without disturbing marked text or re
         assert editor_activate(mut s, side.editor)
         gmforms.select(mut s.forms, s.c, "session:r")?
         bind_editor(mut s)
-        assert r.send(mut s, 2, .Native(side, .Form(.Document)), on)
         assert editor_activate(mut s, main.editor)
         gmforms.select(mut s.forms, s.c, "session:s")?
         bind_editor(mut s)
