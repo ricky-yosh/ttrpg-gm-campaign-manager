@@ -11,7 +11,8 @@ priv fn measure_guidance(s: State) -> str {
         .Cone => "60° cone"
     }
     if s.measurePersistent {
-        "Drag to place a $shape. Drag a placed shape to move it or its endpoint to resize. Arrows move; +/- resize; [ ] rotate; X deletes; Z undoes. $scale"
+        if s.selectedTemplate == 0 { "Drag to place a $shape. $scale" }
+        else { "Drag the outline to move or the handle to resize. Use [ and ] to rotate." }
     } else { "Drag to measure a $shape. Escape clears the temporary ruler. $scale" }
 }
 
@@ -225,6 +226,43 @@ priv fn measure_controls<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) 
             gmstyle.action(mut v, s.theme, label, label, gmstyle.Control { role: .Tab, selected: s.measurePersistent && s.measure.kind == kind }, send(.Shape(kind)))
         }
     }
+    if s.measurePersistent && !s.measure.active && (s.selectedTemplate != 0 || !s.templateUndo.is_empty()) {
+        v.row("template_actions", box) { mut v =>
+            if s.selectedTemplate != 0 {
+                gmstyle.action(mut v, s.theme, "remove", "Delete", gmstyle.Control {
+                    w: .Fill, role: .Danger, name: "Delete selected template",
+                }, send(.TemplateRemove(template_key(s.selectedTemplate))))
+            }
+            gmstyle.action(mut v, s.theme, "undo", "Undo", gmstyle.Control {
+                w: .Fill, disabled: s.templateUndo.is_empty(), name: "Undo template edit",
+            }, send(.TemplateUndo))
+        }
+    }
+}
+
+priv fn drag_template(mut s: State, p: maps.Sample) -> bool {
+    let .Some(original) = s.templateDragOriginal else { return false }
+    let .Some(at) = s.templateDragStart else { return false }
+    let .Some(i) = selected_template_index(s) else { return false }
+    let next = original
+    if s.templateDragHandle {
+        next.end = p
+    } else {
+        let dx = p.x - at.x
+        let dy = p.y - at.y
+        next.start = maps.Sample { x: original.start.x + dx, y: original.start.y + dy }
+        next.end = maps.Sample { x: original.end.x + dx, y: original.end.y + dy }
+    }
+    if !inside(s.board.map, next.start) || !inside(s.board.map, next.end) || measure_length(next.start, next.end) == 0.0 { return true }
+    if !s.templateUndoSaved {
+        if p.x == at.x && p.y == at.y { return true }
+        save_template_undo(mut s)
+        s.templateUndoSaved = true
+    }
+    next.shared = s.templates[i].shared
+    s.templates[i] = next
+    true
+
 }
 
 priv fn measure_input(mut s: State, e: ui.InputEvent) {
@@ -251,36 +289,10 @@ priv fn measure_input(mut s: State, e: ui.InputEvent) {
             }
         }
         .Move if s.measure.active && inside_map => {
-            if s.measurePersistent && s.templateDragOriginal is .Some(original) && s.templateDragStart is .Some(at) {
-                for i in 0..s.templates.len() {
-                    if s.templates[i].id == original.id {
-                        if (p.x != at.x || p.y != at.y) && !s.templateUndoSaved { save_template_undo(mut s); s.templateUndoSaved = true }
-                        if s.templateDragHandle {
-                            s.templates[i].end = p
-                        } else {
-                            let dx = p.x - at.x
-                            let dy = p.y - at.y
-                            s.templates[i].start = maps.Sample { x: original.start.x + dx, y: original.start.y + dy }
-                            s.templates[i].end = maps.Sample { x: original.end.x + dx, y: original.end.y + dy }
-                        }
-                    }
-                }
-            } else { s.measure.end = .Some(p) }
+            if !drag_template(mut s, p) { s.measure.end = .Some(p) }
         }
         .Up { button: .Left } if s.measure.active && inside_canvas && inside_map => {
-            if s.measurePersistent && s.templateDragOriginal is .Some(original) && s.templateDragStart is .Some(at) {
-                for i in 0..s.templates.len() {
-                    if s.templates[i].id == original.id {
-                        if (p.x != at.x || p.y != at.y) && !s.templateUndoSaved { save_template_undo(mut s); s.templateUndoSaved = true }
-                        if s.templateDragHandle { s.templates[i].end = p }
-                        else {
-                            let dx = p.x - at.x
-                            let dy = p.y - at.y
-                            s.templates[i].start = maps.Sample { x: original.start.x + dx, y: original.start.y + dy }
-                            s.templates[i].end = maps.Sample { x: original.end.x + dx, y: original.end.y + dy }
-                        }
-                    }
-                }
+            if drag_template(mut s, p) {
                 s.templateDragStart = .None
                 s.templateDragOriginal = .None
                 s.templateDragHandle = false

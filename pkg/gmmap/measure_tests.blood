@@ -52,6 +52,7 @@ test "placed templates move resize rotate share and undo without campaign edits"
     let s = open()
     s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260, gridSize: 5 }
     s.measure = MeasureState { kind: .Cone }
+    s.measurePersistent = true
     measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 80.0, 80.0))
     measure_input(mut s, measure_event(.Move, 120.0, 80.0))
     measure_input(mut s, measure_event(.Up { button: .Left }, 120.0, 80.0))

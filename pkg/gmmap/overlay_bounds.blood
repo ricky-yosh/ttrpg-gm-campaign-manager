@@ -93,6 +93,7 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let left = if zoom.w > 0.0 && zoom.y == pad { zoom.right() + pad } else { pad }
     let width = std.f32.min(352.0 * scale, s.width - pad - left)
     let height: f32 = if width < 224.0 * scale { 112.0 }
+        else if s.tool == .Measure && s.measurePersistent && (s.selectedTemplate != 0 || !s.templateUndo.is_empty()) { 144.0 }
         else if contextual(s, c) && s.tool == .Move && s.marker.starts_with("token:") {
             (2.0 * s.theme.control + 4.0 * s.theme.gap) / scale + 4.0
         }
