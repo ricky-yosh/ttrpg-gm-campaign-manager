@@ -104,14 +104,14 @@ priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State
         fogWidth: BELLWATER_WIDTH / 16, fogHeight: BELLWATER_HEIGHT / 16,
     }
     let session = model.Prep {
-        name: "The Bell Below", text: "At dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nMeet Mara Vale and learn the first half of the verse. On Bellwater Ford, place Lyra Reed beside Mara. Will they risk the bridge or wade across with Lyra’s rope?\n\nReveal the far bank. Two drowned sentinels bar the path. Answer their call with Mara’s verse to pass, or open The Bell’s Watchers to play out the confrontation.\n\nDouble-click the Tollhouse pin on the east porch. Ask Orin for the rest of the verse, solve Bellwater Lock in Puzzles, then light the lanterns before the river takes the ford.",
-        links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER, "session:missing-ferryman", "session:beneath-tollhouse"],
+        name: "The Bell Below", text: "Start at the Copper Kettle in Bellwater Valley or go straight to Bellwater Ford.\n\nAt dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nMeet Mara Vale and learn the first half of the verse. On Bellwater Ford, place Lyra Reed beside Mara. Will they risk the bridge or wade across with Lyra’s rope?\n\nReveal the far bank. Two drowned sentinels bar the path. Answer their call with Mara’s verse to pass, or open The Bell’s Watchers to play out the confrontation.\n\nDouble-click the Tollhouse pin on the east porch. Ask Orin for the rest of the verse, solve Bellwater Lock in Puzzles, then light the lanterns before the river takes the ford.",
+        links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER, "session:missing-ferryman", "session:beneath-tollhouse", VALLEY_MAP],
         journal: "Opening log — Dusk. The bell rang once beneath the ford. The river reversed around the old milestones, and Mara found the ferry rope cut clean through. Orin has not answered the lantern signal. The party is at the west bank with the road already under water.",
     }
     let note = model.Note {
         session: DEMO_SESSION,
         text: "Mara can move 30 ft this turn. Measure six squares east from her starting point. With Lyra’s rope she reaches dry ground. Without it, the current carries her one square north.\n\nThe sentinels strike on alternating beats. Can a 10 ft radius catch both? Aim a cone from the bridge to drive them back. Keep the old keeper secret until someone asks who is ringing the bell.\n\nMara is looking for her brother. Orin wants to end the rite without sending another keeper below. The Drowned Watch defend their vow, not treasure. Let their reactions reflect whether the party honors the dead, repeats the keeper’s verse, or forces the lock. Ask who is carrying the ferry ledger before the party descends.",
-        links: [DEMO_NPC_MARA, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "session:missing-ferryman", "session:beneath-tollhouse"],
+        links: [DEMO_NPC_MARA, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "session:missing-ferryman", "session:beneath-tollhouse", VALLEY_MAP],
     }
     let mara_token = maps.Token {
         map: DEMO_MAP, x: 304, y: 272, target: DEMO_NPC_MARA, label: "Mara", hidden: true,
@@ -147,11 +147,15 @@ priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State
     puts.append_cloned(bellwater_cast(art))
     puts.append_cloned(tollhouse_records(art.tollhouse)?)
     puts.append_cloned(bellwater_story_records(art))
+    let valley = valley_land()
+    let _ = valley_town(mut valley)?
+    puts.append_cloned(valley_records(valley)?)
     let expected = model.guards(puts, Map.new())?
     let request = contract.Edit {
         campaign: campaign.clone(), epoch: epoch.clone(), key: "demo-initial-content", actor: "human", expected, rows: puts,
     }
     let edit = model.edit(std.json.encode(request), Map.new())?
+    edit.rows.append_cloned(structure.initial_scene(valley, VALLEY_WIDTH, VALLEY_HEIGHT)?)
     let writes = edit.rows.clone()
     writes.append_cloned(model.collections(Map.new(), edit)?)
     let state = storage.State { format: 2, campaign: campaign.clone(), epoch: epoch.clone(), baseline: 1, head: 1, cutoff: 1 }

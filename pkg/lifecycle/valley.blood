@@ -1,0 +1,59 @@
+namespace lifecycle
+
+priv fn valley_pin(id: str, label: str, target: str, x: u64, y: u64) -> contract.Put {
+    let pin = maps.Pin { map: VALLEY_MAP, label: label.clone(), target: target.clone(), x, y }
+    demo_row("pin:$id", std.json.encode(pin))
+}
+
+priv fn valley_records(scene: structure.Scene) -> Vec<contract.Put> fails { contract.Problem } {
+    let lantern = scene.lights.get("inn-lantern") ?? fail corrupt()
+    let map = maps.MapRecord {
+        name: "Bellwater Valley", width: VALLEY_WIDTH, height: VALLEY_HEIGHT,
+        gridSize: 64, distancePerGrid: 100.0, distanceUnit: "ft",
+        fogWidth: VALLEY_WIDTH / 16, fogHeight: VALLEY_HEIGHT / 16,
+    }
+    let explored: Vec<Vec<u64>> = []
+    for row in 0..map.fogHeight { explored.push([row, 0, map.fogWidth]) }
+    let inn = model.Prep {
+        name: "The Copper Kettle",
+        text: "Mara has set a fifth place for her missing brother. At the next table, two farmers argue over who should cut the mill dam before the spring market floods. Give them a better plan or they leave with axes at sundown.",
+        links: [VALLEY_MAP, DEMO_NPC_MARA, "location:spring-market", "session:missing-ferryman"],
+    }
+    let market = model.Prep {
+        name: "Spring Market",
+        text: "The western farms have sent their first wagons. Water is seeping up between the stalls. A seller offers a sack of salt for help moving her stock. Under the last sack lies the ferryman’s brass chapel key.",
+        links: [VALLEY_MAP, "location:copper-kettle", "location:ruined-chapel", "location:ferry-landing"],
+    }
+    let landing = model.Prep {
+        name: "Ferry Landing",
+        text: "The ferryman lived above the net shed. His boots are gone, but a wet chart on the table shows a path through the reeds to the ford. Lyra knows where the mud will hold a wagon.",
+        links: [VALLEY_MAP, "session:missing-ferryman", "location:bellwater-ford", DEMO_MAP],
+    }
+    let chapel = model.Prep {
+        name: "Ruined Chapel",
+        text: "In the eastern wood a locked iron coffer sits beneath the broken roof. The market key opens it. Inside, the first covenant promises the watch can be shared. Will the Fordkeepers take turns, or leave one keeper below?",
+        links: [VALLEY_MAP, "location:spring-market", "faction:fordkeepers", "location:submerged-shrine", "session:beneath-tollhouse"],
+    }
+    let falls = model.Prep {
+        name: "The Backward Falls",
+        text: "At the first toll, water climbs the northern ridge. At the second, the river will take the bridge. From here the party can signal Orin with a lantern or race downstream to warn the market.",
+        links: [VALLEY_MAP, DEMO_NPC_ORIN, "location:spring-market", DEMO_SESSION],
+    }
+    let returnPin = maps.Pin { map: DEMO_MAP, label: "Bellwater Valley", target: VALLEY_MAP, x: 80, y: 240 }
+    [
+        demo_row(VALLEY_MAP, std.json.encode(map)),
+        demo_row("fog:bellwater-valley", std.json.encode(maps.bounds(map, VALLEY_MAP, explored)?)),
+        demo_row("location:copper-kettle", std.json.encode(inn)),
+        demo_row("location:spring-market", std.json.encode(market)),
+        demo_row("location:ferry-landing", std.json.encode(landing)),
+        demo_row("location:ruined-chapel", std.json.encode(chapel)),
+        demo_row("location:backward-falls", std.json.encode(falls)),
+        valley_pin("copper-kettle", inn.name, "location:copper-kettle", lantern.x, lantern.y),
+        valley_pin("spring-market", market.name, "location:spring-market", 290, 240),
+        valley_pin("ferry-landing", landing.name, "location:ferry-landing", 610, 500),
+        valley_pin("ruined-chapel", chapel.name, "location:ruined-chapel", 851, 163),
+        valley_pin("backward-falls", falls.name, "location:backward-falls", 680, 149),
+        valley_pin("ford-crossing", "Bellwater Ford", DEMO_MAP, 681, 340),
+        demo_row("pin:bellwater-valley", std.json.encode(returnPin)),
+    ]
+}

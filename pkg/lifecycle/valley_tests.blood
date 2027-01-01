@@ -1,0 +1,50 @@
+namespace lifecycle
+
+test "Bellwater Valley can be privately redesigned and reviewed from its installed scene" {
+    let state = demo_state("demo", "epoch", DemoArtwork { ford: std.text.repeat("a", 64), tollhouse: std.text.repeat("b", 64) })?
+    let map = decode<maps.MapRecord>(demo_body(state, VALLEY_MAP)?)?
+    assert map.visibility == "private" && !map.publicImage && map.image.is_empty()
+    let fog = decode<maps.Fog>(demo_body(state, "fog:bellwater-valley")?)?
+    assert fog.visibility == "private" && fog.map == VALLEY_MAP
+    for id in ["copper-kettle", "spring-market", "ferry-landing", "ruined-chapel", "backward-falls", "ford-crossing"] {
+        let pin = decode<maps.Pin>(demo_body(state, "pin:$id")?)?
+        assert pin.map == VALLEY_MAP && pin.hidden && pin.visibility == "private"
+        assert artwork.marker_uncovered(map, fog, maps.Point { x: pin.x, y: pin.y })
+        assert pin.target == (if id == "ford-crossing" { DEMO_MAP } else { "location:$id" })
+    }
+    let back = decode<maps.Pin>(demo_body(state, "pin:bellwater-valley")?)?
+    assert back.map == DEMO_MAP && back.target == VALLEY_MAP
+    let parts = structure.gm_parts(state.rows, VALLEY_MAP)?
+    for sprite in [49u64, 98, 131, 259] { assert parts.any { part => part.sprite == sprite } }
+    assert structure.public_parts(state.rows, VALLEY_MAP)?.parts.is_empty()
+    let editor = structure.Context {
+        caller: "designer", generation: "1", campaign: "demo", epoch: "epoch", nonce: "owner",
+        window: 1, trusted: false, editor: true,
+    }
+    let gm = structure.Context { caller: "gm", trusted: true, editor: false, ..editor.clone() }
+    let plans = structure.Plans {}
+    let market = valley_market()
+    market.seed += 1
+    market.density = 80
+    let body = r#"{"map":"map:bellwater-valley","version":"1","sceneVersion":"1","operations":[{"district":"#
+    body.push(std.json.encode(market))
+    body.push(r#"},{"atmosphere":"dusk"}]}"#)
+    let response = structure.handle(mut plans, editor, "map.propose", body, state.rows, 1, std.text.repeat("c", 32)) { raw =>
+        std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(raw)))
+    }?
+    let offer = decode<structure.Offer>(response)?
+    let reference = std.json.encode(structure.Ref { id: offer.id.clone(), version: offer.version.clone() })
+    let apply = std.json.encode(structure.Apply {
+        campaign: "demo", epoch: "epoch", key: "valley-dusk", id: offer.id, version: offer.version, digest: offer.digest,
+    })
+    assert (try structure.apply(plans, gm, apply, state.rows, 2)).is_err()
+    let _ = structure.handle(mut plans, gm, "map.review", reference, state.rows, 3, "") { _ => "" }?
+    let edit = structure.apply(plans, gm, apply, state.rows, 4)?
+    for put in edit.rows {
+        state.rows.insert(put.id.clone(), contract.Row { id: put.id.clone(), version: "2", body: put.body.clone() })
+    }
+    model.validate(state.rows)?
+    let after = decode<structure.Scene>(demo_body(state, "scene:bellwater-valley")?)?
+    assert after.atmosphere == "dusk" && after.frontages.get("valley-market")?.street.seed == market.seed
+    assert structure.public_parts(state.rows, VALLEY_MAP)?.parts.is_empty()
+}
