@@ -46,7 +46,7 @@ test "UX-77 the held brush has a clipped outline and a private mode label, both 
         let .Some(hidden) = scene.rect_of(pin) else { fail invalid() }
         assert scene.a11y.speak(pin).contains("GM only")
         let text = if publicInput { "Live reveal" } else { "Private reveal" }
-        assert scene.a11y.speak(mode).contains(text) && scene.control(mode).is_none()
+        assert scene.a11y.speak(mode).contains(text) && scene.a11y.speak(mode).contains("1 × 1 cells") && scene.control(mode).is_none()
         let cell = ui.Rect.new(345.0,130.0,65.0,65.0)
         assert !covers(tag,cell.offset(canvas.x,canvas.y)) && !covers(tag,hidden)
         let rings: u64 = 0
