@@ -30,6 +30,7 @@ priv fn tool_rows(page: str) -> Vec<ToolRow> {
         "Sites" => [
             ToolRow { heading: "Landscape", tools: ["Forest", "Remove forest"] },
             ToolRow { tools: ["Atmosphere"] },
+            ToolRow { tools: ["Illustration"] },
             ToolRow { heading: "Site tools", tools: ["Find assets", "Set plot"] },
             ToolRow { tools: ["Patch scan"] },
         ]
@@ -293,6 +294,10 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
     let info = hint(d.tool)
     if !info.is_empty() { caption(mut v, t, info) }
     if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
+    if d.tool == "Illustration" {
+        illustration_palette(s, t, mut v, send)
+        return
+    }
     for at in 0..names.len() {
         let id = names[at]
         if id == "Public" { caption(mut v, t, "Players see changes only after you publish.") }

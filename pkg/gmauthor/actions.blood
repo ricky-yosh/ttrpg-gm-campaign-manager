@@ -107,6 +107,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.pieceStart = 0
             if name != "Visibility" { fill(mut s.draft, "Public", "no") }
             s.draft.points.clear()
+            if name != "Illustration" { s.selectedStamp = "" }
         }
         .Edit { id, change } => {
             let was = text(s.draft, id)
@@ -115,6 +116,48 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             if id == "Run" { s.pieceStart = 0 }
             if id == "Nodes" { s.draft.points.clear() }
             if s.draft.changed { record_base(mut s) }
+        }
+        .IllustrationFilter(change) => {
+            if s.illustrationFilter.apply_change(change) is .Changed && s.illustrationFilter.value.len() > 256 {
+                fail limit()
+            }
+        }
+        .Sprite(sprite) => {
+            if sprite < 1 || sprite > 48 { fail invalid() }
+            s.draft.page = "Sites"
+            s.draft.tool = "Illustration"
+            s.selectedSprite = sprite
+            s.selectedStamp = ""
+            s.draft.points.clear()
+        }
+        .SelectStamp(id) => {
+            let stamp = placed(s)?.get(id) ?? fail stale()
+            s.draft.page = "Sites"
+            s.draft.tool = "Illustration"
+            s.selectedSprite = stamp.sprite
+            s.selectedStamp = id.clone()
+            s.draft.points.clear()
+        }
+        .TurnStamp => {
+            let stamp = selected_stamp(s)?
+            stamp.turns = (stamp.turns + 1) % 4
+            queue_illustration(mut s, stamp)?
+        }
+        .ResizeStamp(larger) => {
+            let stamp = selected_stamp(s)?
+            stamp.size = if larger { std.num.min(1024, stamp.size + 1) } else { std.num.max(1, stamp.size - 1) }
+            queue_illustration(mut s, stamp)?
+        }
+        .DeleteStamp => {
+            let stamp = selected_stamp(s)?
+            let step = Step { label: "Remove illustration · ${stamp.id}" }
+            append(mut step, "removeStamp", stamp.id.clone())?
+            if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
+            record_base(mut s)
+            s.draft.steps.push(move step)
+            s.draft.serial += 1
+            s.selectedStamp = ""
+            s.notice = "Illustration removal added to private draft"
         }
         .Choose { id, value } => {
             fill(mut s.draft, id, value)

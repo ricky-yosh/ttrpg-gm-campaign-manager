@@ -1,0 +1,20 @@
+namespace gmauthor;
+
+pub fn release_thumbnails(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    for texture in s.thumbnails.values_view() { w.release_image(texture) }
+    s.thumbnails = Map.new()
+}
+
+pub fn thumbnail_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    if s.draft.tool != "Illustration" {
+        if !s.thumbnails.is_empty() { release_thumbnails(mut s, mut w) }
+        return
+    }
+    for id in 1..49 {
+        if s.thumbnails.contains(id) { continue }
+        let rgba = std.text.from_hex(structure.sprite_rgba(id)) ?? []
+        if rgba.len() != 16384 { continue }
+        let texture = w.upload_image(rgba, 64, 64)
+        if !texture.is_none() { s.thumbnails.insert(id, texture) }
+    }
+}

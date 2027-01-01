@@ -135,6 +135,45 @@ test "withdrawal, scene conflict and reconnect withhold the overlay and keep uns
     assert text(s.draft, "Name") == "Stone" && s.draft.steps.len() == 1 && c.editor.composition == "花"
 }
 
+test "illustrations are private stamp and remove operations with accessible selection state" {
+    let c = town()?
+    let scene = structure.Scene {
+        map: "map:m",
+        stamps: Map.new(),
+    }
+    scene.stamps.insert("oak", structure.Stamp {
+        id: "oak", sprite: 3, x: 12, y: 18, size: 9, turns: 1,
+    })
+    c.cache.rows.insert("scene:m", contract.Row {
+        id: "scene:m", version: "2", body: std.json.encode(scene),
+    })
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Sprite(5))?
+    assert s.draft.tool == "Illustration" && s.selectedSprite == 5
+    s.thumbnails.insert(5, ui.ImageId { raw: 1 })
+    paint(s, c)
+    stroke(mut s, c, ctx, [maps.Point { x: 24, y: 31 }, maps.Point { x: 28, y: 35 }])?
+    assert s.draft.steps.len() == 1 && dirty(s)
+    let .Some(drawing) = canvas_preview(s, c) else { fail invalid() }
+    assert drawing.len() == 2
+    let placement = s.draft.steps[0].actions[0]
+    let .Some(raw) = placement.get_view("stamp") else { fail invalid() }
+    let stamp = decode<structure.Stamp>(std.json.encode(raw))?
+    assert stamp.sprite == 5 && stamp.x == 28 && stamp.y == 35 && stamp.size == 8 && !stamp.visible
+    let _ = update(mut s, mut c, ctx, .SelectStamp("oak"))?
+    assert s.selectedStamp == "oak" && s.selectedSprite == 3
+    let _ = update(mut s, mut c, ctx, .TurnStamp)?
+    let _ = update(mut s, mut c, ctx, .ResizeStamp(true))?
+    let _ = update(mut s, mut c, ctx, .DeleteStamp)?
+    assert s.draft.steps.len() == 4
+    let turned = decode<structure.Stamp>(std.json.encode(s.draft.steps[1].actions[0].get("stamp")?))?
+    let resized = decode<structure.Stamp>(std.json.encode(s.draft.steps[2].actions[0].get("stamp")?))?
+    assert turned.turns == 2 && turned.size == 9
+    assert resized.turns == 2 && resized.size == 10
+    assert s.draft.steps[3].actions[0].contains("removeStamp")
+}
+
 test "native author fields and road drawing produce typed operations in one draft" {
     let c = town()?
     let s = open()

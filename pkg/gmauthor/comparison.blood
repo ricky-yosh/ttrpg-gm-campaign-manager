@@ -41,6 +41,12 @@ priv fn compare_groups(old: structure.Scene, next: structure.Scene, mut lines: V
 
 priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Vec<str>) {
     compare_groups(old, next, mut lines)
+    changed(old.stamps, next.stamps, "illustration", mut lines)
+    for stamp in next.stamps.values_view() {
+        if old.stamps.get_view(stamp.id) is .Some(previous) && std.json.encode(previous) == std.json.encode(stamp) { continue }
+        let audience = if stamp.visible { "eligible for players" } else { "private" }
+        lines.push("${structure.sprite_name(stamp.sprite)} · ${stamp.x},${stamp.y} · ${stamp.size}px · ${stamp.turns * 90}° · $audience")
+    }
     changed(old.sites, next.sites, "plot", mut lines)
     for site in next.sites.values_view() {
         if old.sites.get_view(site.id) is .Some(was) && std.json.encode<structure.Site>(was) == std.json.encode<structure.Site>(site) { continue }

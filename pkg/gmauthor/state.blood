@@ -65,6 +65,10 @@ pub struct State {
     priv lifted: Option<RoofPreview> = .None,
     priv pieceStart: u64 = 0,
     priv notice: str = "",
+    pub thumbnails: Map<u64, ui.ImageId> = Map.new(),
+    priv illustrationFilter: ui.TextField = ui.TextField {},
+    priv selectedSprite: u64 = 1,
+    priv selectedStamp: str = "",
 }
 
 pub enum Msg {
@@ -93,6 +97,12 @@ pub enum Msg {
     Redo(str)
     Site
     Search
+    IllustrationFilter(ui.FieldChange)
+    Sprite(u64)
+    SelectStamp(str)
+    TurnStamp
+    ResizeStamp(bool)
+    DeleteStamp
 }
 
 pub fn open() -> State { State {} }
@@ -175,6 +185,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         s.notice = ""
     }
     if rebound || switched || c.cache.stale || c.isolated {
+        s.selectedStamp = ""
         s.review = .None
         s.lifted = .None
         if rebound { s.pending = .None }

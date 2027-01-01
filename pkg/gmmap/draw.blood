@@ -34,7 +34,7 @@ priv fn hint(s: State, c: client.State) -> str {
     if !s.art.error.is_empty() { return "Image unavailable. ${s.art.error}" }
     if !s.art.digest.is_empty() && s.art.texture.is_none() { return "Loading map image…" }
     if s.gesture.keyboard { return "Arrow keys adjust the preview · Enter commits · Escape cancels" }
-    if s.author.is_some() { return "Private proposal · Review in Plans" }
+    if s.author.is_some() { return "Private preview" }
     if s.gesture.active && !s.gesture.presenting && s.tool is .Move | .Reveal | .Conceal {
         return "Private preview · Release to apply · Escape cancels"
     }

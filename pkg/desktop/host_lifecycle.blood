@@ -29,7 +29,7 @@ priv fn appearance_changed(mut s: State, preferences: routing.Preferences) {
 @derive(Copy)
 priv enum Resource { Upload, Move, Close }
 
-priv fn native_resources(mut board: gmmap.State, mut forms: gmforms.State, mut w: ui.Window, mode: Resource)
+priv fn native_resources(mut board: gmmap.State, mut forms: gmforms.State, mut author: gmauthor.State, mut w: ui.Window, mode: Resource)
     needs { ui.WindowHost } {
     match mode {
         .Upload => {
@@ -50,14 +50,14 @@ priv fn native_resources(mut board: gmmap.State, mut forms: gmforms.State, mut w
 priv fn editor_resource(mut s: State, editor: u64, mut w: ui.Window, mode: Resource)
     needs { ui.WindowHost } {
     if editor == s.active {
-        native_resources(mut s.board, mut s.forms, mut w, mode)
+        native_resources(mut s.board, mut s.forms, mut s.author, mut w, mode)
         if mode is .Upload && s.table.motion.editor == editor && !s.table.motion.tool.is_empty() &&
             !s.table.motion.cancelled && !gmmap.can_reveal(s.board) {
             cancel_motion(mut s)
             s.notice = "Fog unavailable. Live gesture cancelled."
         }
     } else if s.editors.remove(editor) is .Some(e) {
-        native_resources(mut e.board, mut e.forms, mut w, mode)
+        native_resources(mut e.board, mut e.forms, mut e.author, mut w, mode)
         s.editors.insert(editor, move e)
     }
 }
@@ -66,16 +66,17 @@ priv struct Retired {
     owner: Host,
     board: gmmap.State,
     forms: gmforms.State,
+    author: gmauthor.State,
 }
 
-priv fn retire_editor(mut s: State, host: u64, move board: gmmap.State, move forms: gmforms.State) {
+priv fn retire_editor(mut s: State, host: u64, move board: gmmap.State, move forms: gmforms.State, move author: gmauthor.State) {
     let editor = gmforms.editor(forms)
     if editor != 0 {
         let _ = s.hosts.focus.remove(editor)
         remount(mut s.hosts, editor)
     }
     let .Some(owner) = host_at(s.hosts, host) else { return }
-    s.hosts.retired.push(Retired { owner, board:move board, forms:move forms })
+    s.hosts.retired.push(Retired { owner, board:move board, forms:move forms, author:move author })
 }
 
 priv fn release_retired(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
@@ -83,7 +84,7 @@ priv fn release_retired(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui
     for item in move list {
         let .Some(h) = host_at(s.hosts, item.owner.id) else { continue }
         if h.generation != item.owner.generation || r.window_handle(h.id) != item.owner.handle { continue }
-        let _ = r.with_window(h.id) { mut w => native_resources(mut item.board, mut item.forms, mut w, .Close) }
+        let _ = r.with_window(h.id) { mut w => native_resources(mut item.board, mut item.forms, mut item.author, mut w, .Close) }
     }
 }
 

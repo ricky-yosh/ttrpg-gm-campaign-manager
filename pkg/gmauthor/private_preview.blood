@@ -1,0 +1,22 @@
+namespace gmauthor;
+
+priv fn sketch(s: State, c: client.State) -> Vec<structure.Part> fails { contract.Problem } {
+    let request = structure.Proposal {
+        map: s.map.clone(), version: map_version(s), sceneVersion: s.sceneVersion.clone(), operations: [],
+    }
+    for step in s.draft.steps {
+        for op in step.actions { request.operations.push(op.clone()) }
+    }
+    if !s.draft.points.is_empty() && (s.draft.tool == "Curve road" || s.draft.tool == "Forest" || s.draft.tool == "Draw road") {
+        let step = make_step(s)?
+        for op in step.actions { request.operations.push(op.clone()) }
+    }
+    structure.draft_parts(request, c.cache.rows)?
+}
+
+pub fn canvas_preview(s: State, c: client.State) -> Option<Vec<structure.Part>> {
+    if s.draft.page != "Sites" && s.draft.page != "Roads" { return preview(s) }
+    if s.pending.is_some() || behind(s) || !client.ready(c) ||
+        s.draft.steps.is_empty() && s.draft.points.is_empty() { return .None }
+    (try sketch(s, c)).ok()
+}

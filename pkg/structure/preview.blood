@@ -1,0 +1,15 @@
+namespace structure;
+
+pub fn draft_parts(request: Proposal, cache: Map<str, contract.Row>) -> Vec<Part> fails { contract.Problem } {
+    let .Some(map) = cache.get_view(request.map) else { fail invalid() }
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert(request.map.clone(), map.to_owned())
+    let id = scene_id(request.map)
+    for put in changes(request, cache)? {
+        if put.id == id {
+            rows.insert(id.clone(), contract.Row { id, body: put.body.clone(), version: "1" })
+            return gm_parts(rows, request.map)?
+        }
+    }
+    fail invalid()
+}

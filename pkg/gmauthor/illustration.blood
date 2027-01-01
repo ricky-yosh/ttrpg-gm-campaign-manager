@@ -1,0 +1,75 @@
+namespace gmauthor;
+
+priv fn placed(s: State) -> Map<str, structure.Stamp> fails { contract.Problem } {
+    let items: Map<str, structure.Stamp> = Map.new()
+    if s.scene is .Some(scene) { items = scene.stamps.clone() }
+    for step in s.draft.steps {
+        for op in step.actions {
+            if op.get_view("stamp") is .Some(value) {
+                let stamp = decode<structure.Stamp>(std.json.encode(value))?
+                items.insert(stamp.id.clone(), move stamp)
+            }
+            if op.get_view("removeStamp") is .Some(value) {
+                let _ = items.remove(decode<str>(std.json.encode(value))?)
+            }
+        }
+    }
+    items
+}
+
+priv fn selected_stamp(s: State) -> structure.Stamp fails { contract.Problem } {
+    placed(s)?.get(s.selectedStamp) ?? fail stale()
+}
+
+priv fn queue_illustration(mut s: State, stamp: structure.Stamp) fails { contract.Problem } {
+    let step = Step { label: "Illustration · ${structure.sprite_name(stamp.sprite)}" }
+    append(mut step, "stamp", stamp)?
+    if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
+    record_base(mut s)
+    s.draft.steps.push(move step)
+    s.draft.serial += 1
+    s.draft.changed = false
+    s.notice = "Illustration change added to private draft"
+}
+
+priv fn illustration_palette<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let items = placed(s) ?? Map.new()
+    if items.get_view(s.selectedStamp) is .Some(stamp) {
+        caption(mut v, t, "${structure.sprite_name(stamp.sprite)} · ${stamp.size}px · ${stamp.turns * 90}°")
+        let controls = v.open_row("adjust", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
+        button(mut v, t, "turn", "Turn 90°", send(.TurnStamp))
+        button(mut v, t, "smaller", "Smaller", send(.ResizeStamp(false)))
+        button(mut v, t, "larger", "Larger", send(.ResizeStamp(true)))
+        v.end(move controls)
+        gmstyle.action(mut v, t, "delete", "Delete illustration", gmstyle.Control { role: .Danger, w: .Fill }, send(.DeleteStamp))
+    }
+    let spec = gmstyle.field_spec(mut v, t, "filter")
+    v.text_field("filter", "Find illustrations", s.illustrationFilter, spec) { move change =>
+        send(.IllustrationFilter(move change))
+    }
+    let query = std.text.lower(s.illustrationFilter.value.trim())
+    if !items.is_empty() {
+        caption(mut v, t, "On this map")
+        for stamp in items.values_view() {
+            let name = structure.sprite_name(stamp.sprite)
+            if !std.text.lower(name).contains(query) { continue }
+            gmstyle.action(mut v, t, "stamp-${stamp.id}", "$name · ${stamp.x}, ${stamp.y}",
+                gmstyle.Control { role: .List, w: .Fill, selected: s.selectedStamp == stamp.id },
+                send(.SelectStamp(stamp.id.clone())))
+        }
+    }
+    caption(mut v, t, "Choose art, then place it on the map")
+    for sprite in 1..49 {
+        let name = structure.sprite_name(sprite)
+        if !std.text.lower(name).contains(query) { continue }
+        let row = v.open_row("sprite-$sprite", ui.Box { w: .Fill, align: .Center, gap: gmstyle.space(.Tight) })
+        if s.thumbnails.get_view(sprite) is .Some(image) {
+            v.image("thumbnail", ui.Size { w: 48.0, h: 48.0 }, image)
+            v.decorative()
+        }
+        gmstyle.action(mut v, t, "choose", name,
+            gmstyle.Control { role: .List, w: .Fill, selected: s.selectedStamp.is_empty() && s.selectedSprite == sprite },
+            send(.Sprite(sprite)))
+        v.end(move row)
+    }
+}
