@@ -1,16 +1,35 @@
 namespace gmauthor;
 
-priv fn tools(page: str) -> Vec<str> {
+priv struct ToolRow {
+    heading: str = "",
+    tools: Vec<str>,
+}
+
+priv fn tool_rows(page: str) -> Vec<ToolRow> {
     match page {
         "Parts" => [
-            "New building", "Place", "Move group", "Move part", "Add part", "Swap part",
-            "Link hall", "Visibility", "Remove part", "Remove group", "New part", "Save variant", "Flat stamp",
+            ToolRow { heading: "Buildings", tools: ["New building", "Place"] },
+            ToolRow { heading: "Shape and connect", tools: ["Move group", "Move part"] },
+            ToolRow { tools: ["Add part", "Swap part"] },
+            ToolRow { tools: ["Link hall", "Visibility"] },
+            ToolRow { heading: "Save and reuse", tools: ["New part", "Save variant"] },
+            ToolRow { tools: ["Flat stamp"] },
+            ToolRow { heading: "Remove", tools: ["Remove part", "Remove group"] },
         ]
         "Roads" => [
-            "New junction", "New brush", "Draw road", "Reroute", "Move junction", "Sample road", "Passage", "Check route",
-            "Disconnect", "Keep clear", "Release opening", "Place detail", "Release detail", "Omit piece", "Protect piece",
+            ToolRow { heading: "Build a route", tools: ["New junction", "New brush"] },
+            ToolRow { tools: ["Draw road", "Reroute"] },
+            ToolRow { tools: ["Move junction", "Sample road"] },
+            ToolRow { heading: "Connections", tools: ["Passage", "Check route"] },
+            ToolRow { tools: ["Disconnect", "Keep clear"] },
+            ToolRow { heading: "Openings and details", tools: ["Release opening", "Place detail"] },
+            ToolRow { tools: ["Release detail", "Omit piece"] },
+            ToolRow { tools: ["Protect piece"] },
         ]
-        "Sites" => ["Find assets", "Set plot", "Patch scan"]
+        "Sites" => [
+            ToolRow { heading: "Site tools", tools: ["Find assets", "Set plot"] },
+            ToolRow { tools: ["Patch scan"] },
+        ]
         _ => []
     }
 }
@@ -99,6 +118,23 @@ priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, text: str) {
 
 priv fn button<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, title: str, move message: M) {
     gmstyle.action(mut v, t, key, title, gmstyle.Control { w: .Fill }, move message)
+}
+
+priv fn tool_menu<M>(page: str, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let rows = tool_rows(page)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if !row.heading.is_empty() {
+            gmstyle.text(mut v, t, "heading-$i", row.heading, .PanelTitle)
+        }
+        v.row("tools-$i", ui.Box.row(t.gap)) { mut v =>
+            for j in 0..row.tools.len() {
+                let tool = row.tools[j]
+                let role = if i == 0 && j == 0 { gmstyle.Role.Confirm } else { gmstyle.Role.Button }
+                gmstyle.action(mut v, t, tool, tool, gmstyle.Control { role, w: .Fill }, send(.Tool(tool.clone())))
+            }
+        }
+    }
 }
 
 priv fn primary<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, title: str, enabled: bool, move message: M) {
@@ -192,14 +228,7 @@ priv fn catalog<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, s
 priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let d = s.draft
     if d.tool.is_empty() {
-        let menu = tools(d.page)
-        for i in 0..(menu.len() + 1) / 2 {
-            v.row("tools-$i", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
-                for j in i*2..std.num.min(i*2 + 2, menu.len()) {
-                    button(mut v, t, menu[j], menu[j], send(.Tool(menu[j].clone())))
-                }
-            }
-        }
+        tool_menu(d.page, t, mut v, send)
         if d.page == "Parts" && s.scene is .Some(scene) {
             for g in scene.groups.values_view() {
                 button(mut v, t, "group-${g.id}", cut("Edit ${g.id}"), send(.Pick { group: g.id.clone(), part: "" }))
