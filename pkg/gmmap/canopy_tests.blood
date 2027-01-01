@@ -1,0 +1,38 @@
+namespace gmmap;
+
+test "canopy frames follow the bounded ten frame per second cadence" {
+    assert canopy_frame_due(120, 0)
+    assert !canopy_frame_due(199, 120)
+    assert canopy_frame_due(220, 120)
+    assert !canopy_frame_due(110, 120)
+}
+
+test "only water landform sprites qualify for reflections" {
+    let water = structure.Part {
+        kind: "landform", sprite: 70, x: 0, y: 0, width: 10, height: 10,
+        color: "ffffff", points: [roads.Point { x: 2, y: 2 }, roads.Point { x: 8, y: 2 }, roads.Point { x: 8, y: 8 }, roads.Point { x: 2, y: 8 }],
+    }
+    assert canopy_water(water)
+    let deep = water
+    deep.sprite = 71
+    assert canopy_water(deep)
+    let land = water
+    land.sprite = 69
+    assert !canopy_water(land)
+    let tree = water
+    tree.kind = "tree"
+    assert !canopy_water(tree)
+}
+
+test "water reflection bounds contain the global landform geometry" {
+    let water = structure.Part {
+        kind: "landform", sprite: 70, channel: 4, x: 0, y: 0, width: 10, height: 10,
+        color: "ffffff", points: [roads.Point { x: 3, y: 5 }, roads.Point { x: 9, y: 7 }],
+    }
+    let bounds = canopy_water_bounds(water)
+    assert bounds.0 == 1.0
+    assert bounds.1 == 3.0
+    assert bounds.2 == 10.0
+    assert bounds.3 == 6.0
+    assert structure.land_distance(water.points, water.channel, 6, 6) < 0.0
+}

@@ -5,6 +5,7 @@ priv fn update_drag_preview(mut s: State) {
         s.ctx.generation == 0 || s.ctx.map != gmmap.selected(s.board) {
         s.dragPreviewPath.clear()
         gmmap.transient_overlay(mut s.board, .None)
+        gmmap.boundary_selection(mut s.board, [], false)
         gmmap.scenery_selection(mut s.board, [])
         s.dragPreviewSerial = gmmap.transient_serial(s.board)
         return
@@ -12,6 +13,7 @@ priv fn update_drag_preview(mut s: State) {
     let .Some(points) = gmmap.author_path(s.board) else {
         s.dragPreviewPath.clear()
         gmmap.transient_overlay(mut s.board, .None)
+        gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
         gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
         s.dragPreviewSerial = gmmap.transient_serial(s.board)
         return
@@ -20,8 +22,9 @@ priv fn update_drag_preview(mut s: State) {
     for point in points { path.push(DragPoint { x: point.x, y: point.y }) }
     if s.dragPreviewPath == path && s.dragPreviewSerial == gmmap.transient_serial(s.board) { return }
     s.dragPreviewPath = move path
-    let (parts, scenery) = gmauthor.drag_preview(s.author, s.c, s.ctx, points)
+    let (parts, scenery, handles) = gmauthor.drag_preview(s.author, s.c, s.ctx, points)
     gmmap.transient_overlay(mut s.board, move parts)
+    gmmap.boundary_selection(mut s.board, move handles, gmauthor.boundary_closed(s.author))
     gmmap.scenery_selection(mut s.board, scenery)
     s.dragPreviewSerial = gmmap.transient_serial(s.board)
 }

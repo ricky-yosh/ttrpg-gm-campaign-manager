@@ -83,6 +83,8 @@ pub struct State {
     author: Option<Vec<structure.Part>> = .None,
     transientAuthor: Option<Vec<structure.Part>> = .None,
     transientSerial: u64 = 0,
+    handles: Vec<maps.Point> = [],
+    closedBoundary: bool = false,
     selectedScenery: Vec<structure.Part> = [],
     atmospherePreview: Option<str> = .None,
     path: Vec<maps.Point> = [],
@@ -160,7 +162,7 @@ pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) 
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
     if s.author != parts {
         cancel(mut s)
-        retire_regions(mut s.sheet)
+        s.sheet.rebuild = true
         s.author = parts.clone()
     }
 }
@@ -184,17 +186,22 @@ priv fn clear_transient_overlay(mut s: State) {
     if s.transientAuthor.is_none() { return }
     s.transientAuthor = .None
     s.transientSerial += 1
-    retire_regions(mut s.sheet)
+    s.sheet.rebuild = true
 }
 
 pub fn transient_overlay(mut s: State, move parts: Option<Vec<structure.Part>>) {
     if s.transientAuthor == parts { return }
     s.transientAuthor = move parts
     s.transientSerial += 1
-    retire_regions(mut s.sheet)
+    s.sheet.rebuild = true
 }
 
 pub fn transient_serial(s: State) -> u64 { s.transientSerial }
+
+pub fn boundary_selection(mut s: State, move points: Vec<maps.Point>, closed: bool) {
+    s.handles = move points
+    s.closedBoundary = closed
+}
 
 pub fn scenery_selection(mut s: State, pieces: Vec<structure.Part>) {
     let bounded: Vec<structure.Part> = []

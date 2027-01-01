@@ -132,6 +132,9 @@ priv fn visible_art(board: Board, camera: Camera, atmosphere: str, parts: Vec<st
     for part in parts {
         if part.x + part.width > 4096 || part.y + part.height > 4096 { continue }
         let signature = "${part.kind}/${part.x}/${part.y}/${part.width}/${part.height}/${part.color}/${part.sprite}/${part.turns}"
+        if part.kind == "landform" {
+            signature.push("/${part.channel}/${std.json.encode(part.points)}")
+        }
         for index in cover(part.x, part.y, part.width, part.height) {
             if !visible_cell(camera, board.map, index) { continue }
             let cell = cells.remove(index) ?? Region {}

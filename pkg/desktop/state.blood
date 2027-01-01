@@ -184,10 +184,12 @@ priv fn display_plan(mut s: State) {
     if plans(s) {
         gmmap.overlay(mut s.board, gmauthor.canvas_preview(s.author, s.c))
         gmmap.overlay_atmosphere(mut s.board, gmauthor.preview_atmosphere(s.author))
+        gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
         gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
     } else {
         gmmap.overlay(mut s.board, .None)
         gmmap.overlay_atmosphere(mut s.board, .None)
+        gmmap.boundary_selection(mut s.board, [], false)
         gmmap.scenery_selection(mut s.board, [])
     }
 }

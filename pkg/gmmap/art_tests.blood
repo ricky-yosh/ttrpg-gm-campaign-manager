@@ -205,3 +205,20 @@ test "illustration rotations and replacements invalidate a region at the same lo
     plan_regions(mut f.s)?
     assert f.s.sheet.regions.get(0)?.signature != rotated
 }
+
+test "a shoreline edit changes the region signature even inside unchanged bounds" {
+    let f = fixture()?
+    f.s.board.parts = [structure.Part {
+        kind: "landform", sprite: 71, x: 0, y: 0, width: 8, height: 8, color: "397d92",
+        points: [roads.Point { x: 0, y: 0 }, roads.Point { x: 4, y: 0 }, roads.Point { x: 4, y: 4 }],
+    }]
+    plan_regions(mut f.s)?
+    let before = f.s.sheet.regions.get(0)?.signature
+    f.s.board.parts[0].points[1].y = 2
+    plan_regions(mut f.s)?
+    let shifted = f.s.sheet.regions.get(0)?.signature
+    assert shifted != before
+    f.s.board.parts[0].channel = 4
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(0)?.signature != shifted
+}

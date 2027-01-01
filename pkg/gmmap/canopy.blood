@@ -18,25 +18,34 @@ priv fn canopy_visible(at: ui.Rect, c: Camera) -> bool {
     at.right() > 0.0 && at.bottom() > 0.0 && at.x < c.w && at.y < c.h
 }
 
+priv fn canopy_water(item: structure.Part) -> bool {
+    item.kind == "landform" && (item.sprite == 70 || item.sprite == 71) && !item.points.is_empty()
+}
+
 pub fn has_visible_canopy(s: State) -> bool {
-    if s.sheet.preview.isolated { return false }
-    let pieces = if author_preview(s) is .Some(proposal) { proposal } else { s.board.parts }
+    if s.sheet.preview.isolated || has_author_preview(s) { return false }
+    let pieces = s.board.parts
     let t = transform(s.camera, s.board.map)
     let scanned: u64 = 0
     for item in pieces {
         scanned += 1
         if scanned > CANOPY_SCAN_LIMIT { return false }
-        if item.kind != "tree" { continue }
-        let crown = box(t, item.x.to_f64(), item.y.to_f64(),
-            item.width.to_f64(), item.height.to_f64())
-        if canopy_visible(crown, s.camera) { return true }
+        if item.kind == "tree" {
+            let crown = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
+            if canopy_visible(crown, s.camera) { return true }
+        }
+        if canopy_water(item) {
+            let bounds = canopy_water_bounds(item)
+            if canopy_visible(box(t, bounds.0, bounds.1, bounds.2, bounds.3), s.camera) { return true }
+        }
     }
     false
 }
 
 priv fn canopy<M>(mut v: ui.View<M>, s: State, t: Transform, ctx: gmview.Context) {
     if !ctx.frame.animated || s.sheet.preview.isolated { return }
-    let pieces = if author_preview(s) is .Some(proposal) { proposal } else { s.board.parts }
+    if has_author_preview(s) { return }
+    let pieces = s.board.parts
     let ink = ui.Color.srgb(229, 246, 176, 0.19)
     let drawn: u64 = 0
     let index: u64 = 0
@@ -44,24 +53,57 @@ priv fn canopy<M>(mut v: ui.View<M>, s: State, t: Transform, ctx: gmview.Context
     for item in pieces {
         scanned += 1
         if scanned > CANOPY_SCAN_LIMIT { return }
-        if item.kind != "tree" { continue }
-        let crown = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
-        if !canopy_visible(crown, s.camera) { continue }
-        let phase = canopy_phase(ctx.nowMs, index)
-        let x = crown.x + crown.w * (0.2 + 0.6 * phase)
-        let y = crown.y + crown.h * (0.32 + 0.22 * std.f32.sin(phase * 6.283185))
-        let diameter = std.f32.clamp(std.f32.min(crown.w, crown.h) * 0.17, 1.0, 3.0)
-        let at = ui.Rect.new(x - diameter / 2.0, y - diameter / 2.0, diameter, diameter)
-        let _ = v.paint_rect(ui.PaintRect { at, radius: diameter / 2.0, fill: ink })
-        drawn += 1
-        index += 1
-        if drawn >= CANOPY_LIMIT { return }
+        if item.kind == "tree" {
+            let crown = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
+            if !canopy_visible(crown, s.camera) { continue }
+            let phase = canopy_phase(ctx.nowMs, index)
+            let x = crown.x + crown.w * (0.2 + 0.6 * phase)
+            let y = crown.y + crown.h * (0.32 + 0.22 * std.f32.sin(phase * 6.283185))
+            let diameter = std.f32.clamp(std.f32.min(crown.w, crown.h) * 0.17, 1.0, 3.0)
+            let at = ui.Rect.new(x - diameter / 2.0, y - diameter / 2.0, diameter, diameter)
+            let _ = v.paint_rect(ui.PaintRect { at, radius: diameter / 2.0, fill: ink })
+            drawn += 1
+            index += 1
+            if drawn >= CANOPY_LIMIT { return }
+        } else if canopy_water(item) {
+            let bounds = canopy_water_bounds(item)
+            if !canopy_visible(box(t, bounds.0, bounds.1, bounds.2, bounds.3), s.camera) { continue }
+            let phase = canopy_phase(ctx.nowMs, index)
+            let shine = ui.Color.srgb(218, 244, 238, 0.22)
+            for glint in 0..2 {
+                let shift = (phase + glint.to_f32() * 0.47) % 1.0
+                let mapX = bounds.0 + bounds.2 * (0.18 + 0.64 * shift.to_f64())
+                let mapY = bounds.1 + bounds.3 * (0.5 + 0.36 * std.f32.sin((shift + 0.17) * 6.283185).to_f64())
+                if structure.land_distance(item.points, item.channel, std.f64.max(0.0, mapX).to_u64(), std.f64.max(0.0, mapY).to_u64()) >= 0.0 { continue }
+                let at = box(t, mapX, mapY, 0.0, 0.0)
+                let diameter = std.f32.clamp(t.scale.to_f32() * 2.5, 1.0, 3.0)
+                let rect = ui.Rect.new(at.x - diameter * 1.5, at.y - diameter / 2.0, diameter * 3.0, diameter)
+                let _ = v.paint_rect(ui.PaintRect { at: rect, radius: diameter / 2.0, fill: shine })
+                drawn += 1
+                if drawn >= CANOPY_LIMIT { return }
+            }
+            index += 1
+        }
     }
 }
 
-test "canopy frames follow the bounded ten frame per second cadence" {
-    assert canopy_frame_due(120, 0)
-    assert !canopy_frame_due(199, 120)
-    assert canopy_frame_due(220, 120)
-    assert !canopy_frame_due(110, 120)
+priv fn canopy_water_bounds(item: structure.Part) -> (f64, f64, f64, f64) {
+    let minX = item.points[0].x.to_f64()
+    let minY = item.points[0].y.to_f64()
+    let maxX = minX
+    let maxY = minY
+    for p in item.points {
+        minX = std.f64.min(minX, p.x.to_f64())
+        minY = std.f64.min(minY, p.y.to_f64())
+        maxX = std.f64.max(maxX, p.x.to_f64())
+        maxY = std.f64.max(maxY, p.y.to_f64())
+    }
+    if item.channel > 0 {
+        let radius = item.channel.to_f64() * 0.5
+        minX -= radius
+        minY -= radius
+        maxX += radius
+        maxY += radius
+    }
+    (minX, minY, std.f64.max(1.0, maxX - minX), std.f64.max(1.0, maxY - minY))
 }
