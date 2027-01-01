@@ -150,7 +150,7 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
         let .Some(p) = s.proposals.panel else { return false }
         let .Some(detail) = p.detail else { return false }
         if !proposal_ready(s, p, true) || detail.fields.len() != 1 || detail.summary.target != target ||
-            observation.focus != layout_parent(s.active).child("workspace").child("proposal-bar").child("close").bits ||
+            observation.focus != proposal_dismiss_button(s.active).bits ||
             !observation.focusVisible || observation.focusName.is_empty() { return false }
         let f = detail.fields[0]
         return f.name == "text" && f.base == "Miller" && f.current == "Miller" &&
@@ -444,7 +444,7 @@ priv fn fields_scene(scene: ui.Scene<Msg>, frame: str) fails { contract.Problem 
     if frame == "fields-incoming" || frame == "fields-dismissed" || frame == "fields-saved" {
         let body = sheet.child("proposal-panel")
         for id in [accept,sheet.child("decide").child("reject"),body.child("name").child("choice"),
-            body.child("text").child("choice"),w.child("proposal-bar").child("close")] {
+            body.child("text").child("choice"),sheet.child("heading").child("close")] {
             if scene.a11y.node(id).is_some() || scene.control(id).is_some() { fail issue("probe.fields-hidden") }
         }
         if frame == "fields-dismissed" && scene.focused() != w.child("proposal-bar").child("review") {
@@ -481,7 +481,7 @@ priv fn fields_scene(scene: ui.Scene<Msg>, frame: str) fails { contract.Problem 
     } else if expected != "Accept edit" {
         if !voice.contains("Save 1") || !voice.contains("Will reject 1") { fail issue("probe.fields-counts") }
     }
-    if (frame == "fields-both" || frame == "fields-reopened") && scene.focused() != w.child("proposal-bar").child("close") {
+    if (frame == "fields-both" || frame == "fields-reopened") && scene.focused() != sheet.child("heading").child("close") {
         fail issue("probe.fields-open")
     }
     if frame == "fields-keep-name" || frame == "fields-none" || frame == "fields-restore-text" {

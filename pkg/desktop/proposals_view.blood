@@ -92,11 +92,32 @@ priv fn proposal_source(offer: contract.ProposalSummary) -> str {
 priv fn proposal_panel(s: State, forms: gmforms.State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar: ui.Id, mut v: ui.View<Msg>) {
     let list = s.proposals
     let busy = list.pending.is_some() || !client.ready(s.c)
+    let compact = w < t.scale * 360.0
+    let record = if p.summary is .Some(item) { proposal_record(forms, s.c, item.target) } else { "Record proposals" }
+    let heading = v.open_row("heading", ui.Box {
+        w: .Fill, gap: gmstyle.space(.Related), align: .Center, pad: ui.Insets.xy(t.gap, 0.0),
+    })
+    gmstyle.icon_label(mut v, t, "close", "xmark", "", gmstyle.Control {
+        role: .Tool, name: "Close proposals",
+    }, .Proposal(.Dismiss(list.stamp)))
+    if compact { v.space() }
+    else {
+        let available = w - t.control - 4.0 * t.gap - 132.0 * t.scale
+        let title = gmstyle.fit_caption(mut v, record, gmstyle.typeface(t, .PanelTitle), available)
+        gmstyle.text(mut v, t, "title", title, .PanelTitle)
+        if title != record { v.describe_label(record) }
+    }
+    if list.pending.is_some() { gmstyle.text(mut v, t, "waiting", "Confirming…", .Pending) }
+    else if p.summary.is_some() {
+        gmstyle.action(mut v, t, "list", "All proposals", gmstyle.Control { role: .Link },
+            .Proposal(.Inbox(list.stamp, bar)))
+    } else { gmstyle.button(mut v, t, "refresh", "Refresh", .Proposal(.Refresh(list.stamp))) }
+    v.end(move heading)
     let body = v.open_scroll("proposal-panel", ui.Box {
         h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style: gmstyle.style(mut v, t, .Panel),
     })
+    if compact { gmstyle.text(mut v, t, "title", record, .PanelTitle) }
     let .Some(offer) = p.summary else {
-        gmstyle.text(mut v, t, "title", "Record proposals", .PanelTitle)
         gmstyle.text(mut v, t, "purpose", "Review suggested edits before applying them.", .Text)
         if list.offers.is_empty() {
             gmstyle.text(mut v, t, "empty", if list.unavailable { "Proposals unavailable." }
@@ -119,8 +140,6 @@ priv fn proposal_panel(s: State, forms: gmforms.State, t: gmstyle.Theme, p: Prop
         v.end(move body)
         return
     }
-    let record = proposal_record(forms, s.c, offer.target)
-    gmstyle.text(mut v, t, "title", record, .PanelTitle)
     let source = if offer.blocked { "Record proposal" } else { "Record proposal · ${proposal_source(offer)}" }
     let context = if record == offer.target { source.clone() } else { "$source · ${offer.target}" }
     gmstyle.text(mut v, t, "source", context, .Caption)
@@ -128,20 +147,26 @@ priv fn proposal_panel(s: State, forms: gmforms.State, t: gmstyle.Theme, p: Prop
     else if p.detail is .Some(detail) { proposal_fields(mut v, t, p, detail, list.stamp, busy, w >= t.scale * 360.0) }
     else { gmstyle.text(mut v, t, "loading", "Checking proposed changes…", .Pending) }
     v.end(move body)
-    let compact = w < t.scale * 250.0
-    let row = if compact { v.open_col("decide", ui.Box { gap: t.gap }) }
-        else { v.open_row("decide", ui.Box.row(t.gap)) }
+    let row = if compact {
+        v.open_col("decide", ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .End,
+            pad: ui.Insets.xy(t.gap, t.gap) })
+    } else {
+        v.open_row("decide", ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .Center,
+            pad: ui.Insets.xy(t.gap, t.gap) })
+    }
     defer v.end(move row)
     if !compact { v.space() }
+    let decision_height: ui.Sizing = .Fixed { pt: t.control + gmstyle.space(.Tight) }
     gmstyle.action(mut v, t, "reject", "Reject", gmstyle.Control {
+        role: .Danger, w: if compact { .Fill } else { .Fixed { pt: 104.0 * t.scale } }, h: decision_height,
         name: "Reject entire proposal", disabled: busy || !proposal_ready(s, p, false),
     }, .Proposal(.Decide(list.stamp, false)))
     let summary = if p.detail is .Some(detail) && !detail.excluded.is_empty() {
         "Accept edit · Save ${detail.selected.len()} · Will reject ${detail.excluded.len()}"
     } else { "Accept edit" }
     gmstyle.action(mut v, t, "accept", "Accept edit", gmstyle.Control {
-        name: summary,
-        role: .Confirm, disabled: busy || !proposal_ready(s, p, true),
+        role: .Confirm, w: if compact { .Fill } else { .Fixed { pt: 144.0 * t.scale } }, h: decision_height, name: summary,
+        disabled: busy || !proposal_ready(s, p, true),
     }, .Proposal(.Decide(list.stamp, true)))
 }
 
@@ -151,13 +176,13 @@ priv fn proposal_bar_visible(s: State, editor: u64) -> bool {
     let list = s.proposals
     if list.storeBlocked { return true }
     let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
+    if proposal_sheet_visible(s, owner) { return false }
     if list.pending.is_some() {
         return accepts(s, owner) && s.ctrl.trusted && !s.c.shielded && !s.c.isolated &&
             gmlayout.binding(s.layout, editor).kind == .Records
     }
     if list.scope.is_empty() || list.connection != s.ctx.generation || !proposal_host(s, owner) { return false }
     if list.unavailable || !list.offers.is_empty() { return true }
-    if list.panel is .Some(p) && p.ticket == owner { return true }
     if list.restore is .Some(saved) && saved.owner == owner { return true }
     if editor == s.active && (s.focus == proposal_controls(editor).child("inbox") ||
         s.notice == "Change accepted · Saved" || s.notice == "Proposal rejected") { return true }
@@ -178,14 +203,6 @@ priv fn proposal_bar(s: State, t: gmstyle.Theme, owner: Ticket, target: str, w: 
         pad: ui.Insets.xy(gmstyle.space(.Group), 0.0), style: gmstyle.style(mut v, t, .Panel),
     })
     let scope = v.scope_id()
-    if proposal_sheet_visible(s, owner) && list.panel is .Some(p) {
-        gmstyle.button(mut v, t, "close", "Close", .Proposal(.Dismiss(list.stamp)))
-        if list.pending.is_some() { gmstyle.text(mut v, t, "waiting", "Confirming…", .Pending) }
-        else if p.summary.is_some() { gmstyle.button(mut v, t, "list", "Proposals", .Proposal(.Inbox(list.stamp, scope))) }
-        else { gmstyle.button(mut v, t, "refresh", "Refresh", .Proposal(.Refresh(list.stamp))) }
-        v.end(move bar)
-        return
-    }
     defer v.end(move bar)
     if !list.storeBlocked && list.pending is .Some(d) {
         if d.phase == .Unconfirmed || d.phase == .Checking {

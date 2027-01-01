@@ -233,7 +233,7 @@ priv fn record_inbox_available(s: State) -> bool {
 priv fn open_record_inbox(mut s: State, owner: Ticket, bar: ui.Id, returnFocus: ui.Id, mut cmds: ui.Cmds<Msg>) {
     let focus = if s.proposals.panel is .Some(old) && old.ticket == owner { old.focus }
         else if returnFocus.is_none() { bar.child("inbox") } else { returnFocus }
-    cmds.focus(bar.child("close"))
+    cmds.focus(proposal_dismiss_button(owner.editor))
     proposal_close(mut s.proposals)
     s.proposals.panel = .Some(ProposalPanel { ticket: owner, record: gmforms.selected(s.forms), focus })
     s.proposals.reload = true
@@ -265,7 +265,7 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
     if m is .Inspect(_, offer, bar) {
         let focus = if s.proposals.panel is .Some(old) && old.ticket == t { old.focus } else { bar.child("review") }
         proposal_begin(mut s, offer.clone(), focus)
-        cmds.focus(bar.child("close"))
+        cmds.focus(proposal_dismiss_button(t.editor))
         return
     }
     let .Some(panel) = s.proposals.panel.clone() else { return }
@@ -284,7 +284,7 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
             command.digest = detail.digest.clone()
             dependencies = detail.dependencies.clone()
         }
-        cmds.focus(proposal_controls(t.editor).child("close"))
+        cmds.focus(proposal_dismiss_button(t.editor))
         s.notice = ""
         s.proposals.pending = .Some(ProposalDecision {
             command, target: summary.target, dependencies, accepted: accept, before: s.c.cache.cursor,

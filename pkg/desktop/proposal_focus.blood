@@ -14,6 +14,14 @@ priv fn proposal_controls(editor: u64) -> ui.Id {
     layout_parent(editor).child("workspace").child("proposal-bar")
 }
 
+priv fn proposal_sheet_root(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("forms").child("review").child("sheet")
+}
+
+priv fn proposal_dismiss_button(editor: u64) -> ui.Id {
+    proposal_sheet_root(editor).child("heading").child("close")
+}
+
 priv fn proposal_focusable(s: State, t: Ticket) -> bool {
     let .Some(h) = host_at(s.hosts, t.host) else { return false }
     h.info.focused && proposal_host(s, t) && s.proposals.connection == s.ctx.generation &&
@@ -25,9 +33,9 @@ priv fn proposal_focusable(s: State, t: Ticket) -> bool {
 priv fn proposal_leave(mut s: State, review: bool) {
     if s.proposals.panel is .Some(p) && proposal_focusable(s, p.ticket) {
         let t = p.ticket
-        let decide = layout_parent(t.editor).child("workspace").child("forms").child("review").child("sheet").child("decide")
+        let decide = proposal_sheet_root(t.editor).child("decide")
         let bar = proposal_controls(t.editor)
-        if s.focus == bar.child("close") || s.focus == decide.child("accept") || s.focus == decide.child("reject") {
+        if s.focus == proposal_dismiss_button(t.editor) || s.focus == decide.child("accept") || s.focus == decide.child("reject") {
             s.proposals.restore = .Some(ProposalReturn { owner:t, generation:s.ctx.generation,
                 record:gmforms.selected(s.forms), origin:s.focus, review:review && p.focus == bar.child("review") })
         }
@@ -36,8 +44,7 @@ priv fn proposal_leave(mut s: State, review: bool) {
 }
 
 priv fn proposal_choice(editor: u64, name: str) -> ui.Id {
-    layout_parent(editor).child("workspace").child("forms").child("review").child("sheet")
-        .child("proposal-panel").child(name).child("choice")
+    proposal_sheet_root(editor).child("proposal-panel").child(name).child("choice")
 }
 
 priv fn proposal_choice_here(s: State, saved: ProposalReturn) -> bool {
