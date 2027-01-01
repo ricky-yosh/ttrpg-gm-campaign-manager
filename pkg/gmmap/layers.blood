@@ -262,7 +262,7 @@ priv fn art_install(mut s: State, next: Board) {
         clear_sheet(mut s)
         return
     }
-    if s.board.art.rows == next.art.rows && s.board.parts == next.parts { return }
+    if s.board.art.rows == next.art.rows && s.board.parts == next.parts && s.board.atmosphere == next.atmosphere { return }
     leave_brush(mut s)
     if (s.gesture.active && map_tool(s.tool)) || !s.layers.drag.id.is_empty() || !s.layers.form.method.is_empty() {
         cancel(mut s)
@@ -276,7 +276,9 @@ priv fn art_install(mut s: State, next: Board) {
         s.layers.copy = ""
     }
     if !next.art.sources.contains(s.layers.source) { s.layers.source = "" }
-    if s.board.parts != next.parts || s.board.map.image != next.map.image { retire_regions(mut s.sheet) }
+    if s.board.parts != next.parts || s.board.map.image != next.map.image || s.board.atmosphere != next.atmosphere {
+        retire_regions(mut s.sheet)
+    }
     s.sheet.rebuild = true
     interrupt_layers(mut s)
 }

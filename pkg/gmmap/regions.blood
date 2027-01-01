@@ -90,6 +90,11 @@ priv fn cover(x: u64, y: u64, width: u64, height: u64) -> Vec<u64> {
     result
 }
 
+priv fn rendered_atmosphere(m: maps.MapRecord, requested: str) -> str {
+    if m.width > 4096 || m.height > 4096 { return "day" }
+    requested.clone()
+}
+
 priv fn require_cell(mut cells: Map<u64, Region>, index: u64, source: str, signature: str) {
     let cell = cells.remove(index) ?? Region {}
     if !cell.sources.contains(source) { cell.sources.push(source.clone()) }
@@ -97,7 +102,7 @@ priv fn require_cell(mut cells: Map<u64, Region>, index: u64, source: str, signa
     cells.insert(index, move cell)
 }
 
-priv fn visible_art(board: Board, camera: Camera) -> Map<u64, Region> fails { contract.Problem } {
+priv fn visible_art(board: Board, camera: Camera, atmosphere: str, parts: Vec<structure.Part>) -> Map<u64, Region> fails { contract.Problem } {
     let cells: Map<u64, Region> = Map.new()
     for id in board.art.tree.order {
         let .Some(layer) = board.art.tree.layers.get_view(id) else { fail invalid() }
@@ -124,11 +129,35 @@ priv fn visible_art(board: Board, camera: Camera) -> Map<u64, Region> fails { co
             }
         }
     }
+    for part in parts {
+        if part.x + part.width > 4096 || part.y + part.height > 4096 { continue }
+        let signature = "${part.kind}/${part.x}/${part.y}/${part.width}/${part.height}/${part.color}"
+        for index in cover(part.x, part.y, part.width, part.height) {
+            if !visible_cell(camera, board.map, index) { continue }
+            let cell = cells.remove(index) ?? Region {}
+            cell.signature.push(signature.clone())
+            cells.insert(index, move cell)
+        }
+    }
+    if atmosphere != "day" {
+        let columns = std.num.min(32, (board.map.width + 127) / 128)
+        let rows = std.num.min(32, (board.map.height + 127) / 128)
+        for row in 0..rows {
+            for column in 0..columns {
+                let index = row * 32 + column
+                if visible_cell(camera, board.map, index) && !cells.contains(index) {
+                    cells.insert(index, Region {})
+                }
+            }
+        }
+    }
     cells
 }
 
 priv fn plan_regions(mut s: State) fails { contract.Problem } {
-    let cells = visible_art(s.board, s.camera)?
+    let atmosphere = rendered_atmosphere(s.board.map, s.atmospherePreview ?? s.board.atmosphere)
+    let parts = s.author ?? s.board.parts.clone()
+    let cells = visible_art(s.board, s.camera, atmosphere, parts)?
     let previous = std.mem.replace(mut s.sheet.regions, Map.new())
     s.sheet.todo = []
     s.sheet.pinned = Set.new()
@@ -177,6 +206,8 @@ priv fn region_pixels(s: State, index: u64, preview: bool) -> Vec<u8> fails { co
                 s.sheet.assets, s.art.canonical, parts)?
         }
     }
+    let atmosphere = rendered_atmosphere(s.board.map, s.atmospherePreview ?? s.board.atmosphere)
+    artwork.atmosphere(mut image, atmosphere, left, top)
     let pixels: Vec<u8> = Vec.with_capacity(4 * image.width * image.height)
     for i in 0..image.width * image.height {
         pixels.push(image.rgb[3 * i])

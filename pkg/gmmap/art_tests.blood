@@ -1,5 +1,32 @@
 namespace gmmap;
 
+test "committed and review atmospheres rebuild map raster regions without changing the scene" {
+    let f = fixture()?
+    let day = region_pixels(f.s, 0, false)?
+    f.s.board.atmosphere = "night"
+    let night = region_pixels(f.s, 0, false)?
+    assert night != day
+    overlay_atmosphere(mut f.s, .Some("rain"))
+    let rain = region_pixels(f.s, 0, false)?
+    assert rain != night && f.s.board.atmosphere == "night" && f.s.sheet.rebuild
+    overlay_atmosphere(mut f.s, .None)
+    assert region_pixels(f.s, 0, false)? == night
+}
+
+test "plain map region planning includes static tree and roof parts and bounds oversized atmospheres" {
+    let f = fixture()?
+    f.s.board.parts = [
+        structure.Part { kind: "tree", x: 1, y: 1, width: 4, height: 5, color: "227744" },
+        structure.Part { kind: "roof", x: 4, y: 1, width: 3, height: 4, color: "995522" },
+    ]
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.contains(0)
+    let pixels = region_pixels(f.s, 0, false)?
+    assert pixels != parchment(f.s.board.map, 0).rgb
+    assert rendered_atmosphere(maps.MapRecord { name: "Wide", width: 4097, height: 8 }, "snow") == "day"
+    assert rendered_atmosphere(maps.MapRecord { name: "Tall", width: 8, height: 8192 }, "rain") == "day"
+}
+
 priv fn stock(mut f: Fixture, id: str, row: str, pixels: u64, color: [u8; 3]) fails { contract.Problem } {
     let bytes = std.bytes.of_str("P6\n$row\n255\n")
     for _ in 0..pixels {

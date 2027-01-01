@@ -1,0 +1,11 @@
+namespace structure;
+
+pub fn valid_atmosphere(value: str) -> bool {
+    value == "day" || value == "dusk" || value == "night" || value == "rain" || value == "snow"
+}
+
+pub fn atmosphere(cache: Map<str, contract.Row>, map: str) -> str fails { contract.Problem } {
+    let scene = scene_for(cache, map)?
+    if !valid_atmosphere(scene.atmosphere) { fail invalid() }
+    scene.atmosphere
+}

@@ -80,6 +80,7 @@ pub fn live_map(
     }
     let image = layered_base(rows, id, m, selection.omitImage, selection.art, layer.parts,
         mut layer.dependencies, read)?
+    atmosphere(mut image, structure.atmosphere(rows, id)?)
     for y in 0..m.height {
         for x in 0..m.width {
             if !b.bounds.cells.is_empty() && !open_pixel(m, b.bounds, x, y) {

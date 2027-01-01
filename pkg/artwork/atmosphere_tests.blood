@@ -1,0 +1,35 @@
+namespace artwork;
+
+test "day atmosphere preserves source pixels and weather treatments are stable across raster regions" {
+    let base = Raster { width: 16, height: 12, rgb: Vec.filled(576, 128) }
+    let day = base.clone()
+    atmosphere(mut day, "day")
+    assert day.rgb == base.rgb
+    for kind in ["dusk", "night", "rain", "snow"] {
+        let whole = base.clone()
+        atmosphere(mut whole, kind)
+        let left = Raster { width: 8, height: 12, rgb: Vec.filled(288, 128) }
+        atmosphere(mut left, kind, 0, 0)
+        let right = Raster { width: 8, height: 12, rgb: Vec.filled(288, 128) }
+        atmosphere(mut right, kind, 8, 0)
+        let expectedLeft: Vec<u8> = []
+        for y in 0..12 { for x in 0..8 {
+            let at = (y * 16 + x) * 3
+            expectedLeft.push(whole.rgb[at])
+            expectedLeft.push(whole.rgb[at + 1])
+            expectedLeft.push(whole.rgb[at + 2])
+        } }
+        assert expectedLeft == left.rgb
+        let expected: Vec<u8> = []
+        for y in 0..12 { for x in 8..16 {
+            let at = (y * 16 + x) * 3
+            expected.push(whole.rgb[at])
+            expected.push(whole.rgb[at + 1])
+            expected.push(whole.rgb[at + 2])
+        } }
+        assert expected == right.rgb
+        let repeated = base.clone()
+        atmosphere(mut repeated, kind)
+        assert whole.rgb != base.rgb && whole.rgb == repeated.rgb
+    }
+}
