@@ -126,30 +126,35 @@ priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui
         "End node" => "To junction"
         _ => id.clone()
     }
-    v.row("input-$id", ui.Box { w: .Fill, h: .Hug, gap: t.gap, align: .Center }) { mut v =>
-        v.text_box("name", label, .Fixed(108.0 * t.scale), .Hug, gmstyle.style(mut v, t, .Text))
-        if choices.is_empty() {
-            let f = field(d, id)
-            let spec = gmstyle.field_spec(mut v, t, "value")
-            v.text_field("value", "", f, spec) { move change =>
-                send(.Edit { id: id.clone(), change: move change })
-            }
-            v.describe_label(label)
-        } else {
-            let value = text(d, id)
-            let next: u64 = 0
-            for i in 0..choices.len() {
-                if choices[i] == value { next = (i + 1) % choices.len() }
-            }
-            button(mut v, t, "pick", value, send(.Choose { id: id.clone(), value: choices[next].clone() }))
+    let input = v.open_col("input-$id", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
+    defer v.end(move input)
+    gmstyle.text(mut v, t, "name", label, .RowTitle)
+    if choices.is_empty() {
+        let spec = gmstyle.field_spec(mut v, t, "value")
+        v.text_field("value", "", field(d, id), spec) { move change =>
+            send(.Edit { id: id.clone(), change: move change })
         }
+        v.describe_label(label)
         let here = control(group, id)
-        if at == 0 || id == "Public" || id == "Exclusions" {
+        if at == 0 || id == "Exclusions" {
             let before = if at == 0 { group.child("menu") } else { control(group, names[at-1]) }
             visit(mut v, here, before, true, send)
         }
         if at+1 < names.len() && (names[at+1] == "Public" || names[at+1] == "Exclusions") {
             visit(mut v, here, control(group, names[at+1]), false, send)
+        }
+        return
+    }
+    let value = text(d, id)
+    for i in 0..choices.len() {
+        let choice = choices[i]
+        let key = if i == 0 { "pick" } else { "choice-$i" }
+        gmstyle.action(mut v, t, key, choice, gmstyle.Control {
+            role: .List, w: .Fill, selected: choice == value, name: "$label: $choice",
+        }, send(.Choose { id: id.clone(), value: choice.clone() }))
+        if i == 0 && (at == 0 || id == "Public") {
+            let before = if at == 0 { group.child("menu") } else { control(group, names[at-1]) }
+            visit(mut v, control(group, id), before, true, send)
         }
     }
 }
@@ -218,13 +223,13 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
         }
         return
     }
-    button(mut v, t, "menu", "Back to ${d.page}", send(.Page(d.page.clone())))
+    button(mut v, t, "menu", "All ${d.page} tools", send(.Page(d.page.clone())))
     let names = fields(d.tool)
     if !names.is_empty() {
         let parent = v.scope_id()
         visit(mut v, parent.child("menu"), control(parent, names[0]), false, send)
     }
-    gmstyle.text(mut v, t, "heading", d.tool, .Section)
+    gmstyle.text(mut v, t, "heading", "${d.page} · ${d.tool}", .Section)
     let info = hint(d.tool)
     if !info.is_empty() { caption(mut v, t, info) }
     if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
@@ -269,7 +274,7 @@ priv fn review<M>(s: State, ctx: gmview.Context, blocked: str, t: gmstyle.Theme,
         }
         if r.lines.len() > 8 {
             caption(mut v, t, "Page ${r.page/8 + 1} of ${(r.lines.len() + 7)/8}")
-            v.row("pages", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
+            v.row("pages", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
                 button(mut v, t, "previous", "Previous", send(.More(false)))
                 button(mut v, t, "next", "Next", send(.More(true)))
                 if !blocked.is_empty() && r.parts.is_none() { visit(mut v, over, reject, false, send) }
@@ -293,7 +298,7 @@ priv fn review<M>(s: State, ctx: gmview.Context, blocked: str, t: gmstyle.Theme,
     button(mut v, t, "offers", "Refresh proposals", send(.Offers))
     for o in s.offers {
         if o.map != s.map || o.expiresMs <= ctx.nowMs { continue }
-        v.row("offer-${o.id}", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
+        v.row("offer-${o.id}", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
             let short = o.id[0..o.id.floor_char_boundary(std.num.min(o.id.len(), 8))]
             let current = s.review is .Some(active) && matches(active.offer, o)
             let label = if current { cut("Review ${o.id}") } else { "Review $short · v${o.version}" }
@@ -322,7 +327,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     let scroll = scroll_key(s)
     let blocked = apply_block(s,c,ctx,ready)
     let body = v.scope_id().child(scroll).child("tools")
-    v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: t.gap * 0.5 }) { mut v =>
+    v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
         let count: u64 = 0
         for o in s.offers {
             if o.map == ctx.map && o.expiresMs > ctx.nowMs { count += 1 }

@@ -11,6 +11,7 @@ priv fn inn_ui_draw(f: InnUi, mut v: ui.View<Msg>) {
 }
 
 priv fn inn_ui_input(mut f: InnUi, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Visit { target, .. } { cmds.focus(target); return cmds }
     try { let _ = update(mut f.author, mut f.client, context(), move msg)? }
     catch { contract.Problem { .. } => f.failed = true }
     cmds
@@ -46,9 +47,9 @@ priv fn inn_ui_field_id(s: State, field: str) -> ui.Id {
         .child("tools").child("input-${field}").child("value")
 }
 
-priv fn inn_ui_choose(mut scene: ui.Scene<Msg>, mut f: InnUi, field: str) {
+priv fn inn_ui_choose(mut scene: ui.Scene<Msg>, mut f: InnUi, field: str, index: u64) {
     let id = ui.Id.root().child("author-${f.author.map}").child("content-${f.author.draft.page}-${f.author.draft.tool}")
-        .child("tools").child("input-${field}").child("pick")
+        .child("tools").child("input-${field}").child(if index == 0 { "pick" } else { "choice-$index" })
     assert scene.rect_of(id).is_some() && scene.control(id).is_some()
     scene.input_with(mut f, .Activate(id), inn_ui_draw, inn_ui_input)
     inn_ui_step(mut scene, f)
@@ -107,10 +108,10 @@ test "native author controls inspect parts, lift a roof, and queue linked buildi
     inn_ui_press(mut scene, mut f, "floor")?
     assert f.author.draft.tool == "Move part" && text(f.author.draft, "Part") == "floor"
 
-    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "All Parts tools")?
     inn_ui_press(mut scene, mut f, "roof")?
     assert f.author.draft.tool == "Move part" && text(f.author.draft, "Part") == "roof"
-    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "All Parts tools")?
     let raise = inn_ui_target(mut scene, mut f, "Lift roof")?
     inn_ui_press(mut scene, mut f, "Lift roof")?
     assert f.author.lifted is .Some(view) && view.group == "inn"
@@ -131,7 +132,7 @@ test "native author controls inspect parts, lift a roof, and queue linked buildi
     let windowMove = decode<structure.Move>(std.json.encode(f.author.draft.steps[0].actions[0].get("move")?))?
     assert windowMove.group == "inn" && windowMove.part == "window" && windowMove.x == 6 && windowMove.y == 3
 
-    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "All Parts tools")?
     inn_ui_press(mut scene, mut f, "door")?
     assert text(f.author.draft, "Part") == "entry" && text(f.author.draft, "Hall") == "location:hall"
     inn_ui_enter(mut scene, mut f, "Offset X", "4")
@@ -141,7 +142,7 @@ test "native author controls inspect parts, lift a roof, and queue linked buildi
     assert doorMove.group == "inn" && doorMove.part == "entry" && doorMove.x == 4 && doorMove.y == 6
     assert text(f.author.draft, "Hall") == "location:hall" && f.author.draft.steps.len() == 2
 
-    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "All Parts tools")?
     inn_ui_press(mut scene, mut f, "Swap part")?
     inn_ui_enter(mut scene, mut f, "Group", "inn")
     inn_ui_enter(mut scene, mut f, "Part", "roof")
@@ -150,12 +151,15 @@ test "native author controls inspect parts, lift a roof, and queue linked buildi
     let roofSwap = decode<structure.Swap>(std.json.encode(f.author.draft.steps[2].actions[0].get("swap")?))?
     assert roofSwap.group == "inn" && roofSwap.part == "roof" && roofSwap.asset == "asset:roof-slate"
 
-    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "All Parts tools")?
     inn_ui_press(mut scene, mut f, "New building")?
     stroke(mut f.author, f.client, context(), [maps.Point { x: 32, y: 16 }, maps.Point { x: 39, y: 23 }])?
-    inn_ui_choose(mut scene, mut f, "Part kind")
-    inn_ui_choose(mut scene, mut f, "Part kind")
-    inn_ui_choose(mut scene, mut f, "Part kind")
+    let roofChoice = ui.Id.root().child("author-${f.author.map}").child("content-${f.author.draft.page}-${f.author.draft.tool}")
+        .child("tools").child("input-Part kind").child("choice-2")
+    assert scene.a11y.speak(roofChoice).contains("Part kind: roof")
+    inn_ui_choose(mut scene, mut f, "Part kind", 2)
+    assert text(f.author.draft, "Part kind") == "roof"
+    inn_ui_choose(mut scene, mut f, "Part kind", 0)
     assert text(f.author.draft, "Part kind") == "wall"
     for (field, value) in [("Group", "annex"), ("Asset", "annex"), ("Name", "Courtyard wing"),
         ("Part", "wall"), ("Color", "c5c1cc")] { inn_ui_enter(mut scene, mut f, field, value) }
@@ -165,7 +169,7 @@ test "native author controls inspect parts, lift a roof, and queue linked buildi
     assert annex.id == "asset:annex" && annex.parts[0].kind == "wall"
     assert annexPlace.id == "annex" && annexPlace.x == 32 && annexPlace.y == 16
 
-    inn_ui_press(mut scene, mut f, "Back to Parts")?
+    inn_ui_press(mut scene, mut f, "All Parts tools")?
     inn_ui_press(mut scene, mut f, "Flat stamp")?
     stroke(mut f.author, f.client, context(), [maps.Point { x: 20, y: 8 }, maps.Point { x: 27, y: 15 }])?
     for (field, value) in [("Group", "trace"), ("Asset", "trace-ink"), ("Name", "Inn trace"),
