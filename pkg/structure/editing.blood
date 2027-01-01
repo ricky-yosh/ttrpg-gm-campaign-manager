@@ -18,7 +18,7 @@ priv fn group_for(scene: Scene, id: str) -> Group fails { contract.Problem } {
 priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str, raw: str) fails { contract.Problem } {
     if action == "place" {
         let op = decode<Place>(raw)?
-        if !slug(op.id) || scene.groups.contains(op.id) || !ref_id(op.asset, "asset:") { fail invalid() }
+        if !slug(op.id) || scene.groups.contains(op.id) || !frontage_state(scene, op.id).is_empty() || !ref_id(op.asset, "asset:") { fail invalid() }
         let asset = load<Asset>(cache, op.asset)?
         let g = Group {
             id: op.id.clone(), asset: op.asset, sourceVersion: asset.version, width: asset.width, height: asset.height,
@@ -138,7 +138,7 @@ priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contrac
             }
             scene.forests.insert(forest.id.clone(), move forest)
         } else if action == "scenery" {
-            edit_scenery(mut scene, decode<SceneryEdit>(raw)?)?
+            edit_scenery(mut scene, dim, decode<SceneryEdit>(raw)?)?
         } else if action == "clearTrees" {
             let clearing = decode<Clearing>(raw)?
             let .Some(forest) = scene.forests.remove(clearing.forest) else { fail invalid() }

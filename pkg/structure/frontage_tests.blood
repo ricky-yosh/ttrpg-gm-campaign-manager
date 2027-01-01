@@ -56,6 +56,51 @@ test "frontage pinning one generated group preserves independent slots" {
     }
 }
 
+test "customized frontage artwork follows road stations until reset or pin" {
+    let scene = street_scene()
+    let street = Street { id: "market", run: "main", spacing: 12, side: "both" }
+    let dim = Dimensions { width: 100, height: 60 }
+    attach_frontage(mut scene, street, dim)?
+    let groupId = ""
+    let furthestX: u64 = 0
+    for group in scene.groups.values_view() {
+        if group.x > furthestX {
+            furthestX = group.x
+            groupId = group.id.clone()
+        }
+    }
+    let group = scene.groups.get(groupId) ?? fail invalid()
+    let oldX = group.x
+    let oldSprite = group.sprite
+    let oldTurns = group.turns
+    group.sprite = 32
+    group.turns = 3
+    scene.groups.insert(groupId.clone(), move group)
+    customize_frontage_group(mut scene, groupId)
+    assert frontage_state(scene, groupId) == "customized"
+    let endpoint = scene.roads.nodes.get("east")?
+    endpoint.site.x = 30
+    scene.roads.nodes.insert("east", move endpoint)
+    refresh_frontages(mut scene, dim)?
+    assert !scene.groups.contains(groupId)
+    assert frontage_state(scene, groupId) == "customized"
+    let origin = scene.roads.nodes.get("west")?
+    origin.site.x += 4
+    scene.roads.nodes.insert("west", move origin)
+    let endpoint = scene.roads.nodes.get("east")?
+    endpoint.site.x = 74
+    scene.roads.nodes.insert("east", move endpoint)
+    refresh_frontages(mut scene, dim)?
+    let moved = scene.groups.get(groupId) ?? fail invalid()
+    assert moved.x == oldX + 4 && moved.sprite == 32 && moved.turns == 3
+    assert frontage_state(scene, groupId) == "customized"
+    reset_frontage_group(mut scene, groupId)
+    refresh_frontages(mut scene, dim)?
+    let reset = scene.groups.get(groupId) ?? fail invalid()
+    assert frontage_state(scene, groupId) == "managed"
+    assert reset.sprite == oldSprite && reset.turns == oldTurns
+}
+
 test "frontage suppression and reset apply to one stable road station" {
     let scene = street_scene()
     let street = Street { id: "market", run: "main", spacing: 12, side: "both" }

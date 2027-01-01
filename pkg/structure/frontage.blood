@@ -6,6 +6,8 @@ pub struct FrontageSlot {
     pub group: str,
     pub state: str,
     pub rect: Rect,
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
 }
 
 @derive(std.Json)
@@ -48,6 +50,10 @@ pub fn pin_frontage_group(mut scene: Scene, groupId: str) {
     frontage_set_state(mut scene, groupId, "pinned")
 }
 
+pub fn customize_frontage_group(mut scene: Scene, groupId: str) {
+    frontage_set_state(mut scene, groupId, "customized")
+}
+
 pub fn suppress_frontage_group(mut scene: Scene, groupId: str) {
     frontage_set_state(mut scene, groupId, "suppressed")
 }
@@ -84,7 +90,9 @@ priv fn frontage_snapshot(scene: Scene, ids: Set<str>) -> Map<str, FrontageSlot>
     for id in ids.items_view() {
         let .Some(group) = scene.groups.get_view(id) else { continue }
         let rect = Rect { x: group.x, y: group.y, width: group.width, height: group.height }
-        snapshots.insert(id.clone(), FrontageSlot { group: id.clone(), state: "managed", rect })
+        snapshots.insert(id.clone(), FrontageSlot {
+            group: id.clone(), state: "managed", rect, sprite: group.sprite, turns: group.turns,
+        })
     }
     snapshots
 }
@@ -134,6 +142,8 @@ priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Pr
         if roadSnapshot == frontage.roadSnapshot && dim.width == frontage.width && dim.height == frontage.height { continue }
         let retained: Map<str, FrontageSlot> = Map.new()
         let skipped: Set<str> = Set.new()
+        let customized: Map<str, FrontageSlot> = Map.new()
+        let artwork: Map<str, (u64, u64)> = Map.new()
         for slotId in frontage.slots.keys_view() {
             let .Some(slot) = frontage.slots.lookup(slotId) else { continue }
             if slot.state == "pinned" {
@@ -144,6 +154,15 @@ priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Pr
                 if slot.state == "suppressed" {
                     retained.insert(slotId.clone(), slot.clone())
                     skipped.insert(slot.group.clone())
+                } else {
+                    if slot.state == "customized" {
+                        customized.insert(slotId.clone(), slot.clone())
+                        if scene.groups.lookup(slot.group) is .Some(group) {
+                            artwork.insert(slot.group.clone(), (group.sprite, group.turns))
+                        } else {
+                            artwork.insert(slot.group.clone(), (slot.sprite, slot.turns))
+                        }
+                    }
                 }
                 if slot.state != "suppressed" { let _ = scene.groups.remove(slot.group) }
             }
@@ -157,6 +176,23 @@ priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Pr
             if !sceneStart.contains(groupId) { generated.insert(groupId.clone()) }
         }
         let nextSlots = frontage_snapshot(scene, generated)
+        for slotId in customized.keys_view() {
+            let .Some(slot) = customized.lookup(slotId) else { continue }
+            let ownedSlot = slot.clone()
+            if artwork.lookup(slot.group) is .Some(saved) {
+                ownedSlot.sprite = saved.0
+                ownedSlot.turns = saved.1
+            }
+            if nextSlots.lookup(slotId) is .Some(generatedSlot) {
+                ownedSlot.rect = generatedSlot.rect
+                let .Some(group) = scene.groups.lookup(slot.group) else { continue }
+                let owned = group.clone()
+                owned.sprite = ownedSlot.sprite
+                owned.turns = ownedSlot.turns
+                scene.groups.insert(slot.group.clone(), move owned)
+            }
+            nextSlots.insert(slotId.clone(), move ownedSlot)
+        }
         for slotId in retained.keys_view() {
             let .Some(slot) = retained.get_view(slotId) else { continue }
             nextSlots.insert(slotId.clone(), slot.to_owned())

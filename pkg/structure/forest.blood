@@ -169,6 +169,12 @@ priv fn forest_validate(forest: Forest, width: u64, height: u64) fails { contrac
     if area == 0 { fail invalid() }
     for key in forest.overrides.keys_view() {
         let .Some(override) = forest.overrides.get_view(key) else { fail invalid() }
+        let coordinates = key.split("/")
+        if coordinates.len() != 2 { fail invalid() }
+        let column = contract.version(coordinates[0])?
+        let row = contract.version(coordinates[1])?
+        if column > width / FOREST_CELL_SPACING || row > height / FOREST_CELL_SPACING ||
+            key != forest_slot(column, row) { fail invalid() }
         if key != override.slot || key.is_empty() || override.sprite > 16 || override.turns > 3 || override.size > 256 ||
             (override.locked && override.size < 2) ||
             (override.size > 0 && (override.x >= width || override.y >= height ||

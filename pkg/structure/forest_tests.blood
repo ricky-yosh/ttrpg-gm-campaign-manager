@@ -227,3 +227,30 @@ test "dense 1024 by 768 forest indexes many road parts without exhausting collis
     let parts = forest_parts(scene, 1024, 768)?
     assert parts.len() > 3000 && parts.len() <= FOREST_MAX_CANDIDATES
 }
+
+test "artwork follows forest settings until locked and removing an override restores the slot" {
+    let dim = Dimensions { width: 192, height: 192 }
+    let scene = Scene { map: "map:town", forests: forest_map() }
+    let original = forest_layer(scene.forests, [], dim.width, dim.height)?
+    let tree = original[0]
+    let op = SceneryEdit { owner: tree.owner.clone(), slot: tree.slot.clone(), action: "customize",
+        x: tree.x, y: tree.y, size: tree.width, sprite: 15, turns: 2 }
+    edit_scenery(mut scene, dim, op)?
+    let .Some(plot) = scene.forests.get_view(tree.owner) else { fail invalid() }
+    let .Some(style) = plot.overrides.get_view(tree.slot) else { fail invalid() }
+    assert !style.locked && style.size == 0
+    op.action = "lock"
+    op.x = 20
+    edit_scenery(mut scene, dim, op)?
+    op.action = "customize"
+    op.sprite = 14
+    edit_scenery(mut scene, dim, op)?
+    let changed = forest_layer(scene.forests, [], 192, 192)?
+    assert changed[0].x == 20 && changed[0].sprite == 14
+    op.action = "remove"
+    edit_scenery(mut scene, dim, op)?
+    assert forest_layer(scene.forests, [], 192, 192)?.len() + 1 == original.len()
+    op.action = "reset"
+    edit_scenery(mut scene, dim, op)?
+    assert forest_layer(scene.forests, [], 192, 192)? == original
+}
