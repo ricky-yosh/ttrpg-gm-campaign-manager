@@ -84,3 +84,30 @@ test "open district is persisted as a reconfigurable empty keep clear" {
     }
     assert district_regenerate(mut scene, residential, 100, 60)?.placed > 0
 }
+
+test "district preview and regeneration share network plans and reject edited generated roads" {
+    let scene = street_scene()
+    let street = Street {
+        id: "market", run: "main", layout: "linear", streetDensity: 30,
+        points: [
+            roads.Point { x: 40, y: 8 }, roads.Point { x: 90, y: 8 },
+            roads.Point { x: 90, y: 52 }, roads.Point { x: 40, y: 52 },
+        ],
+        spacing: 8, side: "both", preset: "hamlet", zone: "open",
+    }
+    let beforeRoads = std.json.encode(scene.roads)
+    let preview = district_preview(scene, street, 100, 60)?
+    assert preview.roads > 0
+    assert std.json.encode(scene.roads) == beforeRoads
+    let applied = district_regenerate(mut scene, street, 100, 60)?
+    assert applied.roads == preview.roads && applied.placed == preview.placed && applied.blocked == preview.blocked &&
+        applied.water == preview.water && applied.steep == preview.steep && applied.protected == preview.protected && applied.capped == preview.capped
+    let .Some(frontage) = scene.frontages.get_view("market") else { fail invalid() }
+    let generatedRunId = frontage.street.generatedRuns[0].clone()
+    let run = scene.roads.runs.get(generatedRunId)?
+    run.visible = true
+    scene.roads.runs.insert(generatedRunId.clone(), move run)
+    validate_districts(scene, Dimensions { width: 100, height: 60 })?
+    assert (try district_regenerate(mut scene, street, 100, 60)).is_err()
+    assert scene.roads.runs.get(generatedRunId)?.visible
+}
