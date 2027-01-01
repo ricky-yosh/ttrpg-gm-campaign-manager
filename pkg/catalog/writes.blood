@@ -61,7 +61,9 @@ priv fn edit(method: str) -> Spec {
         field("name", REQUIRED_TEXT), field("width", DIMENSION), field("height", DIMENSION),
         optional("image", TEXT), optional("publicImage", BOOLEAN), optional("originX", NUMBER), optional("originY", NUMBER),
         optional("gridSize", DIMENSION), optional("snap", BOOLEAN), optional("fogWidth", raster),
-        optional("fogHeight", raster), optional("publicLabel", TEXT), optional("publicDescription", TEXT),
+        optional("fogHeight", raster), optional("distancePerGrid", r#"{"type":"number","minimum":0}"#),
+        optional("distanceUnit", r#"{"type":"string","maxLength":32}"#),
+        optional("publicLabel", TEXT), optional("publicDescription", TEXT),
     ])
     let fog = record("fog", [field("map", typed_id("map")), optional("cells", TEXT)])
     if method != "campaign.edit" {

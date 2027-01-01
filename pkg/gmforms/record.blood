@@ -166,7 +166,7 @@ priv fn shareable(f: Form) -> Vec<str> {
     let k = kind(f.base.id)
     if k == "map" {
         return ["name", "width", "height", "image", "publicImage", "originX", "originY", "gridSize", "snap",
-            "fogWidth", "fogHeight", "publicLabel", "publicDescription"]
+            "distancePerGrid", "distanceUnit", "fogWidth", "fogHeight", "publicLabel", "publicDescription"]
     }
     if k == "pin" || k == "token" {
         let fields: Vec<str> = ["map", "x", "y", "target", "label", "publicLabel", "publicDescription", "hidden"]

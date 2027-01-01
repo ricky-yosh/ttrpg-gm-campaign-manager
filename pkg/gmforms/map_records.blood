@@ -33,6 +33,8 @@ priv fn load_map(base: contract.Row, body: str) -> Form fails { contract.Problem
         f.fields.insert("width", lines("${m.width}"))
         f.fields.insert("height", lines("${m.height}"))
         f.fields.insert("gridSize", lines("${m.gridSize}"))
+        f.fields.insert("distancePerGrid", lines(if m.distancePerGrid == 0.0 { "" } else { "${m.distancePerGrid}" }))
+        f.fields.insert("distanceUnit", lines(m.distanceUnit))
         f.fields.insert("originX", lines("${m.originX}"))
         f.fields.insert("originY", lines("${m.originY}"))
         f.fields.insert("fogWidth", lines("${m.fogWidth}"))
@@ -75,6 +77,17 @@ priv fn number(f: Form, key: str, mut bad: Map<str, str>) -> u64 {
     0
 }
 
+priv fn decimal(f: Form, key: str, mut bad: Map<str, str>) -> f64 {
+    let text = value(f, key).trim()
+    if text.is_empty() { return 0.0 }
+    let parsed = std.num.parse_f64(text) catch { std.Malformed { .. } => 0.0 }
+    if !std.f64.is_finite(parsed) || parsed < 0.0 {
+        bad.insert(key.clone(), text)
+        return 0.0
+    }
+    parsed
+}
+
 priv fn map_body(f: Form) -> str {
     let bad: Map<str, str> = Map.new()
     let encoded = if marker(f) {
@@ -100,6 +113,7 @@ priv fn map_body(f: Form) -> str {
             image: f.image.clone(), publicImage: f.publicImage, snap: f.snap,
             originX: number(f, "originX", mut bad), originY: number(f, "originY", mut bad),
             gridSize: number(f, "gridSize", mut bad), fogWidth: number(f, "fogWidth", mut bad),
+            distancePerGrid: decimal(f, "distancePerGrid", mut bad), distanceUnit: value(f, "distanceUnit").trim(),
             fogHeight: number(f, "fogHeight", mut bad), publicLabel: value(f, "publicLabel"),
             publicDescription: value(f, "publicDescription"), visibility: f.visibility.clone(), shared: f.shared.clone(),
         })

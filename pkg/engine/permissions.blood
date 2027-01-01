@@ -129,7 +129,8 @@ priv fn field_operation(kind: str, field: str) -> str {
     if kind == "map" {
         if field == "name" { return "map.rename" }
         if field == "image" { return "map.replaceImage" }
-        let geometry: Vec<str> = ["width", "height", "originX", "originY", "gridSize", "snap", "fogWidth", "fogHeight"]
+        let geometry: Vec<str> = ["width", "height", "originX", "originY", "gridSize", "snap", "fogWidth", "fogHeight",
+            "distancePerGrid", "distanceUnit"]
         if geometry.contains(field) {
             return "map.recalibrate"
         }
