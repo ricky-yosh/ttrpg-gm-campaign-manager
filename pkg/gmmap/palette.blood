@@ -111,10 +111,11 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
             "More map tools, ${tool_name(s.tool)} active", s.more, send(.More))
         return
     }
-    gmstyle.action(mut v, t, "more", "•••", gmstyle.Control {
-        role: if s.more { .Active } else { .Tab }, w: .Fixed { pt: side }, h: .Fixed { pt: side },
+    gmstyle.icon_label(mut v, t, "more", "ellipsis", "", gmstyle.Control {
+        name: "More map tools",
+        role: if s.more { .Active } else { .Tool }, w: .Fixed { pt: side }, h: .Fixed { pt: side },
     }, send(.More))
-    v.describe(expanded, "More map tools")
+    v.describe(expanded, "")
 }
 
 priv fn map_options<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {

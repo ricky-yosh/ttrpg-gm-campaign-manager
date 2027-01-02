@@ -7,6 +7,10 @@ priv fn hint_target(s: State, id: ui.Id) -> bool {
     let root = ui.key("root")
     let sidebarToggle = root.child("toolbar").child("sidebar-toggle").child("action")
     if id == sidebarToggle { return true }
+    let player = root.child("player")
+    for key in ["pause", "blank", "more", "stop"] {
+        if id == player.child(key).child("action") { return true }
+    }
     let side = root.child("arrangement").child("nav-frame").child("navigation").child("destinations")
     for name in sidebar_names() {
         if id == side.child(name).child("action") { return true }
@@ -28,7 +32,8 @@ priv fn hint_target(s: State, id: ui.Id) -> bool {
         if id == zoom.child("in").child("action") || id == zoom.child("fit").child("action") ||
             id == zoom.child("out").child("action") { return true }
         let tools = panel.child("dock").child("tools")
-        for name in ["Move", "Pan", "Reveal", "Conceal", "Author", "Artwork", "Paint", "Erase"] {
+        if id == tools.child("more") { return true }
+        for name in ["Move", "Pan", "Add token", "Measure", "Reveal", "Conceal", "Author", "Artwork", "Paint", "Erase", "mode", "snap", "orientation"] {
             if id == tools.child(name).child("action") { return true }
         }
     }

@@ -129,3 +129,16 @@ test "Q58 hover over the Map palette flips help above the lower edge and leaves 
     }
     same_framing(camera, gmmap.view(s.board, s.c))
 }
+
+test "Icon help covers the map rail and presentation actions only in the private workspace" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    s.tab = .Map
+    let tools = layout_parent(s.active).child("workspace").child("map").child("panel").child("dock").child("tools")
+    for name in ["Add token", "Measure", "mode", "snap", "orientation"] {
+        assert hint_target(s, tools.child(name).child("action"))
+    }
+    let pause = ui.key("root").child("player").child("pause").child("action")
+    assert hint_target(s, pause) && hint_target(s, tools.child("more"))
+    s.c.shielded = true
+    assert !hint_target(s, pause) && !hint_target(s, tools.child("more"))
+}
