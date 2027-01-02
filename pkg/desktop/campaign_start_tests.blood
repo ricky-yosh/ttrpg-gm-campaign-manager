@@ -49,16 +49,13 @@ test "an ordinary blank campaign opens on actionable Records and exposes Maps in
     assert s.tab == .Map && gmlayout.binding(s.layout, s.active).kind == .Map
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let view = std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? ""
-    assert view.contains("Import an image or create a map in Records")
+    assert view.contains("No maps yet. Create a blank map or import an image.")
     let mapPanel = layout_parent(s.active).child("workspace").child("map").child("panel")
-    let importLocations = [mapPanel.child("options").child("picker").child("import"),
-        mapPanel.child("tools").child("picker").child("import"),
-        mapPanel.child("inspector").child("options").child("picker").child("import")]
-    let importFound = false
-    for importer in importLocations {
-        if scene.control(importer).is_some() && scene.a11y.speak(importer).contains("Import image") { importFound = true }
-    }
-    assert importFound
+    let picker = mapPanel.child("inspector").child("options").child("picker")
+    let importer = picker.child("import")
+    let blank = picker.child("new-blank")
+    assert scene.control(importer).is_some() && scene.a11y.speak(importer).contains("Import image")
+    assert scene.control(blank).is_some() && scene.a11y.speak(blank).contains("New blank map")
     assert s.c.drafts.is_empty() && s.c.cache.cursor == 2 && s.press.is_none() && s.ordinary.is_none()
 }
 

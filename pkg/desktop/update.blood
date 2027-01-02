@@ -297,6 +297,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
+            if m is .BlankMap {
+                if s.tab == .Map && gmmap.selected(s.board).is_empty() { start_blank_map(mut s, mut cmds)? }
+                return
+            }
             if (m is .Inspect(_) || m is .OpenSelected || m is .ShareToken(_)) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
             if m is .ShareToken(show) {
                 share_selected_token(mut s, show, mut cmds)?

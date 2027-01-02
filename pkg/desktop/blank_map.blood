@@ -1,0 +1,17 @@
+namespace desktop;
+
+priv fn start_blank_map(mut s: State, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.c.isolated || s.c.shielded || s.closeAsked ||
+        !s.table.motion.tool.is_empty() || layout_composing(s) ||
+        s.tab != .Map || !gmmap.can_start_blank_map(s.board) {
+        fail issue("access.denied")
+    }
+    open_destination(mut s, "All records", mut cmds)
+    if s.tab != .Records || gmlayout.binding(s.layout, s.active).kind != .Records ||
+        !gmlayout.binding(s.layout, s.active).directory.is_empty() {
+        fail blocked()
+    }
+    let effect = gmforms.update(mut s.forms, mut s.c, s.ctx, .New("map"))?
+    act(mut s, .Records, move effect, mut cmds)?
+    if gmforms.take_focus(mut s.forms) is .Some(field) { cmds.focus(field) }
+}
