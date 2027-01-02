@@ -4,15 +4,15 @@ test "private linked NPC tokens request and cache the current portrait thumbnail
     let f = fixture()?
     let digest = std.text.repeat("a", 64)
     put(mut f.c.cache.rows, "token:t", maps.Token { map:"map:m", x:1, y:1, target:"npc:ash" })
-    put(mut f.c.cache.rows, "npc:ash", model.Prep { name:"Ash", portrait:digest })
+    put(mut f.c.cache.rows, "npc:ash", model.Prep { name:"Ash", portrait:digest.clone() })
     refresh(mut f.s, f.c, f.ctx)
     let .Thumbnail(requested) = media(mut f.s, f.c) else { fail invalid() }
     assert requested == digest
     reply(mut f.s, gmview.Reply {
         method:"image.thumbnail",
-        value:std.json.encode(gmview.Thumbnail { digest, width:1, height:1, pixels:"aabbcc" }),
+        value:std.json.encode(gmview.Thumbnail { digest:digest.clone(), width:1, height:1, pixels:"aabbcc" }),
     })?
-    let .Some(portrait) = f.s.portraits.get(digest) else { fail invalid() }
+    let .Some(portrait) = f.s.portraits.get_view(digest) else { fail invalid() }
     assert portrait.width == 1 && portrait.height == 1 && portrait.pixels == [0xaa,0xbb,0xcc,0xff]
     assert f.s.portraitRequest.is_empty()
     assert media(mut f.s, f.c) is .None
@@ -23,7 +23,7 @@ test "linked NPC portrait image is rendered inside the private map token" {
     let digest = std.text.repeat("a", 64)
     f.s.board.markers = [Marker {
         id:"token:t", version:"1", point:maps.Point { x:4, y:4 }, name:"Ash", hidden:false,
-        target:"npc:ash", portrait:digest,
+        target:"npc:ash", portrait:digest.clone(),
     }]
     f.s.portraits.insert(digest, Portrait { width:1, height:1, texture:ui.ImageId { raw:71 } })
     let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)

@@ -588,7 +588,7 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     for i in 0..s.board.markers.len() {
         let marker = s.board.markers[i]
         if !marker.id.starts_with("token:") || marker.portrait.is_empty() { continue }
-        let .Some(portrait) = s.portraits.get(marker.portrait) else { continue }
+        let .Some(portrait) = s.portraits.get_view(marker.portrait) else { continue }
         if portrait.texture.is_none() { continue }
         let center = marker_position(s.board, t, i)
         let size = 32.0 * s.theme.scale

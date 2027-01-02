@@ -421,7 +421,8 @@ priv fn maps_in(c: client.State) -> Vec<str> {
 priv fn marker(row: contract.Row, x: u64, y: u64, label: str, hidden: bool, target: str = "", portrait: str = "") -> Marker {
     Marker {
         id: row.id.clone(), version: row.version.clone(), point: maps.Point { x, y },
-        name: if label.is_empty() { row.id.clone() } else { label.clone() }, hidden, target, portrait,
+        name: if label.is_empty() { row.id.clone() } else { label.clone() }, hidden,
+        target: target.clone(), portrait: portrait.clone(),
     }
 }
 
@@ -445,7 +446,7 @@ priv fn project(c: client.State, id: str) -> Board fails { contract.Problem } {
             let t = decode<maps.Token>(row.body)?
             if t.map == id {
                 let portrait = if c.cache.rows.get_view(t.target) is .Some(npc) && npc.body != "null" {
-                    (decode<model.Prep>(npc.body) catch { contract.Problem { .. } => model.Prep {} }).portrait
+                    (decode<model.Prep>(npc.body) catch { contract.Problem { .. } => model.Prep { name:"" } }).portrait
                 } else { "" }
                 b.markers.push(marker(row, t.x, t.y, t.label, t.hidden, t.target, portrait))
             }

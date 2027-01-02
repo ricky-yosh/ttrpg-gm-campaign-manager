@@ -7,7 +7,7 @@ priv struct PortraitReply { digest: str, width: u64, height: u64, pixels: str }
 priv fn portrait_effect(mut s: State) -> gmview.Effect {
     if !s.portraitRequest.is_empty() { return .None }
     for marker in s.board.markers {
-        let digest = marker.portrait
+        let digest = marker.portrait.clone()
         if !marker.id.starts_with("token:") || digest.is_empty() || s.portraits.contains(digest) { continue }
         s.portraitRequest = digest.clone()
         return .Thumbnail(digest)
@@ -183,11 +183,24 @@ pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
         }
         s.art.dirty = false
     }
-    for digest in s.portraits.keys_view() {
-        let .Some(portrait) = s.portraits.get(digest) else { continue }
+    let digests: Vec<str> = []
+    for digest in s.portraits.keys_view() { digests.push(digest.clone()) }
+    for digest in digests {
+        let referenced = false
+        for marker in s.board.markers {
+            if marker.id.starts_with("token:") && marker.portrait == digest { referenced = true; break }
+        }
+        if !referenced {
+            if s.portraits.remove(digest) is .Some(old) { w.release_image(old.texture) }
+            continue
+        }
+        let .Some(portrait) = s.portraits.get_view(digest) else { continue }
         if portrait.pixels.is_empty() { continue }
-        let texture = w.upload_image(portrait.pixels, portrait.width, portrait.height)
-        s.portraits.insert(digest, Portrait { texture, pixels: [], ..portrait })
+        let width = portrait.width
+        let height = portrait.height
+        let pixels = portrait.pixels.clone()
+        let texture = w.upload_image(pixels, width, height)
+        s.portraits.insert(digest.clone(), Portrait { width, height, texture })
     }
     layer_resources(mut s, mut w)
     sync_fog(mut s,mut w)
