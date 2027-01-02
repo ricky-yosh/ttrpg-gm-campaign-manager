@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Bellwater Ford · Map editor study</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font: 400 14px/20px system-ui;
+      color: #1f302e;
+      background: #fdfdfb;
+      display: grid;
+      height: 100dvh;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      --rule: #cdd9d6;
+      --accent: #006257;
+      accent-color: var(--accent);
+    }
+    header,
+    footer,
+    nav,
+    .row,
+    button,
+    label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    header,
+    footer {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--rule);
+    }
+    footer {
+      border: 0;
+      border-top: 1px solid var(--rule);
+      padding: 8px 16px;
+      flex-wrap: wrap;
+    }
+    small,
+    footer,
+    .muted {
+      font: 400 13px/20px system-ui;
+      color: #52645f;
+    }
+    strong {
+      font: 600 18px/24px Georgia;
+    }
+    button {
+      font: 500 14px/20px system-ui;
+      justify-content: center;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+      padding: 8px;
+      border-radius: 8px;
+      min-height: 32px;
+      color: inherit;
+    }
+    button:hover {
+      background: #e2ebe9;
+    }
+    button:active {
+      background: #c3e3da;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: default;
+      background: none;
+    }
+    button[aria-pressed="true"] {
+      background: #d5ebe5;
+      color: var(--accent);
+      box-shadow: inset 0 0 0 2px var(--accent);
+    }
+    :focus-visible {
+      outline: 2px solid #00473e;
+      outline-offset: 2px;
+    }
+    svg {
+      width: 20px;
+      height: 20px;
+      flex: none;
+    }
+    main {
+      display: flex;
+      min-height: 0;
+      position: relative;
+    }
+    nav {
+      padding: 12px 8px;
+      flex-direction: column;
+      overflow: auto;
+      border-right: 1px solid var(--rule);
+    }
+    nav button {
+      width: calc(48px + 12px);
+      padding: 8px 4px;
+      flex-direction: column;
+      gap: 4px;
+      font: 500 12px/16px system-ui;
+    }
+    nav button[aria-pressed="true"] {
+      background: var(--accent);
+      color: white;
+    }
+    aside {
+      width: 240px;
+      flex: none;
+      padding: 16px;
+      overflow: auto;
+      border-left: 1px solid var(--rule);
+    }
+    section {
+      margin-top: 24px;
+    }
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h2 {
+      font: 600 16px/24px system-ui;
+    }
+    h3 {
+      font: 600 14px/20px system-ui;
+      margin-bottom: 8px;
+    }
+    .grow {
+      flex: 1;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .grid button {
+      flex-direction: column;
+      gap: 4px;
+      border: 1px solid var(--rule);
+      font-size: 13px;
+    }
+    .grid canvas {
+      width: 100%;
+      height: 48px;
+      border-radius: 4px;
+      background: #eff3f2;
+    }
+    #field {
+      min-height: 0;
+      min-width: 0;
+      position: relative;
+      overflow: hidden;
+      flex: 1;
+      background: #b4b480;
+    }
+    #map {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    #notice {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #fff;
+      color: #1f302e;
+      padding: 8px 12px;
+      box-shadow: 0 4px 16px #122e2929;
+      border-radius: 8px;
+      width: max-content;
+      max-width: 90%;
+      pointer-events: none;
+    }
+    input[type="range"] {
+      width: 100%;
+      margin: 8px 0;
+    }
+    input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+    }
+    label {
+      min-height: 32px;
+    }
+    #privacy {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    #toggle {
+      display: none;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (max-width: 760px) {
+      aside {
+        position: absolute;
+        right: 0;
+        top: 0;
+        bottom: 0;
+        max-width: calc(100% - 80px);
+        background: white;
+      }
+      #toggle {
+        display: flex;
+      }
+      .wide {
+        display: none;
+      }
+      header {
+        flex-wrap: wrap;
+        padding: 8px;
+      }
+      nav button {
+        width: 48px;
+      }
+      footer {
+        padding: 4px 8px;
+      }
+      strong {
+        font-size: 16px;
+      }
+    }
+    @media (forced-colors: active) {
+      button[aria-pressed="true"] {
+        outline: 2px solid Highlight;
+      }
+    }
+  </style>
+  <header>
+    <strong>Bellwater Ford</strong
+    ><small class="wide"> / Map editor study</small>
+    <div class="grow"></div>
+    <span id="privacy" class="row">GM only</span
+    ><button id="undo" title="Undo (⌘Z)" aria-label="Undo"></button
+    ><button id="redo" title="Redo (⇧⌘Z)" aria-label="Redo"></button
+    ><button id="toggle" aria-controls="panel">Style</button>
+  </header>
+  <main>
+    <nav aria-label="Map tools"></nav>
+    <div id="field">
+      <canvas
+        id="map"
+        tabindex="0"
+        aria-label="Private map. Arrow keys move the cursor. Space starts or finishes drawing. Escape cancels."
+      ></canvas>
+      <div id="notice" role="status"></div>
+    </div>
+    <aside id="panel">
+      <h2></h2>
+      <section>
+        <h3 id="styleTitle"></h3>
+        <div class="grid"></div>
+      </section>
+      <section>
+        <div class="row">
+          <b id="sizeLabel" class="grow">Width</b><output id="value"></output>
+        </div>
+        <input
+          id="size"
+          aria-labelledby="sizeLabel"
+          type="range"
+          min="4"
+          max="48"
+          step="4"
+        />
+      </section>
+      <section id="roadopts">
+        <label
+          ><input type="checkbox" id="snap" checked />Snap to endpoints</label
+        ><label><input type="checkbox" id="straight" />Straight line</label>
+      </section>
+      <section>
+        <h3>On the map</h3>
+        <p id="hint" class="muted"></p>
+      </section>
+    </aside>
+  </main>
+  <footer>
+    <span id="statusText">Private study · Resets on reload</span>
+    <div class="grow"></div>
+    <span class="wide">Scroll to pan · Esc cancels · Space draws</span
+    ><button id="minus" aria-label="Zoom out">−</button
+    ><button id="fit" title="Fit map">Fit</button
+    ><button id="plus" aria-label="Zoom in">+</button>
+  </footer>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      c = $("#map"),
+      ctx = c.getContext("2d"),
+      base = document.createElement("canvas"),
+      b = base.getContext("2d");
+    base.width = 1200;
+    base.height = 800;
+    const icon = (d) =>
+      '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+      d +
+      '"/></svg>';
+    $("#undo").innerHTML = icon("M9 4 3 10l6 6M4 10h10a6 6 0 0 1 0 12");
+    $("#redo").innerHTML = icon("M15 4l6 6-6 6M20 10H10a6 6 0 0 0 0 12");
+    $("#privacy").insertAdjacentHTML(
+      "afterbegin",
+      icon("M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3"),
+    );
+    let data = ["homes.webp", "woodland.webp", "landscapes.webp"].map((s) => {
+      let im = new Image();
+      im.src = s;
+      return im;
+    });
+    function sprite(g, a, i, x, y, w) {
+      let n = a === 2 ? 3 : 4,
+        k = 768 / n;
+      g.drawImage(
+        data[a],
+        (i % n) * k + 2,
+        Math.floor(i / n) * k + 2,
+        k - 4,
+        k - 4,
+        x - w / 2,
+        y - w / 2,
+        w,
+        w,
+      );
+    }
+    let seed = 95;
+    function random() {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    }
+    function path(g, pts, w, col) {
+      g.lineCap = g.lineJoin = "round";
+      g.lineWidth = w;
+      g.strokeStyle = col;
+      g.beginPath();
+      for (let [x, y] of pts) g.lineTo(x, y);
+      g.stroke();
+    }
+    let colors = ["#d4b57d", "#aba89a", "#b77855", "#eddaac"];
+    function road(g, p, w, i) {
+      path(g, p, w + 4, "#6b593e99");
+      path(g, p, w, colors[i]);
+      g.setLineDash([2, 6]);
+      path(g, p, w * 0.62, "#fff6cb57");
+      g.setLineDash([]);
+    }
+    function landscape() {
+      b.fillStyle = "#b9b982";
+      b.fillRect(0, 0, 1200, 800);
+      b.globalAlpha = 0.27;
+      for (let x = 0; x < 1200; x += 200)
+        for (let y = 0; y < 800; y += 200)
+          sprite(b, 2, 0, x + 100, y + 100, 200);
+      b.globalAlpha = 1;
+      for (let i = 0; i < 6000; i++) {
+        b.fillStyle = i % 2 ? "#f0da803d" : "#47682b29";
+        b.fillRect(random() * 1200, random() * 800, random() * 5, 2);
+      }
+      let river = [];
+      for (let y = -50; y < 860; y += 3)
+        river.push([452 + Math.sin(y / 119) * 86 + Math.cos(y / 63) * 14, y]);
+      for (let [w, col] of [
+        [112, "#596038"],
+        [106, "#cabc88"],
+        [90, "#7fb398"],
+        [76, "#508e90"],
+        [56, "#387880"],
+      ])
+        path(b, river, w, col);
+      for (let [x, y] of river) {
+        let z = x + random() * 62 - 31;
+        path(
+          b,
+          [
+            [z, y],
+            [z + 2, y + random() * 16],
+          ],
+          1,
+          "#d5f4df66",
+        );
+      }
+      for (let [x, y, r] of [
+        [90, 100, 180],
+        [124, 750, 208],
+        [884, 0, 200],
+        [1160, 290, 168],
+        [740, 790, 160],
+        [1170, 770, 150],
+        [305, 350, 56],
+        [648, 285, 56],
+      ])
+        for (let i = 0; i < r * 0.6; i++) {
+          let a = random() * 6.28,
+            k = Math.sqrt(random()) * r;
+          sprite(
+            b,
+            1,
+            [0, 1, 2, 4, 13][Math.floor(random() * 5)],
+            x + Math.cos(a) * k,
+            y + Math.sin(a) * k,
+            36 + random() * 52,
+          );
+        }
+      road(
+        b,
+        [
+          [-20, 410],
+          [220, 393],
+          [385, 412],
+          [605, 412],
+          [770, 364],
+          [914, 354],
+          [1220, 520],
+        ],
+        24,
+        0,
+      );
+      road(
+        b,
+        [
+          [238, 396],
+          [258, 235],
+          [318, -20],
+        ],
+        16,
+        0,
+      );
+      road(
+        b,
+        [
+          [780, 360],
+          [793, 212],
+          [713, -30],
+        ],
+        16,
+        0,
+      );
+      for (let x = 361; x < 524; x += 10) {
+        b.fillStyle = "#704e33";
+        b.fillRect(x, 388, 10, 48);
+        b.fillStyle = "#bb8956";
+        b.fillRect(x, 392, 9, 40);
+      }
+      for (let [x, y, i, w] of [
+        [169, 310, 0, 124],
+        [174, 470, 5, 108],
+        [319, 204, 2, 112],
+        [715, 215, 1, 104],
+        [886, 260, 4, 148],
+        [920, 442, 11, 96],
+        [687, 477, 9, 100],
+      ])
+        sprite(b, 0, i, x, y, w);
+    }
+    const tools = [
+      [
+        "Road",
+        "M3 21 8 3h8l5 18M12 4v3m0 4v3m0 4v3",
+        ["Dirt", "Stone", "Clay", "Sand"],
+        16,
+        "Start or finish near a road endpoint to snap to it.",
+      ],
+      [
+        "Ground",
+        "M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5",
+        ["Grass", "Earth", "Marsh", "Ash"],
+        40,
+        "Each brush stroke can be undone separately.",
+      ],
+      [
+        "Trees",
+        "M12 2 5 11h3l-5 7h18l-5-7h3zM12 18v4",
+        ["Oak", "Pine", "Maple", "Birch"],
+        40,
+        "Drag a path to plant several trees at once.",
+      ],
+      [
+        "Homes",
+        "M2 11l10-9 10 9M5 9v12h14V9M10 21v-7h4v7",
+        ["Cottage", "Manor", "Cabin", "Farm"],
+        48,
+        "Drag before releasing to fine-tune placement.",
+      ],
+    ];
+    let panX = 0,
+      panY = 0;
+    let tool = 0,
+      styles = [0, 0, 0, 0],
+      sizes = tools.map((t) => t[3]),
+      historyList = [],
+      future = [],
+      active = null,
+      hover = null,
+      pointer = null,
+      zoom = 1,
+      scale,
+      ox,
+      oy,
+      ready = false;
+    function dist(a, b) {
+      return Math.hypot(a[0] - b[0], a[1] - b[1]);
+    }
+    function sample(g, t, i, x, y, w) {
+      if (t === 1) {
+        g.save();
+        g.beginPath();
+        g.arc(x, y, w / 2, 0, 7);
+        g.clip();
+        sprite(g, 2, [0, 1, 4, 3][i], x, y, w);
+        if (i === 3) {
+          g.fillStyle = "#30293180";
+          g.fillRect(x - w / 2, y - w / 2, w, w);
+        }
+        g.restore();
+      } else
+        sprite(
+          g,
+          t === 2 ? 1 : 0,
+          (t === 2 ? [0, 1, 2, 4] : [0, 4, 5, 11])[i],
+          x,
+          y,
+          w,
+        );
+    }
+    function draw(g, { t, i, w, p }) {
+      if (t === 0) return road(g, p, w, i);
+      if (t === 3) return sample(g, t, i, ...p.at(-1), w * 2);
+      let last = null;
+      for (let pt of p)
+        if (!last || dist(last, pt) > w * (t === 2 ? 0.62 : 0.1)) {
+          sample(g, t, i, ...pt, w);
+          last = pt;
+        }
+    }
+    function render() {
+      if (!ready) return;
+      let w = c.clientWidth,
+        h = c.clientHeight,
+        d = devicePixelRatio;
+      if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) {
+        c.width = Math.round(w * d);
+        c.height = Math.round(h * d);
+      }
+      scale = Math.min(w / 1200, h / 800) * zoom;
+      ox = (w - 1200 * scale) / 2;
+      oy = (h - 800 * scale) / 2;
+      let dx = Math.max(0, -ox),
+        dy = Math.max(0, -oy);
+      ox += panX = Math.max(-dx, Math.min(dx, panX));
+      oy += panY = Math.max(-dy, Math.min(dy, panY));
+      ctx.setTransform(d, 0, 0, d, 0, 0);
+      ctx.fillStyle = "#e7eeec";
+      ctx.fillRect(0, 0, w, h);
+      ctx.translate(ox, oy);
+      ctx.scale(scale, scale);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, 1200, 800);
+      ctx.clip();
+      ctx.drawImage(base, 0, 0);
+      for (let h of historyList) draw(ctx, h);
+      if (active) {
+        let p = active.p.slice();
+        if (!active.t && p.length > 1) p[p.length - 1] = loc(p.at(-1));
+        draw(ctx, { ...active, p });
+      }
+      if (hover) {
+        let q = loc(hover);
+        if (!active && tool) {
+          ctx.globalAlpha = 0.38;
+          sample(
+            ctx,
+            tool,
+            styles[tool],
+            ...q,
+            sizes[tool] * (tool === 3 ? 2 : 1),
+          );
+          ctx.globalAlpha = 1;
+        }
+        ctx.beginPath();
+        ctx.arc(...q, (q !== hover ? 10 : 6) / scale, 0, 7);
+        ctx.lineWidth = 4 / scale;
+        ctx.strokeStyle = "#fff";
+        ctx.stroke();
+        ctx.lineWidth = 2 / scale;
+        ctx.strokeStyle = "#00473e";
+        ctx.stroke();
+      }
+      ctx.restore();
+      $("#undo").disabled = !historyList.length || !!active;
+      $("#redo").disabled = !future.length || !!active;
+    }
+    function loc(p) {
+      if (tool || !$("#snap").checked) return p;
+      let best = p,
+        r = 16 / scale;
+      for (let line of [
+        {
+          t: 0,
+          p: [
+            [238, 396],
+            [780, 360],
+          ],
+        },
+        ...historyList,
+      ])
+        if (!line.t)
+          for (let q of [line.p[0], line.p.at(-1)])
+            if (dist(q, p) < r) {
+              best = q;
+              r = dist(q, p);
+            }
+      return best;
+    }
+    function say(a) {
+      $("#notice").textContent = a;
+    }
+    function choose(t) {
+      tool = t;
+      active = hover = null;
+      let [name, , names, w, hint] = tools[t];
+      document
+        .querySelectorAll("nav button")
+        .forEach((e, i) => e.setAttribute("aria-pressed", i === t));
+      $("h2").textContent = name;
+      $("#hint").textContent = hint;
+      $("#roadopts").hidden = t !== 0;
+      $("#styleTitle").textContent = [
+        "Surface",
+        "Material",
+        "Species",
+        "Building",
+      ][t];
+      $("#sizeLabel").textContent = [
+        "Width",
+        "Brush size",
+        "Canopy size",
+        "Size",
+      ][t];
+      $("#size").value = sizes[t];
+      $("#value").textContent = sizes[t] + " px";
+      $(".grid").replaceChildren();
+      names.forEach((n, i) => {
+        let el = document.createElement("button");
+        el.setAttribute("aria-pressed", styles[t] === i);
+        el.innerHTML = "<canvas width=160 height=96></canvas>" + n;
+        let g = el.firstChild.getContext("2d");
+        if (t === 0)
+          road(
+            g,
+            [
+              [0, 80],
+              [80, 50],
+              [160, 14],
+            ],
+            32,
+            i,
+          );
+        else sample(g, t, i, 80, 48, 92);
+        el.onclick = () => {
+          styles[t] = i;
+          choose(t);
+          $(".grid").children[i].focus();
+        };
+        $(".grid").append(el);
+      });
+      say(
+        [
+          "Drag to draw a road",
+          "Drag to paint ground",
+          "Click or drag to plant",
+          "Click to place a home",
+        ][t],
+      );
+      render();
+    }
+    function begin(p) {
+      active = { t: tool, i: styles[tool], w: sizes[tool], p: [loc(p)] };
+      say("Release to place · Esc to cancel");
+      render();
+    }
+    function move(p) {
+      hover = p;
+      if (active) {
+        let a = active.p,
+          q = p;
+        if (!tool && $("#straight").checked) a.splice(1, a.length, q);
+        else if (tool === 1 || tool === 2) {
+          let from = a.at(-1),
+            steps = Math.ceil(dist(from, q) / 3);
+          for (let j = 1; j <= steps; j++)
+            a.push(from.map((v, i) => v + ((q[i] - v) * j) / steps));
+        } else if (dist(q, a.at(-1)) > 1) a.push(q);
+      }
+      render();
+    }
+    function finish() {
+      if (!active) return;
+      let a = active;
+      hover = null;
+      active = null;
+      if (!a.t && a.p.length > 1) a.p[a.p.length - 1] = loc(a.p.at(-1));
+      if (!a.t && !a.p.some((q) => dist(a.p[0], q) > 4)) {
+        say("Drag farther to make a road");
+        render();
+        return;
+      }
+      historyList.push(a);
+      future = [];
+      say(
+        ["Road drawn", "Ground painted", "Trees planted", "Home placed"][a.t] +
+          " · Undo available",
+      );
+      render();
+    }
+    function cancel() {
+      hover = null;
+      active = null;
+      pointer = null;
+      say("Cancelled");
+      render();
+    }
+    c.onwheel = (e) => {
+      if (active) return;
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        let r = c.getBoundingClientRect(),
+          x = e.clientX - r.left - c.clientWidth / 2,
+          y = e.clientY - r.top - c.clientHeight / 2,
+          k = Math.max(1, Math.min(3, zoom * Math.exp(-e.deltaY / 100))) / zoom;
+        panX = x - (x - panX) * k;
+        panY = y - (y - panY) * k;
+        zoom *= k;
+      } else {
+        panX -= e.deltaX;
+        panY -= e.deltaY;
+      }
+      hover = null;
+      render();
+    };
+    function point(e) {
+      let r = c.getBoundingClientRect();
+      return [
+        Math.max(0, Math.min(1200, (e.clientX - r.left - ox) / scale)),
+        Math.max(0, Math.min(800, (e.clientY - r.top - oy) / scale)),
+      ];
+    }
+    c.onpointerdown = (e) => {
+      if (!ready || e.button || pointer !== null) return;
+      let r = c.getBoundingClientRect();
+      if (
+        e.clientX - r.left < ox ||
+        e.clientY - r.top < oy ||
+        e.clientX - r.left > r.width - ox ||
+        e.clientY - r.top > r.height - oy
+      )
+        return;
+      c.setPointerCapture((pointer = e.pointerId));
+      hover = point(e);
+      begin(hover);
+    };
+    c.onpointermove = (e) => {
+      if (ready && (pointer === null || pointer === e.pointerId))
+        move(point(e));
+    };
+    c.onpointerup = (e) => {
+      if (pointer === e.pointerId) {
+        move(point(e));
+        pointer = null;
+        finish();
+      }
+    };
+    c.onpointercancel = cancel;
+    c.onpointerleave = () => {
+      if (!active) {
+        hover = null;
+        render();
+      }
+    };
+    function undo(redo) {
+      hover = null;
+      if (active) return;
+      let a = redo ? future : historyList;
+      if (a.length) {
+        (redo ? historyList : future).push(a.pop());
+        say(redo ? "Change restored" : "Change undone");
+        render();
+      }
+    }
+    $("#undo").onclick = () => undo(false);
+    $("#redo").onclick = () => undo(true);
+    $("#size").oninput = (e) => {
+      $("#value").textContent = (sizes[tool] = +e.target.value) + " px";
+      render();
+    };
+    $("#plus").onclick = () => {
+      zoom = Math.min(3, zoom + 0.25);
+      render();
+    };
+    $("#minus").onclick = () => {
+      zoom = Math.max(0.5, zoom - 0.25);
+      render();
+    };
+    $("#fit").onclick = () => {
+      panX = panY = 0;
+      zoom = 1;
+      render();
+    };
+    document.onkeydown = (e) => {
+      if (e.key === "Escape") cancel();
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        undo(e.shiftKey);
+      }
+      if (e.target !== c) return;
+      if (e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) {
+          if (active) finish();
+          else {
+            begin((hover ??= [600, 400]));
+            say("Move with arrows · Space to place");
+          }
+        }
+      }
+      if (e.key.startsWith("Arrow")) {
+        e.preventDefault();
+        let [x, y] = hover || [600, 400],
+          step = e.shiftKey ? 48 : 12;
+        move([
+          Math.max(
+            0,
+            Math.min(
+              1200,
+              x + step * ((e.key === "ArrowRight") - (e.key === "ArrowLeft")),
+            ),
+          ),
+          Math.max(
+            0,
+            Math.min(
+              800,
+              y + step * ((e.key === "ArrowDown") - (e.key === "ArrowUp")),
+            ),
+          ),
+        ]);
+      }
+    };
+    let narrow = matchMedia("(max-width:760px)");
+    function collapse(h) {
+      $("#panel").hidden = h;
+      $("#toggle").setAttribute("aria-expanded", !h);
+    }
+    collapse(narrow.matches);
+    narrow.onchange = () => collapse(narrow.matches);
+    $("#toggle").onclick = () => collapse(!$("#panel").hidden);
+    Promise.all(
+      data.map((im) =>
+        im.complete ? Promise.resolve() : new Promise((r) => (im.onload = r)),
+      ),
+    ).then(() => {
+      landscape();
+      ready = true;
+      tools.forEach(([n, d], i) => {
+        let el = document.createElement("button");
+        el.innerHTML = icon(d) + n;
+        el.onclick = () => {
+          choose(i);
+          collapse(narrow.matches);
+        };
+        $("nav").append(el);
+      });
+      choose(0);
+      new ResizeObserver(render).observe(c);
+    });
+  </script>
+</html>
