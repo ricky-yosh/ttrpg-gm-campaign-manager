@@ -293,7 +293,9 @@ test "illustrations keep the drag offset and stay out of the player layer during
     let s = open()
     let ctx = context()
     let _ = update(mut s, mut c, ctx, .Sprite(17))?
-    stroke(mut s, c, ctx, [maps.Point { x: 4, y: 4 }])?
+    stroke(mut s, c, ctx, [maps.Point { x: 20, y: 20 }])?
+    let original = selected_stamp(s, c)?
+    assert original.x == 4 && original.y == 4 && original.size == 32
     stroke(mut s, c, ctx, [maps.Point { x: 6, y: 7 }, maps.Point { x: 32, y: 27 }])?
     let stamp = selected_stamp(s, c)?
     assert stamp.x == 30 && stamp.y == 24 && stamp.size == 32

@@ -3,6 +3,7 @@ namespace gmauthor;
 priv const DEFAULT_ILLUSTRATION_SIZE: u64 = 32
 priv const MIN_ILLUSTRATION_SIZE: u64 = 4
 
+@derive(Copy)
 pub struct PlacementGeometry {
     pub x: u64,
     pub y: u64,
@@ -57,9 +58,9 @@ priv fn hover_stamp(s: State, c: client.State, point: maps.Point) -> Option<stru
     stamp_at(scene.stamps, point)
 }
 
-pub fn placement_hover(s: State, c: client.State, point: Option<maps.Point>) -> Option<gmview.PlacementPreview> {
+pub fn placement_hover(s: State, c: client.State, cursor: Option<maps.Point>) -> Option<gmview.PlacementPreview> {
     if !placing(s) || s.current.is_none() || !client.ready(c) || c.isolated || c.shielded { return .None }
-    let .Some(point) = point else { return .None }
+    let .Some(point) = cursor else { return .None }
     let .Some(row) = s.current else { return .None }
     let .Ok(map) = try decode<maps.MapRecord>(row.body) else { return .None }
     if hover_stamp(s, c, point) is .Some(stamp) {
