@@ -29,7 +29,7 @@ priv fn bellwater_story_records(art: DemoArtwork) -> Vec<contract.Put> {
         name: "The Submerged Shrine",
         text: "The shrine lies under the tollhouse stair, its bell suspended over a flooded chamber. The Drowned Watch hold the threshold. In the missing ferryman’s journal, a sketch of the four dial marks places the bell above the wave, crescent and star; the margin says the lock is a covenant, not merely a gate.",
         links: [DEMO_INTERIOR, "item:brass-dials", "faction:drowned-watch", DEMO_NPC_ORIN, "session:missing-ferryman", "session:beneath-tollhouse"],
-        portrait: art.watch.clone(),
+        portrait: art.shrine.clone(),
     }
     let missing = model.Prep {
         name: "The Missing Ferryman",

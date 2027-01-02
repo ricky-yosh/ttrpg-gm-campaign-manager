@@ -5,7 +5,7 @@ test "Bellwater Ford installs a structured private scene with its river crossing
     assert scene.map == "map:bellwater-ford"
     assert scene.landforms.get("river-meadows")?.material == "grass"
     assert scene.landforms.get("bellwater-channel")?.width == 108
-    assert scene.landforms.get("ford-stonebed")?.width == 22
+    assert scene.landforms.get("ford-stonebed")?.points.len() == 4
     assert scene.forests.contains("westwood") && scene.forests.contains("chapel-wood")
     assert scene.roads.nodes.contains("west-bridge") && scene.roads.nodes.contains("tollhouse")
     assert scene.roads.runs.get("west-approach")?.legs.len() == 3

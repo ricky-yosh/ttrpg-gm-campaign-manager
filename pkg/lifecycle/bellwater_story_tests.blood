@@ -8,14 +8,14 @@ test "Bellwater story records connect the shrine and session chapters to canonic
     let art = DemoArtwork {
         fordBanner: "ford-banner",
         tollhouseBanner: "tollhouse-banner",
-        watch: "watch-emblem",
+        shrine: "shrine",
     }
     let records = bellwater_story_records(art)
     let shrine = story_prep(records[4].body)?
     let missing = story_prep(records[5].body)?
     let beneath = story_prep(records[6].body)?
 
-    assert shrine.name == "The Submerged Shrine" && shrine.portrait == "watch-emblem"
+    assert shrine.name == "The Submerged Shrine" && shrine.portrait == "shrine"
     assert shrine.links.contains("session:missing-ferryman") && shrine.links.contains("session:beneath-tollhouse")
     assert missing.portrait == "ford-banner" && missing.links.contains("location:submerged-shrine")
     assert beneath.portrait == "tollhouse-banner" && beneath.links.contains("session:missing-ferryman")

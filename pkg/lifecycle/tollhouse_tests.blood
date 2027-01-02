@@ -12,6 +12,6 @@ test "Tollhouse installs a structured interior scene with separate rooms, furnis
     let rows = structure.initial_scene(scene, TOLLHOUSE_WIDTH, TOLLHOUSE_HEIGHT)?
     assert rows.len() == 1 && rows[0].id == "scene:tollhouse"
     let restored = std.json.decode<structure.Scene>(rows[0].body)?
-    assert restored.map == "map:tollhouse" && restored.stamps.contains("keeper-map")
+    assert restored.map == "map:tollhouse" && restored.stamps.contains("keeper-basket")
     assert restored.landforms.contains("lower-passage") && restored.lights.len() == 2
 }

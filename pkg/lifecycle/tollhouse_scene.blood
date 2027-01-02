@@ -1,0 +1,78 @@
+namespace lifecycle
+
+priv fn tollhouse_scene_point(x: u64, y: u64) -> roads.Point {
+    roads.Point { x, y }
+}
+
+priv fn tollhouse_scene_landform(id: str, material: str, points: Vec<roads.Point>) -> structure.Landform {
+    structure.Landform { id: id.clone(), material: material.clone(), points: points.clone() }
+}
+
+priv fn tollhouse_scene_stamp(id: str, sprite: u64, x: u64, y: u64, size: u64, turns: u64) -> structure.Stamp {
+    structure.Stamp { id: id.clone(), sprite, x, y, size, turns }
+}
+
+priv fn tollhouse_scene() -> structure.Scene {
+    let scene = structure.Scene { map: DEMO_INTERIOR }
+    scene.sun = .Some(structure.Sun {
+        direction: 225, altitude: 34, ambient: 66, warmth: 12, softness: 72, visible: false,
+    })
+    scene.atmosphere = "dusk"
+    scene.landforms.insert("foundation", tollhouse_scene_landform("foundation", "slate", [
+        tollhouse_scene_point(32, 32), tollhouse_scene_point(608, 32),
+        tollhouse_scene_point(608, 416), tollhouse_scene_point(32, 416),
+    ]))
+    scene.landforms.insert("keeper-quarters", tollhouse_scene_landform("keeper-quarters", "stone", [
+        tollhouse_scene_point(48, 48), tollhouse_scene_point(256, 48),
+        tollhouse_scene_point(256, 160), tollhouse_scene_point(208, 160),
+        tollhouse_scene_point(208, 176), tollhouse_scene_point(256, 176),
+        tollhouse_scene_point(256, 272), tollhouse_scene_point(48, 272),
+    ]))
+    scene.landforms.insert("bell-chamber", tollhouse_scene_landform("bell-chamber", "stone", [
+        tollhouse_scene_point(272, 192), tollhouse_scene_point(352, 192),
+        tollhouse_scene_point(352, 256), tollhouse_scene_point(272, 256),
+    ]))
+    scene.landforms.insert("lantern-room", tollhouse_scene_landform("lantern-room", "stone", [
+        tollhouse_scene_point(368, 192), tollhouse_scene_point(592, 192),
+        tollhouse_scene_point(592, 256), tollhouse_scene_point(368, 256),
+    ]))
+    scene.landforms.insert("west-passage", tollhouse_scene_landform("west-passage", "stone", [
+        tollhouse_scene_point(272, 48), tollhouse_scene_point(352, 48),
+        tollhouse_scene_point(352, 176), tollhouse_scene_point(272, 176),
+    ]))
+    scene.landforms.insert("east-passage", tollhouse_scene_landform("east-passage", "stone", [
+        tollhouse_scene_point(368, 48), tollhouse_scene_point(592, 48),
+        tollhouse_scene_point(592, 176), tollhouse_scene_point(368, 176),
+    ]))
+    scene.landforms.insert("lower-passage", tollhouse_scene_landform("lower-passage", "stone", [
+        tollhouse_scene_point(272, 272), tollhouse_scene_point(592, 272),
+        tollhouse_scene_point(592, 400), tollhouse_scene_point(272, 400),
+    ]))
+    for (id, sprite, x, y, size, turns) in [
+        ("keeper-bed", 36u64, 128u64, 96u64, 40u64, 0u64),
+        ("keeper-table", 37, 176, 112, 24, 0),
+        ("quarters-desk", 43, 112, 320, 24, 0),
+        ("desk-chair", 42, 160, 320, 16, 0),
+        ("north-chest", 45, 480, 72, 32, 0),
+        ("south-chest", 45, 480, 344, 32, 0),
+        ("west-barrel", 41, 112, 256, 20, 0),
+        ("east-barrel", 41, 160, 256, 20, 0),
+        ("stairwell", 100, 312, 344, 32, 0),
+        ("bellwater-rug", 249, 249, 240, 24, 0),
+        ("lock-table", 37, 464, 224, 36, 0),
+        ("keeper-basket", 254, 464, 224, 16, 0),
+        ("north-torch-west", 94, 168, 40, 20, 0),
+        ("north-torch-east", 94, 472, 40, 20, 0),
+    ] {
+        scene.stamps.insert(id.clone(), tollhouse_scene_stamp(id, sprite, x, y, size, turns))
+    }
+    scene.lights.insert("keeper-lantern", structure.Light {
+        id: "keeper-lantern", x: 480, y: 112, radius: 52, intensity: 76,
+        color: "ffd080", sprite: 91, flicker: true,
+    })
+    scene.lights.insert("quarters-lamp", structure.Light {
+        id: "quarters-lamp", x: 176, y: 112, radius: 34, intensity: 48,
+        color: "ffc979", sprite: 91, flicker: false,
+    })
+    scene
+}

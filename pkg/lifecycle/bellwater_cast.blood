@@ -20,7 +20,7 @@ priv fn bellwater_cast(art: DemoArtwork) -> Vec<contract.Put> {
         name: "Drowned Sentinel with the Split Mask",
         text: "Once a Fordkeeper sworn to the drowned watch, this waterlogged sentinel stands east of the bridge with a river-stone mask split down the middle. Reeds trail from its sleeves. Its last order was to keep intruders from the submerged shrine, and it obeys even though it remembers the villagers it once protected. It tests intruders with a warning advance and pauses if they retreat or speak its old watchword.",
         links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "location:submerged-shrine"],
-        portrait: art.sentinelEast.clone(),
+        portrait: art.sentinel.clone(),
         statblock: .Some(bellwater_sentinel_stats()),
         publicLabel: "Drowned Sentinel",
     }
@@ -28,7 +28,7 @@ priv fn bellwater_cast(art: DemoArtwork) -> Vec<contract.Put> {
         name: "Drowned Sentinel with the Dragging Step",
         text: "A former Fordkeeper drowned on watch, this sentinel drags one leg through the shallows. It wants to answer the keeper’s call and return to the submerged shrine, but a remnant of its living oath makes it hesitate. It follows the split-mask sentinel’s bell-note after a pause. Breaking their rhythm or reminding it whom the watch protected may open a path to the tollhouse.",
         links: [DEMO_SESSION, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "location:submerged-shrine"],
-        portrait: art.sentinel.clone(),
+        portrait: art.sentinelEast.clone(),
         statblock: .Some(bellwater_sentinel_stats()),
         publicLabel: "Drowned Sentinel",
     }
