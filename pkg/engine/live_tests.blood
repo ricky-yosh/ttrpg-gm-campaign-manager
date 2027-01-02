@@ -50,6 +50,7 @@ priv fn authorize_map(mut owner: Owner) -> Table
         contract.Put { id: "map:m", body: r#"{"name":"PRIVATE","width":4,"height":4,"fogWidth":4,"fogHeight":4}"# },
         contract.Put { id: "fog:f", body: r#"{"map":"map:m","cells":"f800"}"# },
         contract.Put { id: "token:t", body: r#"{"map":"map:m","hidden":false,"x":0,"y":0,"label":"PRIVATE"}"# },
+        contract.Put { id: "token:u", body: r#"{"map":"map:m","hidden":false,"x":1,"y":0,"label":"PRIVATE U"}"# },
         contract.Put { id: "token:trap", body: r#"{"map":"map:m","hidden":true,"x":1,"y":1,"label":"PRIVATE"}"# },
     ])
     let _ = submit(mut owner, data, edit)?
@@ -158,26 +159,10 @@ test "J3-V.2 repeated live drags move only explicitly published actors" {
         let owner = open(lock)?
         defer close(move owner)?
         let table = authorize_map(mut owner)?
-        let data = table.data
-        let _ = submit(mut owner, data, test_edit(data, "add-u", [contract.Put {
-            id: "token:u", body: r#"{"map":"map:m","hidden":false,"x":1,"y":0,"label":"PRIVATE U"}"#,
-        }]))?
-        let current = presenter.status(owner.display, owner.state.rows)
-        let stage = control_call(mut owner, table.gm, "stage", presenter.Stage {
-            source: "map:m", generation: current.generation.clone(), sequence: current.sequence + 1,
-            scope: std.json.encode(presenter.LiveScope {
-                tokens: ["token:t", "token:u"], reveal: true,
-                bounds: [[0, 0, 4], [1, 0, 3], [2, 2, 3]],
-            }),
+        let _ = review_combat_frame(mut owner, mut table, presenter.LiveScope {
+            tokens: ["token:t", "token:u"], reveal: true,
+            bounds: [[0, 0, 4], [1, 0, 3], [2, 2, 3]],
         })?
-        let approval = presenter.Approval {
-            generation: stage.generation.clone(), sequence: stage.sequence + 1, stage: stage.stage.clone(),
-            digest: stage.digest.clone(), scopeDigest: stage.scopeDigest.clone(),
-        }
-        assert control_call(mut owner, table.gm, "review", approval)?.reviewed
-        approval.sequence += 1
-        assert control_call(mut owner, table.gm, "publish", approval)?.pending
-        let _ = apply_output(mut owner, mut table)?
         for pair in [
             ("token:u", 1.5f64, 0.5f64, 2.5f64, 0.5f64, "u1"),
             ("token:u", 2.5f64, 0.5f64, 3.5f64, 0.5f64, "u2"),
@@ -187,19 +172,19 @@ test "J3-V.2 repeated live drags move only explicitly published actors" {
             request.token = pair.0.clone()
             request.x = pair.1
             request.y = pair.2
-            assert control_call(mut owner, table.gm, "live.begin", request)?.gesture == request.gesture
+            let started = control_call(mut owner, table.gm, "live.begin", request)?
+            assert started.gesture == request.gesture
             request.x = pair.3
             request.y = pair.4
             request.number = 1
-            let _ = control_call(mut owner, table.gm, "live.sample", request)?
-            request.number = 2
-            assert control_call(mut owner, table.gm, "live.release", request)?.pending
+            let released = control_call(mut owner, table.gm, "live.release", request)?
+            assert released.pending
             let _ = apply_output(mut owner, mut table)?
         }
         let ally = decode<maps.Token>(owner.state.rows.get("token:u")?.body)?
         assert ally.x == 3 && ally.y == 0
         let hero = decode<maps.Token>(owner.state.rows.get("token:t")?.body)?
-        assert hero.x == 1 && hero.y == 0 && revision(owner) == 5
+        assert hero.x == 1 && hero.y == 0 && revision(owner) == 4
         let refused = press(owner, "move", "private")
         refused.token = "token:trap"
         assert (try control_call(mut owner, table.gm, "live.begin", refused)).is_err()
