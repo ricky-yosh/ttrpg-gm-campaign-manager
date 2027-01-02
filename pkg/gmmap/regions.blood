@@ -94,6 +94,19 @@ priv fn visible_cell(c: Camera, m: maps.MapRecord, index: u64) -> bool {
     at.right() > 0.0 && at.bottom() > 0.0 && at.x < c.w && at.y < c.h
 }
 
+priv fn same_visible_cells(a: Camera, b: Camera, m: maps.MapRecord) -> bool {
+    let from = transform(a, m)
+    let to = transform(b, m)
+    for index in 0..32 {
+        let offset = (index * 128).to_f64()
+        let first = box(from, offset, offset, 128.0, 128.0)
+        let last = box(to, offset, offset, 128.0, 128.0)
+        if (first.right() > 0.0 && first.x < a.w) != (last.right() > 0.0 && last.x < b.w) ||
+            (first.bottom() > 0.0 && first.y < a.h) != (last.bottom() > 0.0 && last.y < b.h) { return false }
+    }
+    true
+}
+
 priv fn cover(x: u64, y: u64, width: u64, height: u64) -> Vec<u64> {
     let result: Vec<u64> = []
     if width == 0 || height == 0 || x >= 4096 || y >= 4096 { return result }
@@ -220,6 +233,18 @@ priv fn plan_regions(mut s: State) fails { contract.Problem } {
     s.sheet.rebuild = false
 }
 
+priv fn plan_camera(mut s: State) fails { contract.Problem } {
+    if s.sheet.rebuild {
+        plan_regions(mut s)?
+    } else if s.camera != s.sheet.camera {
+        if same_visible_cells(s.sheet.camera, s.camera, s.board.map) {
+            s.sheet.camera = s.camera
+        } else {
+            plan_regions(mut s)?
+        }
+    }
+}
+
 priv fn parchment(m: maps.MapRecord, index: u64) -> artwork.Raster {
     let width = std.num.min(128, m.width - 128 * (index % 32))
     let height = std.num.min(128, m.height - 128 * (index / 32))
@@ -282,7 +307,7 @@ priv fn region_ready(b: ArtBoard, mut sheet: Sheet, index: u64) -> bool fails { 
 }
 
 priv fn render_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } fails { contract.Problem } {
-    if s.sheet.rebuild || s.camera != s.sheet.camera { plan_regions(mut s)? }
+    plan_camera(mut s)?
     flush_images(mut s.sheet, mut w)
     if s.access != .Ready || !s.sheet.error.is_empty() { return }
     if !s.board.map.image.is_empty() && s.art.canonical.is_empty() { return }
