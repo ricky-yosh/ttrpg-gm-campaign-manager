@@ -101,12 +101,12 @@ priv fn picture_readout_target<M>(s: State, mut v: ui.View<M>) -> ui.Id {
     if target == s.pictureHint { ui.Id.none() } else { target }
 }
 
-priv fn illustration_palette_hovered_sprite(scope: ui.Id, sprites: [u64], hovered: ui.Id, fallback: u64) -> u64 {
+priv fn picture_at(scope: ui.Id, sprites: [u64], hovered: ui.Id) -> u64 {
     for sprite in sprites {
         let target = scope.child("illustration-grid").child("sprite-${sprite}").child("pick")
         if target == hovered { return sprite }
     }
-    fallback
+    0
 }
 
 priv fn thumbnail<M>(mut v: ui.View<M>, s: State, key: str, sprite: u64, side: f32) {
@@ -237,7 +237,9 @@ priv fn object_library<M>(s: State, t: gmstyle.Theme, panelWidth: f32, mut v: ui
     let sprites = object_choices(s.objectFilter, query)
     let across = panelWidth >= 480.0 * t.scale
     let columns = shelf_columns(panelWidth, t)
-    let summary = object_summary(s, sprites, v.scope_id(), picture_readout_target(s, mut v))
+    let target = picture_readout_target(s, mut v)
+    let room = if across { panelWidth - 2.0 * t.gap - 160.0 * t.scale } else { 0.0 }
+    let summary = object_summary(s, sprites, target, t, room, mut v)
     object_heading(s, t, if across { summary.clone() } else { "" }, mut v, send)
     object_filters(s, t, across, mut v, send)
     if !across { object_readout(mut v, t, "illustration-ready", summary) }
@@ -257,15 +259,22 @@ priv fn object_symbol(filter: str) -> str {
     }
 }
 
-priv fn object_summary(s: State, sprites: Vec<u64>, scope: ui.Id, target: ui.Id) -> str {
+priv fn object_summary<M>(s: State, sprites: Vec<u64>, target: ui.Id, t: gmstyle.Theme, room: f32, mut v: ui.View<M>) -> str {
+    let scope = v.scope_id()
     let filters = scope.child("object-search").child("object-filters")
     if target == filters.child("All objects").child("action") { return "All objects" }
     for filter in object_categories() {
         if target == filters.child(filter).child("action") { return filter.clone() }
     }
-    let armed = s.draft.tool == "Illustration" && s.selectedStamp.is_empty()
-    let sprite = illustration_palette_hovered_sprite(scope.child(scroll_key(s)), sprites, target, if armed { s.selectedSprite } else { 0 })
+    let sprite = picture_at(scope.child(scroll_key(s)), sprites, target)
     if sprite != 0 { structure.sprite_name(sprite) }
+    else if placing(s) {
+        if room > 0.0 {
+            let named = "${structure.sprite_name(s.selectedSprite)} · ${gmview.PLACEMENT_HINT}"
+            if v.measure_text(named, gmstyle.typeface(t, .Caption)) <= room { return named }
+        }
+        gmview.PLACEMENT_HINT
+    }
     else if selecting(s) { "Click an object on the map to edit it" }
     else if !s.objectFilter.is_empty() { s.objectFilter.clone() }
     else { "Pick a picture, then click the map" }

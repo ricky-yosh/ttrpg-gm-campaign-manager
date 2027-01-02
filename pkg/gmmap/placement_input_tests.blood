@@ -111,3 +111,28 @@ test "placement cancel and outside release discard a stamp while ordinary author
     assert drawn(mut ordinary.s).len() == 2
     assert ordinary.errors.is_empty() && ordinary.calls.is_empty()
 }
+
+test "picture placement keeps a short toolbar with the extra tools available in More" {
+    let f = placement_fixture()?
+    let theme = f.s.theme.clone()
+    configure_shell(mut f.s, theme, 580.0, 268.0, .Some(false))
+    object_browser(mut f.s, true)
+    let scene = ui.Scene.open<Msg>(2048, 580.0, 268.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let root = ui.key("panel")
+    let tools = root.child("dock").child("tools")
+    let bar = scene.rect_of(tools) ?? fail invalid()
+    assert bar == tool_rect(f.s) && bar.w < f.s.width * 0.5 && !covers(bar, zoom_rect(f.s))
+    let last = scene.rect_of(tools.child("more")) ?? fail invalid()
+    assert last.right() == bar.right() - PAD && tool_instruction(f.s).is_empty()
+    assert scene.control(tools.child("Author").child("action")).is_some()
+    assert scene.control(tools.child("Reveal").child("action")).is_none()
+    press_control(mut scene, mut f, tools.child("more"))?
+    let menu = root.child("inspector").child("options")
+    assert f.s.more && scene.rect_of(menu.child("Reveal")).is_some()
+    assert scene.rect_of(menu.child("picker").child("axis")).is_some()
+    assert f.calls.is_empty() && f.errors.is_empty()
+}

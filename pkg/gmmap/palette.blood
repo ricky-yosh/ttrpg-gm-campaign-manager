@@ -31,6 +31,10 @@ priv fn stacked(s: State) -> bool {
     s.vertical || inspector_width(s) < 470.0 * s.theme.scale
 }
 
+priv fn picture_tools(s: State) -> bool {
+    s.objectBrowser && (s.tool is .Move | .Pan | .Author)
+}
+
 priv fn on_bar(s: State) -> u64 {
     let span = if s.vertical { s.height } else { s.width }
     let space = span / s.theme.scale - 2.0 * (INSET + PAD)
@@ -38,8 +42,8 @@ priv fn on_bar(s: State) -> u64 {
     let reserved = if s.vertical && zoom_pad(s) { 128.0 }
         else if !s.vertical && s.width >= 490.0 * s.theme.scale { 2.0 * (ZOOM_SIZE + 2.0 * ZOOM_PAD + GAP) }
         else { 0.0 }
-    let maximum = if !s.vertical && span < 512.0 * s.theme.scale { 7.0 } else { 8.0 }
-    std.f32.clamp((available - reserved) / (tool_side(s) + GAP) - 3.0, 0.0, maximum).to_u64()
+    let maximum = if picture_tools(s) { 3.0 } else if !s.vertical && span < 512.0 * s.theme.scale { 7.0 } else { 8.0 }
+    std.f32.clamp((available - reserved) / (tool_side(s) + GAP) - fixed_tools(s).to_f32(), 0.0, maximum).to_u64()
 }
 
 priv fn zoom_pad(s: State) -> bool {
@@ -67,7 +71,8 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
     let side = tool_side(s) * t.scale
     let count = on_bar(s)
     let ready = client.ready(c)
-    let list = [Tool.Move, .Pan, .Add, .Measure, .Reveal, .Conceal, .Author]
+    let list = if picture_tools(s) { [Tool.Move, .Pan, .Author, .Add, .Measure, .Reveal, .Conceal] }
+        else { [Tool.Move, .Pan, .Add, .Measure, .Reveal, .Conceal, .Author] }
     for i in 0..list.len() {
         if (i >= count) != overflow { continue }
         let tool = list[i]
@@ -103,9 +108,11 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
     if count == 8 {
         gmstyle.tool(mut v, t, "snap", "square.grid.3x3", "Snap to grid", gmstyle.Instrument { selected: s.board.map.snap, disabled: !ready || s.board.id.is_empty() }, side, send(.Snap))
     }
-    let (axis, mark) = if s.vertical { ("Horizontal", "arrow.left.arrow.right") }
-        else { ("Vertical", "arrow.up.arrow.down") }
-    gmstyle.icon(mut v, t, "orientation", mark, "Use $axis tools", false, side, send(.Orientation))
+    if !picture_tools(s) {
+        let (axis, mark) = if s.vertical { ("Horizontal", "arrow.left.arrow.right") }
+            else { ("Vertical", "arrow.up.arrow.down") }
+        gmstyle.icon(mut v, t, "orientation", mark, "Use $axis tools", false, side, send(.Orientation))
+    }
     let indirect = s.tool is .Paint | .Erase | .Artwork
     let expanded: u8 = if s.more { ui.EXPANDED } else { 0 }
     if indirect {

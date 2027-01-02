@@ -238,4 +238,14 @@ test "an eight column drawer puts buildings beside trees and a second row in rea
     let garden = scene.rect_of(grid.child("sprite-222").child("pick")) ?? fail invalid()
     assert tree.y == cottage.y && tree.right() < cottage.x && cottage.w >= 56.0
     assert garden.y > tree.y && garden.bottom() <= area.bottom() && garden.right() <= area.right()
+    app.state.draft.tool = "Illustration"
+    app.state.selectedSprite = 17
+    scene.invalidate()
+    let _ = scene.step_with(app, mut host, ui.OutlineText {}, illustration_palette_draw)
+    let title = scene.a11y.speak(root.child("object-tools").child("illustration-ready"))
+    assert title.contains(gmview.PLACEMENT_HINT)
+    let selected = grid.child("sprite-17").child("pick")
+    assert scene.a11y.node(selected) is .Some(node) && (node.flags & ui.SELECTED) != 0
+    assert scene.a11y.speak(selected).contains("Thatched cottage")
+    assert scene.rect_of(selected) == .Some(cottage)
 }

@@ -54,7 +54,7 @@ priv fn tool_instruction(s: State) -> str {
             if ghost.feedback == .Existing { return "Click to select · Drag to move" }
         }
         if s.gesture.active { return "Drag to size · Release to place" }
-        return "Click to place · Drag to size · Esc to stop"
+        return if s.objectBrowser { "" } else { gmview.PLACEMENT_HINT }
     }
     if s.tool == .Author { return drawing_instruction(s) }
     if s.gesture.active && s.tool != .Pan { return "Release to apply · Esc cancels" }
@@ -84,6 +84,7 @@ priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transf
     let left = if s.vertical && floating { bar.right() + gap } else { gap }
     let bottom = if !s.vertical && floating { bar.y - gap } else { s.camera.h - gap }
     let text = tool_instruction(s)
+    if text.is_empty() { return }
     let font = gmstyle.appearance(s.theme, .Caption).font
     let width = std.f32.min(s.camera.w - left - gap, v.measure_text(text, font) + 2.0 * s.theme.gap)
     let height = gmstyle.space(.Section) * scale

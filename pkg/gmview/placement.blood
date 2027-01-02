@@ -1,5 +1,7 @@
 namespace gmview;
 
+pub const PLACEMENT_HINT: str = "Click to place · Drag to size · Esc to stop"
+
 @derive(Copy, std.Eq)
 pub enum PlacementFeedback { Stamp, Existing, Invalid }
 
