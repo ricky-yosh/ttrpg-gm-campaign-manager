@@ -573,7 +573,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
 }
 
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
-    if result.method == "image.thumbnail" || !s.portraitRequest.is_empty() {
+    if result.method == "image.thumbnail" {
         portrait_reply(mut s, result)?
         return
     }
