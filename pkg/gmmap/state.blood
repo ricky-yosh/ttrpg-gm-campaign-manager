@@ -49,6 +49,8 @@ priv struct Marker {
     point: maps.Point,
     name: str,
     hidden: bool,
+    target: str = "",
+    portrait: str = "",
 }
 
 priv struct Board {
@@ -135,6 +137,15 @@ pub struct State {
     pub gmOpacity: u64 = 40,
     pub playerOpacity: u64 = 100,
     pub fogColor: u64 = gmstyle.FOG_CHARCOAL,
+    portraits: Map<str, Portrait> = Map.new(),
+    portraitRequest: str = "",
+}
+
+priv struct Portrait {
+    width: u64 = 0,
+    height: u64 = 0,
+    pixels: Vec<u8> = [],
+    texture: ui.ImageId = ui.ImageId.none(),
 }
 
 pub fn open() -> State { State {} }
@@ -407,10 +418,10 @@ priv fn maps_in(c: client.State) -> Vec<str> {
     ids
 }
 
-priv fn marker(row: contract.Row, x: u64, y: u64, label: str, hidden: bool) -> Marker {
+priv fn marker(row: contract.Row, x: u64, y: u64, label: str, hidden: bool, target: str = "", portrait: str = "") -> Marker {
     Marker {
         id: row.id.clone(), version: row.version.clone(), point: maps.Point { x, y },
-        name: if label.is_empty() { row.id.clone() } else { label.clone() }, hidden,
+        name: if label.is_empty() { row.id.clone() } else { label.clone() }, hidden, target, portrait,
     }
 }
 
@@ -432,7 +443,12 @@ priv fn project(c: client.State, id: str) -> Board fails { contract.Problem } {
             }
         } else if row.id.starts_with("token:") {
             let t = decode<maps.Token>(row.body)?
-            if t.map == id { b.markers.push(marker(row, t.x, t.y, t.label, t.hidden)) }
+            if t.map == id {
+                let portrait = if c.cache.rows.get_view(t.target) is .Some(npc) && npc.body != "null" {
+                    (decode<model.Prep>(npc.body) catch { contract.Problem { .. } => model.Prep {} }).portrait
+                } else { "" }
+                b.markers.push(marker(row, t.x, t.y, t.label, t.hidden, t.target, portrait))
+            }
         } else if row.id.starts_with("fog:") {
             let f = decode<maps.Fog>(row.body)?
             if f.map == id {
@@ -556,6 +572,10 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
 }
 
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if result.method == "image.thumbnail" || !s.portraitRequest.is_empty() {
+        portrait_reply(mut s, result)?
+        return
+    }
     if result.method == "image.import" {
         s.status = ""
         if result.error.is_empty() {

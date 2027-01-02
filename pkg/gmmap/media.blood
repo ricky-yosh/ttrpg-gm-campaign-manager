@@ -1,5 +1,37 @@
 namespace gmmap;
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PortraitReply { digest: str, width: u64, height: u64, pixels: str }
+
+priv fn portrait_effect(mut s: State) -> gmview.Effect {
+    if !s.portraitRequest.is_empty() { return .None }
+    for marker in s.board.markers {
+        let digest = marker.portrait
+        if !marker.id.starts_with("token:") || digest.is_empty() || s.portraits.contains(digest) { continue }
+        s.portraitRequest = digest.clone()
+        return .Thumbnail(digest)
+    }
+    .None
+}
+
+priv fn portrait_reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if s.portraitRequest.is_empty() { return }
+    let requested = std.mem.replace(mut s.portraitRequest, "")
+    if !result.error.is_empty() { return }
+    if result.method != "image.thumbnail" { fail invalid() }
+    let preview = decode<PortraitReply>(result.value)?
+    if preview.digest != requested || preview.width == 0 || preview.height == 0 || preview.width > 256 ||
+        preview.height > 256 || preview.pixels.len() != 6 * preview.width * preview.height { fail invalid() }
+    let rgb = std.enc.hex_decode_vec(preview.pixels) catch { _ => fail invalid() }
+    let rgba: Vec<u8> = Vec.with_capacity(4 * preview.width * preview.height)
+    for i in 0..preview.width * preview.height {
+        for channel in 0..3 { rgba.push(rgb[3 * i + channel]) }
+        rgba.push(255)
+    }
+    s.portraits.insert(requested, Portrait { width: preview.width, height: preview.height, pixels: move rgba })
+}
+
 priv struct Art {
     digest: str = "",
     reading: str = "",
@@ -45,6 +77,8 @@ pub fn interrupt_reader(mut s: State) {
 
 pub fn media(mut s: State, c: client.State) -> gmview.Effect {
     if s.access != .Ready || c.shielded || !client.ready(c) || !s.art.reading.is_empty() || s.sheet.request.sent { return .None }
+    let portrait = portrait_effect(mut s)
+    if portrait is .Thumbnail(_) { return portrait }
     if !s.sheet.request.bytes.is_empty() { return layer_media(mut s) }
     if !s.art.upload.is_empty() && (s.art.upload != s.art.digest || s.art.bytes.is_empty()) {
         let digest = std.mem.replace(mut s.art.upload, "")
@@ -149,6 +183,12 @@ pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
         }
         s.art.dirty = false
     }
+    for digest in s.portraits.keys_view() {
+        let .Some(portrait) = s.portraits.get(digest) else { continue }
+        if portrait.pixels.is_empty() { continue }
+        let texture = w.upload_image(portrait.pixels, portrait.width, portrait.height)
+        s.portraits.insert(digest, Portrait { texture, pixels: [], ..portrait })
+    }
     layer_resources(mut s, mut w)
     sync_fog(mut s,mut w)
 }
@@ -157,6 +197,9 @@ pub fn close(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
     release_layers(mut s, mut w)
     s.sheet = Sheet {}
     w.release_image(s.art.texture)
+    for portrait in s.portraits.values_view() { w.release_image(portrait.texture) }
+    s.portraits = Map.new()
+    s.portraitRequest = ""
     release_fog(mut s.fog,mut w)
     s.art = Art {}
 }

@@ -585,6 +585,16 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     draw_boundary(mut v, s, t)
     draw_snap_markers(mut v, s, t)
     mark(mut v, s, t)
+    for i in 0..s.board.markers.len() {
+        let marker = s.board.markers[i]
+        if !marker.id.starts_with("token:") || marker.portrait.is_empty() { continue }
+        let .Some(portrait) = s.portraits.get(marker.portrait) else { continue }
+        if portrait.texture.is_none() { continue }
+        let center = marker_position(s.board, t, i)
+        let size = 32.0 * s.theme.scale
+        let at = ui.Rect.new(center.x - size / 2.0, center.y - size / 2.0, size, size)
+        image(mut v, "portrait/${marker.id}", at, portrait.texture)
+    }
     let fogLabel = fog_label(mut v, s, c, t, stamp)
     draw_templates(mut v, s, c, t)
     let labels = if s.tool == .Measure && s.measure.start is .Some(start) && s.measure.end is .Some(end) {
