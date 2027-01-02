@@ -82,7 +82,7 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         return .None
     }
     if e.kind is .Key { key: .Space, .. } {
-        if s.tool is .Move | .Pan | .Add | .Measure {
+        if (s.tool is .Move | .Pan | .Add | .Measure | .Author) && (!s.gesture.active || s.gesture.sketch.phase == .Between) {
             s.spaceHeld = true
             return .None
         }
@@ -95,7 +95,7 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
             end_navigation(mut s)
             return .None
         }
-        if s.tool is .Add | .Measure { return .None }
+        if s.tool is .Add | .Measure || s.gesture.sketch.phase != .Idle { return .None }
         return key(mut s, c, ctx, .Space)?
     }
     if !s.gesture.active && s.tool == .Move && e.kind is .Move | .Leave {
@@ -123,6 +123,11 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         if e.kind is .Leave { return .None }
     }
     if over_control(s, c, e) {
+        if s.gesture.sketch.phase == .Between {
+            s.gesture.sketch.tip = .None
+            if e.kind is .Up { .. } && s.gesture.navigation { end_navigation(mut s) }
+            return .None
+        }
         let token_drag = s.gesture.active && s.gesture.id.starts_with("token:")
         if token_drag && e.kind is .Move {
             return .None
@@ -140,6 +145,7 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
     }
     let t = transform(s.camera, s.board.map)
     let p = sample(t, e.x, e.y)
+    if sketch_input(mut s, c, ctx, e, p, t.scale)? { return .None }
     match e.kind {
         .Down { button: .Left, .. } if s.spaceHeld => begin_navigation(mut s, e.x, e.y)
         .Down { button: .Left, clicks } if clicks >= 2 && s.tool == .Move => {
@@ -177,9 +183,7 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
                 pan(mut s.camera, s.board.map, dx, dy)
                 s.gesture.origin = sample(transform(s.camera, s.board.map), e.x, e.y)
             } else if s.tool == .Move {
-                let dx = e.x - s.gesture.startX
-                let dy = e.y - s.gesture.startY
-                if dx * dx + dy * dy >= 16.0 {
+                if passed_drag_threshold(s.gesture, e) {
                     s.gesture.moved = true
                     preview(mut s.gesture, p, s.tool)?
                 }
@@ -200,7 +204,8 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
             }
             return release(mut s, c, ctx, p)?
         }
-        .Wheel { dx, dy, .. } if !s.gesture.active => {
+        .Wheel { dx, dy, .. } if !s.gesture.active || s.gesture.sketch.phase == .Between => {
+            s.gesture.sketch.tip = .None
             s.hoveredMarker = ""
             s.hoverPoint = .None
             s.placement = .None

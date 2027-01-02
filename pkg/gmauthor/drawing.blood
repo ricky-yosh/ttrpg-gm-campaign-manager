@@ -1,0 +1,13 @@
+namespace gmauthor;
+
+pub fn drawing(s: State) -> gmview.Drawing {
+    let d = s.draft
+    if d.editingExisting || s.pickingRoads { return .None }
+    match d.tool {
+        "Draw road" => if text(d, "Shape") == "straight" { .Line } else { .Road }
+        "Curve road" | "Reroute" | "River" | "Coast" | "Cliff" | "Pass" => .Path
+        "District" => if d.points.is_empty() { .Area } else { .None }
+        "Forest" | "Terrain" | "Lake" => .Area
+        _ => if relief_tool(d.tool) { .Area } else { .None }
+    }
+}

@@ -5,6 +5,7 @@ priv struct Gesture {
     presenting: bool = false,
     keyboard: bool = false,
     navigation: bool = false,
+    sketch: Sketch = Sketch {},
     moved: bool = false,
     valid: bool = false,
     startX: f32 = 0.0,

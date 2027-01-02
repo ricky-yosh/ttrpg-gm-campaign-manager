@@ -188,6 +188,7 @@ priv fn plans(s: State) -> bool {
 priv fn notes(s: State) -> bool { s.tab == .Map && s.notes }
 
 priv fn display_plan(mut s: State) {
+    gmmap.drawing_mode(mut s.board, if plans(s) { gmauthor.drawing(s.author) } else { .None })
     gmmap.placement_mode(mut s.board, plans(s) && gmauthor.placing(s.author))
     if plans(s) {
         let preview = gmauthor.canvas_preview_result(s.author, s.c)

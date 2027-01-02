@@ -1,0 +1,161 @@
+namespace gmmap;
+
+@derive(Copy, std.Eq)
+priv enum SketchPhase { Idle, Starting, Between, Adjusting }
+
+@derive(Copy)
+priv struct Sketch {
+    phase: SketchPhase = .Idle,
+    tip: Option<maps.Point> = .None,
+    anchor: u64 = 0,
+    finish: bool = false,
+    close: bool = false,
+}
+
+pub fn drawing_mode(mut s: State, drawing: gmview.Drawing) {
+    if s.drawing == drawing { return }
+    if s.gesture.sketch.phase != .Idle { release_capture(mut s) }
+    s.drawing = drawing
+}
+
+priv fn sketch_minimum(kind: gmview.Drawing) -> u64 {
+    if kind == .Area { 3 } else { 2 }
+}
+
+priv fn sketch_points(g: Gesture, kind: gmview.Drawing) -> Vec<maps.Point> {
+    let points = g.points.clone()
+    if g.sketch.tip is .Some(tip) && points.len() < 32 && (points.is_empty() || points[points.len() - 1] != tip) {
+        if kind != .Area || points.is_empty() || tip != points[0] { points.push(tip) }
+    }
+    points
+}
+
+priv fn sketch_anchor(points: Vec<maps.Point>, point: maps.Point, scale: f64) -> Option<u64> {
+    let hit: Option<u64> = .None
+    let closest: f64 = 8.0 * 8.0
+    for index in 0..points.len() {
+        let dx = (points[index].x.to_f64() - point.x.to_f64()) * scale
+        let dy = (points[index].y.to_f64() - point.y.to_f64()) * scale
+        let distance = dx * dx + dy * dy
+        if distance <= closest { closest = distance; hit = .Some(index) }
+    }
+    hit
+}
+
+priv fn sketch_can_close(s: State) -> bool {
+    (s.drawing == .Area || s.drawing == .Road) && s.gesture.points.len() >= 3
+}
+
+priv fn finish_sketch(mut s: State, c: client.State, ctx: gmview.Context, close: bool) {
+    if !current(s, c, ctx) || !client.ready(c) || s.gesture.sceneVersion != drawing_version(c, s.board.id) {
+        release_capture(mut s)
+        s.status = "Map changed while drawing. Draw again."
+        return
+    }
+    if s.gesture.points.len() < sketch_minimum(s.drawing) {
+        s.status = if s.drawing == .Area { "Add at least three corners." } else { "Add another point." }
+        return
+    }
+    s.status = ""
+    let points = std.mem.replace(mut s.gesture.points, [])
+    if close && s.drawing == .Road && points[points.len() - 1] != points[0] {
+        if points.len() == 32 { points = maps.sample_path(points, 31) }
+        let first = points[0]
+        points.push(first)
+    }
+    release_capture(mut s)
+    s.path = move points
+}
+
+priv fn sketch_press(mut s: State, point: maps.Point, scale: f64, clicks: u32) {
+    let hit = sketch_anchor(s.gesture.points, point, scale)
+    let anchor = hit ?? s.gesture.points.len()
+    if hit.is_none() {
+        if s.gesture.points.len() >= 32 {
+            s.status = "32 points · Enter finishes · Delete removes a point"
+            return
+        }
+        s.gesture.points.push(point)
+    }
+    let close = anchor == 0 && sketch_can_close(s)
+    s.status = ""
+    s.gesture.sketch = Sketch {
+        phase: .Adjusting, anchor, close,
+        finish: close || clicks >= 2 || s.drawing == .Line && s.gesture.points.len() == 2,
+    }
+}
+
+priv fn passed_drag_threshold(g: Gesture, e: ui.InputEvent) -> bool {
+    let dx = e.x - g.startX
+    let dy = e.y - g.startY
+    dx * dx + dy * dy >= 16.0
+}
+
+priv fn sketch_input(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputEvent,
+    p: maps.Sample, scale: f64) -> bool fails { contract.Problem } {
+    if s.tool != .Author || s.drawing == .None || s.gesture.keyboard || s.gesture.navigation { return false }
+    let phase = s.gesture.sketch.phase
+    if phase == .Idle {
+        if s.gesture.active || s.spaceHeld || !(e.kind is .Down { button: .Left, .. }) { return false }
+        begin(mut s, c, ctx, p, false)?
+        if s.gesture.active {
+            s.gesture.sketch.phase = .Starting
+            s.gesture.startX = e.x
+            s.gesture.startY = e.y
+        }
+        return true
+    }
+    if e.kind is .Key { key: .Enter, .. } {
+        if phase == .Between { finish_sketch(mut s, c, ctx, false) }
+        return true
+    }
+    if e.kind is .Key { key: .Backspace, .. } | .Key { key: .Delete, .. } {
+        s.status = ""
+        let _ = s.gesture.points.pop() ?? fail invalid()
+        if s.gesture.points.is_empty() { release_capture(mut s) }
+        else { s.gesture.sketch = Sketch { phase: .Between } }
+        return true
+    }
+    if e.kind is .Leave { s.gesture.sketch.tip = .None; return true }
+    if !(e.kind is .Down { button: .Left, .. } | .Move | .Up { button: .Left }) { return false }
+    if phase == .Starting {
+        if passed_drag_threshold(s.gesture, e) {
+            s.gesture.sketch = Sketch {}
+            return false
+        }
+        if e.kind is .Up { .. } { s.gesture.sketch.phase = .Between }
+        return true
+    }
+    if s.spaceHeld { return false }
+    if !inside(s.board.map, p) || e.x < 0.0 || e.y < 0.0 || e.x >= e.rect.w || e.y >= e.rect.h {
+        s.gesture.sketch.tip = .None
+        if e.kind is .Up { .. } { s.gesture.sketch = Sketch { phase: .Between } }
+        return true
+    }
+    let point = maps.Point { x: p.x.to_u64(), y: p.y.to_u64() }
+    s.gesture.cursor = p
+    if phase == .Between {
+        if e.kind is .Down { button: .Left, clicks } {
+            s.gesture.startX = e.x
+            s.gesture.startY = e.y
+            sketch_press(mut s, point, scale, clicks)
+        } else if e.kind is .Move {
+            let hit = sketch_anchor(s.gesture.points, point, scale)
+            s.gesture.sketch.tip = if hit.is_none() { .Some(point) }
+                else if hit == .Some(0) && sketch_can_close(s) { .Some(s.gesture.points[0]) }
+                else { .None }
+        }
+        return true
+    }
+    if passed_drag_threshold(s.gesture, e) {
+        s.gesture.points[s.gesture.sketch.anchor] = point
+        s.gesture.sketch.finish = s.drawing == .Line
+        s.gesture.sketch.close = false
+    }
+    if e.kind is .Up { .. } {
+        let sketch = s.gesture.sketch
+        s.gesture.sketch = Sketch { phase: .Between }
+        if sketch.finish { finish_sketch(mut s, c, ctx, sketch.close) }
+    }
+    true
+}
