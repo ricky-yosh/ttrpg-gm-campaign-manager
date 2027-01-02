@@ -130,12 +130,12 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .InspectRoad(id) => choose_hit(mut s, c, SelectionHit { kind: "road", id: id.clone(), slot: "" })?
         .DistrictOptions => s.districtAdvanced = !s.districtAdvanced
         .ToggleDistrictRoadPicking => {
-            if s.draft.tool != "District" { fail invalid() }
+            if s.draft.tool != "District" || settlement_layout(s.draft) { fail invalid() }
             s.pickingRoads = !s.pickingRoads
         }
         .ToggleDistrictRoad(id) => {
             let scene = working_scene(s, c)?
-            if s.draft.tool != "District" || !authored_road(scene, id) { fail stale() }
+            if s.draft.tool != "District" || settlement_layout(s.draft) || !authored_road(scene, id) { fail stale() }
             toggle_district_road(mut s, id)
         }
         .RerollDistrictSeed => {
@@ -159,7 +159,13 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.tool = name.clone()
             s.pickingRoads = false
             s.scenery = []
-            if name == "District" { start_district(mut s, c)? }
+            if name == "Draw road" { s.draft.page = "Roads" }
+            if name == "Illustration" || name == "Lake" || name == "Forest" { s.draft.page = "Sites" }
+            if name == "Settlement" {
+                s.draft.tool = "District"
+                s.draft.page = "Sites"
+            }
+            if s.draft.tool == "District" { start_district(mut s, c, name == "Settlement")? }
             if name == "Draw road" { road_defaults(mut s.draft, s.sceneVersion) }
             if name == "Curve road" {
                 for field in ["Brush", "Nodes", "Start node", "End node"] { fill(mut s.draft, field, "") }

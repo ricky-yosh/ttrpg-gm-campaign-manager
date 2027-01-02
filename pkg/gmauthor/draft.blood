@@ -288,7 +288,8 @@ priv fn make_step(s: State) -> Step fails { contract.Problem } {
         "Atmosphere" => append(mut step, "atmosphere", required(d, "Weather")?)?
         "District" => {
             let street = district_request(d)?
-            step.label.push(" · ${street.preset} · ${street.run}")
+            step.label.push(" · ${street.preset}")
+            if !street.run.is_empty() { step.label.push(" · ${street.run}") }
             append(mut step, "district", street)?
         }
         "Roadside homes" => append(mut step, "street", structure.Street {
