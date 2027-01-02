@@ -16,12 +16,13 @@ priv fn speckle(x: u64, y: u64, period: u64, seed: u64) -> bool {
     ((x * 37 + y * 61 + seed * 17) % period) == 0
 }
 
-pub fn atmosphere(mut image: Raster, kind: str, originX: u64 = 0, originY: u64 = 0) {
+pub fn atmosphere(mut image: Raster, kind: str, originX: u64 = 0, originY: u64 = 0, detail: u64 = 1) {
     if kind == "day" { return }
+    let scale = std.num.max(1, detail)
     for y in 0..image.height {
         for x in 0..image.width {
-            let worldX = x + originX
-            let worldY = y + originY
+            let worldX = x / scale + originX
+            let worldY = y / scale + originY
             if kind == "dusk" {
                 atmosphere_blend(mut image, x, y, [226, 111, 69], 18)
             } else if kind == "night" {
@@ -30,10 +31,12 @@ pub fn atmosphere(mut image: Raster, kind: str, originX: u64 = 0, originY: u64 =
                     atmosphere_blend(mut image, x, y, [208, 221, 255], 88)
                 }
             } else if kind == "rain" {
+                if worldY > 0 && (worldX + (worldY - 1) * 2) % 53 == 0 {
+                    atmosphere_blend(mut image, x, y, [174, 207, 231], 65)
+                }
                 atmosphere_blend(mut image, x, y, [52, 91, 132], 18)
                 if (worldX + worldY * 2) % 53 == 0 {
                     atmosphere_blend(mut image, x, y, [174, 207, 231], 65)
-                    if y + 1 < image.height { atmosphere_blend(mut image, x, y + 1, [174, 207, 231], 65) }
                 }
             } else if kind == "snow" {
                 atmosphere_blend(mut image, x, y, [178, 202, 220], 12)
