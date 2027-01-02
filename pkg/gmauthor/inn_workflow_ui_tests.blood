@@ -7,7 +7,7 @@ priv struct InnUi {
 }
 
 priv fn inn_ui_draw(f: InnUi, mut v: ui.View<Msg>) {
-    draw(f.author, f.client, context(), gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move msg => move msg }
+    draw(f.author, f.client, context(), gmstyle.sea_glass(gmstyle.Preferences {}), v.width(), mut v) { move msg => move msg }
 }
 
 priv fn inn_ui_input(mut f: InnUi, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
