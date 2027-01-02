@@ -126,7 +126,7 @@ priv fn sketch_input(mut s: State, c: client.State, ctx: gmview.Context, e: ui.I
         if e.kind is .Up { .. } { s.gesture.sketch.phase = .Between }
         return true
     }
-    if s.spaceHeld { return false }
+    if s.spaceHeld { return !(e.kind is .Down { button: .Left, .. }) }
     if !inside(s.board.map, p) || e.x < 0.0 || e.y < 0.0 || e.x >= e.rect.w || e.y >= e.rect.h {
         s.gesture.sketch.tip = .None
         if e.kind is .Up { .. } { s.gesture.sketch = Sketch { phase: .Between } }

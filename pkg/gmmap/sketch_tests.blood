@@ -111,3 +111,27 @@ test "small hand motion is a click and dragging is still a single freehand strok
     sketch_event(mut f, .Up { button: .Left }, 352.0, 126.0)?
     assert !f.s.gesture.active && drawn(mut f.s).len() == 3
 }
+
+test "zoom controls and a loose Space press keep fixed corners and drop only the floating point" {
+    let f = sketch_fixture(.Area)?
+    sketch_click(mut f, 132.0, 70.0)?
+    sketch_click(mut f, 264.0, 70.0)?
+    let fixed = f.s.gesture.points.clone()
+    sketch_event(mut f, .Move, 252.0, 144.0)?
+    assert (author_path(f.s) ?? []).len() == 3
+    sketch_event(mut f, .Key { key: .Space, repeat: false }, 0.0, 0.0)?
+    sketch_event(mut f, .Move, 220.0, 124.0)?
+    sketch_event(mut f, .KeyUp { key: .Space }, 0.0, 0.0)?
+    assert f.s.gesture.points == fixed && author_path(f.s).is_none()
+    sketch_event(mut f, .Key { key: .Char { ch: '+' }, repeat: false }, 0.0, 0.0)?
+    assert f.s.camera.zoom == 2.0 && f.s.gesture.points == fixed
+    sketch_event(mut f, .Key { key: .Home, repeat: false }, 0.0, 0.0)?
+    assert f.s.camera.zoom == 1.0 && f.s.gesture.points == fixed
+    let _ = update(mut f.s, mut f.c, f.ctx, .Zoom(true))?
+    assert f.s.camera.zoom == 2.0 && f.s.gesture.points == fixed
+    let _ = update(mut f.s, mut f.c, f.ctx, .Fit)?
+    assert f.s.camera.zoom == 1.0 && f.s.gesture.points == fixed
+    sketch_click(mut f, 264.0, 140.0)?
+    sketch_event(mut f, .Key { key: .Enter, repeat: false }, 0.0, 0.0)?
+    assert drawn(mut f.s).len() == 3 && !f.s.gesture.active
+}

@@ -32,7 +32,13 @@ priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> 
         cancel(mut s)
         return .None
     }
-    if !s.layers.form.method.is_empty() || (s.gesture.active && !s.gesture.keyboard) { return .None }
+    if !s.layers.form.method.is_empty() { return .None }
+    if s.gesture.sketch.phase == .Between && !s.gesture.navigation {
+        if k == .Home { camera_change(mut s); fit(mut s.camera) }
+        else if k is .Char { ch } && (ch == '+' || ch == '=' || ch == '-') { zoom(mut s, ch != '-') }
+        return .None
+    }
+    if s.gesture.active && !s.gesture.keyboard { return .None }
     if k == .Home {
         cancel(mut s)
         fit(mut s.camera)
@@ -84,6 +90,7 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
     if e.kind is .Key { key: .Space, .. } {
         if (s.tool is .Move | .Pan | .Add | .Measure | .Author) && (!s.gesture.active || s.gesture.sketch.phase == .Between) {
             s.spaceHeld = true
+            s.gesture.sketch.tip = .None
             return .None
         }
         return key(mut s, c, ctx, .Space)?
@@ -325,7 +332,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .Zoom(more) => zoom(mut s, more)
         .Fit => {
-            release_capture(mut s)
+            camera_change(mut s)
             fit(mut s.camera)
         }
         .Grid => s.grid = !s.grid
