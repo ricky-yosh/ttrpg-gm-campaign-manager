@@ -1,9 +1,15 @@
 namespace desktop;
 
-priv fn hint_target(s: State, id: ui.Id) -> bool {
+priv fn hint_available(s: State, id: ui.Id) -> bool {
     if id.is_none() || !s.safe || !s.ctrl.trusted || s.c.isolated || s.c.shielded ||
         layout_pending(s) || canvas_focus(s) || s.closeAsked || s.askEditor != 0 ||
         s.table.check || s.table.inspect.is_some() || !s.links.node.is_none() || recovery_host(s).is_some() { return false }
+    true
+}
+
+priv fn hint_target(s: State, id: ui.Id) -> bool {
+    if !hint_available(s, id) { return false }
+    if plans(s) && id == s.author.pictureHint { return true }
     let root = ui.key("root")
     let sidebarToggle = root.child("toolbar").child("sidebar-toggle").child("action")
     if id == sidebarToggle { return true }
@@ -48,8 +54,12 @@ priv fn hint_feedback(mut s: State, scene: ui.Scene<Msg>, focused: bool, now: u6
     else if focus != s.hintFocus { target = focus }
     s.hintHover = hover
     s.hintFocus = focus
-    if !focused || !hint_target(s, target) { target = ui.Id.none() }
-    gmstyle.sample_hint(mut s.hint, scene, target, now)
+    let picture = focused && plans(s) && hint_available(s, target) && gmauthor.picture_target(scene, plans_content(s), target)
+    s.author.pictureHint = ui.Id.none()
+    if !focused || (!picture && !hint_target(s, target)) { target = ui.Id.none() }
+    let changed = gmstyle.sample_hint(mut s.hint, scene, target, now)
+    if picture && !s.hint.label.is_empty() { s.author.pictureHint = target }
+    changed
 }
 
 priv fn draw_hint(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {

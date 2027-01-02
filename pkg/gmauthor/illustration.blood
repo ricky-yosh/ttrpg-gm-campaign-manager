@@ -81,6 +81,21 @@ pub fn object_focus(mut s: State, focus: ui.Id) -> bool {
     objects_open(s) || material_tool(s.draft.tool) || !picture_fields(s.draft.tool).is_empty()
 }
 
+pub fn picture_target<M>(scene: ui.Scene<M>, panel: ui.Id, target: ui.Id) -> bool {
+    if target.is_none() { return false }
+    let .Some(node) = scene.slab.v.decl.find(target) else { return false }
+    let parent = scene.slab.v.decl.parent[node.to_u64()]
+    if parent == ui.NO_NODE { return false }
+    let tile = scene.slab.v.decl.id[parent.to_u64()]
+    if target != tile.child("pick") && target != tile.child("choice") { return false }
+    scene.rect_of(tile.child("art")).is_some() && gmstyle.in_scroll(scene, panel, target)
+}
+
+priv fn picture_readout_target<M>(s: State, mut v: ui.View<M>) -> ui.Id {
+    let target = if s.objectFocus.is_none() { v.hovered() } else { s.objectFocus }
+    if target == s.pictureHint { ui.Id.none() } else { target }
+}
+
 priv fn illustration_palette_hovered_sprite(scope: ui.Id, sprites: [u64], hovered: ui.Id, fallback: u64) -> u64 {
     for sprite in sprites {
         let target = scope.child("illustration-grid").child("sprite-${sprite}").child("pick")
@@ -164,7 +179,7 @@ priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut
     }
     button(mut v, t, "back-to-library", "Choose another object", send(.Page("Objects")))
     if items.is_empty() { return }
-    let target = if s.objectFocus.is_none() { v.hovered() } else { s.objectFocus }
+    let target = picture_readout_target(s, mut v)
     let scope = v.scope_id().child("placed")
     let readout = if placed_target(scope, items, target) is .Some(stamp) { placed_name(stamp) } else { "On this map" }
     object_readout(mut v, t, "placed-name", readout)
@@ -236,7 +251,7 @@ priv fn object_filters<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, mut v: 
     v.text_field("filter", "Search objects", s.illustrationFilter, spec) { move change =>
         send(.IllustrationFilter(move change))
     }
-    let target = if s.objectFocus.is_none() { v.hovered() } else { s.objectFocus }
+    let target = picture_readout_target(s, mut v)
     let categories = object_categories()
     let filters = v.open_row("object-filters", ui.Box { w: .Fill, gap: gmstyle.space(.Tight), justify: .Center })
     let category = ""

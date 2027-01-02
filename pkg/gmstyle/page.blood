@@ -38,8 +38,7 @@ pub fn reveal_stop<M>(mut scene: ui.Scene<M>, panel: ui.Id, previous: ui.Id) -> 
     reveal_row(mut scene, panel, target, previous)
 }
 
-pub fn reveal_row<M>(mut scene: ui.Scene<M>, panel: ui.Id, target: ui.Id, previous: ui.Id) -> bool {
-    if scene.eph.grip.is_some() || scene.eph.drag.is_some() || scene.eph.input_grip.is_some() { return false }
+pub fn in_scroll<M>(scene: ui.Scene<M>, panel: ui.Id, target: ui.Id) -> bool {
     let .Some(at) = scene.slab.v.decl.find(target) else { return false }
     let parent = scene.slab.v.decl.parent[at.to_u64()]
     while parent != ui.NO_NODE {
@@ -47,7 +46,12 @@ pub fn reveal_row<M>(mut scene: ui.Scene<M>, panel: ui.Id, target: ui.Id, previo
         if scene.slab.v.decl.kind[i] is .Scroll { break }
         parent = scene.slab.v.decl.parent[i]
     }
-    if parent == ui.NO_NODE || scene.slab.v.decl.id[parent.to_u64()] != panel { return false }
+    parent != ui.NO_NODE && scene.slab.v.decl.id[parent.to_u64()] == panel
+}
+
+pub fn reveal_row<M>(mut scene: ui.Scene<M>, panel: ui.Id, target: ui.Id, previous: ui.Id) -> bool {
+    if scene.eph.grip.is_some() || scene.eph.drag.is_some() || scene.eph.input_grip.is_some() { return false }
+    if !in_scroll(scene, panel, target) { return false }
     let .Some(view) = scene.rect_of(panel) else { return false }
     let .Some(row) = scene.rect_of(target) else { return false }
     let middle = view.y + view.h*0.5

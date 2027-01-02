@@ -42,7 +42,7 @@ priv fn picture_samples(id: str, value: str) -> Vec<u64> {
 priv fn picture_choices<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, id: str, label: str,
     choices: Vec<str>, send: |move Msg| -> M) {
     let selected = text(s.draft, id)
-    let target = if s.objectFocus.is_none() { v.hovered() } else { s.objectFocus }
+    let target = picture_readout_target(s, mut v)
     let grid = v.scope_id().child("input-$id")
     let name = for i in 0..choices.len() {
         if target == grid.child(choice_key(i)).child("choice") { break choices[i].clone() }

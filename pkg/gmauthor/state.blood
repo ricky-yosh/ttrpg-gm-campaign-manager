@@ -79,6 +79,7 @@ pub struct State {
     pub assetThumbnails: Map<str, ui.ImageId> = Map.new(),
     priv objectFilter: str = "",
     priv objectFocus: ui.Id = ui.Id.none(),
+    pub pictureHint: ui.Id = ui.Id.none(),
     priv illustrationFilter: ui.TextField = ui.TextField {},
     priv selectedSprite: u64 = 1,
     priv selectedStamp: str = "",

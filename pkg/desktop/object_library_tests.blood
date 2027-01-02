@@ -34,6 +34,19 @@ test "a visible object button leads to pictures, a private place tool and repeat
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.a11y.speak(root.child("illustration-ready")).contains("Thatched cottage")
     assert !gmauthor.placing(s.author)
+    let _ = hint_feedback(mut s, scene, true, 100)
+    assert s.hint.label.is_empty()
+    assert hint_feedback(mut s, scene, true, 551)
+    assert s.hint.label == "Thatched cottage" && s.hint.target == tile
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let card = ui.key("root").child("arrangement").child("icon-help").child("card")
+    let label = scene.rect_of(card) ?? fail mismatch()
+    assert label.y >= area.bottom() && label.y <= area.bottom() + 12.0
+    assert label.x <= area.x + area.w * 0.5 && label.right() >= area.x + area.w * 0.5
+    assert scene.rect_of(tile) == .Some(area) && s.table.current == held
+    assert !scene.a11y.speak(root.child("illustration-ready")).contains("Thatched cottage")
+    assert hint_feedback(mut s, scene, false, 552) && s.hint.label.is_empty()
     activity_click(mut s, mut scene, tile)?
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert gmauthor.placing(s.author) && !gmauthor.dirty(s.author)
