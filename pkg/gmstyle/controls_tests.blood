@@ -542,6 +542,10 @@ test "Floating surfaces share a shadow hierarchy and use solid edges in high con
     let t = sea_glass(Preferences {})
     let contrast = sea_glass(Preferences { contrast: true })
     assert appearance(t, .Button).radius == ui.tokens.RADIUS_LG
+    assert appearance(t, .Selected).radius == space(.Tight)
+    assert appearance(t, .Tab).radius == appearance(t, .Selected).radius
+    assert surface(t, .Menu).radius == space(.Group)
+    assert surface(t, .Dialog).radius == space(.Inset)
     for level in [Elevation.Card, .Tooltip, .Menu, .Inspector, .Dialog] {
         let normal = surface(t, level)
         let strong = surface(contrast, level)

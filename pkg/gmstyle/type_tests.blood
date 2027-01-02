@@ -63,6 +63,20 @@ test "Chrome, reading text and symbols keep a common rhythm at enlarged sizes" {
     }
 }
 
+test "control and icon sizes follow Blood kit metrics at every interface scale" {
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        for size in [ui.kit.ButtonSize.Sm, .Md, .Lg] {
+            let native = size.metrics()
+            let height = control_height(size, scale)
+            assert height == native.h + space(.Inset) * (scale - 1.0)
+            assert native.icon_box < height
+        }
+        assert control_height(.Sm, scale) < control_height(.Md, scale)
+        assert control_height(.Md, scale) < control_height(.Lg, scale)
+        assert control_height(.Md, scale) == sea_glass(Preferences { scale }).control
+    }
+}
+
 test "Document sizes stay on named steps while a pane is resized" {
     let t = sea_glass(Preferences {})
     for width in [680.0f32, 896.0, 900.0, 1080.0, 1256.0, 1260.0, 1440.0] {

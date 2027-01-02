@@ -99,7 +99,7 @@ pub fn sea_glass(prefs: Preferences) -> Theme { themed(prefs, Metrics {}) }
 pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
     let scale = if std.f32.is_finite(prefs.scale) { std.f32.clamp(prefs.scale, 1.0, 2.0) } else { 1.0 }
     let gap = rhythm(metrics.spacing)
-    let control = ui.kit.ButtonSize.Md.metrics().h + space(.Inset) * (scale - 1.0)
+    let control = control_height(.Md, scale)
     Theme { prefs, metrics, scale, gap, control, colors: palette(prefs.contrast) }
 }
 
@@ -231,7 +231,11 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
         pressed_border: .Some(focus), hover_border: .Some(focus),
         border: if solid || role == .Command || role == .Danger { if solid { .Some(bg) } else { base.color } } else { .Some(edge) },
         border_w: if quiet { 0.0 } else if t.prefs.contrast { ui.tokens.BORDER_FOCUS } else { ui.tokens.BORDER_HAIRLINE },
-        radius: if role == .Splitter { 0.0 } else { radius },
+        radius: match role {
+            .Splitter => 0.0
+            .List | .Tab | .Selected => std.f32.min(space(.Tight), radius)
+            _ => radius
+        },
         pad: if role == .Splitter { ui.Insets.zero() } else { ui.Insets.xy(t.gap, space(.Tight)) },
         text_align: .Some(if field || role is .List | .Link { .Left } else { .Center }),
         caret_ink: if field { .Some(focus) } else { .None },
