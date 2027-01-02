@@ -13,6 +13,7 @@ priv fn illustration_palette_draw(app: IllustrationPaletteUi, mut v: ui.View<Msg
 
 priv fn illustration_palette_input(mut app: IllustrationPaletteUi, move msg: Msg, move commands: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if msg is .Sprite(sprite) { app.state.selectedSprite = sprite }
+    if msg is .SelectStamp(id) { app.state.selectedStamp = id.clone() }
     move commands
 }
 
@@ -34,7 +35,7 @@ test "illustration palette filters real sprite names and preserves an empty stat
     assert matching.len() > 0
     for sprite in matching {
         assert structure.illustration_id(sprite)
-        assert illustration_matches_filter(structure.sprite_name(sprite), token)
+        assert std.text.lower(structure.sprite_name(sprite)).contains(token)
     }
     assert object_choices("", "no matching illustration name").is_empty()
 }
@@ -127,4 +128,42 @@ test "the full name of a focused picture fits on the narrow gallery without movi
     assert scene.a11y.speak(ready).contains("Crown and Compass Guildhall")
     assert scene.rect_of(tile) == .Some(bounds)
     assert !placing(app.state) && !dirty(app.state)
+}
+
+priv fn placed_objects_draw(app: IllustrationPaletteUi, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        illustration_palette(app.state, app.client, gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move msg => move msg }
+    }
+}
+
+test "placed pictures stay visible across library filters and expose names and locations on hover" {
+    let app = IllustrationPaletteUi { state: open(), client: town()? }
+    let source = structure.Scene { map: "map:m" }
+    source.stamps.insert("oak", structure.Stamp { id: "oak", sprite: 1, x: 12, y: 18, size: 16, turns: 0 })
+    source.stamps.insert("inn", structure.Stamp { id: "inn", sprite: 17, x: 60, y: 44, size: 16, turns: 0 })
+    app.client.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: std.json.encode(source) })
+    let _ = update(mut app.state, mut app.client, context(), .SelectStamp("oak"))?
+    app.state.illustrationFilter.set("tree")
+    app.state.thumbnails.insert(17, ui.ImageId { raw: 1 })
+    let scene = ui.Scene.open<Msg>(2048, 280.0, 680.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(app, mut host, ui.OutlineText {}, placed_objects_draw)
+    let root = ui.Id.root().child("root")
+    let grid = root.child("placed")
+    let tile = grid.child("stamp-inn").child("pick")
+    let readout = root.child("placed-name")
+    let bounds = scene.rect_of(tile) ?? fail invalid()
+    assert scene.a11y.node(grid.child("stamp-oak").child("pick")) is .Some(node) && (node.flags & ui.SELECTED) != 0
+    assert scene.a11y.speak(tile).contains("Thatched cottage · 60, 44")
+    assert scene.a11y.speak(readout).contains("On this map")
+    assert scene.rect_of(grid.child("stamp-inn").child("art").child("thumbnail")).is_some()
+    scene.input_with(mut app, .Move { x: bounds.x + 8.0, y: bounds.y + 8.0 }, placed_objects_draw, illustration_palette_input)
+    let _ = scene.step_with(app, mut host, ui.OutlineText {}, placed_objects_draw)
+    assert scene.a11y.speak(readout).contains("Thatched cottage · 60, 44")
+    assert scene.rect_of(tile) == .Some(bounds) && app.state.selectedStamp == "oak"
+    scene.input_with(mut app, .Focus { id: tile }, placed_objects_draw, illustration_palette_input)
+    scene.input_with(mut app, .Key { key: .Enter }, placed_objects_draw, illustration_palette_input)
+    assert app.state.selectedStamp == "inn" && !dirty(app.state)
 }

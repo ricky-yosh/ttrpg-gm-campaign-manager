@@ -28,10 +28,6 @@ priv fn illustration_palette_columns() -> Vec<ui.GridTrack> {
     move columns
 }
 
-priv fn illustration_matches_filter(name: str, query: str) -> bool {
-    query.is_empty() || std.text.lower(name).contains(query)
-}
-
 pub fn objects_open(s: State) -> bool {
     s.draft.tool == "Illustration" || (s.draft.page == "Objects" && s.draft.tool.is_empty())
 }
@@ -89,10 +85,9 @@ priv fn illustration_palette_hovered_sprite(scope: ui.Id, sprites: [u64], hovere
     fallback
 }
 
-priv fn illustration_palette_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, sprite: u64, send: |move Msg| -> M) {
-    let name = structure.sprite_name(sprite)
-    let selected = s.draft.tool == "Illustration" && s.selectedStamp.is_empty() && s.selectedSprite == sprite
-    let image_tile = v.open_stack("sprite-${sprite}", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Center })
+priv fn object_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, key: str, sprite: u64,
+    name: str, selected: bool, move msg: M) {
+    let image_tile = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Center })
     v.row("art", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         if s.thumbnails.get_view(sprite) is .Some(image) {
             v.image("thumbnail", ui.Size { w: 48.0, h: 48.0 }, image)
@@ -101,7 +96,7 @@ priv fn illustration_palette_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.The
         }
         v.decorative()
     }
-    gmstyle.image_target(mut v, t, "pick", name, selected, send(.Sprite(sprite)))
+    gmstyle.image_target(mut v, t, "pick", name, selected, move msg)
     v.end(move image_tile)
 }
 
@@ -120,17 +115,27 @@ priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut
         gmstyle.action(mut v, t, "delete", "Delete illustration", gmstyle.Control { role: .Danger, w: .Fill }, send(.DeleteStamp))
     }
     button(mut v, t, "back-to-library", "Choose another object", send(.Page("Objects")))
-    let query = std.text.lower(s.illustrationFilter.value.trim())
-    if !items.is_empty() {
-        caption(mut v, t, "On this map")
-        for stamp in items.values_view() {
-            let name = structure.sprite_name(stamp.sprite)
-            if !illustration_matches_filter(name, query) { continue }
-            gmstyle.action(mut v, t, "stamp-${stamp.id}", "$name · ${stamp.x}, ${stamp.y}",
-                gmstyle.Control { role: .List, w: .Fill, selected: s.selectedStamp == stamp.id },
-                send(.SelectStamp(stamp.id.clone())))
+    if items.is_empty() { return }
+    let target = if s.objectFocus.is_none() { v.hovered() } else { s.objectFocus }
+    let scope = v.scope_id().child("placed")
+    let readout = "On this map"
+    for stamp in items.values_view() {
+        if target == scope.child("stamp-${stamp.id}").child("pick") {
+            readout = placed_name(stamp)
+            break
         }
     }
+    object_readout(mut v, t, "placed-name", readout)
+    let grid = v.open_grid("placed", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
+    for stamp in items.values_view() {
+        object_tile(mut v, s, t, "stamp-${stamp.id}", stamp.sprite, placed_name(stamp), s.selectedStamp == stamp.id,
+            send(.SelectStamp(stamp.id.clone())))
+    }
+    v.end(move grid)
+}
+
+priv fn placed_name(stamp: structure.Stamp) -> str {
+    "${structure.sprite_name(stamp.sprite)} · ${stamp.x}, ${stamp.y}"
 }
 
 priv fn object_library<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -183,9 +188,13 @@ priv fn object_filters<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, mut v: 
         else if readoutSprite != 0 { structure.sprite_name(readoutSprite) }
         else if !s.objectFilter.is_empty() { s.objectFilter.clone() }
         else { "Pick a picture, then click the map" }
+    object_readout(mut v, t, "illustration-ready", readout)
+}
+
+priv fn object_readout<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, readout: str) {
     let readoutStyle = gmstyle.appearance(t, .Caption)
     readoutStyle.text_trim = .Cap
-    v.text_box("illustration-ready", readout, .Fill,
+    v.text_box(key, readout, .Fill,
         .Fixed { pt: 24.0 * t.scale }, v.style(readoutStyle))
 }
 
@@ -194,7 +203,10 @@ priv fn object_grid<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, mut v: ui.
         ui.kit.empty_state(mut v, "illustration-empty", "", "No objects found", "Try another name or choose All.", "", gmstyle.window_theme(), .None)
     } else {
         let grid = v.open_grid("illustration-grid", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
-        for sprite in sprites { illustration_palette_tile(mut v, s, t, sprite, send) }
+        for sprite in sprites {
+            let selected = s.draft.tool == "Illustration" && s.selectedStamp.is_empty() && s.selectedSprite == sprite
+            object_tile(mut v, s, t, "sprite-${sprite}", sprite, structure.sprite_name(sprite), selected, send(.Sprite(sprite)))
+        }
         v.end(move grid)
     }
 }

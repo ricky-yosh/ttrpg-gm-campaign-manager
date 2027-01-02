@@ -46,3 +46,54 @@ test "object previews follow the selected thumbnail and match the private stamp 
     }
     assert !c.cache.rows.contains("scene:m")
 }
+
+test "one selected picture can be placed twice across owner save replies and refreshes" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Sprite(23))?
+    s.thumbnails.insert(23, ui.ImageId { raw: 230 })
+    let firstPoint = maps.Point { x: 32, y: 40 }
+    let .Some(firstGhost) = placement_hover(s, c, .Some(firstPoint)) else { fail invalid() }
+    assert firstGhost.feedback == .Stamp && firstGhost.sprite == 23 && firstGhost.textureRaw == 230
+    let .Call { method: firstMethod, params: firstParams, key: firstKey, .. } =
+        release_stroke(mut s, c, ctx, [firstPoint])? else { fail invalid() }
+    assert firstMethod == "map.draw" && firstKey == ctx.key
+    let firstEdit = structure.draw(drawing_context(), firstParams, c.cache.rows)?
+    let firstScene = decode<structure.Scene>(firstEdit.rows[0].body)?
+    assert firstScene.stamps.len() == 1
+    for stamp in firstScene.stamps.values_view() {
+        assert stamp.sprite == 23 && stamp.x == 16 && stamp.y == 24 && stamp.size == 32 && !stamp.visible
+    }
+    reply(mut s, gmview.Reply {
+        method: firstMethod,
+        value: std.json.encode(contract.Receipt { key: firstKey, revision: "2", versions: Map.new(), undoable: true }),
+    })?
+    assert !dirty(s) && s.draft.tool == "Illustration" && s.selectedSprite == 23
+    c.cache.rows.insert("scene:m", contract.Row {
+        id: "scene:m", version: "2", body: firstEdit.rows[0].body.clone(),
+    })
+    refresh(mut s, c, ctx)
+    assert placing(s) && s.selectedSprite == 23
+    let secondPoint = maps.Point { x: 72, y: 58 }
+    let .Some(secondGhost) = placement_hover(s, c, .Some(secondPoint)) else { fail invalid() }
+    assert secondGhost.feedback == .Stamp && secondGhost.sprite == 23 && secondGhost.textureRaw == 230
+    assert secondGhost.x == 56 && secondGhost.y == 42 && secondGhost.size == firstGhost.size
+    ctx.key = "second"
+    let .Call { method: secondMethod, params: secondParams, key: secondKey, .. } =
+        release_stroke(mut s, c, ctx, [secondPoint])? else { fail invalid() }
+    assert secondMethod == "map.draw" && secondKey == ctx.key
+    let secondEdit = structure.draw(drawing_context(), secondParams, c.cache.rows)?
+    let secondScene = decode<structure.Scene>(secondEdit.rows[0].body)?
+    assert secondScene.stamps.len() == 2
+    for stamp in firstScene.stamps.values_view() {
+        let original = secondScene.stamps.get_view(stamp.id) ?? fail invalid()
+        assert std.json.encode(original) == std.json.encode(stamp)
+    }
+    for stamp in secondScene.stamps.values_view() {
+        if firstScene.stamps.contains(stamp.id) { continue }
+        assert stamp.x == secondGhost.x && stamp.y == secondGhost.y
+        assert stamp.size == secondGhost.size && stamp.sprite == 23 && !stamp.visible
+    }
+    assert c.cache.rows.get_view("scene:m") is .Some(row) && row.body == firstEdit.rows[0].body
+}
