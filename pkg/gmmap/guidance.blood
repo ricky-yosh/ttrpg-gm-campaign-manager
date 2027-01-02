@@ -35,11 +35,11 @@ priv fn tool_instruction(s: State) -> str {
         if s.board.markers.is_empty() { return "No markers · Add token or open Records" }
         if s.missedMarker { return "No marker here · Pan moves the map" }
         if !s.hoveredMarker.is_empty() { return move_guidance(s) }
-        return "Drag a marker · Space-drag to pan · Ctrl-scroll to zoom"
+        return "Drag a marker to move it"
     }
     if s.fog.failed { return "Fog unavailable · Reopen map" }
     if s.board.fog.is_empty() { return fog_guidance(s) }
-    fog_guidance(s)
+    if s.tool == .Reveal { "Private · Drag to reveal" } else { "Private · Drag to conceal" }
 }
 
 priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, labels: Vec<ui.Rect>,
@@ -53,7 +53,7 @@ priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transf
     let gap = gmstyle.space(.Related) * scale
     let left = if s.vertical && floating { bar.right() + gap } else { gap }
     let bottom = if !s.vertical && floating { bar.y - gap } else { s.camera.h - gap }
-    let text = "${tool_name(s.tool)} · ${tool_instruction(s)}"
+    let text = tool_instruction(s)
     let font = gmstyle.appearance(s.theme, .Caption).font
     let width = std.f32.min(s.camera.w - left - gap, v.measure_text(text, font) + 2.0 * s.theme.gap)
     let height = gmstyle.space(.Section) * scale

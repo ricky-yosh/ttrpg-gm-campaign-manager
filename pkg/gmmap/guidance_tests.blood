@@ -123,3 +123,14 @@ test "A reviewed Live conceal stroke identifies concealment and never displays a
     cancel(mut f.s)
     assert f.calls.is_empty() && f.c.cache.cursor == 1
 }
+
+test "Canvas prompts give the next action while accessible hints retain keyboard controls" {
+    let f = fixture()?
+    for tool in [Tool.Reveal, .Conceal] {
+        choose(mut f.s, tool)
+        let verb = if tool == .Reveal { "reveal" } else { "conceal" }
+        assert tool_instruction(f.s) == "Private · Drag to $verb"
+        let detail = hint(f.s, f.c)
+        assert detail.contains("Space") && detail.contains("Enter") && detail.contains("Escape")
+    }
+}
