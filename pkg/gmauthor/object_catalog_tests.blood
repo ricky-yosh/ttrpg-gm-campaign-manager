@@ -1,0 +1,34 @@
+namespace gmauthor;
+
+test "the object library shows a range of scenery first and every real illustration exactly once" {
+    let all = object_choices("", "")
+    let seen: Set<u64> = Set.new()
+    let featured: Set<str> = Set.new()
+    for i in 0..all.len() {
+        let sprite = all[i]
+        assert structure.illustration_id(sprite) && !seen.contains(sprite)
+        let _ = seen.insert(sprite)
+        if i < 16 { let _ = featured.insert(object_category(sprite)) }
+    }
+    for filter in object_categories() {
+        assert featured.contains(filter)
+        let matches = object_choices(filter, "")
+        assert !matches.is_empty()
+        for sprite in matches { assert object_category(sprite) == filter }
+    }
+    for sprite in 1..structure.LAST_ILLUSTRATION + 1 {
+        assert seen.contains(sprite) == structure.illustration_id(sprite)
+        if seen.contains(sprite) { assert object_categories().contains(object_category(sprite)) }
+    }
+}
+
+test "plain-language object search includes real matches and respects the selected category" {
+    assert object_matches(1, "oak") && object_matches(7, "tree")
+    assert object_matches(17, "house") && object_matches(190, "castle")
+    assert !object_matches(17, "castle") && !object_matches(209, "ship")
+    assert object_matches(91, "light") && object_matches(246, "props")
+    assert object_matches(222, "garden") && object_matches(78, "mountain")
+    assert !object_matches(65, "tree")
+    assert object_choices("Trees", "castle").is_empty()
+    assert object_choices("Buildings", "castle").contains(179)
+}
