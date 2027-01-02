@@ -54,6 +54,7 @@ priv fn valley_records(scene: structure.Scene) -> Vec<contract.Put> fails { cont
         valley_pin("ruined-chapel", chapel.name, "location:ruined-chapel", 851, 163),
         valley_pin("backward-falls", falls.name, "location:backward-falls", 680, 149),
         valley_pin("ford-crossing", "Bellwater Ford", DEMO_MAP, 681, 340),
+        demo_row("token:lyra", std.json.encode(demo_token(VALLEY_MAP, 610, 500, DEMO_NPC_COMPANION, "Lyra", true))),
         demo_row("pin:bellwater-valley", std.json.encode(returnPin)),
     ]
 }

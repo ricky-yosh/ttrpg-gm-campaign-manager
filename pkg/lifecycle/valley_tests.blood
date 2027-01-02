@@ -1,7 +1,7 @@
 namespace lifecycle
 
 test "Bellwater Valley can be privately redesigned and reviewed from its installed scene" {
-    let state = demo_state("demo", "epoch", DemoArtwork { ford: std.text.repeat("a", 64), tollhouse: std.text.repeat("b", 64) })?
+    let state = demo_state("demo", "epoch", DemoArtwork {})?
     let map = decode<maps.MapRecord>(demo_body(state, VALLEY_MAP)?)?
     assert map.visibility == "private" && !map.publicImage && map.image.is_empty()
     let fog = decode<maps.Fog>(demo_body(state, "fog:bellwater-valley")?)?

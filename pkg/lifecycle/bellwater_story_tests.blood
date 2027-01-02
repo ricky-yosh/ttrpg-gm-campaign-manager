@@ -6,8 +6,6 @@ priv fn story_prep(body: str) -> model.Prep fails { contract.Problem } {
 
 test "Bellwater story records connect the shrine and session chapters to canonical artwork" {
     let art = DemoArtwork {
-        ford: "ford-map",
-        tollhouse: "tollhouse-map",
         fordBanner: "ford-banner",
         tollhouseBanner: "tollhouse-banner",
         watch: "watch-emblem",

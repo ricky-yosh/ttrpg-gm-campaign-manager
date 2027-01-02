@@ -70,7 +70,7 @@ test "offline demo creation installs a playable private graph and refuses to rep
         }
         assert encounter.map == "map:bellwater-ford" && encounter.participants.len() == 5
         assert encounter.visibility == "private"
-        assert encounter.participants[0].actor == DEMO_NPC_COMPANION && encounter.participants[0].token.is_empty()
+        assert encounter.participants[0].actor == DEMO_NPC_COMPANION && encounter.participants[0].token == DEMO_TOKEN_COMPANION
         assert encounter.participants[1].actor == DEMO_NPC_MARA && encounter.participants[1].token == DEMO_TOKEN_MARA
         let sequence = std.json.decode<model.PuzzleSetup>(demo_body(first, "puzzlesetup:lantern-sequence")?) catch {
             _ => fail corrupt()
@@ -117,6 +117,14 @@ test "offline demo creation installs a playable private graph and refuses to rep
         assert floor.width == interior.width && floor.height == interior.height && interior.image != map.image
         assert !interior.publicImage && interior.visibility == "private" && maps.distance_label(interior, 64.0) == "10 ft"
         assert orinToken.visibility == "private" && orinToken.x < interior.width && orinToken.y < interior.height
+        for row in first.rows.values_view() {
+            if row.id.starts_with("token:") {
+                let token = std.json.decode<maps.Token>(row.body) catch { _ => fail corrupt() }
+                assert token.target.starts_with("npc:") && first.rows.contains(token.target)
+                let target = demo_prep(demo_body(first, token.target)?)?
+                assert !target.portrait.is_empty()
+            }
+        }
         let entrance = std.json.decode<maps.Pin>(demo_body(first, "pin:tollhouse")?) catch { _ => fail corrupt() }
         assert entrance.map == DEMO_MAP && entrance.target == DEMO_INTERIOR && entrance.hidden
         for id in [DEMO_TOKEN_SENTINEL_WEST, DEMO_TOKEN_SENTINEL_EAST, DEMO_TOKEN_ADVERSARY] {
@@ -157,16 +165,18 @@ test "offline demo creation installs a playable private graph and refuses to rep
 
 priv fn verify_demo_art(path: str, state: storage.State) needs { vault.Native } fails { contract.Problem } {
     let digests: Set<str> = Set.new()
-    for id in [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_NPC_COMPANION, DEMO_NPC_SENTINEL_WEST,
-        "location:bellwater-ford", "location:tollhouse", "faction:fordkeepers", "faction:drowned-watch"] {
-        let record = demo_prep(demo_body(state,id)?)?
+    for row in state.rows.values_view() {
+        if !model.supports_portrait(model.kind(row.id)?) { continue }
+        let record = demo_prep(row.body.clone())?
         assert record.visibility == "private" && record.shared.is_empty() && record.publicPortrait.is_empty()
+        assert !record.portrait.is_empty()
         assert digests.insert(record.portrait.clone())
         let source = artwork.inspect(vault.read(path,record.portrait)?)?
         assert source.channels == 4
-        if id.starts_with("npc:") { assert source.width == 160 && source.height == 200 }
-        else if id.starts_with("location:") { assert source.width == 480 && source.height == 216 }
-        else { assert source.width == 320 && source.height == 160 }
+        if row.id.starts_with("npc:") { assert source.width == 160 && source.height == 200 }
+        else if row.id.starts_with("location:") { assert source.width == 480 && source.height == 216 }
+        else if row.id.starts_with("faction:") { assert source.width == 320 && source.height == 160 }
+        else { assert row.id.starts_with("session:") && source.width == 320 && source.height == 160 }
     }
 }
 
