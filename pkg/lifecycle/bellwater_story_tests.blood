@@ -1,0 +1,26 @@
+namespace lifecycle
+
+priv fn story_prep(body: str) -> model.Prep fails { contract.Problem } {
+    std.json.decode<model.Prep>(body) catch { _ => fail corrupt() }
+}
+
+test "Bellwater story records connect the shrine and session chapters to canonical artwork" {
+    let art = DemoArtwork {
+        ford: "ford-map",
+        tollhouse: "tollhouse-map",
+        fordBanner: "ford-banner",
+        tollhouseBanner: "tollhouse-banner",
+        watch: "watch-emblem",
+    }
+    let records = bellwater_story_records(art)
+    let shrine = story_prep(records[4].body)?
+    let missing = story_prep(records[5].body)?
+    let beneath = story_prep(records[6].body)?
+
+    assert shrine.name == "The Submerged Shrine" && shrine.portrait == "watch-emblem"
+    assert shrine.links.contains("session:missing-ferryman") && shrine.links.contains("session:beneath-tollhouse")
+    assert missing.portrait == "ford-banner" && missing.links.contains("location:submerged-shrine")
+    assert beneath.portrait == "tollhouse-banner" && beneath.links.contains("session:missing-ferryman")
+    assert missing.visibility == "private" && beneath.visibility == "private"
+    assert missing.journal.contains("I take the watch below") && beneath.journal.is_empty()
+}
