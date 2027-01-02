@@ -1,0 +1,56 @@
+namespace structure;
+
+priv fn settlement_case(id: str, width: u64, height: u64, preset: str, density: u64, seed: u64) -> Street {
+    Street {
+        id: id.clone(), run: "", layout: "settlement", streetDensity: 80,
+        points: [
+            roads.Point { x: 8, y: 8 }, roads.Point { x: width - 8, y: 8 },
+            roads.Point { x: width - 8, y: height - 8 }, roads.Point { x: 8, y: height - 8 },
+        ],
+        spacing: 12, side: "both", preset: preset.clone(), zone: "mixed", density, size: 10, variation: 15,
+        setback: 1, seed, details: true,
+    }
+}
+
+test "settlement networks keep useful home counts at compact and common map sizes" {
+    let compactScene = Scene { map: "map:compact-settlement" }
+    let compact = settlement_case("compact", 140, 87, "village", 75, 8)
+    let compactPreview = district_preview(compactScene, compact, 140, 87)?
+    assert compactPreview.placed >= 4 && compactPreview.roads >= 8 && compactPreview.roads <= 32
+    let commonScene = Scene { map: "map:common-settlement" }
+    let common = settlement_case("common", 350, 250, "village", 75, 8)
+    let commonPreview = district_preview(commonScene, common, 350, 250)?
+    assert commonPreview.placed >= 12 && commonPreview.roads >= 12 && commonPreview.roads <= 32
+    let repeated = district_preview(commonScene, common, 350, 250)?
+    assert repeated.placed == commonPreview.placed && repeated.roads == commonPreview.roads
+}
+
+test "hamlet street density produces a visibly sparser intentional settlement" {
+    let scene = Scene { map: "map:hamlet-density" }
+    let hamlet = settlement_case("hamlet", 140, 87, "hamlet", 30, 19)
+    let village = settlement_case("village", 140, 87, "village", 75, 19)
+    let hamletPreview = district_preview(scene, hamlet, 140, 87)?
+    let villagePreview = district_preview(scene, village, 140, 87)?
+    assert hamletPreview.placed >= 2 && hamletPreview.placed < villagePreview.placed
+}
+
+test "settlement cross links retain preview regeneration and validation contracts" {
+    let scene = Scene { map: "map:settlement-links" }
+    let street = Street {
+        id: "village", run: "", layout: "settlement", streetDensity: 50,
+        points: [
+            roads.Point { x: 100, y: 100 }, roads.Point { x: 900, y: 140 },
+            roads.Point { x: 850, y: 680 }, roads.Point { x: 130, y: 650 },
+        ],
+        spacing: 16, side: "both", preset: "village", zone: "mixed",
+        density: 80, size: 12, variation: 25, setback: 2, seed: 1, details: true,
+    }
+    let preview = district_preview(scene, street, 1024, 768)?
+    assert preview.roads > 8
+    district_regenerate(mut scene, street, 1024, 768)?
+    validate_districts(scene, Dimensions { width: 1024, height: 768 })?
+    let changedScene = Scene { map: "map:settlement-links" }
+    let changedSeed = Street { seed: 2, ..street.clone() }
+    district_regenerate(mut changedScene, changedSeed, 1024, 768)?
+    assert std.json.encode(scene.roads) != std.json.encode(changedScene.roads)
+}
