@@ -100,7 +100,7 @@ pub fn gm_parts(cache: Map<str, contract.Row>, map: str) -> Vec<Part> fails { co
     draw_landscape(mut result, scene.landforms, dim)?
     for peak in mountain_parts(scene.landforms, dim.width, dim.height)? { result.push(peak.clone()) }
     for tree in forest_parts(scene, dim.width, dim.height)? { result.push(tree.clone()) }
-    draw_roads(mut result, roads.parts(scene.roads)?, dim)?
+    draw_roads(mut result, roads.render_parts(scene.roads)?, dim)?
     for p in art.parts { result.push(p.clone()) }
     draw_stamps(mut result, scene.stamps, false, dim)?
     draw_lighting(mut result, scene, dim, false)?
@@ -123,7 +123,7 @@ pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { co
     for peak in mountain_parts(publicForms, dim.width, dim.height)? {
         layer.parts.push(Part { owner: "", slot: "", ..peak.clone() })
     }
-    draw_roads(mut layer.parts, roads.public_parts(scene.roads, art.doors)?, dim)?
+    draw_roads(mut layer.parts, roads.public_render_parts(scene.roads, art.doors)?, dim)?
     for p in art.parts { layer.parts.push(p.clone()) }
     let forests: Map<str, Forest> = Map.new()
     for plot in scene.forests.values_view() {

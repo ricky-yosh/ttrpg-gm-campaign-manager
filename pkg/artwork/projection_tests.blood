@@ -121,6 +121,54 @@ test "clipped tree raster matches the same crop from a full render" {
     }
 }
 
+test "dirt roads keep directional wheel wear and organic margins in clipped renders" {
+    let map = maps.MapRecord { name: "trail", width: 48, height: 40, fogWidth: 48, fogHeight: 40 }
+    let parts: Vec<structure.Part> = [
+        structure.Part { kind: "dirt-paving-v", x: 10, y: 6, width: 16, height: 28, color: "c69e67" },
+        structure.Part { kind: "dirt-left-v", x: 8, y: 6, width: 1, height: 28, color: "88613e" },
+        structure.Part { kind: "dirt-right-v", x: 27, y: 6, width: 1, height: 28, color: "88613e" },
+        structure.Part { kind: "paving", x: 34, y: 6, width: 4, height: 28, color: "907f71" },
+    ]
+    let full = Plane { width: 48, height: 40, rgb: Vec.filled(48 * 40 * 3, 0x24) }
+    draw_parts(mut full, map, parts.clone(), mut SpriteCache {})?
+    let crop = Plane { width: 23, height: 24, rgb: Vec.filled(23 * 24 * 3, 0x24), left: 6, top: 8 }
+    draw_parts(mut crop, map, parts, mut SpriteCache {})?
+    let colors: Set<(u8, u8, u8)> = Set.new()
+    let roadPainted: u64 = 0
+    let edgeGround: u64 = 0
+    let marginGround: u64 = 0
+    let wheelWear: u64 = 0
+    let firmTrack: u64 = 0
+    for y in 0..full.height {
+        for x in 0..full.width {
+            let at = 3 * (y * full.width + x)
+            if x >= 10 && x < 26 && y >= 6 && y < 34 {
+                colors.insert((full.rgb[at].to_u8(), full.rgb[at + 1].to_u8(), full.rgb[at + 2].to_u8()))
+                if full.rgb[at] != 0x24 || full.rgb[at + 1] != 0x24 || full.rgb[at + 2] != 0x24 { roadPainted += 1 }
+                if x == 15 || x == 20 { wheelWear += full.rgb[at].to_u64() }
+                if x == 12 || x == 18 { firmTrack += full.rgb[at].to_u64() }
+                if x == 10 && full.rgb[at] == 0x24 && full.rgb[at + 1] == 0x24 && full.rgb[at + 2] == 0x24 {
+                    edgeGround += 1
+                }
+            }
+            if x == 8 && full.rgb[at] == 0x24 && full.rgb[at + 1] == 0x24 && full.rgb[at + 2] == 0x24 {
+                marginGround += 1
+            }
+        }
+    }
+    assert colors.len() > 4 && roadPainted > 400 && edgeGround > 0 && marginGround > 0 && wheelWear < firmTrack
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * full.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == full.rgb[fullAt + channel] }
+        }
+    }
+    let stoneAt = 3 * (18 * full.width + 35)
+    assert srgb(full.rgb[stoneAt].to_u64()) == 0x90 && srgb(full.rgb[stoneAt + 1].to_u64()) == 0x7f &&
+        srgb(full.rgb[stoneAt + 2].to_u64()) == 0x71
+}
+
 test "landform textures feather their edges and render identically in a clipped plane" {
     let map = maps.MapRecord { name: "shore", width: 48, height: 40, fogWidth: 48, fogHeight: 40 }
     let land = structure.Part {

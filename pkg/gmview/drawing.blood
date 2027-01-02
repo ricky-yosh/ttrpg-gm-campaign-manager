@@ -1,0 +1,4 @@
+namespace gmview;
+
+@derive(Copy, std.Eq)
+pub enum Drawing { None, Line, Path, Road, Area }

@@ -17,6 +17,58 @@ test "terrain counts every center in the 120-sample workload before rasterizatio
     assert work.tiles.len() == 20
 }
 
+test "incremental terrain footprints match every prefix across diagonals repeats and retraces" {
+    let brush = meadow()
+    brush.diameter = 37
+    let points = [
+        PaintPoint { x: 31 * 256, y: 20 * 256 },
+        PaintPoint { x: 31 * 256, y: 20 * 256 },
+        PaintPoint { x: 129 * 256 - 1, y: 127 * 256 },
+        PaintPoint { x: 256 * 256, y: 128 * 256 },
+        PaintPoint { x: 128 * 256, y: 256 * 256 - 1 },
+        PaintPoint { x: 31 * 256, y: 20 * 256 },
+    ]
+    for path in [points, [points[3], points[1], points[0], points[5], points[4], points[2]]] {
+        brush.points.clear()
+        let incremental = Footprint {}
+        for point in path {
+            brush.points.push(point)
+            extend_footprint(mut incremental, 300, 300, brush)?
+            let expected = footprint(300, 300, brush)?
+            assert incremental.visits == expected.visits && incremental.tiles == expected.tiles
+        }
+    }
+}
+
+test "incremental terrain footprints enforce the same point visit and tile limits" {
+    let brush = meadow()
+    brush.diameter = 1
+    let first = PaintPoint { x: 0, y: 0 }
+    brush.points = [first]
+    let work = Footprint {}
+    extend_footprint(mut work, 1024, 256, brush)?
+    assert work.visits == 1
+    let far = PaintPoint { x: 1024 * 256 - 128, y: 256 * 256 - 128 }
+    for _ in 0..128 {
+        for point in [far, first] {
+            brush.points.push(point)
+            extend_footprint(mut work, 1024, 256, brush)?
+        }
+    }
+    assert work.visits == 67108864
+    brush.points.push(far)
+    assert (try extend_footprint(mut work, 1024, 256, brush)).is_err()
+    brush.points = [first, PaintPoint { x: 8 * 128 * 256 - 256, y: 6 * 128 * 256 - 256 }]
+    let wide = footprint(4096, 2048, brush)?
+    assert wide.tiles.len() == 48
+    brush.points.push(PaintPoint { x: 8 * 128 * 256, y: 6 * 128 * 256 - 256 })
+    assert (try extend_footprint(mut wide, 4096, 2048, brush)).is_err()
+    brush.points = Vec.filled(4096, first)
+    let repeated = footprint(1024, 256, brush)?
+    brush.points.push(first)
+    assert (try extend_footprint(mut repeated, 1024, 256, brush)).is_err()
+}
+
 test "terrain rejects malformed and oversized strokes before allocating any tiles" {
     let brush = meadow()
     assert (try footprint(256, 128, brush)).is_err()

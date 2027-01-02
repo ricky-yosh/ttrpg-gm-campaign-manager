@@ -26,14 +26,20 @@ priv fn demo_prep(body: str) -> model.Prep fails { contract.Problem } {
 }
 
 test "Bellwater cast assigns private stats portraits and faction ties" {
-    let art = DemoArtwork { ford: "ford", tollhouse: "tollhouse", lyra: "lyra-portrait", sentinel: "sentinel-portrait" }
+    let art = DemoArtwork {
+        lyra: "lyra-portrait",
+        sentinel: "west-sentinel-portrait",
+        sentinelEast: "east-sentinel-portrait",
+        bell: "bell-portrait",
+    }
     let puts = bellwater_cast(art)
     let companion = demo_prep(puts[0].body)?
     let west = demo_prep(puts[1].body)?
     let east = demo_prep(puts[2].body)?
     let keeper = demo_prep(puts[3].body)?
     assert companion.portrait == "lyra-portrait" && companion.links.contains("faction:fordkeepers")
-    assert west.portrait == "sentinel-portrait" && east.portrait == "sentinel-portrait"
+    assert west.portrait == "west-sentinel-portrait" && east.portrait == "east-sentinel-portrait"
+    assert keeper.portrait == "bell-portrait"
     assert west.statblock.is_some() && east.statblock.is_some() && keeper.statblock.is_some()
     assert west.links.contains("faction:drowned-watch") && west.links.contains("location:submerged-shrine")
     assert keeper.links.contains("faction:fordkeepers") && keeper.links.contains("location:submerged-shrine")

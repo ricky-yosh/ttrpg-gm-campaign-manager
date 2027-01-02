@@ -79,7 +79,7 @@ pub fn record_preview_problem(mut s: State, problem: Option<contract.Problem>) {
 }
 
 pub fn canvas_preview_result(s: State, c: client.State) -> PreviewOutcome {
-    if s.draft.page != "Sites" && s.draft.page != "Roads" {
+    if s.draft.page != "Objects" && s.draft.page != "Sites" && s.draft.page != "Roads" {
         return PreviewOutcome { parts: preview(s), problem: .None }
     }
     if (s.pending is .Some(p) && p.method != "map.draw") || behind(s) || !client.ready(c) ||
@@ -118,6 +118,12 @@ pub fn district_proposal(s: State, c: client.State) -> Vec<structure.Part> {
         marks.push(structure.Part { kind: "blocked", x: rect.x, y: rect.y, width: rect.width, height: rect.height, color: "ffffff" })
     }
     marks
+}
+
+pub fn district_highlights(s: State, c: client.State) -> Vec<structure.Part> {
+    let marks = district_proposal(s, c)
+    if s.districtAdvanced || !(marks.any { mark => mark.kind == "planned" }) { return marks }
+    marks.filter { mark => mark.kind == "protected" }
 }
 
 pub fn district_road(s: State, c: client.State) -> Vec<structure.Part> {

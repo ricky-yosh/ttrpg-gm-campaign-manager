@@ -24,6 +24,7 @@ priv fn hint(s: State, c: client.State) -> str {
         if !reason.is_empty() { return reason }
     }
     if !s.status.is_empty() { return s.status.clone() }
+    if s.placing && s.tool == .Author { return tool_instruction(s) }
     if s.selecting { return "Select scenery · Hover to highlight · Escape returns to Author" }
     if !s.pending.method.is_empty() { return "Waiting for the saved artwork." }
     if !s.sheet.error.is_empty() { return "Artwork unavailable. Open Layers to retry." }
@@ -35,6 +36,7 @@ priv fn hint(s: State, c: client.State) -> str {
     if !s.art.error.is_empty() { return "Image unavailable. ${s.art.error}" }
     if !s.art.digest.is_empty() && s.art.texture.is_none() { return "Loading map image…" }
     if s.gesture.keyboard { return "Arrow keys adjust the preview · Enter commits · Escape cancels" }
+    if s.tool == .Author && s.drawing != .None { return drawing_instruction(s) }
     if has_author_preview(s) {
         if s.tool == .Author { return "Private preview" }
         return "Private proposal · Review in Plans"
@@ -48,7 +50,7 @@ priv fn hint(s: State, c: client.State) -> str {
         .Measure => measure_guidance(s)
         .Pan => "Scroll to pan · ⌘ or Ctrl + scroll to zoom · Home fits"
         .Reveal | .Conceal => fog_guidance(s)
-        .Author => "Mark a point or draw a path to send to the authoring panel."
+        .Author => "Click the map to mark a point · Esc cancels"
         .Artwork => "Drag a drawing on the selected layer. Escape cancels."
         .Paint | .Erase => "Drag a stroke or add points. Enter finishes and Escape cancels."
     }
@@ -116,6 +118,7 @@ priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, s
         gmstyle.action(mut v, t, "in", "Zoom +", item, send(.Zoom(true)))
     }
     if overflow {
+        if can_browse_objects(s) { option(s, mut v, "objects", "Add objects", send(.Objects)) }
         gmstyle.action(mut v, t, "snap", "Snap to grid", gmstyle.Control {
             w: width, selected: s.board.map.snap, disabled: !ready || s.board.id.is_empty(),
         }, send(.Snap))
@@ -143,6 +146,11 @@ priv fn picker_width<M>(mut v: ui.View<M>, st: ui.Style, label: str) -> f32 {
     v.measure_text(label, st.font) + st.pad.left + st.pad.right + gmstyle.space(.Tight)
 }
 
+pub fn can_start_blank_map(s: State) -> bool {
+    s.access == .Ready && s.ids.is_empty() && s.board.id.is_empty() &&
+        s.imported.is_none() && s.status.is_empty() && s.art.error.is_empty() && s.sheet.error.is_empty()
+}
+
 priv fn picker_stacked<M>(s: State, mut v: ui.View<M>) -> bool {
     if s.vertical || over_map(s) { return true }
     let t = s.theme
@@ -161,7 +169,8 @@ priv fn picker_stacked<M>(s: State, mut v: ui.View<M>) -> bool {
 
 priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    let stacked = picker_stacked(s, mut v)
+    let blank = ready && can_start_blank_map(s)
+    let stacked = blank || picker_stacked(s, mut v)
     let box = ui.Box { gap: gmstyle.space(.Tight), align: if over_map(s) { .Start } else { .Center } }
     let inline = stacked && !s.vertical && !over_map(s) && !s.board.id.is_empty()
     let two = (s.width - box.gap) * 0.5
@@ -171,7 +180,8 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
     let switches = grid && s.ids.len() > 1 && three >= minimum
     let cell = if switches { three } else { two }
     let column = ui.GridTrack.fr(1.0)
-    let row = if switches { v.open_grid("picker", box, [column, column, column]) }
+    let row = if blank { v.open_col("picker", box) }
+        else if switches { v.open_grid("picker", box, [column, column, column]) }
         else if grid { v.open_grid("picker", box, [column, column]) }
         else if stacked { v.open_col("picker", box) } else { v.open_row("picker", box) }
     defer v.end(move row)
@@ -198,7 +208,13 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
             gmstyle.action(mut v, t, "layers", if menu { "Layers and terrain" } else { "Layers" }, item, send(.Art(.Pane(.Stack))))
         }
     } else {
-        gmstyle.text(mut v, t, "empty", "Import an image or create a map in Records.", .Status)
+        gmstyle.text(mut v, t, "empty", if blank { "No maps yet. Create a blank map or import an image." }
+            else { "Import an image or create a map in Records." }, .Status)
+        if blank {
+            gmstyle.action(mut v, t, "new-blank", "New blank map", gmstyle.Control {
+                role: .Confirm, w: .Fill,
+            }, send(.BlankMap))
+        }
     }
     let short = grid && cell < picker_width(mut v, gmstyle.appearance(t, .Command), "Import image")
     gmstyle.action(mut v, t, "import", if short { "Import" } else { "Import image" }, gmstyle.Control {
@@ -463,10 +479,13 @@ priv fn canvas<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View
             if e.kind is .Move | .Leave && hover_target(s, c, e) != s.hoveredMarker { return .Send(send(.Input(move e))) }
             if e.kind is .Blur | .Cancel && !s.hoveredMarker.is_empty() { return .Send(send(.Input(move e))) }
         }
-        let hover = s.selecting || ((s.tool is .Paint | .Erase) &&
+        let hover = s.selecting || (s.placing && s.tool == .Author && e.kind is .Move | .Leave | .Blur | .Cancel) ||
+            ((s.tool is .Paint | .Erase) &&
             (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel)))
+        let sketch = s.gesture.sketch.phase != .Idle && (e.kind is .Leave ||
+            (!e.mods.ctrl && !e.mods.cmd && !e.mods.opt && e.kind is .Key { key: .Backspace, .. } | .Key { key: .Delete, .. }))
         let tracking = s.gesture.active || s.measure.active || s.spaceHeld
-        if s.access == .Ready && (accepts(e, tracking) || hover) { .Send(send(.Input(move e))) } else { .Pass }
+        if s.access == .Ready && (accepts(e, tracking) || hover || sketch) { .Send(send(.Input(move e))) } else { .Pass }
     }
 }
 

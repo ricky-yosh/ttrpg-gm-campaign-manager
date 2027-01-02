@@ -252,7 +252,9 @@ priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Par
         for y in clip.y..clip.y + clip.height {
             let start = (y - plane.top) * plane.width + (clip.x - plane.left)
             for col in 0..clip.width {
-                if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof" || p.kind == "peak") && p.sprite != 0) {
+                if p.kind.starts_with("dirt-") {
+                    blend(mut plane, start + col, dirt_pixel(p, color, clip.x + col, y))
+                } else if p.kind == "illustration" || ((p.kind == "tree" || p.kind == "roof" || p.kind == "peak") && p.sprite != 0) {
                     let .Some(sprite) = sprites.sprites.get_view(p.sprite) else { fail invalid() }
                     blend(mut plane, start + col, grounded_sprite(sprite.levels[spriteLevel].view_of(), p, spriteLevel,
                         clip.x + col - p.x, y - p.y))
@@ -296,6 +298,47 @@ pub fn private_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64,
         .Err(contract.Problem { kind: "record.missing" })
     }?
     art_rgb(plane, mut image)
+}
+
+pub fn private_region_zoom(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64, top: u64,
+    mut image: Raster, assets: Map<str, Vec<u8>>, underlay: [u8], parts: Vec<structure.Part>, factor: u64)
+    -> bool fails { contract.Problem } {
+    if (factor != 2 && factor != 4) || !stack.root.children.is_empty() || !stack.layers.is_empty() ||
+        !stack.placements.is_empty() {
+        private_region(rows, stack, left, top, mut image, assets, underlay, parts)?
+        return false
+    }
+    let .Some(row) = rows.get_view(stack.root.map) else { fail invalid() }
+    let m = parse<maps.MapRecord>(row.body)?
+    dimensions(m.width, m.height)?
+    if left >= m.width || top >= m.height || image.width > m.width - left || image.height > m.height - top {
+        fail invalid()
+    }
+    let underBudget = image.height > 0 && image.width <= DETAIL_PIXEL_LIMIT / factor / factor / image.height
+    if !underBudget || image.width > contract.MEDIA_SIDE / factor || image.height > contract.MEDIA_SIDE / factor ||
+        !detail_region_eligible(parts, left, top, image.width, image.height) {
+        private_region(rows, stack, left, top, mut image, assets, underlay, parts)?
+        return false
+    }
+    let plane = art_plane(image)?
+    plane.left = left
+    plane.top = top
+    plane.cached = true
+    if !underlay.is_empty() { draw_pixels(mut plane, underlay, 0, 0, m.width, m.height, .None)? }
+    let rendered = try { draw_parts_zoom(mut plane, m, parts, factor)?; true } catch {
+        contract.Problem { kind, .. } if kind == "limit.exceeded" => false
+        problem => fail problem
+    }
+    if !rendered {
+        private_region(rows, stack, left, top, mut image, assets, underlay, parts)?
+        return false
+    }
+    let result = Raster { width: plane.width, height: plane.height, rgb: Vec.filled(plane.width * plane.height * 3, 0) }
+    art_rgb(plane, mut result)
+    image.width = result.width
+    image.height = result.height
+    image.rgb = result.rgb
+    true
 }
 
 priv fn layered_base(rows: Map<str, contract.Row>, id: str, m: maps.MapRecord, omitImage: bool,

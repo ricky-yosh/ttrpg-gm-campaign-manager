@@ -5,8 +5,186 @@ priv struct StreetSketch {
     priv edges: Vec<(u64, u64)> = [],
 }
 
+@derive(Copy)
+priv struct SettlementBounds {
+    priv left: u64,
+    priv right: u64,
+    priv top: u64,
+    priv bottom: u64,
+}
+
 priv fn toward(start: u64, end: u64, step: u64, count: u64) -> u64 {
     if end >= start { start + (end - start) * step / count } else { start - (start - end) * step / count }
+}
+
+priv fn settlement_bounds(street: Street) -> SettlementBounds {
+    let bounds = SettlementBounds {
+        left: street.points[0].x, right: street.points[0].x,
+        top: street.points[0].y, bottom: street.points[0].y,
+    }
+    for point in street.points {
+        bounds.left = std.num.min(bounds.left, point.x)
+        bounds.right = std.num.max(bounds.right, point.x)
+        bounds.top = std.num.min(bounds.top, point.y)
+        bounds.bottom = std.num.max(bounds.bottom, point.y)
+    }
+    bounds
+}
+
+priv fn settlement_points(street: Street) -> Vec<roads.Point> {
+    let bounds = settlement_bounds(street)
+    if bounds.right <= bounds.left + 1 || bounds.bottom <= bounds.top + 1 { return [] }
+    let divisions = std.num.min(5, 2 + street.streetDensity / 30)
+    let stepX = (bounds.right - bounds.left) / (divisions + 1)
+    let stepY = (bounds.bottom - bounds.top) / (divisions + 1)
+    let jitterX = std.num.max(1, stepX / 6)
+    let jitterY = std.num.max(1, stepY / 6)
+    let result: Vec<roads.Point> = []
+    for row in 0..divisions {
+        for column in 0..divisions {
+            let rng = std.rand.seeded(street.seed ^ ((row + 1) * 73856093) ^ ((column + 1) * 19349663))
+            let xJitter = rng.below(jitterX * 2 + 1).to_i64() - jitterX.to_i64()
+            let yJitter = rng.below(jitterY * 2 + 1).to_i64() - jitterY.to_i64()
+            let point = roads.Point {
+                x: std.num.clamp((bounds.left + stepX * (column + 1)).to_i64() + xJitter,
+                    bounds.left.to_i64() + 1, bounds.right.to_i64() - 1).to_u64(),
+                y: std.num.clamp((bounds.top + stepY * (row + 1)).to_i64() + yJitter,
+                    bounds.top.to_i64() + 1, bounds.bottom.to_i64() - 1).to_u64(),
+            }
+            if land_point_inside(street.points, point.x.to_f64(), point.y.to_f64()) { result.push(point) }
+        }
+    }
+    result
+}
+
+priv fn settlement_link_clear(scene: Scene, a: roads.Point, b: roads.Point, fromId: str, toId: str) -> bool {
+    for runId in scene.roads.runs.keys_view() {
+        let .Some(run) = scene.roads.runs.get_view(runId) else { continue }
+        for leg in run.legs {
+            if leg.a == fromId || leg.a == toId || leg.b == fromId || leg.b == toId { continue }
+            let .Some(from) = scene.roads.nodes.get_view(leg.a) else { continue }
+            let .Some(to) = scene.roads.nodes.get_view(leg.b) else { continue }
+            if land_segments_intersect(a, b, from.site, to.site) { return false }
+        }
+    }
+    true
+}
+
+priv fn settlement_network(mut scene: Scene, mut street: Street, points: Vec<roads.Point>, dim: Dimensions) fails { contract.Problem } {
+    if points.len() < 2 { fail invalid() }
+    let anchorIndex: u64 = 0
+    let clearance = -land_distance(street.points, 0, points[0].x, points[0].y)
+    for index in 1..points.len() {
+        let nextClearance = -land_distance(street.points, 0, points[index].x, points[index].y)
+        if nextClearance > clearance { anchorIndex = index; clearance = nextClearance }
+    }
+    let anchor = points[anchorIndex]
+    let anchorId = "street-${street.id}-n0"
+    if scene.roads.nodes.contains(anchorId) { fail stale() }
+    scene.roads.nodes.insert(anchorId.clone(), roads.Node { site: anchor })
+    let brushId = "street-${street.id}"
+    let requiredBrush = roads.Brush { kit: "dirt", width: 2, stones: ["a78961"], curb: "7e684d" }
+    if scene.roads.brushes.get_view(brushId) is .Some(existingBrush) {
+        if existingBrush != requiredBrush { fail stale() }
+    } else { scene.roads.brushes.insert(brushId.clone(), requiredBrush) }
+    let connected: Set<u64> = Set.new()
+    connected.insert(anchorIndex)
+    let nodeIds: Map<u64, str> = Map.new()
+    nodeIds.insert(anchorIndex, anchorId)
+    let linkedPairs: Set<str> = Set.new()
+    street.generatedRuns.clear()
+    let nextRun: u64 = 0
+    let extraRunId = ""
+    while connected.len() < points.len() && street.generatedRuns.len() < MAX_STREET_RUNS {
+        let fromIndex: u64 = 0
+        let toIndex: u64 = 0
+        let bestDistance = std.f64.sqrt(1.0e30)
+        for candidateFrom in 0..points.len() {
+            if !connected.contains(candidateFrom) { continue }
+            for candidateTo in 0..points.len() {
+                if connected.contains(candidateTo) { continue }
+                let from = points[candidateFrom]
+                let to = points[candidateTo]
+                let dx = from.x.to_f64() - to.x.to_f64()
+                let dy = from.y.to_f64() - to.y.to_f64()
+                let distance = std.f64.sqrt(dx * dx + dy * dy)
+                if distance < bestDistance && street_segment_clear(scene, street, from, to, 2) {
+                    fromIndex = candidateFrom
+                    toIndex = candidateTo
+                    bestDistance = distance
+                }
+            }
+        }
+        if bestDistance >= std.f64.sqrt(1.0e30) { break }
+        let fromId = nodeIds.get(fromIndex) ?? fail invalid()
+        let nodeId = "street-${street.id}-n${toIndex + 1}"
+        let runId = "street-${street.id}-r$nextRun"
+        if scene.roads.nodes.contains(nodeId) || scene.roads.runs.contains(runId) { fail stale() }
+        scene.roads.nodes.insert(nodeId.clone(), roads.Node { site: points[toIndex] })
+        scene.roads.runs.insert(runId.clone(), roads.Run {
+            legs: [roads.Leg { a: fromId, b: nodeId.clone(), brush: brushId.clone() }],
+            access: roads.Pass { mode: "foot", supported: true }, visible: false,
+        })
+        street.generatedRuns.push(runId)
+        connected.insert(toIndex)
+        nodeIds.insert(toIndex, nodeId)
+        linkedPairs.insert("${std.num.min(fromIndex, toIndex)}-${std.num.max(fromIndex, toIndex)}")
+        nextRun += 1
+    }
+    if street.streetDensity >= 40 && connected.len() == points.len() &&
+        street.generatedRuns.len() < MAX_STREET_RUNS {
+        let bounds = settlement_bounds(street)
+        let divisions = std.num.min(5, 2 + street.streetDensity / 30)
+        let spanX = (bounds.right - bounds.left) / (divisions + 1)
+        let spanY = (bounds.bottom - bounds.top) / (divisions + 1)
+        let maxDistance = std.f64.sqrt(spanX.to_f64() * spanX.to_f64() + spanY.to_f64() * spanY.to_f64())
+        let bestFirst: u64 = points.len()
+        let bestSecond: u64 = points.len()
+        let bestScore: u64 = 1000000
+        for first in 0..points.len() {
+            for second in first + 1..points.len() {
+                let pairKey = "$first-$second"
+                if linkedPairs.contains(pairKey) { continue }
+                let a = points[first]
+                let b = points[second]
+                let dx = a.x.to_f64() - b.x.to_f64()
+                let dy = a.y.to_f64() - b.y.to_f64()
+                let distance = std.f64.sqrt(dx * dx + dy * dy)
+                let fromId = nodeIds.get(first) ?? continue
+                let toId = nodeIds.get(second) ?? continue
+                if distance > maxDistance || !street_segment_clear(scene, street, a, b, 2) ||
+                    !settlement_link_clear(scene, a, b, fromId, toId) { continue }
+                let rng = std.rand.seeded(street.seed ^ ((first + 1) * 83492791) ^ ((second + 1) * 2971215073))
+                let score = rng.below(1000000)
+                if score < bestScore { bestFirst = first; bestSecond = second; bestScore = score }
+            }
+        }
+        if bestScore < 1000000 {
+            let fromId = nodeIds.get(bestFirst) ?? fail invalid()
+            let toId = nodeIds.get(bestSecond) ?? fail invalid()
+            let runId = "street-${street.id}-r$nextRun"
+            if scene.roads.runs.contains(runId) { fail stale() }
+            scene.roads.runs.insert(runId.clone(), roads.Run {
+                legs: [roads.Leg { a: fromId, b: toId, brush: brushId.clone() }],
+                access: roads.Pass { mode: "foot", supported: true }, visible: false,
+            })
+            street.generatedRuns.push(runId.clone())
+            extraRunId = runId
+        }
+    }
+    if street.generatedRuns.is_empty() { fail invalid() }
+    let art = layout(scene, dim, false)?
+    let fitted = try roads.refit(scene.roads, dim.width, dim.height, art.doors)
+    match fitted {
+        .Ok(network) => scene.roads = network
+        .Err(problem) => {
+            if extraRunId.is_empty() { fail problem }
+            let _ = scene.roads.runs.remove(extraRunId)
+            let _ = street.generatedRuns.pop() ?? fail invalid()
+            let art = layout(scene, dim, false)?
+            scene.roads = roads.refit(scene.roads, dim.width, dim.height, art.doors)?
+        }
+    }
 }
 
 priv fn street_sketch(street: Street, anchor: roads.Point) -> StreetSketch {
@@ -64,14 +242,22 @@ priv fn street_sketch(street: Street, anchor: roads.Point) -> StreetSketch {
 }
 
 priv fn plan_network(mut scene: Scene, mut street: Street, dim: Dimensions) fails { contract.Problem } {
-    if !street_valid_id(street.id) || !street_valid_id(street.run) || street.streetDensity == 0 || street.streetDensity > 100 ||
+    if !street_valid_id(street.id) || (!street.run.is_empty() && !street_valid_id(street.run)) ||
+        street.layout != "settlement" && street.run.is_empty() || street.streetDensity == 0 || street.streetDensity > 100 ||
         street.id.len() > 32 ||
-        !(street.layout == "existing" || street.layout == "linear" || street.layout == "grid" || street.layout == "organic" || street.layout == "radial") {
+        !(street.layout == "existing" || street.layout == "linear" || street.layout == "grid" || street.layout == "organic" || street.layout == "radial" || street.layout == "settlement") {
         fail invalid()
     }
     if street.layout == "existing" { street.generatedRuns.clear(); return }
     if street.points.len() < 3 || street.points.len() > 64 { fail invalid() }
     validate_landform(Landform { id: street.id.clone(), material: "grass", points: street.points.clone() }, dim)?
+    if street.layout == "settlement" {
+        if !street.run.is_empty() || !street.runs.is_empty() { fail invalid() }
+        let points = settlement_points(street)
+        settlement_network(mut scene, mut street, points, dim)?
+        return
+    }
+    if !street_valid_id(street.run) { fail invalid() }
     let main = scene.roads.runs.get(street.run) ?? fail invalid()
     if main.legs.is_empty() { fail invalid() }
     let anchorId = ""

@@ -33,3 +33,23 @@ test "day atmosphere preserves source pixels and weather treatments are stable a
         assert whole.rgb != base.rgb && whole.rgb == repeated.rgb
     }
 }
+
+test "weather stays anchored to world pixels across vertical seams and sprite detail tiers" {
+    for weather in ["dusk", "night", "rain", "snow"] {
+        let whole = Raster { width: 64, height: 16, rgb: Vec.filled(64 * 16 * 3, 147) }
+        atmosphere(mut whole, weather, 128, 120)
+        for scale in [1u64, 2, 4] {
+            let w = 64 * scale
+            let h = 8 * scale
+            let lower = Raster { width: w, height: h, rgb: Vec.filled(w * h * 3, 147) }
+            atmosphere(mut lower, weather, 128, 128, scale)
+            for y in 0..h {
+                for x in 0..w {
+                    let expected = 3 * ((8 + y / scale) * 64 + x / scale)
+                    let at = 3 * (y * w + x)
+                    for channel in 0..3 { assert lower.rgb[at + channel] == whole.rgb[expected + channel] }
+                }
+            }
+        }
+    }
+}

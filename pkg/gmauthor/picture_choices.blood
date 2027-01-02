@@ -1,0 +1,60 @@
+namespace gmauthor;
+
+priv fn picture_field(id: str) -> bool {
+    id == "Preset" || id == "Zone" || id == "Forest preset" || id == "Fixture"
+}
+
+priv fn picture_fields(tool: str) -> Vec<str> {
+    fields(tool).filter { id => picture_field(id) }
+}
+
+priv fn picture_samples(id: str, value: str) -> Vec<u64> {
+    if id == "Fixture" { return [fixture_sprite(value)] }
+    if id == "Forest preset" {
+        return match value {
+            "mixed" => [1, 2, 6, 5]
+            "evergreen" => [2]
+            "deciduous" => [3]
+            "autumn" => [6]
+            _ => []
+        }
+    }
+    match value {
+        "hamlet" => [115]
+        "village" => [147]
+        "market" => [131]
+        "fishing" => [118]
+        "farming" => [163]
+        "fortified" => [179]
+        "ruins" => [187]
+        "mixed" => [115, 155, 131, 163]
+        "residential" => [119]
+        "commercial" => [133]
+        "industrial" => [135]
+        "agricultural" => [165]
+        "religious" => [155]
+        "military" => [180]
+        "open" => [material_sprite("grass")]
+        _ => []
+    }
+}
+
+priv fn picture_choices<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, id: str, label: str,
+    choices: Vec<str>, send: |move Msg| -> M) {
+    let selected = text(s.draft, id)
+    let target = picture_readout_target(s, mut v)
+    let grid = v.scope_id().child("input-$id")
+    let name = for i in 0..choices.len() {
+        if target == grid.child(choice_key(i)).child("choice") { break choices[i].clone() }
+    } else { selected.clone() }
+    gmstyle.text(mut v, t, "heading-$id", "$label · $name", .RowTitle)
+    let row = v.open_grid("input-$id", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns(4))
+    for i in 0..choices.len() {
+        let value = choices[i]
+        let tile = open_object_tile(mut v, s, t, choice_key(i), picture_samples(id, value), "$label: $value", value == selected,
+            "choice", send(.Choose { id: id.clone(), value: value.clone() }))
+        picture_keys(mut v, s.objectFocus, i, choices.len(), 4, { j => grid.child(choice_key(j)).child("choice") }, send)
+        v.end(move tile)
+    }
+    v.end(move row)
+}

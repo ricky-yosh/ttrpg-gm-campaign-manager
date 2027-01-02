@@ -95,10 +95,11 @@ priv fn edge_motion(mut t: Trial, reveal: bool, cut: bool) needs { OS, std.sys.F
     let proof = approve_map(mut t,scope,basis,ground,[])
     assert t.control.call("presenter.publish",proof).yes("pending")
     let _ = t.expect(basis,false)
-    assert t.status().text("liveScope") == scope
+    assert t.status().text("liveScope") == approved_single_scope(scope)
     edge_read(mut t,basis)
     let start = t.token().n("gesture",t.control.decision+1).s("host","1.1.7.0").n("frame",1)
         .s("digest",fingerprint(basis.pixels,16,16)).s("tool",if reveal { "reveal" } else { "move" })
+        .s("token",if reveal { "" } else { "token:t" })
         .s("key","edge-live").n("radius",if reveal { 1 } else { 0 })
         .n("x",if reveal { 2 } else { 3 }).n("y",if reveal { 2 } else { 3 })
     let end = start.n("number",2).n("x",if reveal { 10 } else { 5 })

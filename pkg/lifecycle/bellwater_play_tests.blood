@@ -1,7 +1,7 @@
 namespace lifecycle
 
 test "the ford crossing previews thirty feet and the ambush can be revealed without exposing the keeper" {
-    let state = demo_state("demo", "epoch", DemoArtwork { ford: std.text.repeat("a", 64), tollhouse: std.text.repeat("b", 64) })?
+    let state = demo_state("demo", "epoch", DemoArtwork {})?
     let context = maps.Context { campaign: state.campaign.clone(), epoch: state.epoch.clone(), generation: 1 }
     let map = std.json.decode<maps.MapRecord>(demo_body(state, DEMO_MAP)?) catch { _ => fail corrupt() }
     let mara = std.json.decode<maps.Token>(demo_body(state, DEMO_TOKEN_MARA)?) catch { _ => fail corrupt() }
@@ -28,7 +28,7 @@ test "the ford crossing previews thirty feet and the ambush can be revealed with
 }
 
 test "the two private interior clues point to playable setups without including the answers" {
-    let state = demo_state("demo", "epoch", DemoArtwork { ford: std.text.repeat("a", 64), tollhouse: std.text.repeat("b", 64) })?
+    let state = demo_state("demo", "epoch", DemoArtwork {})?
     let floor = std.json.decode<maps.MapRecord>(demo_body(state, DEMO_INTERIOR)?) catch { _ => fail corrupt() }
     let fog = std.json.decode<maps.Fog>(demo_body(state, "fog:tollhouse")?) catch { _ => fail corrupt() }
     for (pinId, setupId) in [("pin:brass-dials", DEMO_LOCK), ("pin:lanterns", DEMO_PUZZLE)] {

@@ -1,0 +1,138 @@
+namespace gmmap;
+
+test "a narrow map gives the picture shelf a full canvas without a second marker inspector" {
+    let f = fixture()?
+    let theme = f.s.theme.clone()
+    configure_shell(mut f.s, theme, 366.0, 472.0, .Some(false))
+    let height = f.s.camera.h
+    assert height < f.s.height
+    browse_objects(mut f.s)
+    object_browser(mut f.s, true)
+    assert over_map(f.s) && f.s.camera.h == f.s.height && f.s.camera.w == f.s.width
+    let bar = tool_rect(f.s)
+    assert bar.x >= 0.0 && bar.right() <= f.s.width && bar.bottom() <= f.s.height
+    assert !covers(zoom_rect(f.s), bar)
+    close_design(mut f.s)
+    object_browser(mut f.s, false)
+    assert !over_map(f.s) && f.s.camera.h == height
+}
+
+priv fn placement_fixture() -> Fixture fails { contract.Problem } {
+    let f = fixture()?
+    f.s.board.map.width = 160
+    f.s.board.map.height = 90
+    f.s.board.map.gridSize = 1
+    f.s.board.map.snap = false
+    fit(mut f.s.camera)
+    let focus = maps.Sample { x: 64.9, y: 44.9 }
+    let t = transform(f.s.camera, f.s.board.map)
+    pan(mut f.s.camera, f.s.board.map, f.s.camera.w.to_f64() / 2.0 - t.scale * focus.x,
+        f.s.camera.h.to_f64() / 2.0 - t.scale * focus.y)
+    f.s.tool = .Author
+    f.s.placing = true
+    f.s.sheet.todo = []
+    f
+}
+
+priv fn placement_pointer(f: Fixture, point: maps.Sample) -> (f32, f32) {
+    let t = transform(f.s.camera, f.s.board.map)
+    ((t.x + t.scale * point.x).to_f32(), (t.y + t.scale * point.y).to_f32())
+}
+
+priv fn placement_event(kind: ui.InputKind, x: f32, y: f32) -> ui.InputEvent {
+    ui.InputEvent { kind: kind.clone(), x, y, rect: ui.Rect.new(0.0, 0.0, 560.0, 260.0), mods: ui.Mods {}, time_ns: 0 }
+}
+
+priv fn placement_input(mut f: Fixture, kind: ui.InputKind, x: f32, y: f32) fails { contract.Problem } {
+    let _ = update(mut f.s, mut f.c, f.ctx, .Input(placement_event(kind, x, y)))?
+}
+
+test "placement jitter under four screen points stays a centered single stamp at each zoom" {
+    for zoomCount in [0u64, 1, 2] {
+        let f = placement_fixture()?
+        for _ in 0..zoomCount { zoom(mut f.s, true) }
+        let (x, y) = placement_pointer(f, maps.Sample { x: 64.9, y: 44.9 })
+        placement_input(mut f, .Down { button: .Left, clicks: 1 }, x, y)?
+        assert f.s.gesture.active
+        placement_input(mut f, .Move, x + 3.0, y + 2.0)?
+        placement_input(mut f, .Up { button: .Left }, x + 3.0, y + 2.0)?
+        assert drawn(mut f.s) == [maps.Point { x: 64, y: 44 }]
+        assert f.errors.is_empty() && f.calls.is_empty() && !f.s.gesture.active
+    }
+}
+
+test "placement drags past four screen points still trace the requested footprint" {
+    for zoomCount in [0u64, 1, 2] {
+        let f = placement_fixture()?
+        for _ in 0..zoomCount { zoom(mut f.s, true) }
+        let (x, y) = placement_pointer(f, maps.Sample { x: 64.9, y: 44.9 })
+        placement_input(mut f, .Down { button: .Left, clicks: 1 }, x, y)?
+        assert f.s.gesture.active
+        placement_input(mut f, .Move, x + 40.0, y + 24.0)?
+        placement_input(mut f, .Up { button: .Left }, x + 40.0, y + 24.0)?
+        let path = drawn(mut f.s)
+        assert path.len() == 2 && path[0] == maps.Point { x: 64, y: 44 } && path[1] != path[0]
+        assert f.errors.is_empty() && f.calls.is_empty() && !f.s.gesture.active
+    }
+}
+
+test "placement recognizes a drag that reaches threshold only on release" {
+    let f = placement_fixture()?
+    let (x, y) = placement_pointer(f, maps.Sample { x: 64.9, y: 44.9 })
+    placement_input(mut f, .Down { button: .Left, clicks: 1 }, x, y)?
+    assert f.s.gesture.active
+    placement_input(mut f, .Up { button: .Left }, x + 40.0, y + 24.0)?
+    let path = drawn(mut f.s)
+    assert path.len() == 2 && path[0] == maps.Point { x: 64, y: 44 } && path[1] != path[0]
+    assert f.errors.is_empty() && f.calls.is_empty() && !f.s.gesture.active
+}
+
+test "placement cancel and outside release discard a stamp while ordinary author input keeps its path" {
+    let cancelled = placement_fixture()?
+    let (x, y) = placement_pointer(cancelled, maps.Sample { x: 64.0, y: 44.0 })
+    placement_input(mut cancelled, .Down { button: .Left, clicks: 1 }, x, y)?
+    placement_input(mut cancelled, .Cancel, x, y)?
+    assert drawn(mut cancelled.s).is_empty() && !cancelled.s.gesture.active
+    placement_input(mut cancelled, .Up { button: .Left }, x, y)?
+    assert drawn(mut cancelled.s).is_empty() && cancelled.calls.is_empty()
+
+    let outside = placement_fixture()?
+    let (x, y) = placement_pointer(outside, maps.Sample { x: 64.0, y: 44.0 })
+    placement_input(mut outside, .Down { button: .Left, clicks: 1 }, x, y)?
+    placement_input(mut outside, .Up { button: .Left }, -1.0, y)?
+    assert drawn(mut outside.s).is_empty() && !outside.s.gesture.active && outside.calls.is_empty()
+
+    let ordinary = placement_fixture()?
+    ordinary.s.placing = false
+    let (x, y) = placement_pointer(ordinary, maps.Sample { x: 64.9, y: 44.9 })
+    placement_input(mut ordinary, .Down { button: .Left, clicks: 1 }, x, y)?
+    placement_input(mut ordinary, .Move, x + 3.0, y + 2.0)?
+    placement_input(mut ordinary, .Up { button: .Left }, x + 3.0, y + 2.0)?
+    assert drawn(mut ordinary.s).len() == 2
+    assert ordinary.errors.is_empty() && ordinary.calls.is_empty()
+}
+
+test "picture placement keeps a short toolbar with the extra tools available in More" {
+    let f = placement_fixture()?
+    let theme = f.s.theme.clone()
+    configure_shell(mut f.s, theme, 580.0, 268.0, .Some(false))
+    object_browser(mut f.s, true)
+    let scene = ui.Scene.open<Msg>(2048, 580.0, 268.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let root = ui.key("panel")
+    let tools = root.child("dock").child("tools")
+    let bar = scene.rect_of(tools) ?? fail invalid()
+    assert bar == tool_rect(f.s) && bar.w < f.s.width * 0.5 && !covers(bar, zoom_rect(f.s))
+    let last = scene.rect_of(tools.child("more")) ?? fail invalid()
+    assert last.right() == bar.right() - PAD && tool_instruction(f.s).is_empty()
+    assert scene.control(tools.child("Author").child("action")).is_some()
+    assert scene.control(tools.child("Reveal").child("action")).is_none()
+    press_control(mut scene, mut f, tools.child("more"))?
+    let menu = root.child("inspector").child("options")
+    assert f.s.more && scene.rect_of(menu.child("Reveal")).is_some()
+    assert scene.rect_of(menu.child("picker").child("axis")).is_some()
+    assert f.calls.is_empty() && f.errors.is_empty()
+}

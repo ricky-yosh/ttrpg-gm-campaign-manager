@@ -116,6 +116,27 @@ priv fn round_trip(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
 
 priv fn puzzle_panel(s: State) -> ui.Id { layout_parent(s.active).child("workspace").child("puzzles") }
 
+priv fn stage_item(s: State) -> ui.Id {
+    let entries = presentation_more_entries(s)
+    for i in 0..entries.len() {
+        if entries[i] is ui.kit.MenuEntry.Action { id: "stage", disabled: false, .. } {
+            return ui.key("root").child("presentation-more-overlay").child("presentation-more-menu")
+                .child("frame").child("middle").child("panel").index(i).child("box").child("item")
+        }
+    }
+    ui.Id.none()
+}
+
+priv fn stage_current(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client, mut link: gmdata.Link,
+    revision: u64) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let more = ui.key("root").child("player").child("more").child("action")
+    mounted_step(mut r, mut s, mut channel, mut link, revision, more, true)?
+    let stage = stage_item(s)
+    if !s.presentationMore.open || stage.is_none() { fail issue("probe.stage-menu") }
+    mounted_step(mut r, mut s, mut channel, mut link, revision, stage, true)?
+}
+
 priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, revision: u64, id: ui.Id, click: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -141,7 +162,8 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
         defer r.restore_slot(index, move window)
         let .Some(rect) = window.session.scene.rect_of(id) else { continue }
         if s.tab == .Puzzle && s.table.current.mode != "stopped" && selected(s).is_empty() &&
-            window.session.scene.rect_of(ui.key("root").child("player").child("stage")).is_some() {
+            (!stage_item(s).is_none() ||
+                window.session.scene.rect_of(ui.key("root").child("toolbar").child("access").child("prepare")).is_some()) {
             fail issue("probe.early-stage")
         }
         if click && s.table.current.mode == "paused" && s.table.current.reviewed {
@@ -159,7 +181,8 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
     let next = root.child("previews").child("next")
     let bar = ui.key("root").child("player")
     let label = if id == root.child("start") { "start" } else { "other" }
-    for key in ["stage","stop","pause","blank"] { if id == bar.child(key) { label = key.clone() } }
+    if id == stage_item(s) { label = "stage" }
+    for key in ["stop","pause","blank"] { if id == bar.child(key) { label = key.clone() } }
     if id == ui.key("root").child("toolbar").child("end-show") { label = "stop" }
     for key in ["review","publish","resume"] { if id == next.child(key) { label = key.clone() } }
     if id == root.child("previews").child("live").child("keep") { label = "continue-live" }
@@ -225,7 +248,7 @@ priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel
     for frame in 1..=2 {
         if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
         mounted_step(mut r, mut s, mut channel, mut link, 4, center, true)?
-        mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stage"), true)?
+        stage_current(mut r, mut s, mut channel, mut link, 4)?
         let .Some(press) = s.press else { fail issue("probe.stage") }
         let .Stage(source) = press.action else { fail issue("probe.action") }
         if source != gmpuzzle.selected(s.puzzle) || !source.ends_with("_$frame") { fail issue("probe.source") }
@@ -487,5 +510,16 @@ pub fn smoke(path: str) needs { ui.WindowHost, routing.Native, ipc.Native, vault
     let id = checkpoint(mut driver, "hello")?
     ipc.write(mut driver, wire.result(id, std.json.encode(public))?, 1000)?
     let owner = ipc.sibling("campaign-owner")?
-    gmdata.run(path, owner, hello) { mut link => drive(mut driver, mut channel, mut link)? }
+    gmdata.run(path, owner, hello) { mut link =>
+        drive(mut driver, mut channel, mut link) catch {
+            e => {
+                let directory = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("probe.directory")
+                let kind = if e.kind.starts_with("probe.") { e.kind.clone() } else { "probe.failed" }
+                std.sys.write_text("$directory/gm-refusal.txt",kind) catch {
+                    std.sys.IoError { .. } => fail issue("probe.log")
+                }
+                fail e
+            }
+        }
+    }
 }

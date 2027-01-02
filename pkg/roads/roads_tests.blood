@@ -127,6 +127,30 @@ test "straight, diagonal, reverse, short ends, gaps and accepted color variation
     assert (try validate(n, 64, 64, Map.new())).is_err()
 }
 
+test "render material follows its exact brush through private public and fixed road parts" {
+    let n = Network {}
+    node(mut n, "dirtA", 4, 12)?
+    node(mut n, "dirtB", 34, 12)?
+    node(mut n, "stoneA", 4, 30)?
+    node(mut n, "stoneB", 34, 30)?
+    apply(mut n, Op { kind: "brush", id: "trail", recipe: .Some(Brush { kit: "dirt", width: 8 }) })?
+    apply(mut n, Op { kind: "brush", id: "stone", recipe: .Some(Brush { kit: "stone", width: 4 }) })?
+    apply(mut n, Op { kind: "draw", id: "dirtRun", brush: "trail", line: ["dirtA", "dirtB"], visible: true })?
+    apply(mut n, Op { kind: "draw", id: "stoneRun", brush: "stone", line: ["stoneA", "stoneB"], visible: true })?
+    let publicParts = public_parts(n, Map.new())?
+    assert publicParts.any { part => part.kind == "paving" && part.color == "907f71" }
+    let publicRenderParts = public_render_parts(n, Map.new())?
+    assert publicRenderParts.any { part => part.kind.starts_with("dirt-paving-") }
+    assert publicRenderParts.any { part => part.kind == "paving" && part.color == "907f71" }
+    let source = n.runs.get("dirtRun")?.legs[0].pieces[0]
+    n.fixed.insert("fixedDirt", Fixed { piece: source.clone(), visible: true })
+    let privateParts = parts(n)?
+    assert privateParts.any { part => part.kind == "paving" && part.color == "907f71" }
+    let privateRenderParts = render_parts(n)?
+    assert privateRenderParts.any { part => part.kind.starts_with("dirt-paving-") && part.x == 4 }
+    assert privateRenderParts.any { part => part.kind == "paving" && part.color == "907f71" }
+}
+
 test "crossing elevation, explicit stairs, unknown support and gates are separate from paint" {
     let n = lane()?
     for id in ["north", "bridge", "south"] {

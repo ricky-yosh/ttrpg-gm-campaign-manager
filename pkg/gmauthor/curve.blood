@@ -18,11 +18,15 @@ priv fn midpoint(before: maps.Point, start: maps.Point, end: maps.Point, after: 
     }
 }
 
-pub fn curve_points(points: Vec<maps.Point>) -> Vec<maps.Point> fails { contract.Problem } {
+priv fn validate_curve(points: Vec<maps.Point>) fails { contract.Problem } {
     if points.len() < 2 || points.len() > MAX_CURVE_POINTS { fail curve_invalid() }
     for point in points {
         if point.x >= 1048576 || point.y >= 1048576 { fail curve_invalid() }
     }
+}
+
+pub fn curve_points(points: Vec<maps.Point>) -> Vec<maps.Point> fails { contract.Problem } {
+    validate_curve(points)?
     let result: Vec<maps.Point> = []
     result.push(points[0])
     for index in 0..points.len() - 1 {

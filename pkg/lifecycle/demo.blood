@@ -40,10 +40,10 @@ priv fn ford_fog(map: maps.MapRecord) -> maps.Fog fails { contract.Problem } {
     maps.bounds(map, DEMO_MAP, explored)?
 }
 
-priv fn tollhouse_records(image: str) -> Vec<contract.Put> fails { contract.Problem } {
+priv fn tollhouse_records() -> Vec<contract.Put> fails { contract.Problem } {
     let floor = maps.MapRecord {
         name: "Tollhouse", width: TOLLHOUSE_WIDTH, height: TOLLHOUSE_HEIGHT,
-        image: image.clone(), gridSize: 32, snap: true, distancePerGrid: 5.0, distanceUnit: "ft",
+        gridSize: 32, snap: true, distancePerGrid: 5.0, distanceUnit: "ft",
         fogWidth: TOLLHOUSE_WIDTH / 16, fogHeight: TOLLHOUSE_HEIGHT / 16,
     }
     let rooms: Vec<Vec<u64>> = []
@@ -79,12 +79,18 @@ priv struct DemoArtwork {
     orin: str = "",
     lyra: str = "",
     sentinel: str = "",
+    sentinelEast: str = "",
+    bell: str = "",
     fordBanner: str = "",
     tollhouseBanner: str = "",
+    inn: str = "",
+    market: str = "",
+    landing: str = "",
+    chapel: str = "",
+    falls: str = "",
+    shrine: str = "",
     keepers: str = "",
     watch: str = "",
-    ford: str,
-    tollhouse: str,
 }
 
 priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State fails { contract.Problem } {
@@ -100,10 +106,11 @@ priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State
     }
     let map = maps.MapRecord {
         name: "Bellwater Ford", width: BELLWATER_WIDTH, height: BELLWATER_HEIGHT,
-        image: art.ford.clone(), gridSize: 32, snap: true, distancePerGrid: 5.0, distanceUnit: "ft",
+        gridSize: 32, snap: true, distancePerGrid: 5.0, distanceUnit: "ft",
         fogWidth: BELLWATER_WIDTH / 16, fogHeight: BELLWATER_HEIGHT / 16,
     }
     let session = model.Prep {
+        portrait: art.fordBanner.clone(),
         name: "The Bell Below", text: "Start at the Copper Kettle in Bellwater Valley or go straight to Bellwater Ford.\n\nAt dusk, a bell rings beneath the ford. The current turns upstream, carrying reeds toward the tollhouse. Mara asks you to find Orin before the water reaches the lantern room.\n\nMeet Mara Vale and learn the first half of the verse. On Bellwater Ford, place Lyra Reed beside Mara. Will they risk the bridge or wade across with Lyra’s rope?\n\nReveal the far bank. Two drowned sentinels bar the path. Answer their call with Mara’s verse to pass, or open The Bell’s Watchers to play out the confrontation.\n\nDouble-click the Tollhouse pin on the east porch. Ask Orin for the rest of the verse, solve Bellwater Lock in Puzzles, then light the lanterns before the river takes the ford.",
         links: [DEMO_NPC_MARA, DEMO_NPC_ORIN, DEMO_MAP, DEMO_ENCOUNTER, "session:missing-ferryman", "session:beneath-tollhouse", VALLEY_MAP],
         journal: "Opening log — Dusk. The bell rang once beneath the ford. The river reversed around the old milestones, and Mara found the ferry rope cut clean through. Orin has not answered the lantern signal. The party is at the west bank with the road already under water.",
@@ -113,12 +120,8 @@ priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State
         text: "Mara can move 30 ft this turn. Measure six squares east from her starting point. With Lyra’s rope she reaches dry ground. Without it, the current carries her one square north.\n\nThe sentinels strike on alternating beats. Can a 10 ft radius catch both? Aim a cone from the bridge to drive them back. Keep the old keeper secret until someone asks who is ringing the bell.\n\nMara is looking for her brother. Orin wants to end the rite without sending another keeper below. The Drowned Watch defend their vow, not treasure. Let their reactions reflect whether the party honors the dead, repeats the keeper’s verse, or forces the lock. Ask who is carrying the ferry ledger before the party descends.",
         links: [DEMO_NPC_MARA, DEMO_MAP, DEMO_ENCOUNTER, "faction:drowned-watch", "session:missing-ferryman", "session:beneath-tollhouse", VALLEY_MAP],
     }
-    let mara_token = maps.Token {
-        map: DEMO_MAP, x: 304, y: 272, target: DEMO_NPC_MARA, label: "Mara", hidden: true,
-    }
-    let orin_token = maps.Token {
-        map: DEMO_INTERIOR, x: 208, y: 208, target: DEMO_NPC_ORIN, label: "Orin", hidden: true,
-    }
+    let mara_token = demo_token(DEMO_MAP, 304, 272, DEMO_NPC_MARA, "Mara", true)
+    let orin_token = demo_token(DEMO_INTERIOR, 208, 208, DEMO_NPC_ORIN, "Orin", true)
     let lanterns = demo_definition("nine-lanterns")?
     let lock = demo_definition("toll-lock")?
     let combination = model.PuzzleSetup {
@@ -145,17 +148,19 @@ priv fn demo_state(campaign: str, epoch: str, art: DemoArtwork) -> storage.State
         demo_row(DEMO_PUZZLE, std.json.encode(sequence)),
     ]
     puts.append_cloned(bellwater_cast(art))
-    puts.append_cloned(tollhouse_records(art.tollhouse)?)
+    puts.append_cloned(tollhouse_records()?)
     puts.append_cloned(bellwater_story_records(art))
     let valley = valley_land()
     let _ = valley_town(mut valley)?
-    puts.append_cloned(valley_records(valley)?)
+    puts.append_cloned(valley_records(valley, art)?)
     let expected = model.guards(puts, Map.new())?
     let request = contract.Edit {
         campaign: campaign.clone(), epoch: epoch.clone(), key: "demo-initial-content", actor: "human", expected, rows: puts,
     }
     let edit = model.edit(std.json.encode(request), Map.new())?
     edit.rows.append_cloned(structure.initial_scene(valley, VALLEY_WIDTH, VALLEY_HEIGHT)?)
+    edit.rows.append_cloned(structure.initial_scene(bellwater_ford_scene()?, BELLWATER_WIDTH, BELLWATER_HEIGHT)?)
+    edit.rows.append_cloned(structure.initial_scene(tollhouse_scene(), TOLLHOUSE_WIDTH, TOLLHOUSE_HEIGHT)?)
     let writes = edit.rows.clone()
     writes.append_cloned(model.collections(Map.new(), edit)?)
     let state = storage.State { format: 2, campaign: campaign.clone(), epoch: epoch.clone(), baseline: 1, head: 1, cutoff: 1 }
@@ -172,18 +177,7 @@ pub fn create_demo(path: str) -> DemoIdentity needs { std.sys.Fs, std.sys.Random
     let stage = vault.create(path, campaign)?
     errdefer { let _ = try vault.discard(stage) }
     let manifest = vault.Manifest { format: 2, campaign: campaign.clone(), database: "campaign.db" }
-    let art = DemoArtwork {
-        mara: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,0)))?,
-        orin: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,1)))?,
-        lyra: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,2)))?,
-        sentinel: vault.put(stage, bellwater_image(160, 200, |x,y| bellwater_portrait(x,y,3)))?,
-        fordBanner: vault.put(stage, bellwater_image(480, 216, |x,y| bellwater_landscape(x,y,false)))?,
-        tollhouseBanner: vault.put(stage, bellwater_image(480, 216, |x,y| bellwater_landscape(x,y,true)))?,
-        keepers: vault.put(stage, bellwater_image(320, 160, |x,y| bellwater_emblem(x,y,false)))?,
-        watch: vault.put(stage, bellwater_image(320, 160, |x,y| bellwater_emblem(x,y,true)))?,
-        ford: vault.put(stage, bellwater_map_art())?,
-        tollhouse: vault.put(stage, tollhouse_map_art())?,
-    }
+    let art = bellwater_artwork(stage)?
     let state = demo_state(campaign, "demo-seed", art)?
     vault.prepare_restore(stage, manifest)?
     storage.restore("$stage/campaign.db", state, epoch)?

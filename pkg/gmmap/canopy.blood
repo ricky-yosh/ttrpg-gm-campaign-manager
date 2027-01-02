@@ -14,6 +14,64 @@ priv fn canopy_phase(nowMs: u64, index: u64) -> f32 {
     (step % (CANOPY_PERIOD / 100)).to_f32() / (CANOPY_PERIOD / 100).to_f32()
 }
 
+priv fn foliage_item(item: structure.Part) -> bool {
+    item.sprite >= 1 && item.sprite <= 16 && (item.kind == "tree" || item.kind == "illustration")
+}
+
+priv fn foliage_seed_at(x: u64, y: u64, sprite: u64) -> u64 {
+    let seed = (x * 73856093 + y * 19349663 + sprite * 83492791) % 2147483647
+    (seed * 48271 + 1) % 2147483647
+}
+
+priv fn foliage_seed(item: structure.Part) -> u64 {
+    foliage_seed_at(item.x, item.y, item.sprite)
+}
+
+priv fn foliage_rgb(item: structure.Part) -> [u8; 3] {
+    if item.sprite > 0 && item.sprite <= 16 {
+        return match item.sprite {
+            1 => [105, 122, 41]
+            2 => [85, 107, 55]
+            3 => [98, 120, 41]
+            4 => [112, 129, 56]
+            5 => [123, 139, 57]
+            6 => [162, 70, 50]
+            7 => [163, 113, 39]
+            8 => [70, 88, 73]
+            9 => [103, 121, 48]
+            10 => [100, 109, 52]
+            11 => [121, 126, 71]
+            12 => [93, 106, 48]
+            13 => [140, 149, 102]
+            14 => [98, 119, 56]
+            15 => [121, 136, 40]
+            16 => [81, 96, 47]
+            _ => [105, 122, 41]
+        }
+    }
+    [0, 0, 0]
+}
+
+priv fn foliage_highlight(rgb: [u8], alpha: f32) -> ui.Color {
+    ui.Color.srgb(
+        (rgb[0].to_f32() + (255.0 - rgb[0].to_f32()) * 0.3).to_u8(),
+        (rgb[1].to_f32() + (255.0 - rgb[1].to_f32()) * 0.3).to_u8(),
+        (rgb[2].to_f32() + (255.0 - rgb[2].to_f32()) * 0.3).to_u8(),
+        alpha,
+    )
+}
+
+priv fn foliage_diameter(crown: ui.Rect) -> f32 {
+    std.f32.clamp(std.f32.min(crown.w, crown.h) * 0.075, 0.8, 2.0)
+}
+
+priv fn lamp_visible(item: structure.Part, s: State, t: Transform) -> bool {
+    if item.kind != "light" || !item.flicker || item.points.is_empty() || item.channel == 0 { return false }
+    let center = box(t, item.points[0].x.to_f64(), item.points[0].y.to_f64(), 0.0, 0.0)
+    let radius = lamp_radius(item.channel, t.scale)
+    canopy_visible(ui.Rect.new(center.x - radius, center.y - radius, radius * 2.0, radius * 2.0), s.camera)
+}
+
 priv fn canopy_visible(at: ui.Rect, c: Camera) -> bool {
     at.right() > 0.0 && at.bottom() > 0.0 && at.x < c.w && at.y < c.h
 }
@@ -31,10 +89,11 @@ pub fn has_visible_canopy(s: State) -> bool {
     for item in pieces {
         scanned += 1
         if scanned > CANOPY_SCAN_LIMIT { return false }
-        if item.kind == "tree" {
+        if foliage_item(item) {
             let crown = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
             if canopy_visible(crown, s.camera) { return true }
         }
+        if lamp_visible(item, s, t) { return true }
         if canopy_water(item) {
             let bounds = canopy_water_bounds(item)
             if canopy_visible(box(t, bounds.0, bounds.1, bounds.2, bounds.3), s.camera) { return true }
@@ -47,25 +106,39 @@ priv fn canopy<M>(mut v: ui.View<M>, s: State, t: Transform, ctx: gmview.Context
     if !ctx.frame.animated || s.sheet.preview.isolated { return }
     if has_author_preview(s) { return }
     let pieces = s.board.parts
-    let ink = ui.Color.srgb(229, 246, 176, 0.19)
     let drawn: u64 = 0
     let index: u64 = 0
     let scanned: u64 = 0
     for item in pieces {
         scanned += 1
         if scanned > CANOPY_SCAN_LIMIT { return }
-        if item.kind == "tree" {
+        if item.kind == "tree" || foliage_item(item) {
             let crown = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
             if !canopy_visible(crown, s.camera) { continue }
-            let phase = canopy_phase(ctx.nowMs, index)
-            let x = crown.x + crown.w * (0.2 + 0.6 * phase)
-            let y = crown.y + crown.h * (0.32 + 0.22 * std.f32.sin(phase * 6.283185))
-            let diameter = std.f32.clamp(std.f32.min(crown.w, crown.h) * 0.17, 1.0, 3.0)
-            let at = ui.Rect.new(x - diameter / 2.0, y - diameter / 2.0, diameter, diameter)
-            let _ = v.paint_rect(ui.PaintRect { at, radius: diameter / 2.0, fill: ink })
-            drawn += 1
+            if foliage_item(item) {
+                let rgb = foliage_rgb(item)
+                let seed = foliage_seed(item)
+                let diameter = foliage_diameter(crown)
+                for leaf in 0..3 {
+                    let anchorX = [0.31f32, 0.67, 0.52][leaf]
+                    let anchorY = [0.31f32, 0.39, 0.58][leaf]
+                    let offset = (seed + leaf * 104729) % 997
+                    let phase = ((ctx.nowMs / 100 + offset) % (CANOPY_PERIOD / 100)).to_f32() /
+                        (CANOPY_PERIOD / 100).to_f32() * 6.283185
+                    let sway = std.f32.sin(phase) * 0.018
+                    let lift = std.f32.sin(phase + 1.1) * 0.008
+                    let x = crown.x + crown.w * (anchorX + sway)
+                    let y = crown.y + crown.h * (anchorY + lift)
+                    let at = ui.Rect.new(x - diameter / 2.0, y - diameter / 2.0, diameter, diameter)
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at, radius: diameter / 2.0,
+                        fill: foliage_highlight(rgb, 0.18),
+                    })
+                    drawn += 1
+                    if drawn >= CANOPY_LIMIT { return }
+                }
+            }
             index += 1
-            if drawn >= CANOPY_LIMIT { return }
         } else if item.kind == "light" && item.flicker && !item.points.is_empty() && item.channel > 0 {
             let center = box(t, item.points[0].x.to_f64(), item.points[0].y.to_f64(), 0.0, 0.0)
             let rgb = std.text.from_hex(item.color) ?? []
@@ -74,7 +147,8 @@ priv fn canopy<M>(mut v: ui.View<M>, s: State, t: Transform, ctx: gmview.Context
             let diameter = radius * 2.0
             let at = ui.Rect.new(center.x - radius, center.y - radius, diameter, diameter)
             if !canopy_visible(at, s.camera) { continue }
-            let alpha = lamp_flicker_alpha(ctx.nowMs, index, item.intensity)
+            let alpha = lamp_flicker_alpha(ctx.nowMs,
+                foliage_seed_at(item.points[0].x, item.points[0].y, item.sprite), item.intensity)
             let _ = v.paint_rect(ui.PaintRect {
                 at,
                 radius, fill: ui.Color.srgb(rgb[0], rgb[1], rgb[2], alpha),

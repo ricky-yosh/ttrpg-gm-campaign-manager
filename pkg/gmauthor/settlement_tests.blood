@@ -21,6 +21,11 @@ test "a district follows a staged road through preview regeneration review and p
     let original = structure.gm_parts(c.cache.rows, "map:m")?
     let proposed = district_proposal(s, c)
     assert !proposed.is_empty() && proposed.all { part => !original.any { prior => prior == part } }
+    assert proposed.any { part => part.kind == "planned" }
+    assert district_highlights(s, c).all { part => part.kind == "protected" }
+    let summary = district_summary(s, c)
+    let _ = update(mut s, mut c, road_context(), .DistrictOptions)?
+    assert district_highlights(s, c) == proposed && district_summary(s, c) == summary
     assert !district_road(s, c).is_empty()
     let _ = update(mut s, mut c, road_context(), .Queue)?
     let staged = working_scene(s, c)?
@@ -77,4 +82,133 @@ test "map picks and a reshaped grid district survive private review and apply" {
     village_apply(mut plans, mut s, mut c, offer, "grid-district")?
     assert road_scene(c)?.roads == after.roads
     assert structure.public_parts(c.cache.rows, "map:m")?.parts == before
+}
+
+test "district road picking ignores generated road geometry beside an authored road" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("District"))?
+    let _ = update(mut s, mut c, road_context(), .ToggleDistrictRoadPicking)?
+    let scene = road_scene(c)?
+    scene.roads = road_apply(mut scene.roads, roads.Op {
+        kind: "node", id: "generated-start",
+        node: .Some(roads.Node { site: roads.Point { x: 30, y: 24 } }),
+    })?
+    scene.roads = road_apply(mut scene.roads, roads.Op {
+        kind: "node", id: "generated-end",
+        node: .Some(roads.Node { site: roads.Point { x: 30, y: 40 } }),
+    })?
+    scene.roads = road_apply(mut scene.roads, roads.Op {
+        kind: "draw", id: "generated", brush: "stone", line: ["generated-start", "generated-end"],
+    })?
+    scene.frontages.insert("generated-frontage", structure.Frontage {
+        street: structure.Street { id: "generated-frontage", run: "lane", generatedRuns: ["generated"], preset: "hamlet", spacing: 8, side: "both" },
+        roadSnapshot: "", width: 160, height: 90,
+    })
+    s.scene = .Some(scene)
+    pick_district_road(mut s, c, maps.Point { x: 30, y: 30 })?
+    assert district_runs(s.draft).is_empty()
+}
+
+test "district preview errors distinguish geometry ownership and limits" {
+    let geometry = district_preview_problem_message(contract.Problem { kind: "invalid.params" }, true)
+    let ownership = district_preview_problem_message(contract.Problem { kind: "conflict.version" }, true)
+    let limits = district_preview_problem_message(contract.Problem { kind: "limit.exceeded" }, false)
+    assert geometry.contains("larger area")
+    assert ownership.contains("conflicts with an existing street or ID") && ownership.contains("Undo")
+    assert limits.contains("exceeds preview capacity") && limits.contains("fewer roads")
+}
+
+test "a private settlement can start on empty ground, be reshaped, rerolled and reviewed without a road" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let empty = structure.Scene { map: "map:m" }
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", body: std.json.encode(empty), version: "1" })
+    c.cache.rows.insert("map:m", contract.Row {
+        id: "map:m", body: r#"{"name":"Blank","width":1024,"height":768}"#, version: "1",
+    })
+    let _ = update(mut s, mut c, road_context(), .Tool("Settlement"))?
+    assert settlement_layout(s.draft) && !district_active(s.draft)
+    assert s.draft.page == "Sites" && district_runs(s.draft).is_empty()
+    assert canvas_preview_result(s, c).parts.is_none() && canvas_preview_result(s, c).problem.is_none()
+    assert (try district_request(s.draft)).is_err()
+    let id = text(s.draft, "District")
+    let .None = release_stroke(mut s, c, road_context(), [
+        maps.Point { x: 337, y: 259 }, maps.Point { x: 687, y: 509 },
+    ])? else { fail invalid() }
+    assert district_active(s.draft) && boundary_handles(s).len() == 4
+    let first = sketch(s, c)?
+    assert first.any { p => p.kind == "roof" }
+    assert road_scene(c)?.roads.runs.is_empty()
+    stroke(mut s, c, road_context(), [maps.Point { x: 337, y: 259 }, maps.Point { x: 320, y: 248 }])?
+    assert s.draft.points[0].x == 320
+    let _ = update(mut s, mut c, road_context(), .RerollDistrictSeed)?
+    assert first != sketch(s, c)?
+    assert text(s.draft, "Seed") == "2"
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .EditDistrict(id.clone()))?
+    assert settlement_layout(s.draft) && district_runs(s.draft).is_empty()
+    assert district_request(s.draft)?.points.len() == 4
+    let _ = update(mut s, mut c, road_context(), .RerollDistrictSeed)?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let offer = village_offer(mut plans, mut s, mut c, "68686868686868686868686868686868")?
+    let comparison = road_review(mut plans, mut s, mut c, offer)?
+    let after = village_after_scene(comparison)?
+    assert !after.roads.runs.is_empty() && !after.groups.is_empty()
+    assert after.frontages.get(id)?.street.seed == 3
+    assert road_scene(c)?.frontages.is_empty()
+    village_apply(mut plans, mut s, mut c, offer, "new-settlement")?
+    assert road_scene(c)?.frontages.contains(id)
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts.is_empty()
+}
+
+test "sequential queued Town outlines keep separate frontage identities" {
+    let c = road_client()?
+    let s = open()
+    let empty = structure.Scene { map: "map:m" }
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", body: std.json.encode(empty), version: "1" })
+    c.cache.rows.insert("map:m", contract.Row {
+        id: "map:m", body: r#"{"name":"Blank","width":1024,"height":768}"#, version: "1",
+    })
+    let _ = update(mut s, mut c, road_context(), .Tool("Settlement"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Density", value: "20" })?
+    stroke(mut s, c, road_context(), [maps.Point { x: 80, y: 80 }, maps.Point { x: 280, y: 240 }])?
+    let firstId = text(s.draft, "District")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .Tool("Settlement"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Density", value: "20" })?
+    let secondId = text(s.draft, "District")
+    assert firstId != secondId
+    stroke(mut s, c, road_context(), [maps.Point { x: 600, y: 440 }, maps.Point { x: 800, y: 600 }])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let staged = working_scene(s, c)?
+    assert staged.frontages.contains(firstId) && staged.frontages.contains(secondId)
+    assert staged.frontages.get(firstId)?.street.layout == "settlement"
+    assert staged.frontages.get(secondId)?.street.layout == "settlement"
+}
+
+test "the first tool screen opens a settlement on a small inspector without exposing a road picker" {
+    let app = RoadControls { state: open(), client: town()? }
+    refresh(mut app.state, app.client, road_controls_context())
+    let scene = ui.Scene.open<Msg>(4096, 280.0, 576.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    road_controls_frame(mut scene, app, mut host)
+    let tools = road_controls_content(app.state.draft.page, "")
+    let settlement = tools.child("quick-areas").child("quick-settlement")
+    let objects = tools.child("quick-tools").child("quick-objects")
+    assert scene.control(objects).is_some()
+    let .Some(rect) = scene.rect_of(settlement) else { fail invalid() }
+    assert rect.w >= 48.0 && rect.right() <= 280.0 && rect.bottom() <= 160.0
+    road_controls_tap(mut scene, mut app, settlement)?
+    assert settlement_layout(app.state.draft) && app.state.draft.page == "Sites"
+    road_controls_frame(mut scene, app, mut host)
+    let town = road_controls_content("Sites", "District")
+    assert scene.control(town.child("district-pick-roads")).is_none()
+    assert scene.control(town.child("district-reroll")).is_none()
+    assert scene.control(town.child("input-District").child("value")).is_none()
+    assert !dirty(app.state)
 }

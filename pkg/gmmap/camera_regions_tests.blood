@@ -1,0 +1,104 @@
+namespace gmmap;
+
+test "camera planning skips equal visible cells and preserves pending region work" {
+    let f = fixture()?
+    f.s.board.map = maps.MapRecord { name: "Wide", width: 4096, height: 4096 }
+    f.s.board.atmosphere = "night"
+    f.s.camera = Camera { w: 256.0, h: 256.0, zoom: 128.0, dx: -164.0, dy: -164.0 }
+    plan_camera(mut f.s)?
+    assert f.s.sheet.regions.len() == 1
+    let index = f.s.sheet.regions.keys_view()[0]
+    let texture = ui.ImageId { raw: 777 }
+    let cell = f.s.sheet.regions.get(index)?
+    cell.texture = texture
+    f.s.sheet.regions.insert(index, move cell)
+    f.s.sheet.todo = [index]
+    let previousRegions = f.s.sheet.regions.keys_view().to_vec()
+    let previousCamera = f.s.sheet.camera
+    f.s.camera.dx -= 1.0
+    assert previousCamera != f.s.camera
+    assert same_visible_cells(previousCamera, f.s.camera, f.s.board.map)
+    plan_camera(mut f.s)?
+    assert f.s.sheet.camera == f.s.camera
+    assert f.s.sheet.regions.keys_view().to_vec() == previousRegions
+    assert f.s.sheet.regions.get(index)?.texture == texture
+    assert f.s.sheet.todo == [index]
+}
+
+test "camera planning detects newly visible cells at exact region boundaries" {
+    let f = fixture()?
+    let map = maps.MapRecord { name: "Wide", width: 4096, height: 4096 }
+    let aligned = Camera { w: 256.0, h: 256.0, zoom: 128.0, dx: -128.0, dy: -128.0 }
+    let acrossBoundary = Camera { w: 256.0, h: 256.0, zoom: 128.0, dx: -127.0, dy: -128.0 }
+    assert !same_visible_cells(aligned, acrossBoundary, map)
+    assert same_visible_cells(acrossBoundary,
+        Camera { w: 256.0, h: 256.0, zoom: 128.0, dx: -126.0, dy: -128.0 }, map)
+    f.s.board.map = map
+    f.s.board.atmosphere = "night"
+    f.s.camera = aligned
+    plan_camera(mut f.s)?
+    let oldRegions = f.s.sheet.regions.keys_view().to_vec()
+    f.s.camera = acrossBoundary
+    plan_camera(mut f.s)?
+    assert f.s.sheet.camera == acrossBoundary
+    assert f.s.sheet.regions.keys_view().to_vec() != oldRegions
+}
+
+test "camera planning retains rebuild invalidation when visible cells are unchanged" {
+    let f = fixture()?
+    f.s.board.map = maps.MapRecord { name: "Wide", width: 4096, height: 4096 }
+    f.s.board.atmosphere = "night"
+    f.s.camera = Camera { w: 256.0, h: 256.0, zoom: 128.0, dx: -129.0, dy: -129.0 }
+    plan_camera(mut f.s)?
+    let index = f.s.sheet.regions.keys_view()[0]
+    let original = f.s.sheet.regions.get(index)?.signature
+    f.s.board.parts = [structure.Part { kind: "tree", x: 2048, y: 2048, width: 1, height: 1, color: "559944" }]
+    f.s.camera.dx -= 1.0
+    assert same_visible_cells(f.s.sheet.camera, f.s.camera, f.s.board.map)
+    f.s.sheet.rebuild = true
+    plan_camera(mut f.s)?
+    assert !f.s.sheet.rebuild
+    assert f.s.sheet.regions.get(index)?.signature != original
+}
+
+test "detail tier changes invalidate cached regions even when coverage stays in one cell" {
+    let f = fixture()?
+    f.s.board.map = maps.MapRecord { name: "Wide", width: 4096, height: 4096 }
+    f.s.board.atmosphere = "day"
+    f.s.board.parts = [structure.Part { kind: "tree", x: 64, y: 64, width: 1, height: 1, color: "227744" }]
+    f.s.camera = Camera { w: 64.0, h: 64.0, zoom: 64.0, dx: 1952.0, dy: 1952.0 }
+    plan_camera(mut f.s)?
+    assert detail_factor(f.s.camera, f.s.board.map) == 1
+    assert f.s.sheet.regions.len() == 1
+    let index = f.s.sheet.regions.keys_view()[0]
+    let cell = f.s.sheet.regions.get(index)?
+    cell.texture = ui.ImageId { raw: 778 }
+    f.s.sheet.regions.insert(index, move cell)
+    f.s.sheet.todo = []
+    f.s.camera = Camera { w: 64.0, h: 64.0, zoom: 128.0, dx: 3936.0, dy: 3936.0 }
+    assert detail_factor(f.s.camera, f.s.board.map) == 2
+    assert same_visible_cells(f.s.sheet.camera, f.s.camera, f.s.board.map)
+    plan_camera(mut f.s)?
+    assert f.s.sheet.detail == 2
+    assert f.s.sheet.regions.len() == 1 && f.s.sheet.todo == [index]
+    assert f.s.sheet.regions.get(index)?.texture == ui.ImageId { raw: 778 }
+    assert f.s.sheet.regions.get(index)?.stale
+}
+
+test "zoom region uploads use the expanded raster dimensions only when detail art applies" {
+    let f = fixture()?
+    f.s.board.parts = [structure.Part {
+        kind: "illustration", x: 1, y: 1, width: 4, height: 4, color: "ffffff", sprite: 1,
+    }]
+    let ordinary = region_raster(f.s, 0, false, 1)?
+    let detailed = region_raster(f.s, 0, false, 2)?
+    let veryDetailed = region_raster(f.s, 0, false, 4)?
+    assert ordinary.width == 8 && ordinary.height == 8 && ordinary.rgb.len() == 8 * 8 * 3
+    assert detailed.width == 16 && detailed.height == 16 && detailed.rgb.len() == 16 * 16 * 3
+    assert veryDetailed.width == 32 && veryDetailed.height == 32 && veryDetailed.rgb.len() == 32 * 32 * 3
+    f.s.atmospherePreview = .Some("night")
+    let night = region_raster(f.s, 0, false, 4)?
+    assert night.rgb != veryDetailed.rgb
+    artwork.atmosphere(mut veryDetailed, "night", 0, 0, 4)
+    assert veryDetailed.rgb == night.rgb
+}

@@ -38,15 +38,42 @@ test "terrain tiles select a material without queuing a change or exposing gener
     for i in 0..materials.len() {
         let id = panel.child("material-row-${i / 4}").child("material-${materials[i]}").child("choice")
         let tile = panel.child("material-row-${i / 4}").child("material-${materials[i]}")
-        assert scene.rect_of(id).is_some()
-        assert scene.rect_of(tile.child("thumbnail")).is_some()
+        let .Some(bounds) = scene.rect_of(id) else { fail road_invalid() }
+        assert bounds.h == 56.0
+        assert scene.rect_of(tile.child("art").child("thumbnail")).is_some()
         assert scene.a11y.speak(id).contains("Material: ${materials[i]}")
-        if materials[i] == "sand" { road_controls_tap(mut scene, mut app, tile.child("thumbnail"))? }
+        if materials[i] == "sand" { road_controls_tap(mut scene, mut app, id)? }
     }
+    let grass = panel.child("material-row-0").child("material-grass")
+    let earth = panel.child("material-row-0").child("material-earth")
+    let stone = panel.child("material-row-0").child("material-stone")
+    let first = scene.rect_of(grass.child("choice")) ?? fail road_invalid()
+    let second = scene.rect_of(earth.child("choice")) ?? fail road_invalid()
+    let fourth = scene.rect_of(stone.child("choice")) ?? fail road_invalid()
+    let image = scene.rect_of(grass.child("art").child("thumbnail")) ?? fail road_invalid()
+    assert first.w == second.w && first.w == fourth.w
+    assert second.x > first.x && fourth.x > second.x
+    assert first.x + first.w / 2.0 == image.x + image.w / 2.0
+    assert first.y + first.h / 2.0 == image.y + image.h / 2.0
+    let row = scene.rect_of(panel.child("material-row-0")) ?? fail road_invalid()
+    assert fourth.right() >= row.right() - gmstyle.space(.Tight)
+    let last = scene.rect_of(panel.child("material-row-4").child("material-ice").child("choice")) ?? fail road_invalid()
+    assert last.w == first.w && last.x > first.x
     assert text(app.state.draft, "Material") == "sand" && !dirty(app.state)
     road_controls_frame(mut scene, app, mut host)
     let sand = panel.child("material-row-0").child("material-sand").child("choice")
-    assert scene.a11y.speak(sand).contains("✓ sand")
+    assert scene.a11y.speak(sand).contains("sand")
+    let .Some(bounds) = scene.rect_of(sand) else { fail road_invalid() }
+    scene.input_with(mut app, .Move { x: bounds.x + bounds.w / 2.0, y: bounds.y + bounds.h / 2.0 }, road_controls_draw, road_controls_on)
+    road_controls_frame(mut scene, app, mut host)
+    assert scene.a11y.speak(panel.child("material-label")).contains("Material · sand")
+    let deep = panel.child("material-row-1").child("material-deep").child("choice")
+    scene.input_with(mut app, .Focus { id: deep }, road_controls_draw, road_controls_on)
+    assert object_focus(mut app.state, scene.focused())
+    road_controls_frame(mut scene, app, mut host)
+    assert scene.a11y.speak(panel.child("material-label")).contains("Material · deep")
+    scene.input_with(mut app, .Key { key: .Enter }, road_controls_draw, road_controls_on)
+    assert text(app.state.draft, "Material") == "deep"
 }
 
 test "asset preview pixels preserve the saved part colors and layout" {

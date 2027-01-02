@@ -1,0 +1,70 @@
+namespace gmmap;
+
+pub fn can_browse_objects(s: State) -> bool {
+    s.access == .Ready && !s.board.id.is_empty() && s.layers.form.method.is_empty() &&
+        s.imported.is_none() && !s.gesture.active && !s.sheet.preview.isolated
+}
+
+pub fn blank_canvas(s: State) -> bool {
+    !s.board.id.is_empty() && !has_base(s) && s.board.art.tree.layers.is_empty() &&
+        s.board.parts.is_empty() && s.board.markers.is_empty() && s.board.fog.is_empty()
+}
+
+pub fn close_design(mut s: State) {
+    choose(mut s, .Move)
+    s.more = false
+}
+
+pub fn browse_objects(mut s: State) {
+    choose(mut s, .Pan)
+    s.buildMode = true
+    s.more = false
+}
+
+pub fn object_browser(mut s: State, active: bool) {
+    if active == s.objectBrowser { return }
+    let camera = s.camera
+    let width = s.width
+    let height = s.height
+    s.objectBrowser = active
+    resize(mut s, width, height)
+    keep_center(mut s, camera)
+}
+
+pub fn placement_mode(mut s: State, active: bool) {
+    if s.placing == active { return }
+    s.placing = active
+    s.placement = .None
+    if !s.selecting { s.hoverPoint = .None }
+}
+
+pub fn set_placement_preview(mut s: State, preview: Option<gmview.PlacementPreview>) {
+    s.placement = preview
+}
+
+priv fn draw_placement_preview<M>(s: State, mut v: ui.View<M>) {
+    if s.tool != .Author || !s.placing || s.gesture.active || s.access != .Ready { return }
+    if s.board.id.is_empty() { return }
+    let .Some(preview) = s.placement else { return }
+    let t = transform(s.camera, s.board.map)
+    let at = box(t, preview.x.to_f64(), preview.y.to_f64(), preview.size.to_f64(), preview.size.to_f64())
+    let (dark, light) = gmstyle.map_outline(s.theme)
+    if preview.feedback == .Stamp && preview.textureRaw != 0u32 {
+        styled_image(mut v, "illustration-placement-ghost", at, ui.ImageId { raw: preview.textureRaw }, v.style(ui.Style { opacity: 0.75 }))
+    }
+    let ink = if preview.feedback == .Invalid { gmstyle.map_ink(s.theme, .Blocked) }
+        else if preview.feedback == .Existing { gmstyle.map_ink(s.theme, .Selected) }
+        else { gmstyle.map_ink(s.theme, .Snap) }
+    let fillColor = if preview.feedback == .Existing { ink.with_alpha(0.09) }
+        else if preview.feedback == .Invalid { ink.with_alpha(0.12) }
+        else { ink.with_alpha(0.05) }
+    let _ = v.paint_rect(ui.PaintRect {
+        at, border_w: 2.0, border_color: dark.with_alpha(0.9), fill: fillColor,
+    })
+    if at.w > 4.0 && at.h > 4.0 {
+        let inner = ui.Rect.new(at.x + 2.0, at.y + 2.0, at.w - 4.0, at.h - 4.0)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: inner, border_w: 1.0, border_color: light.with_alpha(0.96), fill: ui.Color.clear(),
+        })
+    }
+}

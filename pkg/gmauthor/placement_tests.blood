@@ -1,0 +1,132 @@
+namespace gmauthor;
+
+test "a click centers the default illustration footprint under the pointer" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let geometry = placement_geometry(open(), map, maps.Point { x: 64, y: 44 }, maps.Point { x: 64, y: 44 })
+    assert geometry.valid && geometry.x == 48 && geometry.y == 28 && geometry.size == 32
+}
+
+test "a drag keeps the existing square sizing rule and uses its first corner" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let geometry = placement_geometry(open(), map, maps.Point { x: 16, y: 20 }, maps.Point { x: 32, y: 44 })
+    assert geometry.valid && geometry.x == 16 && geometry.y == 20 && geometry.size == 24
+}
+
+test "centered placement reports a footprint that would cross a map edge" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let left = placement_geometry(open(), map, maps.Point { x: 8, y: 20 }, maps.Point { x: 8, y: 20 })
+    let right = placement_geometry(open(), map, maps.Point { x: 154, y: 40 }, maps.Point { x: 154, y: 40 })
+    assert !left.valid && left.x == 0 && left.y == 4
+    assert !right.valid && right.x == 138 && right.y == 24
+}
+
+test "a dragged footprint that ends outside the map is rejected" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let geometry = placement_geometry(open(), map, maps.Point { x: 150, y: 24 }, maps.Point { x: 166, y: 42 })
+    assert !geometry.valid && geometry.x == 150 && geometry.y == 24 && geometry.size == 18
+}
+
+test "object previews follow the selected thumbnail and match the private stamp created by a click" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Tool("Illustration"))?
+    assert s.draft.page == "Sites" && placing(s)
+    s.thumbnails.insert(1, ui.ImageId { raw: 23 })
+    let point = maps.Point { x: 32, y: 40 }
+    let .Some(ghost) = placement_hover(s, c, .Some(point)) else { fail invalid() }
+    assert ghost.feedback == .Stamp && ghost.textureRaw == 23 && !dirty(s)
+    let .Call { method, params, .. } = release_stroke(mut s, c, ctx, [point])? else { fail invalid() }
+    assert method == "map.draw" && placement_hover(s, c, .Some(point)).is_none()
+    let edit = structure.draw(drawing_context(), params, c.cache.rows)?
+    let saved = decode<structure.Scene>(edit.rows[0].body)?
+    assert saved.stamps.len() == 1
+    for stamp in saved.stamps.values_view() {
+        assert stamp.x == ghost.x && stamp.y == ghost.y && stamp.size == ghost.size && !stamp.visible
+    }
+    assert !c.cache.rows.contains("scene:m")
+}
+
+test "one selected picture can be placed twice across owner save replies and refreshes" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Sprite(23))?
+    s.thumbnails.insert(23, ui.ImageId { raw: 230 })
+    let firstPoint = maps.Point { x: 32, y: 40 }
+    let .Some(firstGhost) = placement_hover(s, c, .Some(firstPoint)) else { fail invalid() }
+    assert firstGhost.feedback == .Stamp && firstGhost.sprite == 23 && firstGhost.textureRaw == 230
+    let .Call { method: firstMethod, params: firstParams, key: firstKey, .. } =
+        release_stroke(mut s, c, ctx, [firstPoint])? else { fail invalid() }
+    assert firstMethod == "map.draw" && firstKey == ctx.key
+    let firstEdit = structure.draw(drawing_context(), firstParams, c.cache.rows)?
+    let firstScene = decode<structure.Scene>(firstEdit.rows[0].body)?
+    assert firstScene.stamps.len() == 1
+    for stamp in firstScene.stamps.values_view() {
+        assert stamp.sprite == 23 && stamp.x == 16 && stamp.y == 24 && stamp.size == 32 && !stamp.visible
+    }
+    reply(mut s, gmview.Reply {
+        method: firstMethod,
+        value: std.json.encode(contract.Receipt { key: firstKey, revision: "2", versions: Map.new(), undoable: true }),
+    })?
+    assert !dirty(s) && s.draft.tool == "Illustration" && s.selectedSprite == 23
+    c.cache.rows.insert("scene:m", contract.Row {
+        id: "scene:m", version: "2", body: firstEdit.rows[0].body.clone(),
+    })
+    refresh(mut s, c, ctx)
+    assert placing(s) && s.selectedSprite == 23
+    let secondPoint = maps.Point { x: 72, y: 58 }
+    let .Some(secondGhost) = placement_hover(s, c, .Some(secondPoint)) else { fail invalid() }
+    assert secondGhost.feedback == .Stamp && secondGhost.sprite == 23 && secondGhost.textureRaw == 230
+    assert secondGhost.x == 56 && secondGhost.y == 42 && secondGhost.size == firstGhost.size
+    ctx.key = "second"
+    let .Call { method: secondMethod, params: secondParams, key: secondKey, .. } =
+        release_stroke(mut s, c, ctx, [secondPoint])? else { fail invalid() }
+    assert secondMethod == "map.draw" && secondKey == ctx.key
+    let secondEdit = structure.draw(drawing_context(), secondParams, c.cache.rows)?
+    let secondScene = decode<structure.Scene>(secondEdit.rows[0].body)?
+    assert secondScene.stamps.len() == 2
+    for stamp in firstScene.stamps.values_view() {
+        let original = secondScene.stamps.get_view(stamp.id) ?? fail invalid()
+        assert std.json.encode(original) == std.json.encode(stamp)
+    }
+    for stamp in secondScene.stamps.values_view() {
+        if firstScene.stamps.contains(stamp.id) { continue }
+        assert stamp.x == secondGhost.x && stamp.y == secondGhost.y
+        assert stamp.size == secondGhost.size && stamp.sprite == 23 && !stamp.visible
+    }
+    assert c.cache.rows.get_view("scene:m") is .Some(row) && row.body == firstEdit.rows[0].body
+}
+
+test "the next click repeats a saved drag size only for that picture on this map" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Sprite(17))?
+    let from = maps.Point { x: 8, y: 12 }
+    let to = maps.Point { x: 29, y: 27 }
+    let point = maps.Point { x: 74, y: 40 }
+    let .Call { method, params, key } = release_stroke(mut s, c, ctx, [from, to])? else { fail invalid() }
+    let edit = structure.draw(drawing_context(), params, c.cache.rows)?
+    let failed = s.clone()
+    reply(mut failed, gmview.Reply { method: method.clone(), value: "", error: "owner.busy" })?
+    assert failed.draft.lastPlacement.is_none() && dirty(failed)
+    let receipt = contract.Receipt { key, revision: "2", versions: Map.new(), undoable: true }
+    reply(mut s, gmview.Reply { method, value: std.json.encode(receipt) })?
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: edit.rows[0].body.clone() })
+    refresh(mut s, c, ctx)
+    let ghost = placement_hover(s, c, .Some(point)) ?? fail invalid()
+    assert ghost.x == 64 && ghost.y == 30 && ghost.size == 21
+    let other = s.clone()
+    let _ = update(mut other, mut c, ctx, .Sprite(2))?
+    assert placement_hover(other, c, .Some(point)) is .Some(tree) && tree.size == 32
+    ctx.key = "another"
+    let .Call { params: again, .. } = release_stroke(mut s, c, ctx, [point])? else { fail invalid() }
+    let next = structure.draw(drawing_context(), again, c.cache.rows)?
+    let scene = decode<structure.Scene>(next.rows[0].body)?
+    assert scene.stamps.len() == 2
+    for stamp in scene.stamps.values_view() {
+        assert stamp.size == 21 && stamp.sprite == 17 && !stamp.visible
+        if stamp.x != from.x { assert stamp.x == ghost.x && stamp.y == ghost.y }
+    }
+}

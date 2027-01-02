@@ -7,8 +7,10 @@ pub enum Msg {
     Input(ui.InputEvent)
     Art(ArtMsg)
     Map(bool)
+    BlankMap
     Choose(Tool)
     Mode(bool)
+    Objects
     Marker(bool)
     EditMap
     EditMarker
@@ -47,6 +49,8 @@ priv struct Marker {
     point: maps.Point,
     name: str,
     hidden: bool,
+    target: str = "",
+    portrait: str = "",
 }
 
 priv struct Board {
@@ -94,6 +98,10 @@ pub struct State {
     marker: str = "",
     hoveredMarker: str = "",
     selecting: bool = false,
+    drawing: gmview.Drawing = .None,
+    placing: bool = false,
+    objectBrowser: bool = false,
+    placement: Option<gmview.PlacementPreview> = .None,
     hoverPoint: Option<maps.Point> = .None,
     hoveredScenery: Option<structure.Part> = .None,
     missedMarker: bool = false,
@@ -129,6 +137,15 @@ pub struct State {
     pub gmOpacity: u64 = 40,
     pub playerOpacity: u64 = 100,
     pub fogColor: u64 = gmstyle.FOG_CHARCOAL,
+    portraits: Map<str, Portrait> = Map.new(),
+    portraitRequest: str = "",
+}
+
+priv struct Portrait {
+    width: u64 = 0,
+    height: u64 = 0,
+    pixels: Vec<u8> = [],
+    texture: ui.ImageId = ui.ImageId.none(),
 }
 
 pub fn open() -> State { State {} }
@@ -243,6 +260,9 @@ pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
 }
 
 priv fn release_capture(mut s: State) {
+    s.placement = .None
+    s.hoverPoint = .None
+    s.hoveredScenery = .None
     s.hoveredMarker = ""
     s.missedMarker = false
     s.spaceHeld = false
@@ -260,10 +280,11 @@ pub fn cancel(mut s: State) {
     s.layers.form = Form {}
     release_capture(mut s)
     s.selecting = false
-    s.hoverPoint = .None
-    s.hoveredScenery = .None
 }
-pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
+pub fn drawn(mut s: State) -> Vec<maps.Point> {
+    if s.gesture.sketch.phase == .Between && s.gesture.sketch.finish { return take_outline(mut s) }
+    std.mem.replace(mut s.path, [])
+}
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
     if s.author != parts {
         cancel(mut s)
@@ -274,11 +295,18 @@ pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
 
 pub fn author_path(s: State) -> Option<Vec<maps.Point>> {
     if !s.gesture.active || s.tool != .Author || s.gesture.points.is_empty() { return .None }
+    if s.gesture.sketch.phase != .Idle {
+        let points = sketch_points(s.gesture, s.drawing)
+        if points.len() < sketch_minimum(s.drawing) { return .None }
+        return .Some(points)
+    }
     let points = if s.gesture.points.len() > 31 { maps.sample_path(s.gesture.points, 31) }
         else { s.gesture.points.clone() }
     let cursor = maps.Point { x: s.gesture.cursor.x.to_u64(), y: s.gesture.cursor.y.to_u64() }
-    if points[points.len() - 1] == cursor { return .Some(points) }
-    points.push(cursor)
+    if points[points.len() - 1] != cursor { points.push(cursor) }
+    if s.drawing == .Area && !s.gesture.keyboard {
+        return .Some(area_drag_outline(points, transform(s.camera, s.board.map).scale))
+    }
     .Some(move points)
 }
 
@@ -390,10 +418,11 @@ priv fn maps_in(c: client.State) -> Vec<str> {
     ids
 }
 
-priv fn marker(row: contract.Row, x: u64, y: u64, label: str, hidden: bool) -> Marker {
+priv fn marker(row: contract.Row, x: u64, y: u64, label: str, hidden: bool, target: str = "", portrait: str = "") -> Marker {
     Marker {
         id: row.id.clone(), version: row.version.clone(), point: maps.Point { x, y },
         name: if label.is_empty() { row.id.clone() } else { label.clone() }, hidden,
+        target: target.clone(), portrait: portrait.clone(),
     }
 }
 
@@ -415,7 +444,12 @@ priv fn project(c: client.State, id: str) -> Board fails { contract.Problem } {
             }
         } else if row.id.starts_with("token:") {
             let t = decode<maps.Token>(row.body)?
-            if t.map == id { b.markers.push(marker(row, t.x, t.y, t.label, t.hidden)) }
+            if t.map == id {
+                let portrait = if c.cache.rows.get_view(t.target) is .Some(npc) && npc.body != "null" {
+                    (decode<model.Prep>(npc.body) catch { contract.Problem { .. } => model.Prep { name:"" } }).portrait
+                } else { "" }
+                b.markers.push(marker(row, t.x, t.y, t.label, t.hidden, t.target, portrait))
+            }
         } else if row.id.starts_with("fog:") {
             let f = decode<maps.Fog>(row.body)?
             if f.map == id {
@@ -539,6 +573,10 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
 }
 
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if result.method == "image.thumbnail" {
+        portrait_reply(mut s, result)?
+        return
+    }
     if result.method == "image.import" {
         s.status = ""
         if result.error.is_empty() {

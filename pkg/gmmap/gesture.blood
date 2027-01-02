@@ -5,6 +5,8 @@ priv struct Gesture {
     presenting: bool = false,
     keyboard: bool = false,
     navigation: bool = false,
+    sketch: Sketch = Sketch {},
+    invalidOutline: bool = false,
     moved: bool = false,
     valid: bool = false,
     startX: f32 = 0.0,
@@ -74,7 +76,7 @@ priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample
 
 priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample,
     keyboard: bool, approvedCells: Option<maps.Fog>) fails { contract.Problem } {
-    cancel(mut s)
+    release_capture(mut s)
     if !current(s, c, ctx) { return }
     if !inside(s.board.map, p) {
         s.missedMarker = s.tool == .Move
@@ -134,7 +136,9 @@ priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Samp
             return .None
         }
         trace(mut g.points, p)
-        s.path = move g.points
+        if s.drawing == .Area && !g.keyboard {
+            s.path = area_drag_outline(g.points, transform(s.camera, s.board.map).scale)
+        } else { s.path = move g.points }
         return .None
     }
     if !client.ready(c) || ctx.key.is_empty() { fail contract.Problem { kind: "conflict.version" } }

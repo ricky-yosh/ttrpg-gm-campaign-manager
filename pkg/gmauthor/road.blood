@@ -66,12 +66,39 @@ priv fn location(d: Draft) -> roads.Point fails { contract.Problem } {
     roads.Point { x: number(d, "X")?, y: number(d, "Y")? }
 }
 
+priv fn road_curve_points(points: Vec<maps.Point>) -> Vec<maps.Point> fails { contract.Problem } {
+    validate_curve(points)?
+    if points.len() < 3 { return points.clone() }
+    let curved: Vec<maps.Point> = [points[0]]
+    for index in 0..points.len() - 1 {
+        let start = points[index]
+        let end = points[index + 1]
+        let first = maps.Point {
+            x: (start.x * 3 + end.x) / 4,
+            y: (start.y * 3 + end.y) / 4,
+        }
+        let second = maps.Point {
+            x: (start.x + end.x * 3) / 4,
+            y: (start.y + end.y * 3) / 4,
+        }
+        if first != curved[curved.len() - 1] { curved.push(move first) }
+        if second != curved[curved.len() - 1] { curved.push(move second) }
+    }
+    let last = points[points.len() - 1]
+    if last != curved[curved.len() - 1] { curved.push(last) }
+    curved
+}
+
 priv fn line(mut step: Step, d: Draft, id: str) -> Vec<str> fails { contract.Problem } {
     if d.points.is_empty() { return values(d, "Nodes") }
     let curve = d.tool == "Curve road" || d.tool == "Draw road" && text(d, "Shape") == "curve"
     let count = if curve { 32u64 } else if d.tool == "Draw road" && text(d, "Shape") == "straight" { 2u64 } else { 63u64 }
     let captured = maps.sample_path(d.points, count)
-    let points = if curve && (d.tool == "Curve road" || captured.len() > 2) { curve_points(captured)? } else { captured }
+    let points = if d.tool == "Draw road" && curve && captured.len() > 2 {
+        road_curve_points(captured)?
+    } else if d.tool == "Curve road" {
+        curve_points(captured)?
+    } else { captured }
     let reserved = step.actions.len() + (if d.tool == "Curve road" && text(d, "Homes") != "none" { 2 } else { 1 })
     let points = maps.sample_path(points, 64 - reserved)
     if points.len() < 2 { fail invalid() }

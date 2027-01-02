@@ -6,7 +6,7 @@ priv struct SelectionHit {
     slot: str = "",
 }
 
-pub fn selecting(s: State) -> bool { s.draft.tool == "Select" }
+pub fn selecting(s: State) -> bool { s.draft.tool == "Select" || inspecting_object(s) }
 
 priv fn within(part: structure.Part, point: maps.Point) -> bool {
     point.x >= part.x && point.y >= part.y && point.x - part.x < part.width && point.y - part.y < part.height
@@ -168,6 +168,7 @@ priv fn choose_hit(mut s: State, c: client.State, hit: SelectionHit) fails { con
     s.scenery.clear()
     s.selectedStamp = ""
     s.draft.points.clear()
+    if s.draft.page == "Objects" { s.draft.page = "Sites" }
     match hit.kind {
         "light" => {
             let scene = working_scene(s, c)?

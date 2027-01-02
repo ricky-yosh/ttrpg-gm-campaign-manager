@@ -188,14 +188,17 @@ priv fn plans(s: State) -> bool {
 priv fn notes(s: State) -> bool { s.tab == .Map && s.notes }
 
 priv fn display_plan(mut s: State) {
+    gmmap.drawing_mode(mut s.board, if plans(s) { gmauthor.drawing(s.author) } else { .None })
+    gmmap.object_browser(mut s.board, plans(s) && gmauthor.objects_open(s.author))
+    gmmap.placement_mode(mut s.board, plans(s) && gmauthor.placing(s.author))
     if plans(s) {
         let preview = gmauthor.canvas_preview_result(s.author, s.c)
         gmauthor.record_preview_problem(mut s.author, preview.problem)
         if preview.parts.is_some() || preview.problem.is_none() { gmmap.overlay(mut s.board, preview.parts) }
         gmmap.overlay_atmosphere(mut s.board, gmauthor.preview_atmosphere(s.author))
         gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
-        gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
-        gmmap.district_proposal(mut s.board, gmauthor.district_proposal(s.author, s.c))
+        gmmap.scenery_selection(mut s.board, gmauthor.map_selection(s.author, s.c, plans_content(s)))
+        gmmap.district_proposal(mut s.board, gmauthor.district_highlights(s.author, s.c))
         gmmap.district_road(mut s.board, gmauthor.district_road(s.author, s.c))
     } else {
         gmmap.overlay(mut s.board, .None)

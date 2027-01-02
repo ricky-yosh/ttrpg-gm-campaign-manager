@@ -1,0 +1,45 @@
+namespace gmauthor;
+
+priv fn object_categories() -> Vec<str> {
+    ["Trees", "Buildings", "Props", "Terrain", "Gardens"]
+}
+
+priv fn object_category(sprite: u64) -> str {
+    if !structure.illustration_id(sprite) { return "" }
+    if sprite <= 16 { return "Trees" }
+    if sprite <= 32 || (sprite >= 115 && sprite <= 194) || sprite == 259 { return "Buildings" }
+    if (sprite >= 74 && sprite <= 89) || (sprite >= 98 && sprite <= 105) ||
+        sprite == 54 || sprite == 59 || sprite == 60 || sprite == 210 { return "Terrain" }
+    if (sprite >= 53 && sprite <= 64) || (sprite >= 204 && sprite <= 207) ||
+        (sprite >= 211 && sprite <= 242) || sprite == 250 || sprite == 251 || sprite == 257 { return "Gardens" }
+    "Props"
+}
+
+priv fn object_matches(sprite: u64, query: str) -> bool {
+    if !structure.illustration_id(sprite) { return false }
+    let name = std.text.lower(structure.sprite_name(sprite))
+    if query.is_empty() || name.contains(query) { return true }
+    let category = object_category(sprite)
+    if query.len() >= 3 && std.text.lower(category).contains(query) { return true }
+    match query {
+        "house" | "home" => name.contains("cottage") || name.contains("home") || name.contains("house") || name.contains("hut")
+        "castle" | "fort" => (sprite >= 179 && sprite <= 194) || sprite == 29 || sprite == 31
+        "mountain" | "mountains" => sprite >= 74 && sprite <= 89
+        "light" | "lights" => (sprite >= 90 && sprite <= 97) || sprite == 203
+        "plant" | "plants" => category == "Trees" || (sprite >= 53 && sprite <= 64 && category == "Gardens")
+        _ => false
+    }
+}
+
+priv fn object_choices(filter: str, query: str) -> Vec<u64> {
+    let result: Vec<u64> = []
+    let featured: Vec<u64> = [1, 2, 3, 4, 17, 29, 25, 24, 34, 44, 49, 91, 78, 98, 223, 222]
+    let showcase = filter.is_empty() && query.is_empty()
+    if showcase { for sprite in featured { result.push(sprite) } }
+    for sprite in 1..structure.LAST_ILLUSTRATION + 1 {
+        if showcase && featured.contains(sprite) { continue }
+        if !filter.is_empty() && object_category(sprite) != filter { continue }
+        if object_matches(sprite, query) { result.push(sprite) }
+    }
+    move result
+}

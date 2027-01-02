@@ -4,6 +4,7 @@ priv fn completed(mut d: Draft, p: Pending, receipt: contract.Receipt) {
     d.undo = ""
     d.redo = ""
     if p.method == "map.draw" && p.serial == d.serial {
+        d.lastPlacement = p.placement
         d.steps.clear()
         d.baseMap = ""
         d.baseScene = ""

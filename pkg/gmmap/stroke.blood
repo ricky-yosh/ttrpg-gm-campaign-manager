@@ -2,6 +2,7 @@ namespace gmmap;
 
 priv struct Stroke {
     brush: maps.PaintStroke,
+    footprint: maps.Footprint = maps.empty_footprint(),
     masks: Map<str, Vec<u16>> = Map.new(),
     changed: Set<str> = Set.new(),
 }
@@ -205,10 +206,10 @@ priv fn stroke_sample(mut s: State, p: maps.Sample) fails { contract.Problem } {
     let last = if first == 0 { point } else { stroke.brush.points[first - 1] }
     if first == 0 || point != last {
         stroke.brush.points.push(point)
-        let footprint = maps.footprint(m.width, m.height, stroke.brush)?
+        maps.extend_footprint(mut stroke.footprint, m.width, m.height, stroke.brush)?
         let cols = maps.paint_span(last.x, point.x, stroke.brush.diameter, m.width)
         let rows = maps.paint_span(last.y, point.y, stroke.brush.diameter, m.height)
-        for tile in footprint.tiles {
+        for tile in stroke.footprint.tiles {
             if tile.x * 128 >= cols.end || (tile.x + 1) * 128 <= cols.start ||
                 tile.y * 128 >= rows.end || (tile.y + 1) * 128 <= rows.start { continue }
             overlay_tile(s.board.art, mut s.sheet, mut stroke, tile, first)?

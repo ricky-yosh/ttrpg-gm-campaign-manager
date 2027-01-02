@@ -14,6 +14,14 @@ priv fn bridge_scope() -> str {
         .put("bounds",json("[[0,0,4],[1,0,3],[2,2,3]]")).raw()
 }
 
+priv fn approved_single_scope(scope: str) -> str {
+    let request = json(scope)
+    let token = request.text("token")
+    let tokens: Vec<str> = if token.is_empty() { [] } else { [token] }
+    obj().s("map",request.text("map")).s("token","").put("tokens",words(tokens))
+        .put("templates",array([])).put("reveal",request.get("reveal")).put("bounds",request.get("bounds")).raw()
+}
+
 priv fn bridge_fixture(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let needle = if twin { "NEEDLE-B" } else { "NEEDLE-A" }
     let records = obj()
@@ -33,6 +41,7 @@ priv fn motion_point(req: J, n: u64, x: u64, y: u64) -> J {
 priv fn motion_input(t: Trial, tool: str, key: str) -> J {
     let req = t.token().n("gesture",t.control.decision+1).s("host","1.1.7.0")
         .n("frame",1).s("digest",bridge_digest(bridge(BRIDGE,1,true))).s("tool",tool).s("key",key)
+    if tool == "move" { req = req.s("token","token:t") }
     motion_point(req,0,0,if tool == "move" { 0 } else { 1 })
 }
 
@@ -50,7 +59,8 @@ priv fn approve_map(mut t: Trial, scope: str, image: Plane, ground: Plane, art: 
     let staged = t.control.call("presenter.stage",stage)
     let initial = fingerprint(image.pixels,image.width,image.height)
     let possible = fingerprint(ground.pixels,ground.width,ground.height)
-    assert staged.text("scope") == scope && !staged.yes("reviewed")
+    assert staged.text("scope") == approved_single_scope(scope)
+    assert !staged.yes("reviewed")
     assert staged.text("digest") == initial && staged.text("exposedDigest") == possible
     let proof = staged.only(["generation","stage","digest","scopeDigest"])
     assert proof.text("scopeDigest").len() == 64 && !proof.text("stage").is_empty()
@@ -81,7 +91,7 @@ priv fn publish_bridge(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys
     assert pending.yes("pending") && pending.num("pendingFrame") == 1 && pending.text("live").is_empty()
     let _ = t.expect(bridge(BRIDGE,1,true),false)
     let current = t.status()
-    assert current.text("mode") == "running" && current.text("liveScope") == bridge_scope()
+    assert current.text("mode") == "running" && current.text("liveScope") == approved_single_scope(bridge_scope())
     assert !current.yes("reviewed") && current.text("stage").is_empty() && !current.yes("pending")
     check_live(mut t,BRIDGE,1)
 }
@@ -375,6 +385,8 @@ priv fn motion_denials(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     }
     let hidden = t.token().s("source","map:m").s("scope",bridge_scope().replace("token:t","token:trap"))
     t.control.deny("presenter.stage",hidden,"access.denied")
+    t.control.deny("presenter.live.begin",req.without(["token"]),"access.denied")
+    t.control.deny("presenter.live.begin",req.s("token","token:trap"),"access.denied")
     t.control.deny("presenter.live.begin",req.s("host","another"),"invalid.params")
     t.control.deny("presenter.live.begin",req.n("distance",99),"invalid.params")
     t.control.deny("presenter.live.begin",req.s("generation",repeat("a",32)),"conflict.version")

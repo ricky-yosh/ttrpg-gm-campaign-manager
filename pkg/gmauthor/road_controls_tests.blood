@@ -10,7 +10,7 @@ priv fn road_controls_context() -> gmview.Context {
 }
 
 priv fn road_controls_draw(app: RoadControls, mut v: ui.View<Msg>) {
-    draw(app.state, app.client, road_controls_context(), gmstyle.sea_glass(gmstyle.Preferences {}), mut v) {
+    draw(app.state, app.client, road_controls_context(), gmstyle.sea_glass(gmstyle.Preferences {}), v.width(), mut v) {
         move message => message
     }
 }

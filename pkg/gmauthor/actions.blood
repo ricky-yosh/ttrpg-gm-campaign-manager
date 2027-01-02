@@ -130,12 +130,12 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .InspectRoad(id) => choose_hit(mut s, c, SelectionHit { kind: "road", id: id.clone(), slot: "" })?
         .DistrictOptions => s.districtAdvanced = !s.districtAdvanced
         .ToggleDistrictRoadPicking => {
-            if s.draft.tool != "District" { fail invalid() }
+            if s.draft.tool != "District" || settlement_layout(s.draft) { fail invalid() }
             s.pickingRoads = !s.pickingRoads
         }
         .ToggleDistrictRoad(id) => {
             let scene = working_scene(s, c)?
-            if s.draft.tool != "District" || !authored_road(scene, id) { fail stale() }
+            if s.draft.tool != "District" || settlement_layout(s.draft) || !authored_road(scene, id) { fail stale() }
             toggle_district_road(mut s, id)
         }
         .RerollDistrictSeed => {
@@ -146,6 +146,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.changed = true
         }
         .Page(name) => {
+            if name == "Objects" {
+                let _ = browse_objects(mut s)
+                return .None
+            }
             if name != "Review" { s.review = .None }
             s.draft.page = name.clone()
             s.toolGroup = ""
@@ -155,11 +159,19 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .ToolGroup(name) => s.toolGroup = if s.toolGroup == name { "" } else { name.clone() }
         .Tool(name) => {
+            if name == "Select" && objects_open(s) { s.draft.page = "Objects" }
             s.draft.editingExisting = false
             s.draft.tool = name.clone()
             s.pickingRoads = false
             s.scenery = []
-            if name == "District" { start_district(mut s, c)? }
+            if s.draft.page == "Objects" && name != "Select" { s.draft.page = "Sites" }
+            if name == "Draw road" { s.draft.page = "Roads" }
+            if name == "Illustration" || name == "Lake" || name == "Forest" { s.draft.page = "Sites" }
+            if name == "Settlement" {
+                s.draft.tool = "District"
+                s.draft.page = "Sites"
+            }
+            if s.draft.tool == "District" { start_district(mut s, c, name == "Settlement")? }
             if name == "Draw road" { road_defaults(mut s.draft, s.sceneVersion) }
             if name == "Curve road" {
                 for field in ["Brush", "Nodes", "Start node", "End node"] { fill(mut s.draft, field, "") }
@@ -191,9 +203,15 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             if id == "Nodes" { s.draft.points.clear() }
             if s.draft.changed { record_base(mut s) }
         }
+        .ObjectFilter(category) => {
+            if !category.is_empty() && !object_categories().contains(category) { fail invalid() }
+            s.objectFilter = category.clone()
+            clear_hidden_object(mut s)
+        }
         .IllustrationFilter(change) => {
-            if s.illustrationFilter.apply_change(change) is .Changed && s.illustrationFilter.value.len() > 256 {
-                fail limit()
+            if s.illustrationFilter.apply_change(change) is .Changed {
+                if s.illustrationFilter.value.len() > 256 { fail limit() }
+                clear_hidden_object(mut s)
             }
         }
         .Sprite(sprite) => {
@@ -246,7 +264,11 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.steps.push(move step)
             s.draft.serial += 1
             s.selectedStamp = ""
-            s.notice = "Illustration removal added to private draft"
+            s.draft.tool = "Select"
+            s.draft.page = "Objects"
+            s.selectionHits.clear()
+            s.selectionOrigin = .None
+            s.notice = "Removed from the private draft"
         }
         .EditLight(id) => {
             let scene = working_scene(s, c)?

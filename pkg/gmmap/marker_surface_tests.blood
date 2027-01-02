@@ -1,5 +1,50 @@
 namespace gmmap;
 
+test "private linked NPC tokens request and cache the current portrait thumbnail" {
+    let f = fixture()?
+    let digest = std.text.repeat("a", 64)
+    put(mut f.c.cache.rows, "token:t", maps.Token { map:"map:m", x:1, y:1, target:"npc:ash" })
+    put(mut f.c.cache.rows, "npc:ash", model.Prep { name:"Ash", portrait:digest.clone() })
+    refresh(mut f.s, f.c, f.ctx)
+    let .Thumbnail(requested) = media(mut f.s, f.c) else { fail invalid() }
+    assert requested == digest
+    reply(mut f.s, gmview.Reply {
+        method:"image.thumbnail",
+        value:std.json.encode(gmview.Thumbnail { digest:digest.clone(), width:1, height:1, pixels:"aabbcc" }),
+    })?
+    let .Some(portrait) = f.s.portraits.get_view(digest) else { fail invalid() }
+    assert portrait.width == 1 && portrait.height == 1 && portrait.pixels == [0xaa,0xbb,0xcc,0xff]
+    assert f.s.portraitRequest.is_empty()
+    assert media(mut f.s, f.c) is .None
+}
+
+test "failed private token portrait reads stop retrying until their source digest changes" {
+    let f = fixture()?
+    let digest = std.text.repeat("b", 64)
+    put(mut f.c.cache.rows, "token:t", maps.Token { map:"map:m", x:1, y:1, target:"npc:ash" })
+    put(mut f.c.cache.rows, "npc:ash", model.Prep { name:"Ash", portrait:digest.clone() })
+    refresh(mut f.s, f.c, f.ctx)
+    assert media(mut f.s, f.c) is .Thumbnail(_)
+    reply(mut f.s, gmview.Reply { method:"image.thumbnail", error:"media.missing" })?
+    assert media(mut f.s, f.c) is .None
+}
+
+test "linked NPC portrait image is rendered inside the private map token" {
+    let f = fixture()?
+    let digest = std.text.repeat("a", 64)
+    f.s.board.markers = [Marker {
+        id:"token:t", version:"1", point:maps.Point { x:4, y:4 }, name:"Ash", hidden:false,
+        target:"npc:ash", portrait:digest.clone(),
+    }]
+    f.s.portraits.insert(digest, Portrait { width:1, height:1, texture:ui.ImageId { raw:71 } })
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let image = ui.key("panel").child("canvas").child("figures").child("portrait/token:t")
+    assert scene.rect_of(image).is_some()
+}
+
 test "marker visibility distinguishes private markers from player eligible markers" {
     let pin = Marker { id: "pin:p", version: "1", point: maps.Point { x: 0, y: 0 }, name: "Pin", hidden: true }
     let token = Marker { id: "token:t", version: "1", point: maps.Point { x: 0, y: 0 }, name: "Token", hidden: false }

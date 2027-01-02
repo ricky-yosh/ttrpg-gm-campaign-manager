@@ -1,20 +1,17 @@
 namespace lifecycle
 
-test "Tollhouse map art is an opaque 640 by 448 RGBA raster" {
-    let image = tollhouse_map_art()
-    let source = artwork.inspect(image)?
-    assert source.width == TOLLHOUSE_WIDTH && source.height == TOLLHOUSE_HEIGHT
-    assert source.channels == 4
-    assert image.len() == 16 + 4 * TOLLHOUSE_WIDTH * TOLLHOUSE_HEIGHT
-    for pixel in 0..TOLLHOUSE_WIDTH * TOLLHOUSE_HEIGHT {
-        assert image[16 + pixel * 4 + 3] == 255
-    }
-}
-
-test "Tollhouse map art marks the locked passage and lantern room" {
-    let image = tollhouse_map_art()
-    let passage_bar = 16 + (210 * TOLLHOUSE_WIDTH + 288) * 4
-    let lantern_core = 16 + (112 * TOLLHOUSE_WIDTH + 480) * 4
-    assert image[passage_bar] == 68 && image[passage_bar + 1] == 53 && image[passage_bar + 2] == 43
-    assert image[lantern_core] == 255 && image[lantern_core + 1] == 218 && image[lantern_core + 2] == 137
+test "Tollhouse installs a structured interior scene with separate rooms, furnishings and lights" {
+    let scene = tollhouse_scene()
+    assert scene.map == "map:tollhouse" && scene.atmosphere == "dusk"
+    assert scene.landforms.contains("keeper-quarters")
+    assert scene.landforms.contains("bell-chamber") && scene.landforms.contains("lantern-room")
+    assert scene.stamps.contains("keeper-bed") && scene.stamps.contains("lock-table")
+    assert scene.lights.get("keeper-lantern")?.radius == 52
+    assert scene.lights.get("keeper-lantern")?.flicker
+    assert !scene.lights.get("quarters-lamp")?.flicker
+    let rows = structure.initial_scene(scene, TOLLHOUSE_WIDTH, TOLLHOUSE_HEIGHT)?
+    assert rows.len() == 1 && rows[0].id == "scene:tollhouse"
+    let restored = std.json.decode<structure.Scene>(rows[0].body)?
+    assert restored.map == "map:tollhouse" && restored.stamps.contains("keeper-basket")
+    assert restored.landforms.contains("lower-passage") && restored.lights.len() == 2
 }

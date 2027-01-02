@@ -3,7 +3,8 @@ namespace gmmap;
 priv fn zoom_at(mut s: State, x: f32, y: f32, dy: f32) {
     let before = transform(s.camera, s.board.map)
     let anchor = sample(before, x, y)
-    let amount = std.f64.clamp(1.0 - dy.to_f64() * 0.002, 0.5, 2.0)
+    let step = 1.0 + std.f64.min(1.0, std.f64.abs(dy.to_f64()) * 0.002)
+    let amount = if dy < 0.0 { step } else { 1.0 / step }
     let old = s.camera.zoom
     s.camera.zoom = std.f64.clamp(old * amount, 1.0, 128.0)
     let ratio = s.camera.zoom / old
@@ -16,7 +17,9 @@ priv fn zoom_at(mut s: State, x: f32, y: f32, dy: f32) {
 }
 
 priv fn wheel(mut s: State, e: ui.InputEvent, dx: f32, dy: f32) {
-    if e.mods.cmd || e.mods.ctrl {
+    if !e.mods.shift && !e.mods.opt && dy != 0.0 && e.kind is .Wheel { precise: false, .. } {
+        zoom_at(mut s, e.x, e.y, if dy < 0.0 { -100.0 } else { 100.0 })
+    } else if e.mods.cmd || e.mods.ctrl {
         zoom_at(mut s, e.x, e.y, dy)
     } else {
         pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
@@ -24,6 +27,16 @@ priv fn wheel(mut s: State, e: ui.InputEvent, dx: f32, dy: f32) {
 }
 
 priv fn begin_navigation(mut s: State, x: f32, y: f32) {
+    if s.gesture.sketch.phase == .Between {
+        s.gesture.navigation = true
+        s.gesture.sketch.tip = .None
+        s.gesture.moved = false
+        s.gesture.pointerX = x
+        s.gesture.pointerY = y
+        s.gesture.startX = x
+        s.gesture.startY = y
+        return
+    }
     let gesture = Gesture {
         active: true, navigation: true, pointerX: x, pointerY: y, startX: x, startY: y,
     }
@@ -48,5 +61,7 @@ priv fn move_navigation(mut s: State, x: f32, y: f32) {
 }
 
 priv fn end_navigation(mut s: State) {
-    s.gesture.active = false
+    s.gesture.navigation = false
+    s.gesture.active = s.gesture.sketch.phase == .Between
+    s.spaceHeld = false
 }

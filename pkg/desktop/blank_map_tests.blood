@@ -1,0 +1,106 @@
+namespace desktop;
+
+priv fn blank_map_fixture() -> State fails { contract.Problem } {
+    let s = empty_campaign(1120.0, 760.0)?
+    let cmds = ui.Cmds.new<Msg>()
+    let effect = gmforms.update(mut s.forms, mut s.c, s.ctx, .New("note"))?
+    act(mut s, .Records, move effect, mut cmds)?
+    open_destination(mut s, "Maps", mut cmds)
+    resize(mut s)
+    s
+}
+
+priv fn has_campaign_draft(c: client.State, id: str) -> bool {
+    for draft in c.drafts.values_view() {
+        if draft.base.id == id { return true }
+    }
+    false
+}
+
+test "the empty Maps shortcut opens a private owner map draft without saving" {
+    let s = empty_campaign(1120.0, 760.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let maps = start_sidebar().child("Maps").child("action")
+    assert scene.control(maps).is_some()
+    scene.input_with(mut s, .Activate(maps), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.tab == .Map && gmmap.selected(s.board).is_empty()
+    let mapPanel = layout_parent(s.active).child("workspace").child("map").child("panel")
+    let picker = mapPanel.child("inspector").child("options").child("picker")
+    let action = picker.child("new-blank")
+    let import = picker.child("import")
+    assert scene.control(action).is_some() && scene.a11y.speak(action).contains("New blank map")
+    assert scene.control(import).is_some() && scene.a11y.speak(import).contains("Import image")
+    scene.input_with(mut s, .Activate(action), command_view, command_input)
+    let id = gmforms.selected(s.forms)
+    assert s.tab == .Records && current_destination(s) == "All records"
+    assert id.starts_with("map:gm") && client.draft(s.c, s.active, id).is_some()
+    assert client.draft_ids(s.c, s.active).len() == 1
+    assert !s.c.cache.rows.contains(id)
+    assert s.ordinary.is_none() && s.privateCall.is_none()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let name = layout_parent(s.active).child("workspace").child("forms").child("records")
+        .child(id).child("body").child("name").child("line/0")
+    assert scene.control(name).is_some() && scene.focused() == name
+}
+
+test "creating a blank map preserves an unrelated owner draft" {
+    let s = blank_map_fixture()?
+    assert has_campaign_draft(s.c, "note:gm1") && s.tab == .Map
+    let cmds = ui.Cmds.new<Msg>()
+    start_blank_map(mut s, mut cmds)?
+    let id = gmforms.selected(s.forms)
+    assert id.starts_with("map:gm") && client.draft(s.c, s.active, id).is_some()
+    assert client.draft(s.c, s.active, "note:gm1").is_some()
+    assert client.draft_ids(s.c, s.active).len() == 2 && s.ordinary.is_none()
+}
+
+test "opening a blank map leaves a paused player frame intact" {
+    let s = blank_map_fixture()?
+    s.table.current = frame_test()
+    s.table.current.mode = "paused"
+    let held = s.table.current.clone()
+    let cmds = ui.Cmds.new<Msg>()
+    start_blank_map(mut s, mut cmds)?
+    assert gmforms.selected(s.forms).starts_with("map:gm")
+    assert s.table.current == held && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "the blank-map shortcut refuses creation during a live gesture" {
+    let s = blank_map_fixture()?
+    let before = s.c.drafts.clone()
+    s.table.motion.tool = "reveal"
+    let cmds = ui.Cmds.new<Msg>()
+    assert (try start_blank_map(mut s, mut cmds)).is_err()
+    assert s.tab == .Map && s.c.drafts == before && gmforms.selected(s.forms) != "map:gm1"
+}
+
+test "opening a saved blank map from Records makes pictures immediately available without arming one" {
+    let s = empty_campaign(1120.0, 760.0)?
+    s.table.current = frame_test()
+    let held = s.table.current.clone()
+    s.c.cache.rows.insert("map:paper", contract.Row { id: "map:paper", version: "1",
+        body: std.json.encode(maps.MapRecord { name: "Harbor", width: 1024, height: 768, gridSize: 64 }) })
+    refresh(mut s)
+    show_map(mut s, .Records, "map:paper")?
+    assert s.tab == .Map && gmmap.selected(s.board) == "map:paper"
+    assert plans(s) && gmauthor.objects_open(s.author) && !gmauthor.placing(s.author)
+    assert !gmauthor.dirty(s.author) && s.ordinary.is_none() && s.privateCall.is_none()
+    assert s.table.current == held
+}
+
+test "restoring a blank map beside another editor does not switch into object placement" {
+    let s = editor_pair()?
+    let board = gmlayout.editors(s.layout)[1]
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Select(board), mut cmds)
+    refresh(mut s)
+    assert s.tab == .Map && gmmap.blank_canvas(s.board) && !plans(s)
+    assert !gmauthor.placing(s.author) && !gmauthor.dirty(s.author)
+    open_object_library(mut s)
+    assert plans(s) && gmauthor.objects_open(s.author) && !gmauthor.placing(s.author)
+}

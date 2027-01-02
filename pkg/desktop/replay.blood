@@ -95,6 +95,7 @@ priv fn show_map(mut s: State, port: Port, id: str) fails { contract.Problem } {
     }
     navigate(mut s, .Map)
     refresh(mut s)
+    if port == .Records && gmmap.blank_canvas(s.board) && !gmauthor.dirty(s.author) { open_object_library(mut s) }
     remember_map(mut s)
     if activity { gmactivity.replayed(mut s.activity, s.active) }
     completed = true

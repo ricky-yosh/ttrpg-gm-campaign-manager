@@ -5,7 +5,14 @@ priv struct Step {
     actions: Vec<Map<str, std.json.Value>> = [],
 }
 
+@derive(Copy)
+priv struct PlacedSize {
+    sprite: u64,
+    size: u64,
+}
+
 priv struct Draft {
+    lastPlacement: Option<PlacedSize> = .None,
     fields: Map<str, ui.TextField> = Map.new(),
     changed: bool = false,
     editingExisting: bool = false,
@@ -30,6 +37,7 @@ priv struct Pending {
     key: str = "",
     searchNumber: u64,
     selected: Option<structure.Offer> = .None,
+    placement: Option<PlacedSize> = .None,
 }
 
 priv struct Review {
@@ -69,6 +77,10 @@ pub struct State {
     priv notice: str = "",
     pub thumbnails: Map<u64, ui.ImageId> = Map.new(),
     pub assetThumbnails: Map<str, ui.ImageId> = Map.new(),
+    priv objectFilter: str = "",
+    priv objectFocus: ui.Id = ui.Id.none(),
+    priv shelfSize: ui.Size = ui.Size.new(0.0, 0.0),
+    pub pictureHint: ui.Id = ui.Id.none(),
     priv illustrationFilter: ui.TextField = ui.TextField {},
     priv selectedSprite: u64 = 1,
     priv selectedStamp: str = "",
@@ -118,6 +130,7 @@ pub enum Msg {
     Site
     Search
     IllustrationFilter(ui.FieldChange)
+    ObjectFilter(str)
     Sprite(u64)
     SelectStamp(str)
     TurnStamp
@@ -220,6 +233,10 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         s.notice = ""
     }
     if rebound || switched || c.cache.stale || c.isolated {
+        if s.draft.tool == "Illustration" {
+            s.draft.tool = ""
+            s.draft.page = "Objects"
+        }
         s.selectedStamp = ""
         s.review = .None
         s.lifted = .None
@@ -264,5 +281,6 @@ pub fn preview_atmosphere(s: State) -> Option<str> {
 pub fn cancel_selection(mut s: State) {
     s.selectionOrigin = .None
     s.selectionHits.clear()
+    if inspecting_object(s) { s.draft.page = "Objects"; s.selectedStamp = ""; s.draft.tool = "" }
     if s.draft.tool == "Select" { s.draft.tool = "" }
 }

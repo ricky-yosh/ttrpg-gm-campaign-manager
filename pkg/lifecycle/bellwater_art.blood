@@ -1,0 +1,29 @@
+namespace lifecycle
+
+priv fn bellwater_asset(stage: str, name: str) -> str needs { vault.Native } fails { contract.Problem } {
+    let raw = std.enc.hex_decode_vec(bellwater_jpeg(name)) catch { _ => fail corrupt() }
+    let pixels = image.jpeg_decode_with(raw, image.Caps {}, image.JpegOptions {}) catch { _ => fail corrupt() }
+    let bytes = image.ppm_encode(pixels) catch { _ => fail corrupt() }
+    vault.put(stage, bytes)?
+}
+
+priv fn bellwater_artwork(stage: str) -> DemoArtwork needs { vault.Native } fails { contract.Problem } {
+    DemoArtwork {
+        mara: bellwater_asset(stage, "mara")?,
+        orin: bellwater_asset(stage, "orin")?,
+        lyra: bellwater_asset(stage, "lyra")?,
+        sentinel: bellwater_asset(stage, "sentinel")?,
+        sentinelEast: bellwater_asset(stage, "sentinelEast")?,
+        bell: bellwater_asset(stage, "bell")?,
+        fordBanner: bellwater_asset(stage, "fordBanner")?,
+        tollhouseBanner: bellwater_asset(stage, "tollhouseBanner")?,
+        keepers: bellwater_asset(stage, "keepers")?,
+        watch: bellwater_asset(stage, "watch")?,
+        inn: bellwater_asset(stage, "inn")?,
+        market: bellwater_asset(stage, "market")?,
+        landing: bellwater_asset(stage, "landing")?,
+        chapel: bellwater_asset(stage, "chapel")?,
+        falls: bellwater_asset(stage, "falls")?,
+        shrine: bellwater_asset(stage, "shrine")?,
+    }
+}

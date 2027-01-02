@@ -12,6 +12,7 @@ priv fn symbol_names() -> Vec<str> {
         "square.and.arrow.up", "square.and.pencil", "paintbrush", "arrow.up.and.down.and.arrow.left.and.right",
         "chevron.left", "chevron.right", "chevron.up", "chevron.down", "ellipsis",
         "arrow.up.left.and.arrow.down.right", "arrow.down.right.and.arrow.up.left",
+        "tree", "shippingbox", "mountain.2", "leaf",
     ]
 }
 

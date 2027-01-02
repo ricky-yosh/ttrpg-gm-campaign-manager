@@ -79,8 +79,15 @@ priv fn pan(mut c: Camera, m: maps.MapRecord, dx: f64, dy: f64) {
     c.dy = std.f64.clamp(t.y + y + dy, -y, y)
 }
 
+priv fn camera_change(mut s: State) {
+    if s.gesture.sketch.phase == .Between {
+        if s.gesture.navigation { end_navigation(mut s) }
+        s.gesture.sketch.tip = .None
+    } else { release_capture(mut s) }
+}
+
 priv fn zoom(mut s: State, more: bool) {
-    release_capture(mut s)
+    camera_change(mut s)
     let old = s.camera.zoom
     s.camera.zoom = std.f64.clamp(if more { old * 2.0 } else { old / 2.0 }, 1.0, 128.0)
     s.camera.dx *= s.camera.zoom / old

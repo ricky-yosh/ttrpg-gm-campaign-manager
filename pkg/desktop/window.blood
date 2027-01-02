@@ -104,9 +104,10 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             if host.id == 1 && s.table.inspect.is_some() && gmstyle.reveal_stop(mut w.session.scene,preview_id(),s.focus) {
                 w.session.dirty = true
             }
-            if plans(s) && host.id == gmlayout.host(s.layout,s.active) &&
-                gmstyle.reveal_stop(mut w.session.scene,plans_content(s),s.focus) {
-                w.session.dirty = true
+            if plans(s) && host.id == gmlayout.host(s.layout, s.active) {
+                let panel = plans_content(s)
+                if gmauthor.reflow_shelf(mut s.author, panel, mut w.session.scene) ||
+                    gmstyle.reveal_stop(mut w.session.scene, panel, s.focus) { w.session.dirty = true }
             }
             if s.pageOrigin.host == host.id && s.page is .Some(down) {
                 let origin = std.mem.replace(mut s.pageOrigin, Ticket {})
@@ -131,8 +132,19 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             }
             let scene = w.session.scene
             if capture_fields(mut s, host, scene, now) { update = true }
+            let redrawObject = false
+            if plans(s) && host.id == gmlayout.host(s.layout, s.active) {
+                let inspecting = gmauthor.inspecting_object(s.author)
+                let target = if host.info.focused && scene.focus_visible() { scene.focused() }
+                    else if inspecting { scene.hovered() } else { ui.Id.none() }
+                redrawObject = gmauthor.object_focus(mut s.author, target)
+                if redrawObject && inspecting {
+                    gmmap.scenery_selection(mut s.board, gmauthor.map_selection(s.author, s.c, plans_content(s)))
+                }
+            }
             if host.id == command_host(s) { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
-            if host.id == 1 && hint_feedback(mut s, scene, host.info.focused, now) { w.session.invalidate() }
+            let redrawHint = host.id == 1 && hint_feedback(mut s, scene, host.info.focused, now)
+            if redrawObject || redrawHint { w.session.invalidate() }
         }
     }
     if update { refresh(mut s) }

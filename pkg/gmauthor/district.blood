@@ -17,7 +17,7 @@ priv fn district_defaults(mut d: Draft, preset: str) {
     fill(mut d, "Setback", setback)
 }
 
-priv fn start_district(mut s: State, c: client.State) fails { contract.Problem } {
+priv fn start_district(mut s: State, c: client.State, settlement: bool) fails { contract.Problem } {
     let scene = working_scene(s, c)?
     let roads: Vec<str> = []
     for id in scene.roads.runs.keys_view() { if authored_road(scene, id) { roads.push(id.clone()) } }
@@ -26,13 +26,15 @@ priv fn start_district(mut s: State, c: client.State) fails { contract.Problem }
     if !authored_road(scene, run) {
         fill(mut s.draft, "Run", if roads.len() == 1 { roads[0].clone() } else { "" })
     }
+    let outline = settlement || roads.is_empty()
+    if outline { fill(mut s.draft, "Run", "") }
     let selected = text(s.draft, "Run")
     fill(mut s.draft, "Runs", selected)
     fill(mut s.draft, "District", "district-${s.sceneVersion}-${s.draft.serial}")
     fill(mut s.draft, "Zone", "mixed")
     fill(mut s.draft, "Seed", "1")
     fill(mut s.draft, "Details", "yes")
-    fill(mut s.draft, "Layout", "existing")
+    fill(mut s.draft, "Layout", if outline { "settlement" } else { "existing" })
     fill(mut s.draft, "Street density", "50")
     district_defaults(mut s.draft, "village")
     s.pickingRoads = false
@@ -46,7 +48,8 @@ priv fn edit_district(mut s: State, c: client.State, id: str) fails { contract.P
     s.draft.tool = "District"
     fill(mut s.draft, "District", street.id)
     fill(mut s.draft, "Run", street.run)
-    let selectedRuns: Vec<str> = [street.run.clone()]
+    let selectedRuns: Vec<str> = []
+    if !street.run.is_empty() { selectedRuns.push(street.run.clone()) }
     for run in street.runs { if !selectedRuns.contains(run) { selectedRuns.push(run.clone()) } }
     fill(mut s.draft, "Runs", std.text.join(selectedRuns, ", "))
     fill(mut s.draft, "Layout", street.layout)
@@ -81,6 +84,20 @@ priv fn authored_road(scene: structure.Scene, id: str) -> bool {
     scene.roads.runs.contains(id)
 }
 
+priv fn district_run_parts(scene: structure.Scene, runId: str, run: roads.Run) -> Vec<roads.Part> fails { contract.Problem } {
+    let network = roads.Network {}
+    network.runs.insert(runId.clone(), run.clone())
+    for leg in run.legs {
+        let .Some(brush) = scene.roads.brushes.get_view(leg.brush) else { fail invalid() }
+        network.brushes.insert(leg.brush.clone(), brush.to_owned())
+    }
+    roads.parts(network)?
+}
+
+priv fn district_part_contains(part: roads.Part, point: maps.Point) -> bool {
+    point.x >= part.x && point.y >= part.y && point.x - part.x < part.width && point.y - part.y < part.height
+}
+
 priv fn toggle_district_road(mut s: State, id: str) {
     let ids = district_runs(s.draft)
     let next: Vec<str> = []
@@ -95,18 +112,16 @@ priv fn toggle_district_road(mut s: State, id: str) {
 priv fn pick_district_road(mut s: State, c: client.State, point: maps.Point) fails { contract.Problem } {
     if !s.pickingRoads || s.draft.tool != "District" { fail invalid() }
     let scene = working_scene(s, c)?
-    let roadParts = roads.parts(scene.roads)?
-    let hit = for part in roadParts {
-        if point.x >= part.x && point.y >= part.y && point.x - part.x < part.width && point.y - part.y < part.height {
-            break true
-        }
-    } else { false }
-    if !hit { return }
     let nearest = ""
     let distance = std.f64.sqrt(1.0e30)
     for id in scene.roads.runs.keys_view() {
         if !authored_road(scene, id) { continue }
         let .Some(run) = scene.roads.runs.get_view(id) else { continue }
+        let renderedParts = district_run_parts(scene, id, run.to_owned())?
+        let hit = for part in renderedParts {
+            if district_part_contains(part, point) { break true }
+        } else { false }
+        if !hit { continue }
         for leg in run.legs {
             let .Some(a) = scene.roads.nodes.get_view(leg.a) else { continue }
             let .Some(b) = scene.roads.nodes.get_view(leg.b) else { continue }
@@ -114,7 +129,7 @@ priv fn pick_district_road(mut s: State, c: client.State, point: maps.Point) fai
             if nextDistance < distance || nextDistance == distance && id < nearest { distance = nextDistance; nearest = id.clone() }
         }
     }
-    if nearest.is_empty() || distance > 16.0 { return }
+    if nearest.is_empty() { return }
     toggle_district_road(mut s, nearest)
 }
 
@@ -122,9 +137,11 @@ priv fn district_request(d: Draft) -> structure.Street fails { contract.Problem 
     let size = number(d, "Size")?
     if size < 8 || size > 32 { fail invalid() }
     let selectedRuns = district_runs(d)
-    if selectedRuns.is_empty() { fail invalid() }
+    let outline = settlement_layout(d)
+    if outline && (d.points.len() < 3 || !selectedRuns.is_empty()) || !outline && selectedRuns.is_empty() { fail invalid() }
     let street = structure.Street {
-        id: required(d, "District")?, run: selectedRuns[0].clone(), runs: selectedRuns[1..].to_vec(), side: "both", spacing: size + 4,
+        id: required(d, "District")?, run: if outline { "" } else { selectedRuns[0].clone() },
+        runs: if outline { [] } else { selectedRuns[1..].to_vec() }, side: "both", spacing: size + 4,
         layout: text(d, "Layout"), streetDensity: number(d, "Street density")?,
         preset: required(d, "Preset")?, zone: required(d, "Zone")?, size,
         density: number(d, "Density")?, variation: number(d, "Variation")?,
@@ -138,12 +155,14 @@ priv fn district_summary(s: State, c: client.State) -> str {
     let .Some(row) = s.current else { return "Choose a map." }
     let .Some(map) = (try decode<maps.MapRecord>(row.body)).ok() else { return "Map unavailable." }
     let .Some(scene) = (try working_scene(s, c)).ok() else { return "Refresh this draft." }
-    if scene.roads.runs.is_empty() { return "Draw a road first." }
-    if district_runs(s.draft).is_empty() { return "Choose at least one road." }
+    if settlement_layout(s.draft) {
+        if s.draft.points.len() < 3 { return "Draw an area to preview streets and buildings." }
+    } else if district_runs(s.draft).is_empty() { return "Choose at least one road." }
     let .Some(street) = (try district_request(s.draft)).ok() else { return "Check the district settings." }
     if street.layout != "existing" && street.points.len() < 3 { return "Draw a boundary around a road junction." }
-    let .Some(report) = (try structure.district_preview(scene, street, map.width, map.height)).ok() else {
-        return "Check the boundary and road."
+    let report = match try structure.district_preview(scene, street, map.width, map.height) {
+        .Ok(report) => report
+        .Err(problem) => return district_preview_problem_message(problem, settlement_layout(s.draft))
     }
     let summary = "${report.placed} buildings"
     summary.push(" · ${report.roads} roads")
@@ -155,6 +174,20 @@ priv fn district_summary(s: State, c: client.State) -> str {
     summary
 }
 
+priv fn district_preview_problem_message(problem: contract.Problem, settlement: bool) -> str {
+    match problem.kind {
+        "limit.exceeded" => "This district exceeds preview capacity. Choose fewer roads or reduce the outline."
+        "conflict.version" => "District generation conflicts with an existing street or ID. Undo generated road edits or choose a new district ID."
+        "invalid.params" => if settlement { "Try a larger area or move a corner." } else { "Check the boundary and road." }
+        _ => "District preview is unavailable. Refresh the draft and try again."
+    }
+}
+
+priv fn settlement_layout(d: Draft) -> bool {
+    d.tool == "District" && text(d, "Layout") == "settlement"
+}
+
 priv fn district_active(d: Draft) -> bool {
+    if settlement_layout(d) { return d.points.len() >= 3 }
     d.tool == "District" && !text(d, "Run").is_empty()
 }

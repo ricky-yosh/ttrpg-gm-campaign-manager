@@ -26,7 +26,12 @@ pub struct PaintStroke {
 pub struct Footprint {
     pub tiles: Vec<Tile> = [],
     pub visits: u64 = 0,
+    priv seen: Set<u64> = Set.new(),
+    priv samples: u64 = 0,
+    priv hasSegment: bool = false,
 }
+
+pub fn empty_footprint() -> Footprint { Footprint {} }
 
 @derive(Copy)
 pub struct Span {
@@ -48,7 +53,7 @@ pub fn paint_span(a: u64, b: u64, diameter: u64, size: u64) -> Span {
     }
 }
 
-priv fn charge(mut work: Footprint, mut seen: Set<u64>, width: u64, height: u64,
+priv fn charge(mut work: Footprint, width: u64, height: u64,
     brush: PaintStroke, a: PaintPoint, b: PaintPoint) fails { contract.Problem } {
     let columns = paint_span(a.x, b.x, brush.diameter, width)
     let rows = paint_span(a.y, b.y, brush.diameter, height)
@@ -56,8 +61,8 @@ priv fn charge(mut work: Footprint, mut seen: Set<u64>, width: u64, height: u64,
     if work.visits > 67108864 { fail limit() }
     for y in rows.start / TILE_SIDE..=(rows.end - 1) / TILE_SIDE {
         for x in columns.start / TILE_SIDE..=(columns.end - 1) / TILE_SIDE {
-            if !seen.insert(y * 32 + x) { continue }
-            if seen.len() > 48 { fail limit() }
+            if !work.seen.insert(y * 32 + x) { continue }
+            if work.seen.len() > 48 { fail limit() }
             work.tiles.push(Tile {
                 map: brush.map.clone(), leaf: brush.leaf.clone(), x, y,
                 width: std.num.min(TILE_SIDE, width - x * TILE_SIDE),
@@ -68,21 +73,27 @@ priv fn charge(mut work: Footprint, mut seen: Set<u64>, width: u64, height: u64,
     }
 }
 
-pub fn footprint(width: u64, height: u64, brush: PaintStroke) -> Footprint fails { contract.Problem } {
+pub fn extend_footprint(mut work: Footprint, width: u64, height: u64, brush: PaintStroke) fails { contract.Problem } {
     if width > 4096 || height > 4096 || width * height > 8388608 || brush.points.len() > 4096 ||
-        brush.diameter > 512 || brush.softness > 100 {
-        fail limit()
-    }
-    if brush.diameter == 0 || brush.points.is_empty() { fail invalid() }
-    let work = Footprint {}
-    let seen: Set<u64> = Set.new()
-    let last = brush.points[0]
-    for point in brush.points {
+        brush.diameter > 512 || brush.softness > 100 { fail limit() }
+    if brush.diameter == 0 || brush.points.is_empty() || work.samples > brush.points.len() { fail invalid() }
+    for index in work.samples..brush.points.len() {
+        let point = brush.points[index]
         if point.x >= width * 256 || point.y >= height * 256 { fail invalid() }
-        if point == last { continue }
-        charge(mut work, mut seen, width, height, brush, last, point)?
-        last = point
+        let previous = brush.points[index.saturating_sub(1)]
+        if previous == point { continue }
+        if !work.hasSegment {
+            if work.visits != 0 { work = Footprint {} }
+            work.hasSegment = true
+        }
+        charge(mut work, width, height, brush, previous, point)?
     }
-    if work.visits == 0 { charge(mut work, mut seen, width, height, brush, last, last)? }
+    if work.visits == 0 { charge(mut work, width, height, brush, brush.points[0], brush.points[0])? }
+    work.samples = brush.points.len()
+}
+
+pub fn footprint(width: u64, height: u64, brush: PaintStroke) -> Footprint fails { contract.Problem } {
+    let work = Footprint {}
+    extend_footprint(mut work, width, height, brush)?
     work
 }

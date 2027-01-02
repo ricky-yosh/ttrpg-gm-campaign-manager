@@ -17,6 +17,157 @@ test "district preview is repeatable and regeneration attaches a new street" {
     assert scene.groups.len() == generated.placed
 }
 
+test "settlement districts generate deterministic bounded streets and houses without an authored road" {
+    let scene = Scene { map: "map:settlement" }
+    let street = Street {
+        id: "village", run: "", layout: "settlement", streetDensity: 80,
+        points: [
+            roads.Point { x: 100, y: 100 }, roads.Point { x: 900, y: 140 },
+            roads.Point { x: 850, y: 680 }, roads.Point { x: 130, y: 650 },
+        ],
+        spacing: 16, side: "both", preset: "village", zone: "mixed",
+        density: 80, size: 12, variation: 25, setback: 2, seed: 1, details: true,
+    }
+    let first = district_preview(scene, street, 1024, 768)?
+    let second = district_preview(scene, street, 1024, 768)?
+    assert first.placed > 20 && first.roads > 4
+    assert first.placed == second.placed && first.blocked == second.blocked && first.roads == second.roads
+    assert scene.roads.runs.is_empty() && scene.frontages.is_empty() && scene.groups.is_empty()
+    let generated = district_regenerate(mut scene, street, 1024, 768)?
+    assert generated.placed == first.placed && generated.roads == first.roads
+    let frontage = scene.frontages.get("village")?
+    assert frontage.street.run.is_empty() && frontage.street.generatedRuns.len() == generated.roads
+    assert scene.roads.brushes.get("street-village")?.kit == "dirt"
+    validate_districts(scene, Dimensions { width: 1024, height: 768 })?
+    for group in scene.groups.values_view() {
+        assert lot_inside(street.points, Rect { x: group.x, y: group.y, width: group.width, height: group.height }, street.setback)
+    }
+    for runId in frontage.street.generatedRuns {
+        let run = scene.roads.runs.get(runId)?
+        for leg in run.legs {
+            let from = scene.roads.nodes.get(leg.a)?.site
+            let to = scene.roads.nodes.get(leg.b)?.site
+            assert land_point_inside(street.points, from.x.to_f64(), from.y.to_f64())
+            assert land_point_inside(street.points, to.x.to_f64(), to.y.to_f64())
+            assert obstacle_corridor_inside(street.points, from, to, 1.0)
+        }
+    }
+    let before = std.json.encode(scene.groups)
+    let next = Street {
+        id: "village", run: "", layout: "settlement", streetDensity: 80,
+        points: [
+            roads.Point { x: 110, y: 100 }, roads.Point { x: 900, y: 140 },
+            roads.Point { x: 850, y: 680 }, roads.Point { x: 130, y: 650 },
+        ],
+        spacing: 16, side: "both", preset: "village", zone: "mixed",
+        density: 80, size: 12, variation: 25, setback: 2, seed: 2, details: true,
+    }
+    district_regenerate(mut scene, next, 1024, 768)?
+    assert std.json.encode(scene.groups) != before
+    validate_districts(scene, Dimensions { width: 1024, height: 768 })?
+}
+
+test "settlement regeneration preserves manual frontage states and rejects changed generated ownership" {
+    let scene = Scene { map: "map:settlement" }
+    let street = Street {
+        id: "village", run: "", layout: "settlement", streetDensity: 80,
+        points: [
+            roads.Point { x: 337, y: 259 }, roads.Point { x: 687, y: 259 },
+            roads.Point { x: 687, y: 509 }, roads.Point { x: 337, y: 509 },
+        ],
+        spacing: 16, side: "both", preset: "village", density: 100, size: 12, variation: 25, setback: 2,
+    }
+    district_regenerate(mut scene, street, 1024, 768)?
+    let ids = scene.groups.keys_view().to_vec()
+    assert ids.len() > 3
+    let pinnedId = ids[0].clone()
+    let suppressedId = ids[1].clone()
+    let customizedId = ids[2].clone()
+    let pinned = scene.groups.get(pinnedId)?
+    pinned.x += 1
+    scene.groups.insert(pinnedId.clone(), move pinned)
+    pin_frontage_group(mut scene, pinnedId)
+    suppress_frontage_group(mut scene, suppressedId)
+    let _ = scene.groups.remove(suppressedId)
+    let customized = scene.groups.get(customizedId)?
+    customized.sprite = 32
+    customized.visible.push("roof")
+    scene.groups.insert(customizedId.clone(), move customized)
+    customize_frontage_group(mut scene, customizedId)
+    let movedPinned = std.json.encode(scene.groups.get(pinnedId)?)
+    let customizedRoof = scene.groups.get(customizedId)?.visible.clone()
+    let next = street.clone()
+    next.seed = 2
+    district_regenerate(mut scene, next, 1024, 768)?
+    assert std.json.encode(scene.groups.get(pinnedId)?) == movedPinned
+    assert frontage_state(scene, pinnedId) == "pinned"
+    assert frontage_state(scene, suppressedId) == "suppressed" && !scene.groups.contains(suppressedId)
+    assert frontage_state(scene, customizedId) == "customized"
+    assert scene.groups.get(customizedId)?.sprite == 32 && scene.groups.get(customizedId)?.visible == customizedRoof
+    let .Some(frontageView) = scene.frontages.get_view("village") else { fail invalid() }
+    let frontage = frontageView.to_owned()
+    let generatedRunId = frontage.street.generatedRuns[0].clone()
+    let run = scene.roads.runs.get(generatedRunId)?
+    run.visible = true
+    scene.roads.runs.insert(generatedRunId.clone(), move run)
+    let beforeRoads = std.json.encode(scene.roads)
+    assert (try district_regenerate(mut scene, street, 1024, 768)).is_err()
+    assert std.json.encode(scene.roads) == beforeRoads
+}
+
+test "typical size settlement draws a village within its boundary on a blank map" {
+    let scene = Scene { map: "map:typical-village" }
+    let street = Street {
+        id: "village", run: "", layout: "settlement", streetDensity: 80,
+        points: [
+            roads.Point { x: 337, y: 259 }, roads.Point { x: 687, y: 259 },
+            roads.Point { x: 687, y: 509 }, roads.Point { x: 337, y: 509 },
+        ],
+        spacing: 16, side: "both", preset: "village", zone: "mixed",
+        density: 80, size: 12, variation: 25, setback: 2, seed: 1, details: true,
+    }
+    let preview = district_preview(scene, street, 1024, 768)?
+    assert preview.placed > 10 && preview.roads > 8
+    district_regenerate(mut scene, street, 1024, 768)?
+    assert scene.groups.len() > 10 && scene.frontages.contains("village")
+    let repeated = Scene { map: "map:typical-village" }
+    district_regenerate(mut repeated, street, 1024, 768)?
+    assert std.json.encode(repeated.roads) == std.json.encode(scene.roads)
+    let changedSeedScene = Scene { map: "map:typical-village" }
+    let changedSeed = Street { seed: 2, ..street.clone() }
+    district_regenerate(mut changedSeedScene, changedSeed, 1024, 768)?
+    assert std.json.encode(changedSeedScene.roads) != std.json.encode(scene.roads)
+    let lowDensity = Street { streetDensity: 30, ..street.clone() }
+    assert district_preview(Scene { map: "map:typical-village" }, lowDensity, 1024, 768)?.roads < preview.roads
+}
+
+test "settlements reject external runs, small outlines and generated anchor edits" {
+    let scene = Scene { map: "map:settlement" }
+    let base = Street {
+        id: "village", run: "", layout: "settlement", streetDensity: 80,
+        points: [
+            roads.Point { x: 8, y: 8 }, roads.Point { x: 92, y: 8 },
+            roads.Point { x: 92, y: 92 }, roads.Point { x: 8, y: 92 },
+        ],
+        spacing: 16, side: "both", preset: "village", density: 80, size: 12, variation: 25,
+    }
+    let external = Street { run: "outside", ..base.clone() }
+    let tiny = Street {
+        id: "tiny", run: "", layout: "settlement", streetDensity: 80,
+        points: [roads.Point { x: 8, y: 8 }],
+        spacing: 16, side: "both", preset: "village",
+    }
+    assert (try district_preview(scene, external, 100, 100)).is_err()
+    assert (try district_preview(scene, tiny, 100, 100)).is_err()
+    district_regenerate(mut scene, base, 100, 100)?
+    let .Some(frontageView) = scene.frontages.get_view("village") else { fail invalid() }
+    let anchorId = frontageView.generatedNodeSnapshots.keys_view()[0].clone()
+    let anchor = scene.roads.nodes.get(anchorId)?
+    anchor.site.x += 1
+    scene.roads.nodes.insert(anchorId.clone(), move anchor)
+    assert (try district_regenerate(mut scene, base, 100, 100)).is_err()
+}
+
 test "district regeneration preserves protected states and revealed building parts" {
     let scene = street_scene()
     let initial = Street { id: "market", run: "main", spacing: 12, side: "both" }

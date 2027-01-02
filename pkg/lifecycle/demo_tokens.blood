@@ -1,0 +1,12 @@
+namespace lifecycle
+
+priv fn demo_token(map: str, x: u64, y: u64, target: str, label: str, hidden: bool) -> maps.Token {
+    maps.Token {
+        map: map.clone(),
+        x: x,
+        y: y,
+        target: target.clone(),
+        label: label.clone(),
+        hidden: hidden,
+    }
+}

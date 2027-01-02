@@ -1,0 +1,146 @@
+namespace desktop;
+
+priv fn object_shelf(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell) -> ui.Id fails { contract.Problem } {
+    let tabs = ui.key("root").child("arrangement").child("heading").index(gmlayout.pane(s.layout, s.active)).child("tabs")
+    let objects = tabs.child("objects")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(objects).contains("Add objects")
+    activity_click(mut s, mut scene, objects)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert plans(s) && gmauthor.objects_open(s.author) && !gmauthor.placing(s.author)
+    assert !gmauthor.dirty(s.author) && s.privateCall.is_none()
+    layout_parent(s.active).child("workspace").child("forms").child("author-map:m")
+}
+
+test "a visible object button leads to pictures, a private place tool and repeated use of Escape" {
+    let s = focus_fixture()?
+    s.table.current = frame_test()
+    let held = s.table.current.clone()
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = object_shelf(mut s, mut scene, mut host)?
+    let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+    let rect = scene.rect_of(canvas) ?? fail mismatch()
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    map_anchor(mut scene, mut s, x, y)
+    assert s.privateCall.is_none() && !gmauthor.placing(s.author)
+    let tile = plans_content(s).child("illustration-grid").child("sprite-17").child("pick")
+    let area = scene.rect_of(tile) ?? fail mismatch()
+    assert area.y > rect.y && area.bottom() <= rect.bottom()
+    scene.input_with(mut s, .Move { x: area.x + 16.0, y: area.y + 16.0 }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(root.child("illustration-ready")).contains("Thatched cottage")
+    assert !gmauthor.placing(s.author)
+    let _ = hint_feedback(mut s, scene, true, 100)
+    assert s.hint.label.is_empty()
+    assert hint_feedback(mut s, scene, true, 551)
+    assert s.hint.label == "Thatched cottage" && s.hint.target == tile
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let card = ui.key("root").child("arrangement").child("icon-help").child("card")
+    let label = scene.rect_of(card) ?? fail mismatch()
+    assert label.y >= area.bottom() && label.y <= area.bottom() + 12.0
+    assert label.x <= area.x + area.w * 0.5 && label.right() >= area.x + area.w * 0.5
+    assert scene.rect_of(tile) == .Some(area) && s.table.current == held
+    assert !scene.a11y.speak(root.child("illustration-ready")).contains("Thatched cottage")
+    assert hint_feedback(mut s, scene, false, 552) && s.hint.label.is_empty()
+    activity_click(mut s, mut scene, tile)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert gmauthor.placing(s.author) && !gmauthor.dirty(s.author)
+    scene.input_with(mut s, .Move { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert plans(s) && !gmauthor.placing(s.author) && s.privateCall.is_none()
+    map_anchor(mut scene, mut s, x, y)
+    assert s.privateCall.is_none() && s.table.current == held
+    activity_click(mut s, mut scene, tile)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert gmauthor.placing(s.author)
+    map_anchor(mut scene, mut s, x, y)
+    let .Some(call) = s.privateCall else { fail mismatch() }
+    assert call.method == "map.draw" && call.port == .Author && call.params.contains("\"sprite\":17")
+    assert s.ordinary.is_none() && s.table.current == held
+}
+
+priv fn shelf_label(mut r: ui.app.Runner<u64, Msg>, readout: ui.Id) -> str needs { ui.WindowHost } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail mismatch()
+    let .Some(w) = r.take_slot(index) else { fail mismatch() }
+    defer r.restore_slot(index, move w)
+    w.session.scene.a11y.speak(readout)
+}
+
+test "the mounted map shows a full name for focused artwork even after scrolling the library" {
+    provide { ui.WindowHost, routing.Native } {
+        let s = focus_fixture()?
+        s.hosts.entries[0].phase = .Mounted
+        s.table.current = frame_test()
+        let held = s.table.current.clone()
+        open_object_library(mut s)
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        sibling_frame(mut s, mut r)
+        s.hosts.entries[0].handle = r.window_handle(1)
+        assert r.with_window(1) { mut w => assert w.post_event(ui.engine.EV_FOCUS, 0, 0, 0) }
+        sibling_resize(mut s, mut r, ticket(s, 1, s.active), 1120, 760)?
+        let root = layout_parent(s.active).child("workspace").child("forms").child("author-map:m")
+        let readout = root.child("illustration-ready")
+        let grid = plans_content(s).child("illustration-grid")
+        let first = grid.child("sprite-17").child("pick")
+        assert plans(s) && gmauthor.objects_open(s.author)
+        assert shelf_label(mut r, first)?.contains("Thatched cottage")
+        key_frame(mut s, mut r, .Focus(first), first)?
+        assert shelf_label(mut r, readout)?.contains("Thatched cottage")
+        let second = grid.child("sprite-29").child("pick")
+        key_frame(mut s, mut r, .Key { key: .Tab }, second)?
+        assert shelf_label(mut r, readout)?.contains("Watchtower")
+        let distant = grid.child("sprite-259").child("pick")
+        key_frame(mut s, mut r, .Key { key: .End }, distant)?
+        assert shelf_label(mut r, readout)?.contains("Ruined Chapel")
+        let top = grid.child("sprite-1").child("pick")
+        key_frame(mut s, mut r, .Key { key: .Home }, top)?
+        assert shelf_label(mut r, readout)?.contains("oak canopy")
+        key_frame(mut s, mut r, .Key { key: .Down }, first)?
+        assert shelf_label(mut r, readout)?.contains("Thatched cottage")
+        sibling_resize(mut s, mut r, ticket(s, 1, s.active), 620, 660)?
+        key_frame(mut s, mut r, .Key { key: .Home }, top)?
+        key_frame(mut s, mut r, .Key { key: .Down }, grid.child("sprite-34").child("pick"))?
+        key_frame(mut s, mut r, .Key { key: .Up }, top)?
+        key_frame(mut s, mut r, .Key { key: .End }, distant)?
+        sibling_resize(mut s, mut r, ticket(s, 1, s.active), 1400, 880)?
+        for _ in 0..4 { feedback(mut s, mut r, 250); sibling_frame(mut s, mut r) }
+        let slot = r.find_slot(1) ?? fail mismatch()
+        let .Some(w) = r.take_slot(slot) else { fail mismatch() }
+        let area = w.session.scene.rect_of(plans_content(s)) ?? fail mismatch()
+        let chapel = w.session.scene.rect_of(distant) ?? fail mismatch()
+        assert w.session.scene.focused() == distant
+        assert w.session.scene.control(distant).is_some()
+        assert chapel.y >= area.y && chapel.bottom() <= area.bottom()
+        r.restore_slot(slot, move w)
+        assert s.table.current == held && !gmauthor.dirty(s.author) && !gmauthor.placing(s.author)
+    }
+}
+
+test "opening the picture shelf gives the canvas room and keeps navigation preferences intact" {
+    let s = focus_fixture()?
+    s.width = 900.0
+    s.height = 620.0
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let tree = s.layout.tree.clone()
+    assert sidebar_visually_expanded(s, layout_theme(s))
+    let _ = object_shelf(mut s, mut scene, mut host)?
+    assert !sidebar_visually_expanded(s, layout_theme(s))
+    let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+    let area = scene.rect_of(canvas) ?? fail mismatch()
+    assert area.w >= 480.0
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Retract, mut cmds)
+    assert sidebar_visually_expanded(s, layout_theme(s)) && s.layout.tree == tree
+}

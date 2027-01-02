@@ -1,0 +1,159 @@
+namespace gmmap;
+
+priv fn sketch_fixture(drawing: gmview.Drawing) -> Fixture fails { contract.Problem } {
+    let f = watermill()?
+    let _ = update(mut f.s, mut f.c, f.ctx, .Choose(.Author))?
+    drawing_mode(mut f.s, drawing)
+    f
+}
+
+priv fn sketch_event(mut f: Fixture, kind: ui.InputKind, x: f32, y: f32) fails { contract.Problem } {
+    let e = navigation_event(kind, x, y, ui.Mods {})
+    assert update(mut f.s, mut f.c, f.ctx, .Input(e))? is .None
+}
+
+priv fn sketch_click(mut f: Fixture, x: f32, y: f32) fails { contract.Problem } {
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, x, y)?
+    sketch_event(mut f, .Up { button: .Left }, x, y)?
+}
+
+test "polygon clicks rubber-band the next corner and close without a duplicate start" {
+    let f = sketch_fixture(.Area)?
+    sketch_click(mut f, 120.0, 48.0)?
+    assert f.s.gesture.points.len() == 1 && author_path(f.s).is_none() && drawn(mut f.s).is_empty()
+    sketch_click(mut f, 360.0, 48.0)?
+    assert author_path(f.s).is_none()
+    sketch_event(mut f, .Move, 360.0, 142.0)?
+    assert (author_path(f.s) ?? []).len() == 3 && drawn(mut f.s).is_empty()
+    sketch_click(mut f, 360.0, 142.0)?
+    sketch_event(mut f, .Move, 122.0, 49.0)?
+    assert (author_path(f.s) ?? []).len() == 3
+    sketch_click(mut f, 122.0, 49.0)?
+    let points = drawn(mut f.s)
+    assert points.len() == 3 && points[0] != points[2]
+    assert !f.s.gesture.active && drawn(mut f.s).is_empty()
+}
+
+test "road anchor edits and keyboard corrections never append a floating cursor" {
+    let f = sketch_fixture(.Road)?
+    sketch_click(mut f, 128.0, 64.0)?
+    sketch_click(mut f, 288.0, 48.0)?
+    sketch_click(mut f, 360.0, 140.0)?
+    let original = f.s.gesture.points.clone()
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, 289.0, 50.0)?
+    sketch_event(mut f, .Move, 266.0, 100.0)?
+    sketch_event(mut f, .Up { button: .Left }, 266.0, 100.0)?
+    assert f.s.gesture.points.len() == 3 && f.s.gesture.points[1] != original[1]
+    let adjusted = f.s.gesture.points[1]
+    sketch_event(mut f, .Key { key: .Backspace, repeat: false }, 0.0, 0.0)?
+    sketch_event(mut f, .Move, 360.0, 120.0)?
+    assert (author_path(f.s) ?? []).len() == 3
+    sketch_event(mut f, .Key { key: .Enter, repeat: false }, 0.0, 0.0)?
+    let result = drawn(mut f.s)
+    assert result.len() == 2 && result[0] == original[0] && result[1] == adjusted
+}
+
+test "double click ends paths, a straight road takes two points and a road loop meets its start" {
+    let f = sketch_fixture(.Path)?
+    sketch_click(mut f, 130.0, 54.0)?
+    sketch_click(mut f, 254.0, 94.0)?
+    sketch_event(mut f, .Down { button: .Left, clicks: 2 }, 255.0, 94.0)?
+    sketch_event(mut f, .Up { button: .Left }, 255.0, 94.0)?
+    assert drawn(mut f.s).len() == 2
+    drawing_mode(mut f.s, .Line)
+    sketch_click(mut f, 130.0, 54.0)?
+    sketch_click(mut f, 254.0, 94.0)?
+    assert drawn(mut f.s).len() == 2
+    drawing_mode(mut f.s, .Road)
+    sketch_click(mut f, 130.0, 54.0)?
+    sketch_click(mut f, 254.0, 94.0)?
+    sketch_click(mut f, 384.0, 38.0)?
+    sketch_click(mut f, 130.0, 54.0)?
+    let road = drawn(mut f.s)
+    assert road.len() == 4 && road[0] == road[3]
+}
+
+test "a pending outline survives navigation and cancels cleanly on Escape, tool switch or stale data" {
+    let f = sketch_fixture(.Area)?
+    sketch_click(mut f, 132.0, 70.0)?
+    let anchor = f.s.gesture.points[0]
+    sketch_event(mut f, .Wheel { dx: 0.0, dy: -1.0, precise: false }, 300.0, 100.0)?
+    assert f.s.camera.zoom > 1.0 && f.s.gesture.points[0] == anchor
+    let before = f.s.camera
+    sketch_event(mut f, .Key { key: .Space, repeat: false }, 0.0, 0.0)?
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, 240.0, 72.0)?
+    sketch_event(mut f, .Move, 260.0, 72.0)?
+    sketch_event(mut f, .Up { button: .Left }, 260.0, 72.0)?
+    sketch_event(mut f, .KeyUp { key: .Space }, 0.0, 0.0)?
+    assert f.s.camera != before && f.s.gesture.points.len() == 1 && f.s.gesture.points[0] == anchor
+    sketch_event(mut f, .Key { key: .Escape, repeat: false }, 0.0, 0.0)?
+    assert !f.s.gesture.active && drawn(mut f.s).is_empty()
+    sketch_click(mut f, 200.0, 70.0)?
+    drawing_mode(mut f.s, .Road)
+    assert !f.s.gesture.active && drawn(mut f.s).is_empty()
+    sketch_click(mut f, 128.0, 64.0)?
+    sketch_click(mut f, 288.0, 48.0)?
+    put(mut f.c.cache.rows, "scene:m", structure.Scene { map: "map:m" })
+    sketch_event(mut f, .Key { key: .Enter, repeat: false }, 0.0, 0.0)?
+    assert !f.s.gesture.active && drawn(mut f.s).is_empty() && f.s.status.contains("changed")
+}
+
+test "small hand motion is a click and dragging is still a single freehand stroke" {
+    let f = sketch_fixture(.Road)?
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, 132.0, 64.0)?
+    sketch_event(mut f, .Move, 134.0, 66.0)?
+    sketch_event(mut f, .Up { button: .Left }, 134.0, 66.0)?
+    assert f.s.gesture.points.len() == 1 && drawn(mut f.s).is_empty()
+    sketch_event(mut f, .Key { key: .Delete, repeat: false }, 0.0, 0.0)?
+    assert !f.s.gesture.active
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, 132.0, 64.0)?
+    sketch_event(mut f, .Move, 260.0, 86.0)?
+    sketch_event(mut f, .Up { button: .Left }, 352.0, 126.0)?
+    assert !f.s.gesture.active && drawn(mut f.s).len() == 3
+}
+
+test "zoom controls and a loose Space press keep fixed corners and drop only the floating point" {
+    let f = sketch_fixture(.Area)?
+    sketch_click(mut f, 132.0, 70.0)?
+    sketch_click(mut f, 264.0, 70.0)?
+    let fixed = f.s.gesture.points.clone()
+    sketch_event(mut f, .Move, 252.0, 144.0)?
+    assert (author_path(f.s) ?? []).len() == 3
+    sketch_event(mut f, .Key { key: .Space, repeat: false }, 0.0, 0.0)?
+    sketch_event(mut f, .Move, 220.0, 124.0)?
+    sketch_event(mut f, .KeyUp { key: .Space }, 0.0, 0.0)?
+    assert f.s.gesture.points == fixed && author_path(f.s).is_none()
+    sketch_event(mut f, .Key { key: .Char { ch: '+' }, repeat: false }, 0.0, 0.0)?
+    assert f.s.camera.zoom == 2.0 && f.s.gesture.points == fixed
+    sketch_event(mut f, .Key { key: .Home, repeat: false }, 0.0, 0.0)?
+    assert f.s.camera.zoom == 1.0 && f.s.gesture.points == fixed
+    let _ = update(mut f.s, mut f.c, f.ctx, .Zoom(true))?
+    assert f.s.camera.zoom == 2.0 && f.s.gesture.points == fixed
+    let _ = update(mut f.s, mut f.c, f.ctx, .Fit)?
+    assert f.s.camera.zoom == 1.0 && f.s.gesture.points == fixed
+    sketch_click(mut f, 264.0, 140.0)?
+    sketch_event(mut f, .Key { key: .Enter, repeat: false }, 0.0, 0.0)?
+    assert drawn(mut f.s).len() == 3 && !f.s.gesture.active
+}
+
+test "a rejected outline keeps every fixed point for correction and ignores a moving cursor on Enter" {
+    let f = sketch_fixture(.Area)?
+    sketch_click(mut f, 112.0, 52.0)?
+    sketch_click(mut f, 244.0, 52.0)?
+    sketch_click(mut f, 355.0, 52.0)?
+    let original = f.s.gesture.points.clone()
+    sketch_event(mut f, .Move, 220.0, 168.0)?
+    assert (author_path(f.s) ?? []).len() == 4
+    sketch_event(mut f, .Key { key: .Enter, repeat: false }, 0.0, 0.0)?
+    assert (author_path(f.s) ?? []) == original
+    outline_feedback(mut f.s, true)
+    assert drawn(mut f.s).is_empty() && f.s.gesture.active && f.s.gesture.points == original
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, 244.0, 52.0)?
+    sketch_event(mut f, .Move, 244.0, 136.0)?
+    sketch_event(mut f, .Up { button: .Left }, 244.0, 136.0)?
+    outline_feedback(mut f.s, false)
+    sketch_click(mut f, 112.0, 52.0)?
+    let repaired = drawn(mut f.s)
+    assert repaired.len() == 3 && repaired[0] == original[0] && repaired[1] != original[1] && repaired[2] == original[2]
+    assert !f.s.gesture.active && drawn(mut f.s).is_empty()
+}

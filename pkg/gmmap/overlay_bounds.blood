@@ -11,10 +11,12 @@ priv const ZOOM_PAD: f32 = 4.0
 priv const ZOOM_GAP: f32 = 4.0
 priv const INSET: f32 = 16.0
 
+priv fn fixed_tools(s: State) -> u64 { if picture_tools(s) { 2 } else { 3 } }
+
 priv fn tool_rect(s: State) -> ui.Rect {
     let scale = s.theme.scale
     let inset = INSET * scale
-    let count = (on_bar(s) + 3).to_f32()
+    let count = (on_bar(s) + fixed_tools(s)).to_f32()
     let span = (2.0 * PAD + count * (tool_side(s) + GAP) - GAP) * scale
     let side = (2.0 * PAD + tool_side(s)) * scale
     if s.vertical { return ui.Rect.new(inset, s.height - inset - span, side, span) }
@@ -84,7 +86,7 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let private = s.access == .Ready && !c.isolated && !c.shielded
     if private {
         if has_inspector(s) { return ui.Rect.zero() }
-        let idle = !s.gesture.keyboard && !has_author_preview(s) && s.status.is_empty()
+        let idle = !s.gesture.keyboard && (s.tool == .Author || !has_author_preview(s)) && s.status.is_empty()
         if idle && client.ready(c) && !waiting_for_map(s) && !contextual(s, c) { return ui.Rect.zero() }
     }
     let scale = s.theme.scale
