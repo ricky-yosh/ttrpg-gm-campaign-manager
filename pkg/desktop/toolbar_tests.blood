@@ -21,7 +21,7 @@ test "Present starts once from both compact and wide headers without changing ed
     }
 }
 
-test "an active Show Window has one global End Show control and a session bar window action" {
+test "an active Show Window stays in More beside one global End Show control" {
     let s = chrome_fixture(1180.0, 760.0, 1.0)?
     s.table.current = presenter.Status {
         generation: "show-one", mode: "running", frame: 1, live: "digest", pending: false,
@@ -33,13 +33,25 @@ test "an active Show Window has one global End Show control and a session bar wi
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     let root = ui.key("root")
     let endShow = root.child("toolbar").child("end-show")
-    let showWindow = root.child("player").child("show-window")
+    let more = root.child("player").child("more").child("action")
     let .Some(endBounds) = scene.rect_of(endShow) else { fail mismatch() }
-    let .Some(windowBounds) = scene.rect_of(showWindow) else { fail mismatch() }
-    assert scene.control(endShow).is_some() && scene.control(showWindow).is_some()
-    assert endBounds.right() <= s.width && windowBounds.right() <= s.width
+    assert scene.control(endShow).is_some() && scene.control(more).is_some()
+    assert endBounds.right() <= s.width
+    assert scene.control(root.child("player").child("show-window")).is_none()
     assert scene.rect_of(root.child("player").child("stop")).is_none()
     assert scene.a11y.speak(endShow).contains("End Show")
+    scene.input_with(mut s, .Activate(more), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let entries = presentation_more_entries(s)
+    let showIndex: u64 = 0
+    for i in 0..entries.len() {
+        if entries[i] is ui.kit.MenuEntry.Action { id: "show-window", .. } { showIndex = i }
+    }
+    let showWindow = root.child("presentation-more-overlay").child("presentation-more-menu")
+        .child("frame").child("middle").child("panel").index(showIndex).child("box").child("item")
+    assert scene.control(showWindow).is_some() && scene.a11y.speak(showWindow).contains("Show Window")
+    let .Some(windowBounds) = scene.rect_of(showWindow) else { fail mismatch() }
+    assert windowBounds.right() <= s.width
     scene.input_with(mut s, .Activate(showWindow), command_view, command_input)
     assert s.press is .Some(request) && request.action is .ShowView
     scene.input_with(mut s, .Activate(endShow), command_view, command_input)

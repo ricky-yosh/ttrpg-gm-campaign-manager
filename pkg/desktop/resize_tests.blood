@@ -88,6 +88,7 @@ test "compact windows keep confirmed presentation actions and Clear Display in M
     for (width, height, scale) in [(160.0f32,36.0f32,1.0f32),(348.0,340.0,1.0),(348.0,340.0,2.0),(1440.0,700.0,1.0)] {
         for paused in [false,true] {
             let s = chrome_fixture(width, height, scale)?
+            s.safe = true
             s.ctrl.trusted = true
             s.table.current = frame_test()
             if paused {
@@ -104,21 +105,26 @@ test "compact windows keep confirmed presentation actions and Clear Display in M
             let right: f32 = 0.0
             let pauseName = if paused { "Resume" } else { "Pause" }
             let blackoutName = if s.table.current.blackout { "Restore" } else { "Blackout" }
-            for (key,name) in [("pause",pauseName),("blank",blackoutName),("stop","End Show"),("more","More presentation actions")] {
-                let id = if key == "more" || width < 1040.0 { bar.child(key).child("action") } else { bar.child(key) }
+            for (key,name) in [("pause",pauseName),("blank",blackoutName),("more","More presentation actions")] {
+                let id = if key == "more" || width < 400.0 || height < 240.0 {
+                    bar.child(key).child("action")
+                } else { bar.child(key) }
                 let rect = scene.rect_of(id) ?? fail mismatch()
                 assert scene.control(id).is_some() && scene.a11y.speak(id).contains(name)
                 assert rect.x >= right && rect.right() <= width && rect.y >= 0.0 && rect.bottom() <= height
                 assert rect.w >= 32.0 && rect.h >= 32.0
-                if key == "stop" {
-                    let stop = shown_style(scene, id)?
-                    assert stop.border == gmstyle.appearance(layout_theme(s), .Danger).border && stop.border_w > 0.0
-                }
                 right = rect.right()
             }
+            let stop = if width < 400.0 || height < 240.0 {
+                bar.child("stop").child("action")
+            } else { root.child("toolbar").child("end-show") }
+            assert scene.control(stop).is_some() && scene.a11y.speak(stop).contains("End Show")
+            let stopStyle = shown_style(scene, stop)?
+            assert stopStyle.border == gmstyle.appearance(layout_theme(s), .Danger).border && stopStyle.border_w > 0.0
         }
     }
     let s = chrome_fixture(348.0,340.0,1.0)?
+    s.safe = true
     s.ctrl.trusted = true
     s.table.current = frame_test()
     resize(mut s)
@@ -131,6 +137,7 @@ test "compact windows keep confirmed presentation actions and Clear Display in M
     scene.input_with(mut s, .Focus(more), command_view, command_input)
     scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
     assert s.presentationMore.open
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
     assert s.press.is_none()
     let entries = presentation_more_entries(s)
@@ -147,6 +154,7 @@ test "compact windows keep confirmed presentation actions and Clear Display in M
 
 test "Clear Display stays directly available while the presenter has a pending publication" {
     let s = chrome_fixture(1440.0,700.0,1.0)?
+    s.safe = true
     s.ctrl.trusted = true
     s.table.current = frame_test()
     s.table.current.pending = true

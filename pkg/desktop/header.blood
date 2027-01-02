@@ -44,7 +44,9 @@ priv fn header_height(t: gmstyle.Theme) -> f32 {
     pad.top + chrome_bar(t) + pad.bottom
 }
 
-priv fn session_height(t: gmstyle.Theme) -> f32 { std.num.max(36.0, chrome_bar(t)) }
+priv fn session_height(t: gmstyle.Theme) -> f32 {
+    std.num.max(28.0 * t.scale + 2.0, std.num.max(36.0, chrome_bar(t)))
+}
 
 priv fn session_bar(s: State) -> bool {
     s.table.current.mode != "stopped" || s.ctrl.method == "presenter.start" || stopping(s)
@@ -250,6 +252,5 @@ priv fn status_box(s: State, t: gmstyle.Theme) -> ui.Box {
 priv fn preview_trigger(s: State, key: str) -> ui.Id {
     let root = ui.key("root")
     if !session_bar(s) { return root.child("toolbar").child("access").child(key).child("action") }
-    let button = root.child("player").child(key)
-    if s.width < 760.0 || layout_theme(s).scale > 1.15 { button.child("action") } else { button }
+    root.child("player").child("more").child("action")
 }
