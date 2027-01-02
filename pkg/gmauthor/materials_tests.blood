@@ -39,12 +39,26 @@ test "terrain tiles select a material without queuing a change or exposing gener
         let id = panel.child("material-row-${i / 4}").child("material-${materials[i]}").child("choice")
         let tile = panel.child("material-row-${i / 4}").child("material-${materials[i]}")
         let .Some(bounds) = scene.rect_of(id) else { fail road_invalid() }
-        let tile_size = 40.0 + 2.0 * gmstyle.space(.Related)
-        assert bounds.w == tile_size && bounds.h == tile_size
-        assert scene.rect_of(tile.child("thumbnail")).is_some()
+        assert bounds.h == 56.0
+        assert scene.rect_of(tile.child("art").child("thumbnail")).is_some()
         assert scene.a11y.speak(id).contains("Material: ${materials[i]}")
         if materials[i] == "sand" { road_controls_tap(mut scene, mut app, id)? }
     }
+    let grass = panel.child("material-row-0").child("material-grass")
+    let earth = panel.child("material-row-0").child("material-earth")
+    let stone = panel.child("material-row-0").child("material-stone")
+    let first = scene.rect_of(grass.child("choice")) ?? fail road_invalid()
+    let second = scene.rect_of(earth.child("choice")) ?? fail road_invalid()
+    let fourth = scene.rect_of(stone.child("choice")) ?? fail road_invalid()
+    let image = scene.rect_of(grass.child("art").child("thumbnail")) ?? fail road_invalid()
+    assert first.w == second.w && first.w == fourth.w
+    assert second.x > first.x && fourth.x > second.x
+    assert first.x + first.w / 2.0 == image.x + image.w / 2.0
+    assert first.y + first.h / 2.0 == image.y + image.h / 2.0
+    let row = scene.rect_of(panel.child("material-row-0")) ?? fail road_invalid()
+    assert fourth.right() >= row.right() - gmstyle.space(.Tight)
+    let last = scene.rect_of(panel.child("material-row-4").child("material-ice").child("choice")) ?? fail road_invalid()
+    assert last.w == first.w && last.x > first.x
     assert text(app.state.draft, "Material") == "sand" && !dirty(app.state)
     road_controls_frame(mut scene, app, mut host)
     let sand = panel.child("material-row-0").child("material-sand").child("choice")

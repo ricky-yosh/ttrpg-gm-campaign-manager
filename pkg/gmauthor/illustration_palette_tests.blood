@@ -194,3 +194,23 @@ test "selecting or deleting a placed picture cannot arm an implicit copy" {
     assert release_stroke(mut app, c, context(), [empty])? is .None
     assert placed(app, c)?.is_empty() && app.draft.steps.len() == 1 && app.pending.is_none()
 }
+
+test "hovering a placed picture locates that copy on the map without moving the selection" {
+    let c = town()?
+    let s = open()
+    let source = structure.Scene { map: "map:m" }
+    for (id, x) in [("a", 24u64), ("b", 64u64)] {
+        source.stamps.insert(id.clone(), structure.Stamp { id: id.clone(), sprite: 17, x, y: 32, size: 16, turns: 0 })
+    }
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: std.json.encode(source) })
+    let _ = update(mut s, mut c, context(), .SelectStamp("a"))?
+    let body = content(s, ui.key("panel"))
+    assert map_selection(s, c, body)[0].x == 24
+    let tile = body.child("tools").child("placed").child("stamp-b").child("pick")
+    assert object_focus(mut s, tile)
+    let marks = map_selection(s, c, body)
+    assert marks.len() == 1 && marks[0].x == 64 && marks[0].width == 16
+    assert s.selectedStamp == "a" && !dirty(s)
+    assert object_focus(mut s, ui.Id.none())
+    assert map_selection(s, c, body)[0].x == 24 && !placing(s)
+}

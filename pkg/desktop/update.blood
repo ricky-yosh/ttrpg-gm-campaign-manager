@@ -20,7 +20,7 @@ priv fn update_drag_preview(mut s: State) {
         gmmap.transient_overlay(mut s.board, .None)
         gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
         gmmap.snap_selection(mut s.board, [])
-        gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
+        gmmap.scenery_selection(mut s.board, gmauthor.map_selection(s.author, s.c, plans_content(s)))
         s.dragPreviewSerial = gmmap.transient_serial(s.board)
         return
     }
