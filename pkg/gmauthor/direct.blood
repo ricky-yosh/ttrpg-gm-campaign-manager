@@ -40,13 +40,18 @@ priv fn finish_drawing(mut s: State, c: client.State, ctx: gmview.Context, point
         }
     } else { queue(mut candidate)? }
     let proposal = queued_proposal(candidate)
-    let _ = structure.draft_scene(proposal, c.cache.rows)?
+    let result = structure.draft_scene(proposal, c.cache.rows)?
     let request = structure.Draw {
         campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(), proposal,
     }
     let effect = call(mut candidate, "map.draw", request, ctx.key, .None)?
     next_shape(mut candidate.draft, s.sceneVersion)
-    s.pending = move candidate.pending
+    let .Some(pending) = candidate.pending.take() else { fail invalid() }
+    if candidate.draft.tool == "Illustration" {
+        let stamp = result.stamps.get_view(candidate.selectedStamp) ?? fail invalid()
+        pending.placement = .Some(PlacedSize { sprite: stamp.sprite, size: stamp.size })
+    }
+    s.pending = .Some(move pending)
     s.draft = move candidate.draft
     s.selectedStamp = ""
     s.notice = "Saving privately…"

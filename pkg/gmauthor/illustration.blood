@@ -248,7 +248,7 @@ priv fn place_art(mut s: State, c: client.State, first: maps.Point, last: maps.P
     }
     let .Some(row) = s.current else { fail stale() }
     let map = decode<maps.MapRecord>(row.body)?
-    let geometry = placement_geometry(map, first, last)
+    let geometry = placement_geometry(s, map, first, last)
     if !geometry.valid {
         s.notice = "Illustration footprint must fit inside the map."
         return

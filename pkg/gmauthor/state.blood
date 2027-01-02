@@ -5,7 +5,14 @@ priv struct Step {
     actions: Vec<Map<str, std.json.Value>> = [],
 }
 
+@derive(Copy)
+priv struct PlacedSize {
+    sprite: u64,
+    size: u64,
+}
+
 priv struct Draft {
+    lastPlacement: Option<PlacedSize> = .None,
     fields: Map<str, ui.TextField> = Map.new(),
     changed: bool = false,
     editingExisting: bool = false,
@@ -30,6 +37,7 @@ priv struct Pending {
     key: str = "",
     searchNumber: u64,
     selected: Option<structure.Offer> = .None,
+    placement: Option<PlacedSize> = .None,
 }
 
 priv struct Review {

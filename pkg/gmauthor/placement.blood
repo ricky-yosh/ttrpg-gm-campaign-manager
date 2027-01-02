@@ -15,8 +15,11 @@ pub fn placing(s: State) -> bool {
     s.draft.tool == "Illustration" && s.selectedStamp.is_empty() && s.pending.is_none()
 }
 
-pub fn placement_geometry(map: maps.MapRecord, first: maps.Point, last: maps.Point) -> PlacementGeometry {
-    let size = if first == last { DEFAULT_ILLUSTRATION_SIZE }
+priv fn placement_geometry(s: State, map: maps.MapRecord, first: maps.Point, last: maps.Point) -> PlacementGeometry {
+    let size = if first == last {
+        if s.draft.lastPlacement is .Some(lastStamp) && lastStamp.sprite == s.selectedSprite { lastStamp.size }
+        else { DEFAULT_ILLUSTRATION_SIZE }
+    }
         else { std.num.max(MIN_ILLUSTRATION_SIZE, std.num.max(distance(first.x, last.x), distance(first.y, last.y))) }
     let x = if first == last {
         if first.x >= size / 2 { first.x - size / 2 } else { 0 }
@@ -69,7 +72,7 @@ pub fn placement_hover(s: State, c: client.State, cursor: Option<maps.Point>) ->
             textureRaw: 0u32, feedback: .Existing,
         })
     }
-    let geometry = placement_geometry(map, point, point)
+    let geometry = placement_geometry(s, map, point, point)
     if !geometry.valid {
         return .Some(gmview.PlacementPreview {
             x: geometry.x, y: geometry.y, size: geometry.size, sprite: s.selectedSprite,
