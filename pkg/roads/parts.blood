@@ -1,6 +1,21 @@
 namespace roads;
 
+priv fn brush_part(move part: Part, kit: str, renderDirt: bool) -> Part {
+    if renderDirt && kit == "dirt" && (part.kind == "paving" || part.kind == "left" || part.kind == "right") {
+        part.kind = "dirt-${part.kind}-${if part.vertical { "v" } else { "h" }}"
+    }
+    part
+}
+
 pub fn public_parts(network: Network, publicDoors: Map<str, Point>) -> Vec<Part> fails { contract.Problem } {
+    public_parts_for(network, publicDoors, false)?
+}
+
+pub fn public_render_parts(network: Network, publicDoors: Map<str, Point>) -> Vec<Part> fails { contract.Problem } {
+    public_parts_for(network, publicDoors, true)?
+}
+
+priv fn public_parts_for(network: Network, publicDoors: Map<str, Point>, renderDirt: bool) -> Vec<Part> fails { contract.Problem } {
     let visible = Network {}
     for id in network.nodes.keys_view() {
         let .Some(n) = network.nodes.get_view(id) else { fail invalid() }
@@ -53,10 +68,18 @@ pub fn public_parts(network: Network, publicDoors: Map<str, Point>) -> Vec<Part>
         visible.brushes.insert(source[3].clone(), brush.to_owned())
         visible.fixed.insert(id.clone(), f.to_owned())
     }
-    parts(refit(visible, MAX_AXIS, MAX_AXIS, publicDoors)?)?
+    road_parts(refit(visible, MAX_AXIS, MAX_AXIS, publicDoors)?, renderDirt)?
 }
 
 pub fn parts(network: Network) -> Vec<Part> fails { contract.Problem } {
+    road_parts(network, false)?
+}
+
+pub fn render_parts(network: Network) -> Vec<Part> fails { contract.Problem } {
+    road_parts(network, true)?
+}
+
+priv fn road_parts(network: Network, renderDirt: bool) -> Vec<Part> fails { contract.Problem } {
     let ordered: Vec<str> = []
     for id in network.runs.keys_view() { ordered.push(id.clone()) }
     ordered.sort_by { a, b =>
@@ -70,8 +93,11 @@ pub fn parts(network: Network) -> Vec<Part> fails { contract.Problem } {
     for id in ordered {
         let .Some(run) = network.runs.get_view(id) else { fail invalid() }
         for leg in run.legs {
+            let .Some(brush) = network.brushes.get_view(leg.brush) else { fail invalid() }
             for p in leg.pieces {
-                for rect in footprint(p, mut remaining)? { out.push(rect.clone()) }
+                for rect in footprint(p, mut remaining)? {
+                    out.push(brush_part(rect.clone(), brush.kit, renderDirt))
+                }
             }
         }
     }
@@ -80,7 +106,12 @@ pub fn parts(network: Network) -> Vec<Part> fails { contract.Problem } {
     fixed.sort()
     for id in fixed {
         let .Some(f) = network.fixed.get_view(id) else { fail invalid() }
-        for rect in footprint(f.piece, mut remaining)? { out.push(rect.clone()) }
+        let source = f.piece.id.split("/")
+        if source.len() != 8 { fail invalid() }
+        let .Some(brush) = network.brushes.get_view(source[3]) else { fail invalid() }
+        for rect in footprint(f.piece, mut remaining)? {
+            out.push(brush_part(rect.clone(), brush.kit, renderDirt))
+        }
     }
     let details: Vec<str> = []
     for id in network.details.keys_view() { details.push(id.clone()) }

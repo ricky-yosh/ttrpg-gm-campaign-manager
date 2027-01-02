@@ -1,0 +1,50 @@
+namespace artwork;
+
+priv fn dirt_shade(channel: u8, percent: u64) -> u8 {
+    std.num.min(255, channel.to_u64() * percent / 100).to_u8()
+}
+
+priv fn dirt_hash(x: u64, y: u64, seed: u64) -> u64 {
+    std.hash.mix64(x * 73856093 + y * 19349663 + seed)
+}
+
+priv fn dirt_color(color: [u8], percent: u64) -> Linear {
+    rgba(dirt_shade(color[0], percent), dirt_shade(color[1], percent), dirt_shade(color[2], percent), 255)
+}
+
+priv fn dirt_distance(a: u64, b: u64) -> u64 {
+    if a < b { b - a } else { a - b }
+}
+
+priv fn dirt_surface(p: structure.Part, color: [u8], x: u64, y: u64) -> Linear {
+    let vertical = p.kind.ends_with("-v")
+    let lateral = if vertical { x - p.x } else { y - p.y }
+    let span = if vertical { p.width } else { p.height }
+    let hash = dirt_hash(x, y, 0x6a09e667)
+    let cellX = if vertical { x / 3 } else { x / 8 }
+    let cellY = if vertical { y / 8 } else { y / 3 }
+    let coarse = dirt_hash(cellX, cellY, 0xbb67ae85)
+    let edge = lateral == 0 || lateral + 1 == span
+    if edge && hash % 7 == 0 { return rgba(0, 0, 0, 0) }
+    let shade = if coarse % 5 == 0 { 94u64 } else if coarse % 7 == 0 { 106u64 } else { 100u64 }
+    let shade = if hash % 29 == 0 { std.num.max(78, shade - 14) }
+        else if hash % 31 == 0 { std.num.min(122, shade + 14) } else { shade }
+    let firstWheel = span / 3
+    let secondWheel = span * 2 / 3
+    let firstWear = dirt_distance(lateral, firstWheel) <= 1
+    let secondWear = dirt_distance(lateral, secondWheel) <= 1
+    let worn = span >= 8 && (firstWear || secondWear) && hash % 4 != 0
+    dirt_color(color, if worn { std.num.min(shade, 88) } else { shade })
+}
+
+priv fn dirt_margin(p: structure.Part, color: [u8], x: u64, y: u64) -> Linear {
+    let hash = dirt_hash(x, y, if p.kind.starts_with("dirt-left") { 0x3c6ef372 } else { 0xa54ff53a })
+    if hash % 6 == 0 { return rgba(0, 0, 0, 0) }
+    let shade = if hash % 5 == 0 { 112u64 } else if hash % 4 == 0 { 84u64 } else { 100u64 }
+    dirt_color(color, shade)
+}
+
+priv fn dirt_pixel(p: structure.Part, color: [u8], x: u64, y: u64) -> Linear {
+    if p.kind.starts_with("dirt-paving-") { return dirt_surface(p, color, x, y) }
+    dirt_margin(p, color, x, y)
+}

@@ -50,3 +50,35 @@ test "a late branch on the reviewed road invalidates Apply even if both endpoint
     assert roads.passage(scene.roads, "inn", "shop", "foot")
     assert scene.groups.get("first")?.halls.get("entry")? == "location:hall"
 }
+
+test "private and public road projections retain dirt material only for the dirt brush" {
+    let cache = town()
+    let scene = scene_for(cache, "map:m")?
+    scene.roads = roads.Network {}
+    let doors: Map<str, roads.Point> = Map.new()
+    for op in [
+        roads.Op { kind: "brush", id: "dirt", recipe: .Some(roads.Brush {
+            kit: "dirt", width: 16, stones: ["c69e67", "d1ae77"], curb: "88613e",
+        }) },
+        roads.Op { kind: "brush", id: "stone", recipe: .Some(roads.Brush { kit: "stone", width: 4 }) },
+        roads.Op { kind: "node", id: "dirtA", node: .Some(roads.Node { site: roads.Point { x: 12, y: 20 }, visible: true }) },
+        roads.Op { kind: "node", id: "dirtB", node: .Some(roads.Node { site: roads.Point { x: 92, y: 30 }, visible: true }) },
+        roads.Op { kind: "node", id: "stoneA", node: .Some(roads.Node { site: roads.Point { x: 12, y: 52 }, visible: true }) },
+        roads.Op { kind: "node", id: "stoneB", node: .Some(roads.Node { site: roads.Point { x: 92, y: 52 }, visible: true }) },
+        roads.Op { kind: "draw", id: "dirtRun", brush: "dirt", line: ["dirtA", "dirtB"], visible: true },
+        roads.Op { kind: "draw", id: "stoneRun", brush: "stone", line: ["stoneA", "stoneB"], visible: true },
+    ] {
+        scene.roads = roads.edit(scene.roads, op, 160, 90, doors)?
+    }
+    cache.insert("scene:m", contract.Row { id: "scene:m", version: "3", body: std.json.encode(scene) })
+    let private = gm_parts(cache, "map:m")?
+    assert private.any { part => part.kind.starts_with("dirt-paving-") }
+    assert private.any { part => part.kind == "paving" && part.color == "907f71" }
+    assert private.any { part => part.kind.starts_with("dirt-left-") }
+    assert private.any { part => part.kind.starts_with("dirt-right-") }
+    let public = public_parts(cache, "map:m")?.parts
+    assert public.any { part => part.kind.starts_with("dirt-paving-") }
+    assert public.any { part => part.kind == "paving" && part.color == "907f71" }
+    assert public.any { part => part.kind.starts_with("dirt-left-") }
+    assert public.any { part => part.kind.starts_with("dirt-right-") }
+}
