@@ -1,0 +1,127 @@
+namespace artwork;
+
+priv fn detail_scene(width: u64, height: u64) -> Plane {
+    Plane { width, height, rgb: Vec.filled(width * height * 3, 0x24) }
+}
+
+priv fn detail_map(width: u64, height: u64) -> maps.MapRecord {
+    maps.MapRecord { name: "Detail", width, height, fogWidth: width, fogHeight: height }
+}
+
+test "zoom detail preserves 64px sprite detail and transparent edges at four times output" {
+    let map = detail_map(32, 24)
+    let part = structure.Part { kind: "illustration", x: 4, y: 3, width: 16, height: 16, color: "ffffff", sprite: 1 }
+    let normal = detail_scene(32, 24)
+    draw_parts(mut normal, map, [part.clone()], mut SpriteCache {})?
+    let zoomed = detail_scene(32, 24)
+    draw_parts_zoom(mut zoomed, map, [part], 4)?
+    assert zoomed.width == normal.width * 4 && zoomed.height == normal.height * 4
+    let differences: u64 = 0
+    for y in 12..76 {
+        for x in 16..80 {
+            let coarse = 3 * ((y / 4) * normal.width + x / 4)
+            let fine = 3 * (y * zoomed.width + x)
+            if normal.rgb[coarse] != zoomed.rgb[fine] || normal.rgb[coarse + 1] != zoomed.rgb[fine + 1] ||
+                normal.rgb[coarse + 2] != zoomed.rgb[fine + 2] { differences += 1 }
+        }
+    }
+    assert differences > 0
+    let transparent = 3 * ((3 * 4) * zoomed.width + 4 * 4)
+    assert zoomed.rgb[transparent] == 0x24 && zoomed.rgb[transparent + 1] == 0x24 && zoomed.rgb[transparent + 2] == 0x24
+}
+
+test "zoom detail retains sprite ordering and quarter turns" {
+    let map = detail_map(32, 24)
+    let first = structure.Part { kind: "roof", x: 4, y: 3, width: 16, height: 12, color: "704c3e", sprite: 20 }
+    let second = structure.Part { kind: "illustration", x: 8, y: 5, width: 16, height: 16, color: "ffffff", sprite: 1, turns: 1 }
+    let forward = detail_scene(32, 24)
+    let reverse = detail_scene(32, 24)
+    draw_parts_zoom(mut forward, map, [first.clone(), second.clone()], 4)?
+    draw_parts_zoom(mut reverse, map, [second, first], 4)?
+    assert forward.rgb != reverse.rgb
+}
+
+test "zoom detail renders matching pixels on either side of a region seam" {
+    let map = detail_map(24, 16)
+    let parts = [
+        structure.Part { kind: "sun", x: 0, y: 0, width: 0, height: 0, color: "000000",
+            sun: structure.Sun { direction: 230, altitude: 35, ambient: 78, warmth: 13, softness: 75 } },
+        structure.Part { kind: "tree", x: 5, y: 2, width: 14, height: 12, color: "ffffff", sprite: 3, turns: 2 },
+        structure.Part { kind: "roof", x: 0, y: 1, width: 20, height: 14, color: "704c3e", sprite: 20 },
+        structure.Part { kind: "light", x: 7, y: 3, width: 9, height: 8, color: "ffc070", points: [roads.Point { x: 11, y: 7 }], channel: 7, intensity: 60 },
+    ]
+    let full = detail_scene(24, 16)
+    draw_parts_zoom(mut full, map, parts.to_vec(), 4)?
+    let left = Plane { width: 10, height: 16, rgb: Vec.filled(10 * 16 * 3, 0x24), left: 0 }
+    let right = Plane { width: 14, height: 16, rgb: Vec.filled(14 * 16 * 3, 0x24), left: 10 }
+    draw_parts_zoom(mut left, map, parts.to_vec(), 4)?
+    draw_parts_zoom(mut right, map, parts.to_vec(), 4)?
+    for y in 0..full.height {
+        for x in 0..10 * 4 {
+            let fullAt = 3 * (y * full.width + x)
+            let clipAt = 3 * (y * left.width + x)
+            assert full.rgb[fullAt] == left.rgb[clipAt] && full.rgb[fullAt + 1] == left.rgb[clipAt + 1] &&
+                full.rgb[fullAt + 2] == left.rgb[clipAt + 2]
+        }
+        for x in 0..14 * 4 {
+            let fullAt = 3 * (y * full.width + (x + 10 * 4))
+            let clipAt = 3 * (y * right.width + x)
+            assert full.rgb[fullAt] == right.rgb[clipAt] && full.rgb[fullAt + 1] == right.rgb[clipAt + 1] &&
+                full.rgb[fullAt + 2] == right.rgb[clipAt + 2]
+        }
+    }
+}
+
+test "zoom detail falls back when art layers could change composition order" {
+    let rows: Map<str, contract.Row> = Map.new()
+    let map = detail_map(16, 16)
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: std.json.encode(map) })
+    let stack = maps.Tree {
+        root: maps.Stack { map: "map:m", children: [] },
+        layers: Map.new(),
+        placements: Map.new(),
+    }
+    stack.layers.insert("layer:m", maps.Layer { map: "map:m", name: "Overlay", kind: "artwork" })
+    let image = Raster { width: 16, height: 16, rgb: Vec.filled(16 * 16 * 3, 0x24) }
+    let part = structure.Part { kind: "tree", x: 3, y: 3, width: 8, height: 8, color: "ffffff", sprite: 1 }
+    let used = private_region_zoom(rows, stack, 0, 0, mut image, Map.new(), [], [part], 4)?
+    assert !used && image.width == 16 && image.height == 16 && image.rgb.len() == 16 * 16 * 3
+}
+
+test "zoom detail renders a bounded high resolution region for a 1024 by 768 map" {
+    let rows: Map<str, contract.Row> = Map.new()
+    let map = detail_map(1024, 768)
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: std.json.encode(map) })
+    let stack = maps.Tree { root: maps.Stack { map: "map:m", children: [] } }
+    let image = Raster { width: 128, height: 128, rgb: Vec.filled(128 * 128 * 3, 0xe0) }
+    let part = structure.Part { kind: "roof", x: 120, y: 120, width: 8, height: 8, color: "ffffff", sprite: 17 }
+    let used = private_region_zoom(rows, stack, 0, 0, mut image, Map.new(), [], [part], 4)?
+    assert used && image.width == 512 && image.height == 512 && image.rgb.len() == 512 * 512 * 3
+}
+
+test "zoom detail applies sunlight and local light after full resolution sprite sampling" {
+    let map = detail_map(24, 24)
+    let parts = [
+        structure.Part { kind: "sun", x: 0, y: 0, width: 0, height: 0, color: "000000",
+            sun: structure.Sun { direction: 225, altitude: 42, ambient: 55, warmth: 20, softness: 60 } },
+        structure.Part { kind: "illustration", x: 4, y: 4, width: 16, height: 16, color: "ffffff", sprite: 20 },
+        structure.Part { kind: "light", x: 8, y: 8, width: 8, height: 8, color: "ffc070", points: [roads.Point { x: 12, y: 12 }], channel: 6, intensity: 75 },
+    ]
+    let image = detail_scene(24, 24)
+    draw_parts_zoom(mut image, map, parts.to_vec(), 2)?
+    let inside = 3 * (24 * image.width + 24)
+    let outside = 3 * (4 * image.width + 4)
+    assert image.rgb[inside] != image.rgb[outside] || image.rgb[inside + 1] != image.rgb[outside + 1] ||
+        image.rgb[inside + 2] != image.rgb[outside + 2]
+}
+
+test "zoom detail falls back to the ordinary raster when the output budget is exceeded" {
+    let rows: Map<str, contract.Row> = Map.new()
+    let map = detail_map(1024, 1024)
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: std.json.encode(map) })
+    let stack = maps.Tree { root: maps.Stack { map: "map:m", children: [] } }
+    let image = Raster { width: 512, height: 512, rgb: Vec.filled(512 * 512 * 3, 0xe0) }
+    let part = structure.Part { kind: "tree", x: 4, y: 4, width: 8, height: 8, color: "ffffff", sprite: 1 }
+    let used = private_region_zoom(rows, stack, 0, 0, mut image, Map.new(), [], [part], 4)?
+    assert !used && image.width == 512 && image.height == 512 && image.rgb.len() == 512 * 512 * 3
+}

@@ -1,0 +1,209 @@
+namespace artwork;
+
+priv const DETAIL_PIXEL_LIMIT: u64 = 1048576
+priv const DETAIL_WORK_LIMIT: u64 = 33554432
+
+priv fn detail_sprite(part: structure.Part) -> bool {
+    part.kind == "illustration" || part.kind == "peak" ||
+        ((part.kind == "tree" || part.kind == "roof") && part.sprite != 0)
+}
+
+priv fn has_detail_sprite(parts: Vec<structure.Part>, left: u64, top: u64, width: u64, height: u64) -> bool {
+    let right = left + width
+    let bottom = top + height
+    for part in parts {
+        if detail_sprite(part) && part.x < right && part.width > left.saturating_sub(part.x) &&
+            part.y < bottom && part.height > top.saturating_sub(part.y) { return true }
+    }
+    false
+}
+
+priv fn detail_plane(plane: Plane, factor: u64) -> Plane {
+    let width = plane.width * factor
+    let height = plane.height * factor
+    let rgb: Vec<u16> = Vec.with_capacity(width * height * 3)
+    for y in 0..plane.height {
+        for _ in 0..factor {
+            for x in 0..plane.width {
+                let at = 3 * (y * plane.width + x)
+                for _ in 0..factor {
+                    rgb.push(plane.rgb[at])
+                    rgb.push(plane.rgb[at + 1])
+                    rgb.push(plane.rgb[at + 2])
+                }
+            }
+        }
+    }
+    Plane { width, height, rgb, left: plane.left, top: plane.top, visits: plane.visits, cached: plane.cached }
+}
+
+priv fn detail_sprite_pixel(sprite: [u8], part: structure.Part, factor: u64, x: u64, y: u64) -> Linear {
+    let px = (x.to_f64() + 0.5) / (part.width * factor).to_f64()
+    let py = (y.to_f64() + 0.5) / (part.height * factor).to_f64()
+    let (u, v) = match part.turns {
+        1 => (py, 1.0 - px)
+        2 => (1.0 - px, 1.0 - py)
+        3 => (1.0 - py, px)
+        _ => (px, py)
+    }
+    let sx = std.num.min(63, (u * 64.0).to_u64())
+    let sy = std.num.min(63, (v * 64.0).to_u64())
+    let at = 4 * (sy * 64 + sx)
+    rgba(sprite[at], sprite[at + 1], sprite[at + 2], sprite[at + 3])
+}
+
+priv fn detail_grounded_sprite(sprite: [u8], part: structure.Part, factor: u64, x: u64, y: u64) -> Linear {
+    let ink = detail_sprite_pixel(sprite, part, factor, x, y)
+    if ink.a == 65535 || y == 0 || part.height < 6 { return ink }
+    let reach = std.num.clamp(part.height / 20, 1, 4) * factor
+    let contact = detail_sprite_pixel(sprite, part, factor, x, y - 1).a
+    let cast = if y >= reach { detail_sprite_pixel(sprite, part, factor, x, y - reach).a } else { 0 }
+    if contact == 0 && cast == 0 { return ink }
+    over(ink, scale(rgba(19, 30, 33, 76), (contact + cast) / 2))
+}
+
+priv fn detail_local_light(mut plane: Plane, part: structure.Part, factor: u64) fails { contract.Problem } {
+    if part.intensity > 100 || part.channel == 0 || part.channel > 512 || part.points.is_empty() || part.color.len() != 6 {
+        fail invalid()
+    }
+    let center = part.points[0]
+    let radius = part.channel
+    let lightLeft = center.x.saturating_sub(radius)
+    let lightTop = center.y.saturating_sub(radius)
+    let mapRight = plane.left + plane.width / factor
+    let mapBottom = plane.top + plane.height / factor
+    let left = std.num.max(plane.left, lightLeft)
+    let top = std.num.max(plane.top, lightTop)
+    let right = std.num.min(mapRight, center.x + radius + 1)
+    let bottom = std.num.min(mapBottom, center.y + radius + 1)
+    if right <= left || bottom <= top { return }
+    let work = (right - left) * (bottom - top) * factor * factor
+    plane.visits += work
+    if plane.visits > DETAIL_WORK_LIMIT { fail limit() }
+    let color = std.text.from_hex(part.color) catch { std.Malformed { .. } => fail invalid() }
+    let radiusSquared = (radius * radius).to_f64()
+    for y in (top - plane.top) * factor..(bottom - plane.top) * factor {
+        let mapY = plane.top.to_f64() + (y.to_f64() + 0.5) / factor.to_f64()
+        for x in (left - plane.left) * factor..(right - plane.left) * factor {
+            let mapX = plane.left.to_f64() + (x.to_f64() + 0.5) / factor.to_f64()
+            let dx = mapX - center.x.to_f64()
+            let dy = mapY - center.y.to_f64()
+            let distanceSquared = dx * dx + dy * dy
+            if distanceSquared >= radiusSquared { continue }
+            let falloff = 1.0 - std.f64.sqrt(distanceSquared / radiusSquared)
+            let alpha = (falloff * part.intensity.to_f64() * 257.0).to_u64()
+            blend(mut plane, y * plane.width + x, scale(rgba(color[0], color[1], color[2], 255), alpha))
+        }
+    }
+}
+
+priv fn detail_lighting(mut plane: Plane, parts: Vec<structure.Part>, factor: u64) fails { contract.Problem } {
+    let sun = structure.Sun {}
+    let hasSun = false
+    for part in parts {
+        if part.kind == "sun" {
+            sun = part.sun
+            hasSun = true
+        }
+    }
+    if hasSun { illuminate(mut plane, sun)? }
+    for part in parts {
+        if part.kind == "light" && part.intensity > 0 { detail_local_light(mut plane, part, factor)? }
+    }
+}
+
+priv fn detail_clip(plane: Plane, part: structure.Part, factor: u64) -> structure.Rect {
+    let mapWidth = plane.width / factor
+    let mapHeight = plane.height / factor
+    let left = std.num.max(plane.left, part.x)
+    let top = std.num.max(plane.top, part.y)
+    let right = std.num.min(plane.left + mapWidth, part.x + part.width)
+    let bottom = std.num.min(plane.top + mapHeight, part.y + part.height)
+    structure.Rect { x: left, y: top, width: std.num.max(left, right) - left, height: std.num.max(top, bottom) - top }
+}
+
+priv fn draw_parts_zoom(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>, factor: u64)
+    fails { contract.Problem } {
+    let area: u64 = 0
+    let landWork: u64 = 0
+    let detailWork: u64 = 0
+    for part in parts {
+        if part.kind == "sun" {
+            if part.sun.direction > 359 || part.sun.altitude == 0 || part.sun.altitude > 90 || part.sun.ambient > 150 ||
+                part.sun.warmth < -100 || part.sun.warmth > 100 || part.sun.softness > 100 { fail invalid() }
+            continue
+        }
+        if part.kind == "light" {
+            if part.x >= m.width || part.y >= m.height || part.width == 0 || part.height == 0 ||
+                part.width > m.width - part.x || part.height > m.height - part.y || part.points.is_empty() ||
+                part.points[0].x < part.x || part.points[0].x >= part.x + part.width ||
+                part.points[0].y < part.y || part.points[0].y >= part.y + part.height { fail invalid() }
+            continue
+        }
+        if part.x >= m.width || part.y >= m.height || part.width > m.width - part.x || part.height > m.height - part.y ||
+            part.width == 0 || part.height == 0 || part.color.len() != 6 { fail invalid() }
+        let clip = intersection(plane, part.x, part.y, part.width, part.height)?
+        area += clip.width * clip.height
+        if area > 33554432 { fail limit() }
+        if part.kind == "landform" {
+            if part.points.len() > 64 || clip.width * clip.height * part.points.len() > 33554432 - landWork { fail limit() }
+            landWork += clip.width * clip.height * part.points.len()
+        } else {
+            detailWork += clip.width * clip.height * factor * factor
+            if detailWork > DETAIL_WORK_LIMIT { fail limit() }
+        }
+    }
+    let landSprites = SpriteCache {}
+    for part in parts {
+        if part.kind != "landform" { continue }
+        let clip = intersection(plane, part.x, part.y, part.width, part.height)?
+        if clip.width == 0 || clip.height == 0 { continue }
+        for y in clip.y..clip.y + clip.height {
+            let start = (y - plane.top) * plane.width + clip.x - plane.left
+            for col in 0..clip.width { blend(mut plane, start + col, relief_pixel(part, clip.x + col, y, mut landSprites)?) }
+        }
+    }
+    shadow_pass(mut plane, m, parts)?
+    plane = detail_plane(plane, factor)
+    let sprites = SpriteCache {}
+    for part in parts {
+        if part.kind == "landform" || part.kind == "sun" || part.kind == "light" { continue }
+        let clip = detail_clip(plane, part, factor)
+        if clip.width == 0 || clip.height == 0 { continue }
+        if detail_sprite(part) {
+            let _ = illustration(part, mut sprites)?
+        }
+        let color = std.text.from_hex(part.color) catch { std.Malformed { .. } => fail invalid() }
+        let flat = rgba(color[0], color[1], color[2], 255)
+        let work = clip.width * clip.height * factor * factor
+        plane.visits += work
+        if plane.visits > DETAIL_WORK_LIMIT { fail limit() }
+        let startY = (clip.y - plane.top) * factor
+        let startX = (clip.x - plane.left) * factor
+        for mapY in 0..clip.height {
+            for mapX in 0..clip.width {
+                let localX = clip.x + mapX - part.x
+                let localY = clip.y + mapY - part.y
+                let base = (startY + mapY * factor) * plane.width + startX + mapX * factor
+                for subY in 0..factor {
+                    for subX in 0..factor {
+                        let at = base + subY * plane.width + subX
+                        if detail_sprite(part) {
+                            let .Some(sprite) = sprites.sprites.get_view(part.sprite) else { fail invalid() }
+                            blend(mut plane, at, detail_grounded_sprite(sprite.levels[0].view_of(), part, factor,
+                                localX * factor + subX, localY * factor + subY))
+                        } else if part.kind.starts_with("dirt-") {
+                            blend(mut plane, at, dirt_pixel(part, color.view_of(), clip.x + mapX, clip.y + mapY))
+                        } else if part.kind == "tree" || part.kind == "roof" {
+                            let art = if part.kind == "tree" {
+                                tree_pixel(color.view_of(), localX, localY, part.width, part.height)
+                            } else { roof_pixel(color.view_of(), localX, localY, part.width, part.height) }
+                            if art is .Some(pixelColor) { blend(mut plane, at, rgba(pixelColor[0], pixelColor[1], pixelColor[2], 255)) }
+                        } else { blend(mut plane, at, flat) }
+                    }
+                }
+            }
+        }
+    }
+    detail_lighting(mut plane, parts, factor)?
+}
