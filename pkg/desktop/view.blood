@@ -361,11 +361,12 @@ priv fn presentation_more_entries(s: State) -> Vec<ui.kit.MenuEntry> {
     }
     entries.push(ui.kit.MenuEntry.Action { id: "clear", label: "Clear Display",
         disabled: !s.safe || !s.ctrl.trusted || !client.ready(s.c) || !settled(x) || x.frame == 0 })
-    if s.c.shielded || s.c.isolated || s.width < 400.0 || s.height < 240.0 { return entries }
+    if s.c.shielded || s.c.isolated { return entries }
     if !t.motion.tool.is_empty() {
         entries.push(ui.kit.MenuEntry.Action { id: "cancel", label: "Cancel Live" })
         return entries
     }
+    if s.width < 400.0 || s.height < 240.0 { return entries }
     if !x.blackout && !fence_waiting(s) && !t.check && t.inspect.is_none() {
         if !x.stage.is_empty() && s.tab != .Table {
             entries.push(ui.kit.MenuEntry.Action { id: "inspect-next", label: if x.stale { "Open stale private Next preview" } else { "Open private Next preview" } })
@@ -580,7 +581,7 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
     }
     if armed { label.push("  ·  ${duration(s)}") }
     let ink = gmstyle.style(mut v, theme, if x.pending { .Pending } else { .Status })
-    v.text_box("state", label, .Fill, .Fixed { pt: std.num.min(32.0, 20.0 * theme.scale) }, ink)
+    v.text_box("state", label, .Fill, .Fixed { pt: gmstyle.typeface(theme, .Status).line_height }, ink)
     if !s.ctrl.trusted || stopping(s) { return }
     if s.arrange.panel is .Navigation | .Create {
         emergency(1, s, theme, true, mut v)

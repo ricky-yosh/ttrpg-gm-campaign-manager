@@ -181,6 +181,38 @@ priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn presenter_action(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
+    if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated { return }
+    if !s.table.motion.tool.is_empty() {
+        if width >= 124.0 * t.scale {
+            gmstyle.icon_label(mut v, t, "cancel-live", "xmark", "Cancel Live", gmstyle.Control {
+                role: .Danger, disabled: fence_waiting(s), name: "Cancel Live",
+            }, .Show(Press { action: .CancelLive, seen: s.table.current.clone() }))
+        } else {
+            gmstyle.icon(mut v, t, "cancel-live", "xmark", "Cancel Live", false, t.control,
+                .Show(Press { action: .CancelLive, seen: s.table.current.clone() }))
+        }
+        return
+    }
+    if !session_bar(s) { return }
+    if s.table.current.blackout || fence_waiting(s) || s.table.check || s.table.inspect.is_some() { return }
+    let id = selected(s)
+    if !preview_ready(s, id) { return }
+    let choice = selection(s, id)
+    let preview = inspect_choice(s.table, choice.clone())
+    if width >= 330.0 * t.scale && settled(s.table.current) && s.table.current.stage.is_empty() {
+        gmstyle.icon_label(mut v, t, "preview", "eye", "Preview", gmstyle.Control {}, move preview)
+        gmstyle.icon_label(mut v, t, "prepare", "square.and.arrow.down", "Prepare", gmstyle.Control {},
+            .Show(Press { action: .Stage(id), seen: s.table.current.clone() }))
+        return
+    }
+    if width >= 132.0 * t.scale {
+        gmstyle.icon_label(mut v, t, "preview", "eye", "Preview", gmstyle.Control {}, move preview)
+    } else {
+        gmstyle.icon(mut v, t, "preview", "eye", "Preview", false, t.control, move preview)
+    }
+}
+
 priv fn present_action(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let x = s.table.current
     let compact = s.width < 760.0 || s.width < 760.0 * t.scale
@@ -235,12 +267,15 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         return
     }
     v.row("access", ui.Box { h: .Fill, gap: t.gap, align: .Center, justify: .End }) { mut row =>
+        let action_width = side - (if side >= 270.0 || side >= 225.0 * t.scale { t.control + gmstyle.space(.Related) +
+            row.measure_text("GM only", gmstyle.appearance(t, .Caption).font) } else { 0.0 })
+        if !session_bar(s) { idle_preview(s, t, mut row) }
+        presenter_action(s, t, action_width, mut row)
         if side >= 270.0 || side >= 225.0 * t.scale {
             let ink = gmstyle.appearance(t, .Caption)
             gmstyle.symbol(mut row, "lock", "lock", gmstyle.icon_size(t.control), ink.color ?? ui.Color.clear())
             row.text_box("privacy", "GM only", .Hug, .Hug, row.style(ink))
         }
-        if !session_bar(s) { idle_preview(s, t, mut row) }
     }
     present_action(s, t, mut v)
 }
@@ -252,5 +287,12 @@ priv fn status_box(s: State, t: gmstyle.Theme) -> ui.Box {
 priv fn preview_trigger(s: State, key: str) -> ui.Id {
     let root = ui.key("root")
     if !session_bar(s) { return root.child("toolbar").child("access").child(key).child("action") }
+    if key == "cancel-live" && !s.table.motion.tool.is_empty() {
+        return root.child("toolbar").child("access").child(key)
+    }
+    if key == "preview" && s.table.motion.tool.is_empty() && !s.table.current.blackout &&
+        !fence_waiting(s) && !s.table.check && s.table.inspect.is_none() && preview_ready(s, selected(s)) {
+        return root.child("toolbar").child("access").child(key)
+    }
     root.child("player").child("more").child("action")
 }

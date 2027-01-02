@@ -109,3 +109,62 @@ test "closing Player View normally leaves Present ready while a lost window expl
         assert command(s.table, observed(s.table, .Start), 160)?.method == "presenter.start"
     }
 }
+
+test "the wide presenter header offers private Preview and Prepare with reachable focus targets" {
+    let s = chrome_fixture(1600.0, 760.0, 1.0)?
+    s.ctrl.trusted = true
+    s.table.current = frame_test()
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let bar = ui.key("root").child("toolbar")
+    let preview = bar.child("access").child("preview")
+    let prepare = bar.child("access").child("prepare")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    for id in [preview, prepare] {
+        assert scene.control(id).is_some() && scene.a11y.speak(id).contains(if id == preview { "Preview" } else { "Prepare" })
+        scene.input_with(mut s, .Focus(id), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(index) = scene.slab.shown.find(id) else { fail mismatch() }
+        assert scene.slab.shown.focus_anchor.to_u64() == index && scene.slab.shown.style[index].focus_for == id
+    }
+    scene.input_with(mut s, .Activate(prepare), command_view, command_input)
+    assert s.press is .Some(intent) && intent.action is .Stage(id) && id == "session:s"
+    assert s.table.current == frame_test() && s.table.next.id.is_none()
+}
+
+test "Cancel Live remains available in compact presentation menus and the wide header" {
+    let compact = chrome_fixture(390.0, 220.0, 1.0)?
+    compact.ctrl.trusted = true
+    compact.table.motion.tool = "move"
+    assert presentation_has_action(presentation_more_entries(compact), "cancel")
+    compact.c.shielded = true
+    assert !presentation_has_action(presentation_more_entries(compact), "cancel")
+
+    let wide = chrome_fixture(1180.0, 760.0, 1.0)?
+    wide.ctrl.trusted = true
+    wide.table.current = frame_test()
+    wide.table.motion.tool = "move"
+    let scene = ui.Scene.open<Msg>(4096, wide.width, wide.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let cancel = ui.key("root").child("toolbar").child("access").child("cancel-live")
+    let _ = scene.step_with(wide, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(cancel).is_some() && scene.a11y.speak(cancel).contains("Cancel Live")
+    assert (scene.rect_of(cancel) ?? fail mismatch()).right() <= wide.width
+}
+
+test "the player status keeps the scaled status line height at two times" {
+    let s = chrome_fixture(1180.0, 760.0, 2.0)?
+    s.table.current = frame_test()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let state = ui.key("root").child("player").child("state")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(bounds) = scene.rect_of(state) else { fail mismatch() }
+    assert bounds.h >= 40.0 && bounds.bottom() <= (scene.rect_of(ui.key("root").child("player")) ?? fail mismatch()).bottom()
+}
