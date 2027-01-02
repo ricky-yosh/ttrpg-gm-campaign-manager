@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+sheet() {
+    local source=$1 columns=$2 size=$3 index=0
+    shift 3
+    magick "assets/bellwater/$source.png" -crop "${columns}x2@" +repage -shave 4x4 -resize "$size" -strip -sampling-factor 4:4:4 -quality 91 "$work/$source-%d.jpg"
+    for name in "$@"; do
+        printf '        "%s" => "' "$name"
+        xxd -p "$work/$source-$index.jpg" | tr -d '\n'
+        printf '"\n'
+        index=$((index+1))
+    done
+}
+{
+    echo 'namespace lifecycle'
+    echo
+    echo 'priv fn bellwater_jpeg(name: str) -> str {'
+    echo '    match name {'
+    sheet cast 3 384x384 mara orin lyra sentinel sentinelEast bell
+    sheet banners 2 640x320 fordBanner tollhouseBanner keepers watch
+    sheet places 3 480x360 inn market landing chapel falls shrine
+    echo '        _ => ""'
+    echo '    }'
+    echo '}'
+} > "$work/art.blood"
+cp "$work/art.blood" pkg/lifecycle/bellwater_images.blood
