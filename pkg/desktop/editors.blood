@@ -70,11 +70,6 @@ priv fn make_editor(s: State, id: u64) -> Editor {
     gmmap.refresh(mut e.board, s.c, e.ctx)
     e.ctx.map = gmmap.selected(e.board)
     gmauthor.refresh(mut e.author, s.c, e.ctx)
-    if e.tab == .Map && !binding.target.is_empty() && gmmap.blank_canvas(e.board) && gmauthor.browse_objects(mut e.author) {
-        e.authoring = true
-        gmmap.object_browser(mut e.board, true)
-        gmmap.browse_objects(mut e.board)
-    }
     e
 }
 

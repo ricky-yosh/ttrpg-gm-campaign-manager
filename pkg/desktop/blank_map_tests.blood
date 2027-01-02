@@ -92,3 +92,15 @@ test "opening a saved blank map from Records makes pictures immediately availabl
     assert !gmauthor.dirty(s.author) && s.ordinary.is_none() && s.privateCall.is_none()
     assert s.table.current == held
 }
+
+test "restoring a blank map beside another editor does not switch into object placement" {
+    let s = editor_pair()?
+    let board = gmlayout.editors(s.layout)[1]
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Select(board), mut cmds)
+    refresh(mut s)
+    assert s.tab == .Map && gmmap.blank_canvas(s.board) && !plans(s)
+    assert !gmauthor.placing(s.author) && !gmauthor.dirty(s.author)
+    open_object_library(mut s)
+    assert plans(s) && gmauthor.objects_open(s.author) && !gmauthor.placing(s.author)
+}
