@@ -1,0 +1,67 @@
+namespace gmmap;
+
+test "area drag outline reduces a long diagonal sample to its corner pair" {
+    let points: Vec<maps.Point> = []
+    for index in 0..65 {
+        let x = index * 2
+        let y = index * 3
+        points.push(maps.Point { x, y })
+    }
+    assert area_drag_outline(points, 1.0) == [maps.Point { x: 0, y: 0 }, maps.Point { x: 128, y: 192 }]
+}
+
+test "area drag outline accepts small sampled jitter at the current view scale" {
+    let points: Vec<maps.Point> = [
+        maps.Point { x: 0, y: 0 },
+        maps.Point { x: 5, y: 8 },
+        maps.Point { x: 10, y: 14 },
+        maps.Point { x: 15, y: 23 },
+        maps.Point { x: 20, y: 30 },
+    ]
+    assert area_drag_outline(points, 1.0) == [points[0], points[4]]
+}
+
+test "area drag outline preserves freehand curves and larger deviations" {
+    let points: Vec<maps.Point> = [
+        maps.Point { x: 0, y: 0 },
+        maps.Point { x: 10, y: 5 },
+        maps.Point { x: 20, y: 24 },
+        maps.Point { x: 30, y: 24 },
+        maps.Point { x: 40, y: 30 },
+    ]
+    assert area_drag_outline(points, 1.0) == points
+}
+
+test "area drag outline scales its straightness tolerance to the map view" {
+    let points: Vec<maps.Point> = [
+        maps.Point { x: 0, y: 0 },
+        maps.Point { x: 20, y: 20 },
+        maps.Point { x: 40, y: 44 },
+        maps.Point { x: 60, y: 60 },
+    ]
+    assert area_drag_outline(points, 0.1) == [points[0], points[3]]
+    assert area_drag_outline(points, 2.0) == points
+}
+
+test "area drag outline preserves axis aligned and degenerate paths" {
+    let horizontal: Vec<maps.Point> = [maps.Point { x: 4, y: 8 }, maps.Point { x: 12, y: 8 }, maps.Point { x: 20, y: 8 }]
+    let degenerate: Vec<maps.Point> = [maps.Point { x: 4, y: 8 }, maps.Point { x: 12, y: 16 }, maps.Point { x: 4, y: 8 }]
+    assert area_drag_outline(horizontal, 1.0) == horizontal
+    assert area_drag_outline(degenerate, 1.0) == degenerate
+}
+
+test "the preview and release of a sampled drag agree while individual clicks keep every corner" {
+    let f = sketch_fixture(.Area)?
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, 128.0, 48.0)?
+    for i in 1..9 {
+        sketch_event(mut f, .Move, 128.0 + i.to_f32() * 24.0, 48.0 + i.to_f32() * 12.0)?
+    }
+    let preview = author_path(f.s) ?? fail invalid()
+    assert preview.len() == 2
+    sketch_event(mut f, .Up { button: .Left }, 320.0, 144.0)?
+    assert drawn(mut f.s) == preview
+    sketch_click(mut f, 128.0, 48.0)?
+    sketch_click(mut f, 224.0, 96.0)?
+    sketch_click(mut f, 320.0, 144.0)?
+    assert (author_path(f.s) ?? []).len() == 3
+}

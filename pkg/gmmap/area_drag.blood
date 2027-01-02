@@ -1,0 +1,27 @@
+namespace gmmap;
+
+priv fn area_drag_outline(points: Vec<maps.Point>, scale: f64) -> Vec<maps.Point> {
+    if points.len() < 3 || scale <= 0.0 { return points.clone() }
+    let first = points[0]
+    let last = points[points.len() - 1]
+    if first == last || first.x == last.x || first.y == last.y { return points.clone() }
+    let dx = last.x.to_f64() - first.x.to_f64()
+    let dy = last.y.to_f64() - first.y.to_f64()
+    let lengthSquared = dx * dx + dy * dy
+    let tolerance = std.f64.max(1.0, 4.0 / scale)
+    let toleranceSquared = tolerance * tolerance
+    let progressTolerance = tolerance / std.f64.sqrt(lengthSquared)
+    let previousProgress = 0.0
+    for index in 1..points.len() - 1 {
+        let offsetX = points[index].x.to_f64() - first.x.to_f64()
+        let offsetY = points[index].y.to_f64() - first.y.to_f64()
+        let progress = (offsetX * dx + offsetY * dy) / lengthSquared
+        if progress < previousProgress - progressTolerance || progress > 1.0 + progressTolerance {
+            return points.clone()
+        }
+        previousProgress = progress
+        let cross = offsetX * dy - offsetY * dx
+        if cross * cross > toleranceSquared * lengthSquared { return points.clone() }
+    }
+    [first, last]
+}

@@ -286,8 +286,10 @@ pub fn author_path(s: State) -> Option<Vec<maps.Point>> {
     let points = if s.gesture.points.len() > 31 { maps.sample_path(s.gesture.points, 31) }
         else { s.gesture.points.clone() }
     let cursor = maps.Point { x: s.gesture.cursor.x.to_u64(), y: s.gesture.cursor.y.to_u64() }
-    if points[points.len() - 1] == cursor { return .Some(points) }
-    points.push(cursor)
+    if points[points.len() - 1] != cursor { points.push(cursor) }
+    if s.drawing == .Area && !s.gesture.keyboard {
+        return .Some(area_drag_outline(points, transform(s.camera, s.board.map).scale))
+    }
     .Some(move points)
 }
 
