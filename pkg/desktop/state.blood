@@ -43,7 +43,8 @@ priv enum Msg {
     PresentationMore
     PresentationMoreClose
     PresentationMoreMove(bool)
-    PresentationMorePick(u32)
+    PresentationMorePick(str)
+    PresentationMorePage(u32)
     Review(Direction)
     Reverse(Reversal)
     Query(ui.FieldChange)
@@ -136,6 +137,7 @@ priv struct State {
     query: ui.TextField = ui.TextField {},
     palette: ui.kit.MenuState = ui.kit.MenuState {},
     presentationMore: ui.kit.MenuState = ui.kit.MenuState {},
+    presentationMorePage: u32 = 0,
     paletteReturn: ui.Id = ui.Id.none(),
     revealCommand: bool = false,
     tab: Pane = .Records,

@@ -193,7 +193,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .PresentationMore => presentation_more_toggle(mut s)
         .PresentationMoreClose => s.presentationMore.close()
         .PresentationMoreMove(forward) => presentation_more_move(mut s, forward)
-        .PresentationMorePick(index) => presentation_more_pick(mut s, index, mut cmds)?
+        .PresentationMorePick(id) => presentation_more_pick(mut s, id, mut cmds)?
+        .PresentationMorePage(page) => {
+            s.presentationMorePage = page
+            s.presentationMore.highlighted = .None
+        }
         .Review(direction) => review(mut s, direction)?
         .Reverse(seen) => reverse(mut s, seen)?
         .Query(change) => {
@@ -405,14 +409,18 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
     if s.table.current != confirmedDisplay { s.presentationMore.close() }
 }
 
-priv fn presentation_more_pick(mut s: State, index: u32, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+priv fn presentation_more_pick(mut s: State, id: str, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     let entries = presentation_more_entries(s)
-    let ix = index.to_u64()
-    if !s.presentationMore.open || ix >= entries.len() || !entries[ix].is_selectable() { return }
-    let id = match entries[ix] {
-        ui.kit.MenuEntry.Action { id, label: _, shortcut: _, disabled: _, destructive: _ } => id
-        _ => return
+    if !s.presentationMore.open { return }
+    let enabled = false
+    for entry in entries {
+        if entry is ui.kit.MenuEntry.Action { id:actionId, label:_, shortcut:_, disabled, destructive:_ } &&
+            actionId == id && !disabled {
+            enabled = true
+            break
+        }
     }
+    if !enabled { return }
     s.presentationMore.close()
     let t = s.table
     match id {
