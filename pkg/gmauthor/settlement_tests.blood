@@ -21,6 +21,11 @@ test "a district follows a staged road through preview regeneration review and p
     let original = structure.gm_parts(c.cache.rows, "map:m")?
     let proposed = district_proposal(s, c)
     assert !proposed.is_empty() && proposed.all { part => !original.any { prior => prior == part } }
+    assert proposed.any { part => part.kind == "planned" }
+    assert district_highlights(s, c).all { part => part.kind == "protected" }
+    let summary = district_summary(s, c)
+    let _ = update(mut s, mut c, road_context(), .DistrictOptions)?
+    assert district_highlights(s, c) == proposed && district_summary(s, c) == summary
     assert !district_road(s, c).is_empty()
     let _ = update(mut s, mut c, road_context(), .Queue)?
     let staged = working_scene(s, c)?

@@ -561,12 +561,13 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
     gmstyle.text(mut v, t, "heading", title, .PanelTitle)
     if d.tool == "Edit boundary" { caption(mut v, t, "Selected boundary · ${text(d, "Boundary owner")}") }
     road_inspector(s, c, t, mut v, send)
-    let info = if outline { "Outline a town, then drag its corners to reshape the streets." }
+    let info = if outline { if d.points.is_empty() { "Click corners or drag a rectangle to lay out a town." } else { "Drag a corner to reshape the town." } }
         else if direct && d.tool == "Draw road" { "Drag to draw. Release to save privately. Esc cancels." }
         else if direct && (d.tool == "Terrain" || d.tool == "Lake" || d.tool == "Forest") { "Drag diagonally or trace an area. Release to save privately." }
         else { hint(d.tool) }
     if !info.is_empty() { caption(mut v, t, info) }
-    if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
+    if d.tool == "District" && ready && (!outline || !d.points.is_empty()) { caption(mut v, t, district_summary(s, c)) }
+    if !d.points.is_empty() && d.tool != "District" { caption(mut v, t, "${d.points.len()} captured points") }
     if d.tool == "District" && !outline {
         let pickLabel = if s.pickingRoads { "Finish picking roads" } else { "Pick roads on map" }
         button(mut v, t, "district-pick-roads", pickLabel, send(.ToggleDistrictRoadPicking))
@@ -601,7 +602,8 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
         if d.tool == "District" {
             if id == "Street density" && text(d, "Layout") == "existing" { continue }
             if id == "Setback" {
-                button(mut v, t, "district-advanced", if s.districtAdvanced { "Hide advanced options" } else { "Advanced options" }, send(.DistrictOptions))
+                button(mut v, t, "district-advanced", if s.districtAdvanced { "Hide advanced" } else { "Advanced" }, send(.DistrictOptions))
+                if s.districtAdvanced && district_active(d) { caption(mut v, t, "Outlines show lots. Red marks skipped sites.") }
             }
             if !s.districtAdvanced && (id == "Setback" || id == "Seed" || id == "Details") { continue }
         }
@@ -654,7 +656,6 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
                 button(mut v, t, "edit-district-$id", cut(if frontage.street.run.is_empty() { "Edit settlement · $id" } else { "Edit $id · ${frontage.street.run}" }), send(.EditDistrict(id.clone())))
             }
         }
-        caption(mut v, t, district_summary(s, c))
     }
     if d.tool == "Sun" { button(mut v, t, "reset-sun", "Reset sun", send(.ResetSun)) }
     if d.tool == "Clear trees" { return }

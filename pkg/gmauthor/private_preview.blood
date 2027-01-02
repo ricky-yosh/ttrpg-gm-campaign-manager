@@ -120,6 +120,12 @@ pub fn district_proposal(s: State, c: client.State) -> Vec<structure.Part> {
     marks
 }
 
+pub fn district_highlights(s: State, c: client.State) -> Vec<structure.Part> {
+    let marks = district_proposal(s, c)
+    if s.districtAdvanced || !(marks.any { mark => mark.kind == "planned" }) { return marks }
+    marks.filter { mark => mark.kind == "protected" }
+}
+
 pub fn district_road(s: State, c: client.State) -> Vec<structure.Part> {
     if !district_active(s.draft) || s.pending.is_some() || behind(s) || !client.ready(c) { return [] }
     let .Some(scene) = (try working_scene(s, c)).ok() else { return [] }

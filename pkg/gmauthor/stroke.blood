@@ -90,7 +90,7 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
             record_base(mut s)
             s.draft.points[index] = last
             s.draft.changed = true
-            s.notice = "District boundary adjusted"
+            s.notice = ""
             return
         }
     }
@@ -239,5 +239,5 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
     }
     record_base(mut s)
     s.draft.changed = true
-    s.notice = "Check the captured position"
+    s.notice = if tool == "District" { "" } else { "Check the captured position" }
 }
