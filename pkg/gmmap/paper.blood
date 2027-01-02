@@ -1,0 +1,113 @@
+namespace gmmap;
+
+priv const PAPER_TILE_SIZE: u64 = 512
+priv const PAPER_MAX_EXTENT: u64 = 4096
+priv const PAPER_BASE: [u8; 3] = [224, 217, 188]
+
+@derive(Copy)
+priv struct PaperTextures {
+    width: u64 = 0,
+    height: u64 = 0,
+    full: ui.ImageId = ui.ImageId.none(),
+    right: ui.ImageId = ui.ImageId.none(),
+    bottom: ui.ImageId = ui.ImageId.none(),
+    corner: ui.ImageId = ui.ImageId.none(),
+}
+
+@derive(Copy, std.Eq)
+priv struct PaperPatch {
+    x: u64,
+    y: u64,
+    width: u64,
+    height: u64,
+}
+
+priv fn paper_sample(x: u64, y: u64) -> [u8; 3] {
+    let px = if x % PAPER_TILE_SIZE == PAPER_TILE_SIZE - 1 { 0 } else { x % PAPER_TILE_SIZE }
+    let py = if y % PAPER_TILE_SIZE == PAPER_TILE_SIZE - 1 { 0 } else { y % PAPER_TILE_SIZE }
+    let grain = std.hash.mix64(py * PAPER_TILE_SIZE + px)
+    let fiber = std.hash.mix64((py / 4) * PAPER_TILE_SIZE + px / 16)
+    let shade = (grain % 7).to_i64() + (fiber % 3).to_i64() - 4 - if grain % 997 == 0 { 5 } else { 0 }
+    [
+        (PAPER_BASE[0].to_i64() + shade).to_u8(),
+        (PAPER_BASE[1].to_i64() + shade).to_u8(),
+        (PAPER_BASE[2].to_i64() + shade).to_u8(),
+    ]
+}
+
+priv fn tile_rgba(width: u64, height: u64) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for y in 0..height {
+        for x in 0..width {
+            let color = paper_sample(x, y)
+            pixels.push(color[0])
+            pixels.push(color[1])
+            pixels.push(color[2])
+            pixels.push(255)
+        }
+    }
+    pixels
+}
+
+priv fn upload_paper(mut w: ui.Window, width: u64, height: u64) -> PaperTextures
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let full = w.upload_image(tile_rgba(PAPER_TILE_SIZE, PAPER_TILE_SIZE), PAPER_TILE_SIZE, PAPER_TILE_SIZE)
+    if full.is_none() { fail contract.Problem { kind: "image.unavailable" } }
+    errdefer w.release_image(full)
+    let edgeWidth = width % PAPER_TILE_SIZE
+    let edgeHeight = height % PAPER_TILE_SIZE
+    let right = if edgeWidth == 0 { ui.ImageId.none() }
+        else { w.upload_image(tile_rgba(edgeWidth, PAPER_TILE_SIZE), edgeWidth, PAPER_TILE_SIZE) }
+    if edgeWidth != 0 && right.is_none() { fail contract.Problem { kind: "image.unavailable" } }
+    errdefer w.release_image(right)
+    let bottom = if edgeHeight == 0 { ui.ImageId.none() }
+        else { w.upload_image(tile_rgba(PAPER_TILE_SIZE, edgeHeight), PAPER_TILE_SIZE, edgeHeight) }
+    if edgeHeight != 0 && bottom.is_none() { fail contract.Problem { kind: "image.unavailable" } }
+    errdefer w.release_image(bottom)
+    let corner = if edgeWidth == 0 || edgeHeight == 0 { ui.ImageId.none() }
+        else { w.upload_image(tile_rgba(edgeWidth, edgeHeight), edgeWidth, edgeHeight) }
+    if edgeWidth != 0 && edgeHeight != 0 && corner.is_none() { fail contract.Problem { kind: "image.unavailable" } }
+    PaperTextures { width, height, full, right, bottom, corner }
+}
+
+priv fn release_paper(textures: PaperTextures, mut w: ui.Window) needs { ui.WindowHost } {
+    for texture in [textures.full, textures.right, textures.bottom, textures.corner] {
+        if !texture.is_none() { w.release_image(texture) }
+    }
+}
+
+priv fn patches(width: u64, height: u64) -> Vec<PaperPatch> {
+    let result: Vec<PaperPatch> = []
+    if width == 0 || height == 0 || width > PAPER_MAX_EXTENT || height > PAPER_MAX_EXTENT { return result }
+    let columns = (width + PAPER_TILE_SIZE - 1) / PAPER_TILE_SIZE
+    let rows = (height + PAPER_TILE_SIZE - 1) / PAPER_TILE_SIZE
+    for row in 0..rows {
+        for column in 0..columns {
+            let x = column * PAPER_TILE_SIZE
+            let y = row * PAPER_TILE_SIZE
+            result.push(PaperPatch {
+                x, y,
+                width: std.num.min(PAPER_TILE_SIZE, width - x),
+                height: std.num.min(PAPER_TILE_SIZE, height - y),
+            })
+        }
+    }
+    result
+}
+
+priv fn draw_paper<M>(mut v: ui.View<M>, mapAt: ui.Rect, scale: f64, textures: PaperTextures) {
+    if textures.full.is_none() { return }
+    for patch in patches(textures.width, textures.height) {
+        let x = mapAt.x + (patch.x.to_f64() * scale).to_f32()
+        let y = mapAt.y + (patch.y.to_f64() * scale).to_f32()
+        let w = patch.width.to_f64() * scale
+        let h = patch.height.to_f64() * scale
+        let at = ui.Rect.new(x, y, w.to_f32(), h.to_f32())
+        if at.right() <= 0.0 || at.bottom() <= 0.0 || at.x >= mapAt.right() || at.y >= mapAt.bottom() { continue }
+        let texture = if patch.width < PAPER_TILE_SIZE && patch.height < PAPER_TILE_SIZE { textures.corner }
+            else if patch.width < PAPER_TILE_SIZE { textures.right }
+            else if patch.height < PAPER_TILE_SIZE { textures.bottom }
+            else { textures.full }
+        image(mut v, "paper-${patch.x}-${patch.y}", at, texture)
+    }
+}

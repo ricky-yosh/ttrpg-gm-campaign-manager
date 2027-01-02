@@ -542,6 +542,9 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     let at = box(t, 0.0, 0.0, m.width.to_f64(), m.height.to_f64())
     fill(mut v, at, ui.Color.srgb(MAP_GROUND[0], MAP_GROUND[1], MAP_GROUND[2], 1.0))
     if !s.sheet.preview.isolated {
+        if m.image.is_empty() && s.sheet.paper.width == m.width && s.sheet.paper.height == m.height {
+            draw_paper(mut v, at, t.scale, s.sheet.paper)
+        }
         if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
         v.stack("repairs", ui.Box.fill()) { mut v =>
             if author_preview(s) is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }

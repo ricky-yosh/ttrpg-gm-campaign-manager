@@ -34,6 +34,7 @@ priv struct Sheet {
     request: LayerRequest = LayerRequest {},
     release: str = "",
     error: str = "",
+    paper: PaperTextures = PaperTextures {},
     swatch: ui.ImageId = ui.ImageId.none(),
     sample: ui.ImageId = ui.ImageId.none(),
     swatchId: str = "",
@@ -74,7 +75,8 @@ priv fn clear_sheet(mut s: State) {
     retire_regions(mut s.sheet)
     let retired = std.mem.replace(mut s.sheet.retired, [])
     let release = std.mem.replace(mut s.sheet.release, "")
-    s.sheet = Sheet { retired, release }
+    let paper = s.sheet.paper
+    s.sheet = Sheet { retired, release, paper }
 }
 
 priv fn flush_images(mut sheet: Sheet, mut w: ui.Window) needs { ui.WindowHost } {
@@ -85,6 +87,8 @@ priv fn flush_images(mut sheet: Sheet, mut w: ui.Window) needs { ui.WindowHost }
 priv fn release_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
     retire_regions(mut s.sheet)
     flush_images(mut s.sheet, mut w)
+    release_paper(s.sheet.paper, mut w)
+    s.sheet.paper = PaperTextures {}
 }
 
 priv fn visible_cell(c: Camera, m: maps.MapRecord, index: u64) -> bool {
@@ -249,10 +253,14 @@ priv fn parchment(m: maps.MapRecord, index: u64) -> artwork.Raster {
     let width = std.num.min(128, m.width - 128 * (index % 32))
     let height = std.num.min(128, m.height - 128 * (index / 32))
     let rgb: Vec<u8> = Vec.with_capacity(3 * width * height)
-    for _ in 0..width * height {
-        rgb.push(MAP_GROUND[0])
-        rgb.push(MAP_GROUND[1])
-        rgb.push(MAP_GROUND[2])
+    for y in 0..height {
+        for x in 0..width {
+            let color = if m.image.is_empty() { paper_sample(128 * (index % 32) + x, 128 * (index / 32) + y) }
+                else { MAP_GROUND }
+            rgb.push(color[0])
+            rgb.push(color[1])
+            rgb.push(color[2])
+        }
     }
     artwork.Raster { width, height, rgb }
 }
@@ -312,6 +320,13 @@ priv fn render_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } fa
     if s.access != .Ready || !s.sheet.error.is_empty() { return }
     if !s.board.map.image.is_empty() && s.art.canonical.is_empty() { return }
     if !s.sheet.request.id.is_empty() { return }
+    if s.board.map.image.is_empty() && s.board.map.width <= 4096 && s.board.map.height <= 4096 &&
+        (s.sheet.paper.full.is_none() || s.sheet.paper.width != s.board.map.width ||
+            s.sheet.paper.height != s.board.map.height) {
+        let fresh = upload_paper(mut w, s.board.map.width, s.board.map.height)?
+        release_paper(s.sheet.paper, mut w)
+        s.sheet.paper = fresh
+    }
     for _ in 0..8 {
         if s.sheet.todo.is_empty() { break }
         let index = s.sheet.todo[s.sheet.todo.len() - 1]

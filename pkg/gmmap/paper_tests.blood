@@ -1,0 +1,59 @@
+namespace gmmap;
+
+test "paper grain is deterministic, restrained and seamless at repeated texture edges" {
+    for y in 0..PAPER_TILE_SIZE {
+        assert paper_sample(0, y) == paper_sample(PAPER_TILE_SIZE - 1, y)
+        assert paper_sample(y, 0) == paper_sample(y, PAPER_TILE_SIZE - 1)
+    }
+    assert paper_sample(13, 27) == paper_sample(13, 27)
+    let base: [u8; 3] = [224, 217, 188]
+    let varied = false
+    for y in 0..PAPER_TILE_SIZE {
+        for x in 0..PAPER_TILE_SIZE {
+            let color = paper_sample(x, y)
+            assert color[0].to_i64() - base[0].to_i64() >= -9 && color[0].to_i64() - base[0].to_i64() <= 4
+            assert color[1].to_i64() - base[1].to_i64() >= -9 && color[1].to_i64() - base[1].to_i64() <= 4
+            assert color[2].to_i64() - base[2].to_i64() >= -9 && color[2].to_i64() - base[2].to_i64() <= 4
+            if color != base { varied = true }
+        }
+    }
+    assert varied
+}
+
+test "paper patches cover a sheet with at most sixty four repeated images" {
+    assert patches(0, 100).is_empty()
+    let small = patches(513, 257)
+    assert small.len() == 2
+    assert small[0] == (PaperPatch { x: 0, y: 0, width: 512, height: 257 })
+    assert small[1] == (PaperPatch { x: 512, y: 0, width: 1, height: 257 })
+    let large = patches(4096, 4096)
+    assert large.len() == 64
+    for patch in large {
+        assert patch.width > 0 && patch.width <= PAPER_TILE_SIZE
+        assert patch.height > 0 && patch.height <= PAPER_TILE_SIZE
+    }
+    assert patches(1048576, 1048576).is_empty()
+}
+
+test "blank map region ground follows map coordinates and image backed ground stays flat" {
+    let blank = maps.MapRecord { name: "Blank", width: 256, height: 128 }
+    let left = parchment(blank, 0)
+    let right = parchment(blank, 1)
+    for y in 0..128 {
+        let left_color = paper_sample(127, y)
+        let left_at = 3 * (y * left.width + 127)
+        assert left.rgb[left_at] == left_color[0]
+        assert left.rgb[left_at + 1] == left_color[1]
+        assert left.rgb[left_at + 2] == left_color[2]
+        let right_color = paper_sample(128, y)
+        let right_at = 3 * y * right.width
+        assert right.rgb[right_at] == right_color[0]
+        assert right.rgb[right_at + 1] == right_color[1]
+        assert right.rgb[right_at + 2] == right_color[2]
+    }
+    let imported = maps.MapRecord { image: std.text.repeat("a", 64), ..blank }
+    let unchanged = parchment(imported, 0)
+    for i in 0..unchanged.rgb.len() {
+        assert unchanged.rgb[i] == MAP_GROUND[i % 3]
+    }
+}
