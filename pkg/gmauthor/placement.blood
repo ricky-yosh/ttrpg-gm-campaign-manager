@@ -1,0 +1,83 @@
+namespace gmauthor;
+
+priv const DEFAULT_ILLUSTRATION_SIZE: u64 = 32
+priv const MIN_ILLUSTRATION_SIZE: u64 = 4
+
+pub struct PlacementGeometry {
+    pub x: u64,
+    pub y: u64,
+    pub size: u64,
+    pub valid: bool,
+}
+
+pub fn placing(s: State) -> bool {
+    s.draft.tool == "Illustration" && s.pending.is_none()
+}
+
+pub fn placement_geometry(map: maps.MapRecord, first: maps.Point, last: maps.Point) -> PlacementGeometry {
+    let size = if first == last { DEFAULT_ILLUSTRATION_SIZE }
+        else { std.num.max(MIN_ILLUSTRATION_SIZE, std.num.max(distance(first.x, last.x), distance(first.y, last.y))) }
+    let x = if first == last {
+        if first.x >= size / 2 { first.x - size / 2 } else { 0 }
+    } else { std.num.min(first.x, last.x) }
+    let y = if first == last {
+        if first.y >= size / 2 { first.y - size / 2 } else { 0 }
+    } else { std.num.min(first.y, last.y) }
+    let valid = if first == last {
+        let right = size - size / 2
+        if first.x < size / 2 || first.y < size / 2 || first.x > map.width || first.y > map.height { false }
+        else { right <= map.width - first.x && right <= map.height - first.y }
+    } else if x > map.width || y > map.height { false }
+    else { size <= map.width - x && size <= map.height - y }
+    PlacementGeometry { x, y, size, valid }
+}
+
+priv fn distance(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn stamp_at(items: Map<str, structure.Stamp>, point: maps.Point) -> Option<structure.Stamp> {
+    let hit = ""
+    for stamp in items.values_view() {
+        if point.x >= stamp.x && point.x - stamp.x < stamp.size &&
+            point.y >= stamp.y && point.y - stamp.y < stamp.size && stamp.id > hit {
+            hit = stamp.id.clone()
+        }
+    }
+    let .Some(stamp) = items.get_view(hit) else { return .None }
+    .Some(stamp.to_owned())
+}
+
+priv fn hover_stamp(s: State, c: client.State, point: maps.Point) -> Option<structure.Stamp> {
+    if !s.draft.steps.is_empty() {
+        let .Ok(items) = try placed(s, c) else { return .None }
+        return stamp_at(items, point)
+    }
+    let .Some(scene) = s.scene else { return .None }
+    stamp_at(scene.stamps, point)
+}
+
+pub fn placement_hover(s: State, c: client.State, point: Option<maps.Point>) -> Option<gmview.PlacementPreview> {
+    if !placing(s) || s.current.is_none() || !client.ready(c) || c.isolated || c.shielded { return .None }
+    let .Some(point) = point else { return .None }
+    let .Some(row) = s.current else { return .None }
+    let .Ok(map) = try decode<maps.MapRecord>(row.body) else { return .None }
+    if hover_stamp(s, c, point) is .Some(stamp) {
+        return .Some(gmview.PlacementPreview {
+            x: stamp.x, y: stamp.y, size: stamp.size, sprite: stamp.sprite,
+            textureRaw: 0u32, feedback: .Existing,
+        })
+    }
+    let geometry = placement_geometry(map, point, point)
+    if !geometry.valid {
+        return .Some(gmview.PlacementPreview {
+            x: geometry.x, y: geometry.y, size: geometry.size, sprite: s.selectedSprite,
+            textureRaw: 0u32, feedback: .Invalid,
+        })
+    }
+    let textureRaw = if s.thumbnails.get_view(s.selectedSprite) is .Some(texture) { texture.raw } else { 0u32 }
+    .Some(gmview.PlacementPreview {
+        x: geometry.x, y: geometry.y, size: geometry.size, sprite: s.selectedSprite,
+        textureRaw, feedback: .Stamp,
+    })
+}

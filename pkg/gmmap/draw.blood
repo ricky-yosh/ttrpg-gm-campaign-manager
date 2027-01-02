@@ -463,7 +463,8 @@ priv fn canvas<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View
             if e.kind is .Move | .Leave && hover_target(s, c, e) != s.hoveredMarker { return .Send(send(.Input(move e))) }
             if e.kind is .Blur | .Cancel && !s.hoveredMarker.is_empty() { return .Send(send(.Input(move e))) }
         }
-        let hover = s.selecting || ((s.tool is .Paint | .Erase) &&
+        let hover = s.selecting || (s.placing && s.tool == .Author && e.kind is .Move | .Leave | .Blur | .Cancel) ||
+            ((s.tool is .Paint | .Erase) &&
             (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel)))
         let tracking = s.gesture.active || s.measure.active || s.spaceHeld
         if s.access == .Ready && (accepts(e, tracking) || hover) { .Send(send(.Input(move e))) } else { .Pass }

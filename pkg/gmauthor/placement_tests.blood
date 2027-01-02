@@ -1,0 +1,48 @@
+namespace gmauthor;
+
+test "a click centers the default illustration footprint under the pointer" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let geometry = placement_geometry(map, maps.Point { x: 64, y: 44 }, maps.Point { x: 64, y: 44 })
+    assert geometry.valid && geometry.x == 48 && geometry.y == 28 && geometry.size == 32
+}
+
+test "a drag keeps the existing square sizing rule and uses its first corner" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let geometry = placement_geometry(map, maps.Point { x: 16, y: 20 }, maps.Point { x: 32, y: 44 })
+    assert geometry.valid && geometry.x == 16 && geometry.y == 20 && geometry.size == 24
+}
+
+test "centered placement reports a footprint that would cross a map edge" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let left = placement_geometry(map, maps.Point { x: 8, y: 20 }, maps.Point { x: 8, y: 20 })
+    let right = placement_geometry(map, maps.Point { x: 154, y: 40 }, maps.Point { x: 154, y: 40 })
+    assert !left.valid && left.x == 0 && left.y == 4
+    assert !right.valid && right.x == 138 && right.y == 24
+}
+
+test "a dragged footprint that ends outside the map is rejected" {
+    let map = maps.MapRecord { name: "Town", width: 160, height: 90 }
+    let geometry = placement_geometry(map, maps.Point { x: 150, y: 24 }, maps.Point { x: 166, y: 42 })
+    assert !geometry.valid && geometry.x == 150 && geometry.y == 24 && geometry.size == 18
+}
+
+test "object previews follow the selected thumbnail and match the private stamp created by a click" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Tool("Illustration"))?
+    assert s.draft.page == "Sites" && placing(s)
+    s.thumbnails.insert(1, ui.ImageId { raw: 23 })
+    let point = maps.Point { x: 32, y: 40 }
+    let .Some(ghost) = placement_hover(s, c, .Some(point)) else { fail invalid() }
+    assert ghost.feedback == .Stamp && ghost.textureRaw == 23 && !dirty(s)
+    let .Call { method, params, .. } = release_stroke(mut s, c, ctx, [point])? else { fail invalid() }
+    assert method == "map.draw" && placement_hover(s, c, .Some(point)).is_none()
+    let edit = structure.draw(drawing_context(), params, c.cache.rows)?
+    let saved = decode<structure.Scene>(edit.rows[0].body)?
+    assert saved.stamps.len() == 1
+    for stamp in saved.stamps.values_view() {
+        assert stamp.x == ghost.x && stamp.y == ghost.y && stamp.size == ghost.size && !stamp.visible
+    }
+    assert !c.cache.rows.contains("scene:m")
+}

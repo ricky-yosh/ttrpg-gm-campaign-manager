@@ -70,16 +70,8 @@ priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut
 
 priv fn place_art(mut s: State, c: client.State, first: maps.Point, last: maps.Point) fails { contract.Problem } {
     let items = placed(s, c)?
-    let hit = ""
-    for stamp in items.values_view() {
-        if first.x >= stamp.x && first.x - stamp.x < stamp.size &&
-            first.y >= stamp.y && first.y - stamp.y < stamp.size && stamp.id > hit {
-            hit = stamp.id.clone()
-        }
-    }
-    if !hit.is_empty() {
-        s.selectedStamp = hit
-        let stamp = selected_stamp(s, c)?
+    if stamp_at(items, first) is .Some(stamp) {
+        s.selectedStamp = stamp.id.clone()
         s.selectedSprite = stamp.sprite
         if first == last {
             s.notice = "Drag to move this illustration."
@@ -90,14 +82,18 @@ priv fn place_art(mut s: State, c: client.State, first: maps.Point, last: maps.P
         queue_illustration(mut s, stamp)?
         return
     }
-    let dx = std.num.max(first.x, last.x) - std.num.min(first.x, last.x)
-    let dy = std.num.max(first.y, last.y) - std.num.min(first.y, last.y)
-    let size = if first == last { 32u64 } else { std.num.max(4, std.num.max(dx, dy)) }
+    let .Some(row) = s.current else { fail stale() }
+    let map = decode<maps.MapRecord>(row.body)?
+    let geometry = placement_geometry(map, first, last)
+    if !geometry.valid {
+        s.notice = "Illustration footprint must fit inside the map."
+        return
+    }
     let id = "illustration-${s.sceneVersion}-${s.selectedSprite}-${s.draft.serial}"
     if items.contains(id) { fail stale() }
     queue_illustration(mut s, structure.Stamp {
-        id: id.clone(), sprite: s.selectedSprite, x: std.num.min(first.x, last.x),
-        y: std.num.min(first.y, last.y), size, turns: 0, visible: false,
+        id: id.clone(), sprite: s.selectedSprite, x: geometry.x,
+        y: geometry.y, size: geometry.size, turns: 0, visible: false,
     })?
     s.selectedStamp = id
 }

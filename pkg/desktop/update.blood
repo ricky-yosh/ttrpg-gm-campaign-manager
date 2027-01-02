@@ -282,6 +282,9 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             let displayChange = m is .FogOpacity(_) | .PlayerOpacity(_) | .FogColor(_)
             let wasSelecting = gmmap.selection_mode(s.board)
             let effect = gmmap.update(mut s.board, mut s.c, s.ctx, move m)?
+            if plans(s) && gmauthor.placing(s.author) {
+                gmmap.set_placement_preview(mut s.board, gmauthor.placement_hover(s.author, s.c, gmmap.hover_point(s.board)))
+            }
             if wasSelecting {
                 if !gmmap.selection_mode(s.board) { gmauthor.cancel_selection(mut s.author) }
                 else if gmmap.hover_point(s.board) is .Some(point) {

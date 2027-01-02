@@ -564,6 +564,7 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
         runs(mut v, m, t, s.gesture.preview, color.with_alpha(0.55))
     }
     let stamp = fog_cursor(mut v, s, t)
+    draw_placement_preview(s, mut v)
     draw_scenery_selection(mut v, s, t)
     draw_district_proposal(mut v, s, t)
     draw_boundary(mut v, s, t)

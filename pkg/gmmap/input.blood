@@ -30,9 +30,6 @@ priv fn focus_marker(mut s: State, next: bool) {
 priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> gmview.Effect fails { contract.Problem } {
     if k == .Escape {
         cancel(mut s)
-        s.selecting = false
-        s.hoverPoint = .None
-        s.hoveredScenery = .None
         return .None
     }
     if !s.layers.form.method.is_empty() || (s.gesture.active && !s.gesture.keyboard) { return .None }
@@ -106,7 +103,8 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         if !s.hoveredMarker.is_empty() { s.missedMarker = false }
         return .None
     }
-    if s.selecting && !s.gesture.active && e.kind is .Move {
+    let hoverAuthor = s.selecting || s.placing && s.tool == .Author
+    if hoverAuthor && !s.gesture.active && e.kind is .Move {
         if over_control(s, c, e) {
             s.hoverPoint = .None
             s.hoveredScenery = .None
@@ -118,10 +116,11 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         }
         return .None
     }
-    if s.selecting && e.kind is .Leave | .Blur | .Cancel {
+    if hoverAuthor && e.kind is .Leave | .Blur | .Cancel {
         s.hoverPoint = .None
         s.hoveredScenery = .None
-        return .None
+        s.placement = .None
+        if e.kind is .Leave { return .None }
     }
     if over_control(s, c, e) {
         let token_drag = s.gesture.active && s.gesture.id.starts_with("token:")
@@ -203,6 +202,9 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         }
         .Wheel { dx, dy, .. } if !s.gesture.active => {
             s.hoveredMarker = ""
+            s.hoverPoint = .None
+            s.placement = .None
+            s.hoveredScenery = .None
             s.missedMarker = false
             leave_brush(mut s)
             wheel(mut s, e, dx, dy)

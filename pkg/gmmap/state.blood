@@ -94,6 +94,8 @@ pub struct State {
     marker: str = "",
     hoveredMarker: str = "",
     selecting: bool = false,
+    placing: bool = false,
+    placement: Option<gmview.PlacementPreview> = .None,
     hoverPoint: Option<maps.Point> = .None,
     hoveredScenery: Option<structure.Part> = .None,
     missedMarker: bool = false,
@@ -243,6 +245,9 @@ pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
 }
 
 priv fn release_capture(mut s: State) {
+    s.placement = .None
+    s.hoverPoint = .None
+    s.hoveredScenery = .None
     s.hoveredMarker = ""
     s.missedMarker = false
     s.spaceHeld = false
@@ -260,8 +265,6 @@ pub fn cancel(mut s: State) {
     s.layers.form = Form {}
     release_capture(mut s)
     s.selecting = false
-    s.hoverPoint = .None
-    s.hoveredScenery = .None
 }
 pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
