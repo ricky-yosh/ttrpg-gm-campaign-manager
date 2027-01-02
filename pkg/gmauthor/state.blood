@@ -90,6 +90,7 @@ pub enum Msg {
     ToolGroup(str)
     Edit { pub id: str, pub change: ui.FieldChange }
     Choose { pub id: str, pub value: str }
+    InspectRoad(str)
     Lift(str)
     Lower
     Pieces(bool)

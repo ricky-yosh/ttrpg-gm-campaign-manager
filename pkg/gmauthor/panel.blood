@@ -220,31 +220,63 @@ priv fn choice_key(i: u64) -> str {
     if i == 0 { "pick" } else { "choice-$i" }
 }
 
-priv fn control(parent: ui.Id, field: str, last: bool) -> ui.Id {
+priv fn control(s: State, d: Draft, parent: ui.Id, field: str, last: bool) -> ui.Id {
     let count = options(field).len()
+    let references = reference_choices(s, d, field)
+    let count = if count == 0 { references.len() } else { count }
+    let count = count + if field == "Brush" && d.tool == "Curve road" { 1 } else { 0 }
     let key = if count == 0 { "value" } else { choice_key(if last { count - 1 } else { 0 }) }
     parent.child("input-$field").child(key)
 }
 
-priv fn field_edges<M>(mut v: ui.View<M>, group: ui.Id, names: Vec<str>, at: u64,
+priv fn field_edges<M>(s: State, d: Draft, mut v: ui.View<M>, group: ui.Id, names: Vec<str>, at: u64,
     index: u64, choices: u64, send: |move Msg| -> M) {
     let here = v.scope_id().child(if choices == 0 { "value" } else { choice_key(index) })
     if index == 0 {
-        let before = if at == 0 { group.child("menu") } else { control(group, names[at-1], true) }
+        let before = if at == 0 { group.child("menu") } else { control(s, d, group, names[at-1], true) }
         visit(mut v, here, before, true, send)
     }
     if index+1 >= choices && at+1 < names.len() {
-        visit(mut v, here, control(group, names[at+1], false), false, send)
+        visit(mut v, here, control(s, d, group, names[at+1], false), false, send)
     }
 }
 
-priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn reference_choices(s: State, d: Draft, id: str) -> Vec<str> {
+    let .Some(scene) = s.scene else { return [] }
+    let values: Vec<str> = []
+    if id == "Run" && (d.tool == "Roadside homes" || d.tool == "Reroute" || d.tool == "Passage" || d.tool == "Check route" || d.tool == "Sample road") {
+        for value in scene.roads.runs.keys_view() { values.push(value.clone()) }
+    } else if id == "Brush" && (d.tool == "Curve road" || d.tool == "Reroute") {
+        for value in scene.roads.brushes.keys_view() { values.push(value.clone()) }
+    } else if id == "Node" && (d.tool == "Move junction" || d.tool == "Disconnect") {
+        for value in scene.roads.nodes.keys_view() { values.push(value.clone()) }
+    } else if (id == "Start node" || id == "End node") && (d.tool == "Sample road" || d.tool == "Check route" || d.tool == "Reroute") {
+        for value in scene.roads.nodes.keys_view() { values.push(value.clone()) }
+    } else if id == "Detail ID" && (d.tool == "Release detail" || d.tool == "Protect piece") {
+        for value in scene.roads.details.keys_view() { values.push(value.clone()) }
+    } else if id == "Landform" && d.tool == "Remove landform" {
+        for value in scene.landforms.keys_view() { values.push(value.clone()) }
+    } else if id == "Forest" && (d.tool == "Remove forest" || d.tool == "Clear trees") {
+        for value in scene.forests.keys_view() { values.push(value.clone()) }
+    } else if id == "Boundary owner" && d.tool == "Edit boundary" {
+        if text(d, "Boundary kind") == "Forest" {
+            for value in scene.forests.keys_view() { values.push(value.clone()) }
+        } else {
+            for value in scene.landforms.keys_view() { values.push(value.clone()) }
+        }
+    }
+    values.sort()
+    values
+}
+
+priv fn input<M>(s: State, d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let id = names[at]
     let group = v.scope_id()
     let choices = options(id)
+    let references = reference_choices(s, d, id)
     let label = match id {
-        "Run" => if d.tool == "Draw road" || d.tool == "Curve road" { "New road ID" } else { "Road ID" }
-        "Brush" => if d.tool == "Sample road" || d.tool == "New brush" { "New brush ID" } else { "Brush ID" }
+        "Run" => "Road"
+        "Brush" => if d.tool == "Sample road" || d.tool == "New brush" { "New brush" } else { "Brush" }
         "Density" => "Tree density (%)"
         "Forest preset" => "Tree palette"
         "Warmth" => "Warmth (−100 to 100)"
@@ -260,32 +292,39 @@ priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui
         "Variation" => "Variation (%)"
         "Setback" => "Road setback"
         "Details" => "Additional details"
-        "Node" => "Junction ID"
-        "Nodes" => "Junction IDs"
-        "Start node" => "From junction"
-        "End node" => "To junction"
+        "Node" => "Junction"
+        "Nodes" => "Junctions"
+        "Start node" => "Start junction"
+        "End node" => "End junction"
         _ => id.clone()
     }
     let input = v.open_col("input-$id", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
     defer v.end(move input)
     gmstyle.text(mut v, t, "name", label, .RowTitle)
-    if choices.is_empty() {
+    if choices.is_empty() && references.is_empty() && !(id == "Brush" && d.tool == "Curve road") {
         let spec = gmstyle.field_spec(mut v, t, "value")
         v.text_field("value", "", field(d, id), spec) { move change =>
             send(.Edit { id: id.clone(), change: move change })
         }
         v.describe_label(label)
-        field_edges(mut v, group, names, at, 0, 0, send)
+        field_edges(s, d, mut v, group, names, at, 0, 0, send)
         return
     }
     let value = text(d, id)
-    for i in 0..choices.len() {
-        let choice = choices[i]
+    let choices = if choices.is_empty() { references } else { choices }
+    let automaticBrush = id == "Brush" && d.tool == "Curve road"
+    let count = choices.len() + if automaticBrush { 1 } else { 0 }
+    for i in 0..count {
+        let choice = if automaticBrush && i == 0 { "Auto (stone)" } else {
+            let choiceIndex = if automaticBrush { i - 1 } else { i }
+            choices[choiceIndex].clone()
+        }
+        let selectedValue = if automaticBrush && i == 0 { "" } else { choice.clone() }
         let key = choice_key(i)
         gmstyle.action(mut v, t, key, choice, gmstyle.Control {
-            role: .List, w: .Fill, selected: choice == value, name: "$label: $choice",
-        }, send(.Choose { id: id.clone(), value: choice.clone() }))
-        field_edges(mut v, group, names, at, i, choices.len(), send)
+            role: .List, w: .Fill, selected: selectedValue == value, name: "$label: $choice",
+        }, send(.Choose { id: id.clone(), value: selectedValue }))
+        field_edges(s, d, mut v, group, names, at, i, count, send)
     }
 }
 
@@ -331,13 +370,20 @@ priv fn road_settings<M>(d: Draft, t: gmstyle.Theme, mut v: ui.View<M>, send: |m
     let width = contract.version(text(d, "Road width")) ?? 16
     gmstyle.text(mut v, t, "range-Road width", label, .RowTitle)
     v.col("slider-Road width", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        gmstyle.slider_with_focus(mut v, t, "track", label, width, 4, 48, 192.0,
+        let sliderWidth = slider_width(mut v, t)
+        gmstyle.slider_with_focus(mut v, t, "track", label, width, 4, 48, sliderWidth,
             .Some(send(.Visit { source: stops[3], target: stops[2] })),
             .Some(send(.Visit { source: stops[3], target: stops[4] })),
             { value => send(.Choose { id: "Road width", value: "${value}" }) })
     }
     road_segment(mut v, t, "Snap", ["yes", "no"], text(d, "Snap"), 4, stops, send)
     road_segment(mut v, t, "Shape", ["curve", "straight"], text(d, "Shape"), 6, stops, send)
+}
+
+priv fn slider_width<M>(mut v: ui.View<M>, t: gmstyle.Theme) -> f32 {
+    let preferred = 192.0 * t.scale
+    let available = v.width()
+    if available > 0.0 && available < preferred { available } else { preferred }
 }
 
 priv fn catalog<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -424,9 +470,12 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
             }
         }
         if d.page == "Roads" && s.scene is .Some(scene) {
-            for id in scene.roads.nodes.keys_view() { caption(mut v, t, cut("Junction $id")) }
-            for id in scene.roads.brushes.keys_view() { caption(mut v, t, cut("Brush $id")) }
-            for id in scene.roads.runs.keys_view() { caption(mut v, t, cut("Road $id")) }
+            let roadIds: Vec<str> = []
+            for id in scene.roads.runs.keys_view() { roadIds.push(id.clone()) }
+            roadIds.sort()
+            for id in roadIds {
+                button(mut v, t, "inspect-road-$id", cut("Inspect $id"), send(.InspectRoad(id.clone())))
+            }
         }
         if d.page == "Sites" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
             for conflict in structure.water_conflicts(scene) { caption(mut v, t, conflict) }
@@ -484,7 +533,7 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
         let parent = v.scope_id()
         let firstControl = if d.tool == "Draw road" { road_focus_stops(parent)[1] }
             else if names[0] == "Material" { parent.child("material-row-0").child("material-${material_choices(d.tool, "")[0]}").child("choice") }
-            else { control(parent, names[0], false) }
+            else { control(s, d, parent, names[0], false) }
         visit(mut v, parent.child("menu"), firstControl, false, send)
     }
     gmstyle.text(mut v, t, "heading", d.tool, .PanelTitle)
@@ -535,10 +584,6 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
             }
             if !s.districtAdvanced && (id == "Setback" || id == "Seed" || id == "Details") { continue }
         }
-        if d.tool == "Edit boundary" && id == "Boundary owner" {
-            caption(mut v, t, "Selected boundary · ${text(d, id)}")
-            continue
-        }
         let boundaryKind = text(d, "Boundary kind")
         if d.tool == "Edit boundary" && (id == "Boundary material" && boundaryKind == "Forest" || id == "Width" && !boundary_has_width(boundaryKind) || (id == "Density" || id == "Roughness" || id == "Seed") && boundaryKind != "Mountain" || id == "Elevation" && !relief_tool(boundaryKind)) { continue }
         if d.tool == "Forest" && (id == "Tree size" || id == "Variation" || id == "Density") {
@@ -552,8 +597,8 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
             let value = contract.version(text(d, id)) ?? default
             let low = if id == "Tree size" { 2 } else if id == "Density" { 1 } else { 0 }
             let high = if id == "Tree size" { 256 } else { 100 }
-            let width = 192.0 * t.scale
             v.scope("slider-$id", { move n: u64 => send(.Choose { id: id.clone(), value: "${n}" }) }) { mut child =>
+                let width = slider_width(mut child, t)
                 gmstyle.integer_slider(mut child, t, "track", label, value, low, high, width)
             }
             continue
@@ -564,14 +609,15 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
             gmstyle.text(mut v, t, "range-$id", label, .RowTitle)
             let value = contract.version(text(d, id)) ?? range.0
             v.scope("slider-$id", { move n: u64 => send(.Choose { id: id.clone(), value: "${n}" }) }) { mut child =>
-                gmstyle.integer_slider(mut child, t, "track", label, value, range.0, range.1, 192.0 * t.scale)
+                let width = slider_width(mut child, t)
+                gmstyle.integer_slider(mut child, t, "track", label, value, range.0, range.1, width)
             }
             continue
         }
         if id == "Public" { caption(mut v, t, "Players see changes only after you publish.") }
         if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
         if material_picker(s, id, t, mut v, send) { continue }
-        input(d, names, at, t, mut v, send)
+        input(s, d, names, at, t, mut v, send)
         if d.tool == "District" && id == "District" && s.pickingRoads && ready && (try working_scene(s, c)).ok() is .Some(scene) {
             for roadId in scene.roads.runs.keys_view() {
                 if !authored_road(scene, roadId) || district_runs(d).contains(roadId) { continue }

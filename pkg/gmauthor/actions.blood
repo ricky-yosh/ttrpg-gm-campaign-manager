@@ -125,6 +125,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     match msg {
         .SelectionCycle => cycle_selection(mut s, c)?
         .EditDistrict(id) => edit_district(mut s, c, id)?
+        .InspectRoad(id) => choose_hit(mut s, c, SelectionHit { kind: "road", id: id.clone(), slot: "" })?
         .DistrictOptions => s.districtAdvanced = !s.districtAdvanced
         .ToggleDistrictRoadPicking => {
             if s.draft.tool != "District" { fail invalid() }

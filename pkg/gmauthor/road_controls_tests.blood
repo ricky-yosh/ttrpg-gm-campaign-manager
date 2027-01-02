@@ -81,13 +81,18 @@ test "sample a named road into a new brush from the narrow GM panel" {
     let sample = road_controls_content("Roads", "").child("tools-1-1").child(tool)
     road_controls_tap(mut scene, mut app, sample)?
     road_controls_frame(mut scene, app, mut host)
-    for (key, label, value) in [("Run","Road ID","lane"), ("Brush","New brush ID","granite"),
-        ("Start node","From junction","a"), ("End node","To junction","fork")] {
+    for (key, label, value) in [("Brush","New brush","granite")] {
         let id = road_controls_field_id(tool, key, false)
         let .Some(bounds) = scene.rect_of(id) else { fail road_invalid() }
         assert bounds.x >= 0.0 && bounds.right() <= 332.0 && bounds.y >= 0.0 && bounds.bottom() <= 520.0
         assert scene.a11y.speak(id).contains(label)
         road_controls_commit(mut scene, mut app, id, value.clone())
+    }
+    for (key, index) in [("Run", 1u64), ("Start node", 0u64), ("End node", 3u64)] {
+        let id = road_controls_content("Roads", tool).child("input-$key").child("choice-$index")
+        let .Some(bounds) = scene.rect_of(id) else { fail road_invalid() }
+        assert bounds.x >= 0.0 && bounds.right() <= 332.0 && bounds.y >= 0.0 && bounds.bottom() <= 520.0
+        road_controls_tap(mut scene, mut app, id)?
     }
     let add = road_controls_content("Roads", tool).child("add")
     road_controls_queue(mut scene, mut app, add)
@@ -117,6 +122,23 @@ test "selecting a road shows its properties and contextual route actions" {
     assert scene.a11y.speak(inspector).contains("stone width 3")
     assert scene.a11y.speak(inspector).contains("cart access")
     assert scene.a11y.speak(road_controls_content("Roads", "Reroute").child("road-details")).contains("lane")
+}
+
+test "choosing a road from the Roads list opens the existing route inspector" {
+    let app = RoadControls { state: open(), client: road_client()? }
+    refresh(mut app.state, app.client, road_controls_context())
+    let _ = update(mut app.state, mut app.client, road_controls_context(), .Page("Roads"))?
+    let scene = ui.Scene.open<Msg>(2048, 332.0, 700.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    road_controls_frame(mut scene, app, mut host)
+    let road = road_controls_content("Roads", "").child("inspect-road-lane")
+    assert scene.control(road).is_some() && scene.a11y.speak(road).contains("Inspect lane")
+    road_controls_tap(mut scene, mut app, road)?
+    assert app.state.draft.tool == "Reroute" && text(app.state.draft, "Run") == "lane"
+    let inspector = road_controls_content("Roads", "Reroute").child("road-inspector")
+    assert scene.rect_of(inspector).is_some() && scene.a11y.speak(inspector).contains("stone width 3")
 }
 
 test "road tools accept pointer and keyboard input and queue typed operations" {
