@@ -49,4 +49,8 @@ test "Select detects an open channel landform by its rendered width" {
     stroke(mut s, c, context(), [maps.Point { x: 84, y: 23 }])?
     assert s.draft.tool == "Edit boundary"
     assert s.selectionHits[0].kind == "landform" && s.selectionHits[0].id == "river"
+    assert !fields(s.draft.tool).contains("Boundary owner")
+    let points = s.draft.points.clone()
+    assert (try update(mut s, mut c, context(), .Choose { id: "Boundary owner", value: "other" })).ok().is_none()
+    assert text(s.draft, "Boundary owner") == "river" && s.draft.points == points
 }

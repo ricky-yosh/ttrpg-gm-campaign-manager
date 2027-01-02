@@ -81,6 +81,7 @@ pub struct State {
     priv districtAdvanced: bool = false,
     priv pickingRoads: bool = false,
     priv toolGroup: str = "",
+    priv referenceField: str = "",
 }
 
 pub enum Msg {
@@ -91,6 +92,7 @@ pub enum Msg {
     Edit { pub id: str, pub change: ui.FieldChange }
     Choose { pub id: str, pub value: str }
     InspectRoad(str)
+    ReferenceField(str)
     Lift(str)
     Lower
     Pieces(bool)

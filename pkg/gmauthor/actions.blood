@@ -116,6 +116,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     refresh(mut s, c, ctx)
     if s.pending is .Some(p) && p.method == "map.draw" { return .None }
     s.notice = ""
+    if !(msg is .ReferenceField(_) | .Visit { .. }) { s.referenceField = "" }
     let reliefSuggestion = msg is .ReliefSuggestion(_)
     let forestBoundary = msg is .EditForestBoundary(_)
     if msg is .Tool(_) | .Page(_) | .Drop | .Queue | .Discard | .EditDistrict(_) {
@@ -125,6 +126,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     match msg {
         .SelectionCycle => cycle_selection(mut s, c)?
         .EditDistrict(id) => edit_district(mut s, c, id)?
+        .ReferenceField(id) => s.referenceField = if s.referenceField == id { "" } else { id.clone() }
         .InspectRoad(id) => choose_hit(mut s, c, SelectionHit { kind: "road", id: id.clone(), slot: "" })?
         .DistrictOptions => s.districtAdvanced = !s.districtAdvanced
         .ToggleDistrictRoadPicking => {
@@ -282,7 +284,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.selectedStamp = stamp.id
         }
         .Choose { id, value } => {
-            fill(mut s.draft, id, value)
+            if id == "Boundary owner" { fail invalid() }
+            if id == "Run" && s.draft.tool == "Reroute" && value != text(s.draft, "Run") {
+                choose_hit(mut s, c, SelectionHit { kind: "road", id: value.clone(), slot: "" })?
+            } else { fill(mut s.draft, id, value) }
             if id == "Preset" && s.draft.tool == "District" { district_defaults(mut s.draft, value) }
             if id == "Swap" {
                 fill(mut s.draft, "Asset", value)

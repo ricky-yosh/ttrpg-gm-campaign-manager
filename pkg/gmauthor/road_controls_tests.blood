@@ -63,6 +63,28 @@ priv fn road_controls_queue(mut scene: ui.Scene<Msg>, mut app: RoadControls, id:
     scene.input_with(mut app, .Key { key: .Enter }, road_controls_draw, road_controls_on)
 }
 
+priv fn choose_reference(mut scene: ui.Scene<Msg>, mut app: RoadControls, mut host: ui.FakeShell,
+    tool: str, field: str, value: str) fails { contract.Problem } {
+    let input = road_controls_content("Roads", tool).child("input-$field")
+    let trigger = input.child("value")
+    assert scene.control(trigger).is_some()
+    scene.input_with(mut app, .Activate(trigger), road_controls_draw, road_controls_on)
+    road_controls_frame(mut scene, app, mut host)
+    let option = input.child("option-$value")
+    assert app.state.referenceField == field
+    let .Some(view) = scene.rect_of(road_controls_root().child("content-Roads-$tool")) else { fail road_invalid() }
+    let .Some(item) = scene.rect_of(option) else { fail road_invalid() }
+    if item.bottom() > view.bottom() || item.y < view.y {
+        scene.input_with(mut app, .Wheel { x: view.x + 4.0, y: view.y + 4.0, dy: item.y - view.y - 8.0 }, road_controls_draw, road_controls_on)
+        road_controls_frame(mut scene, app, mut host)
+    }
+    assert scene.control(option).is_some()
+    assert scene.a11y.speak(option).contains(value)
+    road_controls_queue(mut scene, mut app, option)
+    road_controls_frame(mut scene, app, mut host)
+    assert scene.control(option).is_none() && text(app.state.draft, field) == value
+}
+
 test "sample a named road into a new brush from the narrow GM panel" {
     let app = RoadControls { state: open(), client: road_client()? }
     refresh(mut app.state, app.client, road_controls_context())
@@ -88,11 +110,11 @@ test "sample a named road into a new brush from the narrow GM panel" {
         assert scene.a11y.speak(id).contains(label)
         road_controls_commit(mut scene, mut app, id, value.clone())
     }
-    for (key, index) in [("Run", 1u64), ("Start node", 0u64), ("End node", 3u64)] {
-        let id = road_controls_content("Roads", tool).child("input-$key").child("choice-$index")
+    for (key, value) in [("Run", "lane"), ("Start node", "a"), ("End node", "fork")] {
+        let id = road_controls_field_id(tool, key, false)
         let .Some(bounds) = scene.rect_of(id) else { fail road_invalid() }
         assert bounds.x >= 0.0 && bounds.right() <= 332.0 && bounds.y >= 0.0 && bounds.bottom() <= 520.0
-        road_controls_tap(mut scene, mut app, id)?
+        choose_reference(mut scene, mut app, mut host, tool, key, value)?
     }
     let add = road_controls_content("Roads", tool).child("add")
     road_controls_queue(mut scene, mut app, add)
@@ -136,6 +158,7 @@ test "choosing a road from the Roads list opens the existing route inspector" {
     let road = road_controls_content("Roads", "").child("inspect-road-lane")
     assert scene.control(road).is_some() && scene.a11y.speak(road).contains("Inspect lane")
     road_controls_tap(mut scene, mut app, road)?
+    road_controls_frame(mut scene, app, mut host)
     assert app.state.draft.tool == "Reroute" && text(app.state.draft, "Run") == "lane"
     let inspector = road_controls_content("Roads", "Reroute").child("road-inspector")
     assert scene.rect_of(inspector).is_some() && scene.a11y.speak(inspector).contains("stone width 3")
@@ -229,9 +252,9 @@ test "road tools accept pointer and keyboard input and queue typed operations" {
     let reroute = road_controls_content("Roads", "").child("tools-2-0").child("Reroute")
     road_controls_tap(mut scene, mut app, reroute)?
     road_controls_frame(mut scene, app, mut host)
-    for (field, value) in [("Run", "lane"), ("Brush", "granite"), ("Nodes", "a,fork,b")] {
-        road_controls_commit(mut scene, mut app, road_controls_field_id("Reroute", field, false), value.clone())
-    }
+    choose_reference(mut scene, mut app, mut host, "Reroute", "Run", "lane")?
+    choose_reference(mut scene, mut app, mut host, "Reroute", "Brush", "granite")?
+    road_controls_commit(mut scene, mut app, road_controls_field_id("Reroute", "Nodes", false), "a,fork,b")
     let rerouteButton = road_controls_content("Roads", "Reroute").child("add")
     road_controls_queue(mut scene, mut app, rerouteButton)
     assert app.state.draft.steps.len() == 3
