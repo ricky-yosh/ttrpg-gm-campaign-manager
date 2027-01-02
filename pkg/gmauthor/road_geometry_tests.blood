@@ -1,5 +1,19 @@
 namespace gmauthor;
 
+priv fn road_test_orientation(a: maps.Point, b: maps.Point, c: maps.Point) -> i64 {
+    (b.x.to_i64() - a.x.to_i64()) * (c.y.to_i64() - a.y.to_i64()) -
+        (b.y.to_i64() - a.y.to_i64()) * (c.x.to_i64() - a.x.to_i64())
+}
+
+priv fn road_test_segments_cross(a: maps.Point, b: maps.Point, c: maps.Point, d: maps.Point) -> bool {
+    let first = road_test_orientation(a, b, c)
+    let second = road_test_orientation(a, b, d)
+    let third = road_test_orientation(c, d, a)
+    let fourth = road_test_orientation(c, d, b)
+    (first < 0 && second > 0 || first > 0 && second < 0) &&
+        (third < 0 && fourth > 0 || third > 0 && fourth < 0)
+}
+
 test "direct road defaults use a private dirt brush and stable draft identity" {
     let s = open()
     s.draft.tool = "Draw road"
@@ -52,6 +66,67 @@ test "road sampling reserves enough interior points after a long final segment" 
     assert sampled == points
 }
 
+test "draw road rounds sparse turns without moving the captured endpoints" {
+    let captured: Vec<maps.Point> = [
+        maps.Point { x: 10, y: 10 },
+        maps.Point { x: 26, y: 10 },
+        maps.Point { x: 26, y: 26 },
+    ]
+    let curved = road_curve_points(captured)?
+    assert curved == [
+        maps.Point { x: 10, y: 10 },
+        maps.Point { x: 14, y: 10 },
+        maps.Point { x: 22, y: 10 },
+        maps.Point { x: 26, y: 14 },
+        maps.Point { x: 26, y: 22 },
+        maps.Point { x: 26, y: 26 },
+    ]
+    assert road_curve_points([captured[0], captured[2]])? == [captured[0], captured[2]]
+}
+
+test "draw road corner cutting does not overshoot bounds and keeps a loop closed" {
+    let loop_points: Vec<maps.Point> = [
+        maps.Point { x: 20, y: 20 },
+        maps.Point { x: 60, y: 20 },
+        maps.Point { x: 60, y: 60 },
+        maps.Point { x: 20, y: 60 },
+        maps.Point { x: 20, y: 20 },
+    ]
+    let curved = road_curve_points(loop_points)?
+    assert curved[0] == loop_points[0] && curved[curved.len() - 1] == loop_points[loop_points.len() - 1]
+    assert curved.len() == 10
+    for index in 1..curved.len() - 1 {
+        let p = curved[index]
+        assert p.x >= 20 && p.x <= 60 && p.y >= 20 && p.y <= 60
+    }
+    assert curved[2] == maps.Point { x: 50, y: 20 }
+    assert curved[3] == maps.Point { x: 60, y: 30 }
+    let segments = curved.len() - 1
+    for first in 0..segments {
+        for second in first + 2..segments {
+            if first == 0 && second + 1 == segments { continue }
+            assert !road_test_segments_cross(curved[first], curved[first + 1], curved[second], curved[second + 1])
+        }
+    }
+}
+
+test "draw road smoothing fits the operation budget for dense captures" {
+    let s = open()
+    s.draft.tool = "Draw road"
+    let captured: Vec<maps.Point> = []
+    for index in 0..100 {
+        captured.push(maps.Point { x: index * 3, y: if index < 50 { 20 } else { 60 } })
+    }
+    s.draft.points = maps.sample_path(captured, 32)
+    fill(mut s.draft, "Shape", "curve")
+    fill(mut s.draft, "Brush", "stone")
+    fill(mut s.draft, "Run", "dense-curve")
+    let step = make_step(s)?
+    assert step.actions.len() <= 64
+    let draw = decode<roads.Op>(std.json.encode(step.actions[step.actions.len() - 1].get("road") ?? fail invalid()))?
+    assert draw.kind == "draw" && draw.line.len() >= 60 && draw.line.len() <= 63
+}
+
 test "dense road preview and released geometry use the same bounded path" {
     let c = road_client()?
     let s = open()
@@ -64,7 +139,7 @@ test "dense road preview and released geometry use the same bounded path" {
         captured.push(maps.Point { x: index, y: 40 + index % 3 })
     }
     let sampled = maps.sample_path(captured, 32)
-    stroke(mut s, c, road_context(), captured.clone())?
+    stroke(mut s, c, road_context(), captured)?
     assert s.draft.points == sampled && sampled.len() == 32
     assert sampled[0] == captured[0] && sampled[sampled.len() - 1] == captured[captured.len() - 1]
     let preview = canvas_preview_with_stroke(s, c, road_context(), captured)
