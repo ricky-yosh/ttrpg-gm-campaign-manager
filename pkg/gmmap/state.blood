@@ -85,7 +85,7 @@ pub struct State {
     templateUndo: Vec<Vec<CombatTemplate>> = [],
     templateDragStart: Option<maps.Sample> = .None,
     templateDragOriginal: Option<CombatTemplate> = .None,
-    templateDragHandle: bool = false,
+    templateDragHandle: TemplateHandle = .Move,
     templateUndoSaved: bool = false,
     tool: Tool = .Move,
     buildMode: bool = false,

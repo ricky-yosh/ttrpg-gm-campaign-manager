@@ -166,3 +166,23 @@ test "a placed cone stays private and survives Escape" {
     assert scene.rect_of(preview).is_none() && scene.rect_of(root.child("canvas").child("figures").child("template/1")).is_some()
     assert f.calls.is_empty() && f.errors.is_empty()
 }
+
+test "Rotation ring preserves range and pivot, cancels cleanly and stays private" {
+    let s = open()
+    s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260 }
+    s.measurePersistent = true
+    s.measure.kind = .Cone
+    let down = ui.InputKind.Down { button: .Left, clicks: 1 }
+    measure_input(mut s, measure_event(down, 80.0, 80.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 180.0, 80.0))
+    measure_input(mut s, measure_event(down, 148.0, 80.0))
+    measure_input(mut s, measure_event(.Move, 80.0, 112.0))
+    assert s.templates[0].end.y == 180.0 && s.templates[0].start.x == 80.0
+    measure_input(mut s, measure_event(.Cancel, 0.0, 0.0))
+    assert s.templates[0].end.x == 180.0 && s.templates[0].end.y == 80.0
+    measure_input(mut s, measure_event(down, 148.0, 80.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 80.0, 112.0))
+    assert s.templates[0].end.y == 180.0 && !s.templates[0].shared
+    undo_template(mut s)
+    assert s.templates[0].end.x == 180.0 && s.templates[0].end.y == 80.0
+}

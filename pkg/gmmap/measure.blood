@@ -12,15 +12,26 @@ priv fn measure_guidance(s: State) -> str {
     }
     if s.measurePersistent {
         if s.selectedTemplate == 0 { "Drag to place a $shape. $scale" }
-        else { "Selected ${selected_template_summary(s)}. Drag outline to move, handle to resize, [ ] to rotate." }
+        else {
+            let instruction = "${selected_template_summary(s)} · Drag outline to move or tip to resize."
+            if selected_template_index(s) is .Some(i) {
+                let active = s.templates[i]
+                if active.kind != .Radius {
+                    let t = transform(s.camera, s.board.map)
+                    if rotation_ring(active.start, active.end, t.scale).is_some() { instruction.push(" Drag ring or use [ ] to rotate.") }
+                    else { instruction.push(" Use [ ] to rotate.") }
+                }
+            }
+            instruction
+        }
     } else { "Drag to measure a $shape. Escape clears the temporary ruler. $scale" }
 }
 
 priv fn selected_template_summary(s: State) -> str {
     let .Some(i) = selected_template_index(s) else { return "no template" }
     let template = s.templates[i]
-    let name = match template.kind { .Line => "Line", .Radius => "Radius", .Cone => "Cone" }
-    "$name · ${measure_text(s, template.kind, measure_length(template.start, template.end))}"
+    let label = measure_text(s, template.kind, measure_length(template.start, template.end))
+    match template.kind { .Line => "Line · $label", .Radius => label, .Cone => "Cone · $label" }
 }
 
 priv fn screen_point(t: Transform, p: maps.Sample) -> ui.canvas.Pt {
@@ -74,17 +85,27 @@ priv fn adjust_endpoint(mut s: State, degrees: f64, amount: f64) {
     edit_template(mut s, i, next)
 }
 
-priv fn template_hit_one(template: CombatTemplate, index: u64, p: maps.Sample, scale: f64) -> Option<(u64, bool)> {
+@derive(Copy, std.Eq)
+priv enum TemplateHandle { Move, Resize, Rotate }
+
+priv fn rotation_ring(start: maps.Sample, end: maps.Sample, scale: f64) -> Option<maps.Sample> {
+    let span = measure_length(start, end) * scale
+    if span < 80.0 { return .None }
+    let ratio = 32.0 / span
+    .Some(maps.Sample { x: end.x + (start.x - end.x) * ratio, y: end.y + (start.y - end.y) * ratio })
+}
+
+priv fn template_hit_one(template: CombatTemplate, index: u64, p: maps.Sample, scale: f64) -> Option<(u64, TemplateHandle)> {
     let tolerance = 12.0 / std.f64.max(0.01, scale)
     let handleDx = template.end.x - p.x
     let handleDy = template.end.y - p.y
-    if std.f64.sqrt(handleDx * handleDx + handleDy * handleDy) <= tolerance { return .Some((index, true)) }
+    if std.f64.sqrt(handleDx * handleDx + handleDy * handleDy) <= tolerance { return .Some((index, .Resize)) }
     if template.kind == .Radius {
         let radius = measure_length(template.start, template.end)
-        if std.f64.abs(measure_length(template.start, p) - radius) <= tolerance { return .Some((index, false)) }
+        if std.f64.abs(measure_length(template.start, p) - radius) <= tolerance { return .Some((index, .Move)) }
         return .None
     }
-    if near_segment(p, template.start, template.end, tolerance) { return .Some((index, false)) }
+    if near_segment(p, template.start, template.end, tolerance) { return .Some((index, .Move)) }
     if template.kind == .Cone {
         let angle = std.f64.atan2(template.end.y - template.start.y, template.end.x - template.start.x)
         let half = CONE_ANGLE * std.f64.PI / 360.0
@@ -94,12 +115,12 @@ priv fn template_hit_one(template: CombatTemplate, index: u64, p: maps.Sample, s
                 x: template.start.x + length * std.f64.cos(angle + side * half),
                 y: template.start.y + length * std.f64.sin(angle + side * half),
             }
-            if near_segment(p, template.start, edgeEnd, tolerance) { return .Some((index, false)) }
+            if near_segment(p, template.start, edgeEnd, tolerance) { return .Some((index, .Move)) }
         }
         let distance = measure_length(template.start, p)
         let bearing = std.f64.atan2(p.y - template.start.y, p.x - template.start.x)
         let difference = std.f64.abs(std.f64.atan2(std.f64.sin(bearing - angle), std.f64.cos(bearing - angle)))
-        if std.f64.abs(distance - length) <= tolerance && difference <= half { return .Some((index, false)) }
+        if std.f64.abs(distance - length) <= tolerance && difference <= half { return .Some((index, .Move)) }
     }
     .None
 }
@@ -129,7 +150,7 @@ priv fn rollback_template_drag(mut s: State) {
     }
     s.templateDragStart = .None
     s.templateDragOriginal = .None
-    s.templateDragHandle = false
+    s.templateDragHandle = .Move
     s.templateUndoSaved = false
 }
 
@@ -154,6 +175,11 @@ priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transfo
     let size = ui.Size { w: s.camera.w, h: s.camera.h }
     v.canvas_static(id, size) { mut brush =>
         brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        if selected && kind != .Radius && rotation_ring(start, end, t.scale) is .Some(point) {
+            let ring = screen_point(t, point)
+            brush.arc(ring, 8.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 6.0, ink: light, caps: ui.CAP_ROUND })
+            brush.arc(ring, 8.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND })
+        }
         match kind {
             .Line => {
                 brush.line(from, to, ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
@@ -180,8 +206,8 @@ priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transfo
     }
     v.decorative()
     if selected {
-        let handle = ui.Rect.new(to.x - 5.0, to.y - 5.0, 10.0, 10.0)
-        let _ = v.paint_rect(ui.PaintRect { at: handle, fill: light, radius: 5.0 })
+        let handle = ui.Rect.new(to.x - 6.0, to.y - 6.0, 12.0, 12.0)
+        let _ = v.paint_rect(ui.PaintRect { at: handle, fill: light, radius: 6.0, border_color: ink, border_w: 2.0 })
         v.decorative()
     }
     if !show_label { return [] }
@@ -258,8 +284,13 @@ priv fn duplicate_selected_template(mut s: State) {
     s.selectedTemplate = next.id
 }
 
-priv fn template_hit_cycle(s: State, p: maps.Sample, scale: f64, clicks: u32) -> Option<(u64, bool)> {
-    let hits: Vec<(u64, bool)> = []
+priv fn template_hit_cycle(s: State, p: maps.Sample, scale: f64, clicks: u32) -> Option<(u64, TemplateHandle)> {
+    if clicks == 1 && selected_template_index(s) is .Some(i) {
+        let active = s.templates[i]
+        if active.kind != .Radius && rotation_ring(active.start, active.end, scale) is .Some(ring) &&
+            measure_length(ring, p) * scale <= 12.0 { return .Some((i, .Rotate)) }
+    }
+    let hits: Vec<(u64, TemplateHandle)> = []
     for reverse in 0..s.templates.len() {
         let i = s.templates.len() - reverse - 1
         if template_hit_one(s.templates[i], i, p, scale) is .Some(hit) { hits.push(hit) }
@@ -278,7 +309,13 @@ priv fn drag_template(mut s: State, p: maps.Sample) -> bool {
     let .Some(at) = s.templateDragStart else { return false }
     let .Some(i) = selected_template_index(s) else { return false }
     let next = original
-    if s.templateDragHandle {
+    if s.templateDragHandle == .Rotate {
+        let length = measure_length(original.start, original.end)
+        let span = measure_length(original.start, p)
+        if span == 0.0 { return true }
+        next.end.x = original.start.x + (p.x - original.start.x) * length / span
+        next.end.y = original.start.y + (p.y - original.start.y) * length / span
+    } else if s.templateDragHandle == .Resize {
         next.end = p
     } else {
         let dx = p.x - at.x
@@ -295,7 +332,6 @@ priv fn drag_template(mut s: State, p: maps.Sample) -> bool {
     next.shared = s.templates[i].shared
     s.templates[i] = next
     true
-
 }
 
 priv fn measure_input(mut s: State, e: ui.InputEvent) {
@@ -328,7 +364,7 @@ priv fn measure_input(mut s: State, e: ui.InputEvent) {
             if drag_template(mut s, p) {
                 s.templateDragStart = .None
                 s.templateDragOriginal = .None
-                s.templateDragHandle = false
+                s.templateDragHandle = .Move
                 s.templateUndoSaved = false
                 s.measure.active = false
                 return
