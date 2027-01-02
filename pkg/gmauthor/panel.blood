@@ -8,27 +8,25 @@ priv struct ToolRow {
 priv fn tool_rows(page: str) -> Vec<ToolRow> {
     match page {
         "Parts" => [
-            ToolRow { heading: "Buildings", tools: ["New building", "Place"] },
-            ToolRow { heading: "Shape and connect", tools: ["Move group", "Move part"] },
-            ToolRow { tools: ["Add part", "Swap part"] },
-            ToolRow { tools: ["Link hall", "Visibility"] },
+            ToolRow { heading: "Create and place", tools: ["New building", "Place", "Flat stamp"] },
+            ToolRow { heading: "Edit buildings", tools: ["Move group", "Move part", "Add part", "Swap part", "Link hall", "Visibility"] },
             ToolRow { heading: "Save and reuse", tools: ["New part", "Save variant"] },
-            ToolRow { tools: ["Flat stamp"] },
             ToolRow { heading: "Remove", tools: ["Remove part", "Remove group"] },
         ]
         "Roads" => [
-            ToolRow { heading: "Build a route", tools: ["New junction", "New brush"] },
-            ToolRow { tools: ["Draw road", "Reroute"] },
-            ToolRow { tools: ["Move junction", "Sample road"] },
-            ToolRow { heading: "Connections", tools: ["Passage", "Check route"] },
-            ToolRow { tools: ["Disconnect", "Keep clear"] },
-            ToolRow { heading: "Openings and details", tools: ["Release opening", "Place detail"] },
-            ToolRow { tools: ["Release detail", "Omit piece"] },
-            ToolRow { tools: ["Protect piece"] },
+            ToolRow { heading: "Build routes", tools: ["Curve road", "Roadside homes"] },
+            ToolRow { heading: "Junctions and brushes", tools: ["New junction", "Move junction", "New brush", "Sample road"] },
+            ToolRow { heading: "Edit routes", tools: ["Reroute", "Passage", "Check route", "Disconnect"] },
+            ToolRow { heading: "Openings and details", tools: ["Keep clear", "Release opening", "Place detail", "Release detail", "Omit piece", "Protect piece"] },
+            ToolRow { heading: "Districts and scenery", tools: ["District", "Select scenery"] },
         ]
         "Sites" => [
-            ToolRow { heading: "Site tools", tools: ["Find assets", "Set plot"] },
-            ToolRow { tools: ["Patch scan"] },
+            ToolRow { heading: "Plots", tools: ["Set plot", "Find assets", "Patch scan"] },
+            ToolRow { heading: "Terrain and relief", tools: ["Terrain", "Raise", "Lower", "Mountain", "Cliff", "Plateau", "Slope", "Pass", "Remove landform"] },
+            ToolRow { heading: "Water", tools: ["River", "Lake", "Coast"] },
+            ToolRow { heading: "Forests", tools: ["Forest", "Remove forest", "Clear trees"] },
+            ToolRow { heading: "Objects and districts", tools: ["Illustration", "Select scenery", "District"] },
+            ToolRow { heading: "Lighting and weather", tools: ["Sun", "Light", "Atmosphere"] },
         ]
         _ => []
     }
@@ -57,7 +55,25 @@ priv fn fields(tool: str) -> Vec<str> {
         "New junction" => ["Node","X","Y","Entrance","Level","Public"]
         "Move junction" => ["Node","X","Y"]
         "Disconnect" => ["Node"]
-        "Draw road" => ["Run","Brush","Nodes","Start node","End node","Level","Passage","Supported","Locked","Order","Public"]
+        "Forest" => ["Forest","Forest preset","Density","Seed","Tree size","Variation","Public"]
+        "River" => ["Landform","Material","Width","Public"]
+        "Coast" => ["Landform","Material","Sea edge","Public"]
+        "Lake" | "Terrain" => ["Landform","Material","Public"]
+        "Raise" | "Lower" => ["Landform","Material","Elevation","Public"]
+        "Mountain" => ["Landform","Material","Elevation","Density","Roughness","Seed","Public"]
+        "Cliff" | "Pass" => ["Landform","Material","Elevation","Width","Public"]
+        "Plateau" | "Slope" => ["Landform","Material","Elevation","Public"]
+        "Remove landform" => ["Landform"]
+        "Clear trees" => ["Forest","Radius"]
+        "Remove forest" => ["Forest"]
+        "Edit boundary" => ["Boundary kind","Boundary material","Elevation","Density","Roughness","Seed","Width","Public"]
+        "Atmosphere" => ["Weather"]
+        "Sun" => ["Direction","Altitude","Ambient","Warmth","Softness","Public"]
+        "Light" => ["Light","Fixture","Radius","Intensity","Color","Flicker","Public"]
+        "Roadside homes" => ["Street","Run","Spacing","Side"]
+        "District" => ["District","Layout","Street density","Preset","Zone","Density","Size","Variation","Setback","Seed","Details"]
+        "Curve road" => ["Run","Brush","Homes","Public"]
+        "Draw road" => ["Surface","Road width","Snap","Shape"]
         "Reroute" => ["Run","Brush","Nodes","Start node","End node","Level","Public"]
         "Passage" => ["Run","Passage","Supported","Locked"]
         "Keep clear" => ["Opening","Purpose","X","Y","Width","Height","Entrance","Public"]
@@ -84,7 +100,31 @@ priv fn hint(tool: str) -> str {
         "Set plot" => "Use commas to separate items."
         "Patch scan" => "Stays on the original scan."
         "New junction" => "Entrance uses group/door."
-        "Draw road" | "Reroute" => "Draw on the map with Author, or list junction IDs separated by commas."
+        "Move junction" => "Drag a road junction to preview its new position."
+        "Illustration" => "Click to place. Drag to size new art or move existing art."
+        "Clear trees" => "Drag across the forest to clear trees. Radius is in map pixels (1–128)."
+        "Forest" => "Trace a woodland boundary or drag a rectangle. Redraw an existing forest to replace its outline."
+        "River" => "Draw a curved waterway. Width is the river diameter in map pixels."
+        "Lake" => "Trace the shoreline or drag a rectangle."
+        "Coast" => "Trace the shore. Water fills toward the selected map edge."
+        "Terrain" => "Trace a region or drag a rectangle."
+        "Raise" | "Lower" => "Trace the terrain region whose elevation should change."
+        "Mountain" => "Trace a mountain region. Seed controls reproducible terrain variation."
+        "Cliff" => "Draw an open cliff edge. Width is measured in map pixels."
+        "Plateau" => "Trace an elevated region with a broad, level top."
+        "Slope" => "Trace the terrain region to raise or lower gradually."
+        "Pass" => "Draw an open route through elevated terrain. Width is measured in map pixels."
+        "Remove landform" => "Choose a landform below to remove it from the private draft."
+        "Remove forest" => "Choose a forest above to remove it from the private draft."
+        "Atmosphere" => "Review the lighting or weather before applying it."
+        "Sun" => "Set directional daylight for the private draft."
+        "Light" => "Place a fixture or edit a selected light in the private draft."
+        "Roadside homes" => "Choose a road and name the street. Each home can be edited separately."
+        "Select" => "Click an object to edit it. Drag to move it."
+        "District" => "Pick roads, then finish picking. For new streets, draw around a junction on the first road. Drag a corner to reshape."
+        "Curve road" => "Draw a path. Homes face the road and stay private."
+        "Draw road" => "Drag to draw. Release to finish. Esc cancels."
+        "Reroute" => "Draw the new route on the map or enter junctions separated by commas."
         "Sample road" => "Copy the style between two adjacent junctions."
         "New brush" => "Use six-digit RGB colors."
         "Passage" => "Unknown access blocks travel."
@@ -96,14 +136,30 @@ priv fn hint(tool: str) -> str {
 
 priv fn options(id: str) -> Vec<str> {
     match id {
+        "Homes" => ["none","both","left","right"]
+        "Side" => ["both","left","right"]
+        "Weather" => ["day","dusk","night","rain","snow"]
+        "Forest preset" => ["mixed","evergreen","deciduous","autumn"]
+        "Preset" => ["hamlet","village","market","fishing","farming","fortified","ruins"]
+        "Surface" => ["dirt","stone"]
+        "Snap" => ["yes","no"]
+        "Shape" => ["curve","straight"]
+        "Layout" => ["existing","linear","grid","organic","radial"]
+        "Zone" => ["mixed","residential","commercial","industrial","agricultural","religious","military","open"]
+        "Boundary kind" => ["Landform","River","Raise","Lower","Mountain","Cliff","Plateau","Slope","Pass","Forest"]
+        "Fixture" => ["campfire","lantern","brazier","crystal","torch","window","blue crystal","bonfire"]
         "Part kind" => ["wall","floor","roof","window","door","steps","mark"]
-        "Public" | "Uncertain" | "Supported" | "Locked" | "Blend" => ["no","yes"]
+        "Public" | "Uncertain" | "Supported" | "Locked" | "Blend" | "Flicker" | "Details" => ["no","yes"]
         "Provenance" => ["manual","tracing"]
         "Passage" => ["unknown","foot","cart","stairs","blocked"]
         "Detail" => ["lamp","sign","mark"]
-        "Facing" => ["north","east","south","west"]
+        "Facing" | "Sea edge" => ["north","east","south","west"]
         _ => []
     }
+}
+
+priv fn boundary_has_width(kind: str) -> bool {
+    kind == "River" || kind == "Cliff" || kind == "Pass"
 }
 
 priv fn cut(value: str) -> str {
@@ -120,18 +176,33 @@ priv fn button<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, title: str, mov
     gmstyle.action(mut v, t, key, title, gmstyle.Control { w: .Fill }, move message)
 }
 
-priv fn tool_menu<M>(page: str, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn tool_menu<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let page = s.draft.page
+    v.row("quick-tools", ui.Box.row(t.gap)) { mut v =>
+        if page == "Roads" {
+            gmstyle.action(mut v, t, "quick-draw-road", "Draw road", gmstyle.Control { role: .Confirm, w: .Fill }, send(.Tool("Draw road")))
+        }
+        gmstyle.action(mut v, t, "quick-select", "Select on map", gmstyle.Control { role: .Button, w: .Fill }, send(.Tool("Select")))
+    }
     let rows = tool_rows(page)
     for i in 0..rows.len() {
         let row = rows[i]
-        if !row.heading.is_empty() {
-            gmstyle.text(mut v, t, "heading-$i", row.heading, .PanelTitle)
-        }
-        v.row("tools-$i", ui.Box.row(t.gap)) { mut v =>
-            for j in 0..row.tools.len() {
-                let tool = row.tools[j]
-                let role = if i == 0 && j == 0 { gmstyle.Role.Confirm } else { gmstyle.Role.Button }
-                gmstyle.action(mut v, t, tool, tool, gmstyle.Control { role, w: .Fill }, send(.Tool(tool.clone())))
+        let expanded = s.toolGroup == row.heading || s.toolGroup.is_empty() && i == 0
+        let label = if expanded { "⌄ ${row.heading}" } else { "› ${row.heading}" }
+        gmstyle.action(mut v, t, "tool-group-$i", label, gmstyle.Control { role: .Tool, w: .Fill },
+            send(.ToolGroup(if expanded { "__closed" } else { row.heading.clone() })))
+        v.describe(if expanded { ui.EXPANDED } else { 0 }, row.heading)
+        if expanded {
+            for pair in 0..(row.tools.len() + 1) / 2 {
+                v.row("tools-$i-$pair", ui.Box.row(t.gap)) { mut section =>
+                    for column in 0..2 {
+                        let index = pair * 2 + column
+                        if index >= row.tools.len() { continue }
+                        let tool = row.tools[index]
+                        let role = if expanded && i == 0 && index == 0 { gmstyle.Role.Confirm } else { gmstyle.Role.Button }
+                        gmstyle.action(mut section, t, tool, tool, gmstyle.Control { role, w: .Fill }, send(.Tool(tool.clone())))
+                    }
+                }
             }
         }
     }
@@ -167,22 +238,89 @@ priv fn field_edges<M>(mut v: ui.View<M>, group: ui.Id, names: Vec<str>, at: u64
     }
 }
 
-priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn reference_field(tool: str, id: str) -> bool {
+    match id {
+        "Run" => tool != "Curve road" && tool != "Draw road"
+        "Brush" => tool == "Curve road" || tool == "Reroute"
+        "Node" => tool == "Move junction" || tool == "Disconnect"
+        "Start node" | "End node" => true
+        "Detail ID" => tool == "Release detail"
+        "Landform" => tool == "Remove landform"
+        "Forest" => tool == "Remove forest" || tool == "Clear trees"
+        _ => false
+    }
+}
+
+priv fn reference_choices(scene: structure.Scene, id: str) -> Vec<str> {
+    let values: Vec<str> = []
+    match id {
+        "Run" => { for value in scene.roads.runs.keys_view() { values.push(value.clone()) } }
+        "Brush" => { for value in scene.roads.brushes.keys_view() { values.push(value.clone()) } }
+        "Node" | "Start node" | "End node" => { for value in scene.roads.nodes.keys_view() { values.push(value.clone()) } }
+        "Detail ID" => { for value in scene.roads.details.keys_view() { values.push(value.clone()) } }
+        "Landform" => { for value in scene.landforms.keys_view() { values.push(value.clone()) } }
+        "Forest" => { for value in scene.forests.keys_view() { values.push(value.clone()) } }
+        _ => ()
+    }
+    values.sort()
+    values
+}
+
+priv fn input<M>(s: State, c: client.State, d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let id = names[at]
     let group = v.scope_id()
     let choices = options(id)
     let label = match id {
-        "Run" => if d.tool == "Draw road" { "New road ID" } else { "Road ID" }
-        "Brush" => if d.tool == "Sample road" || d.tool == "New brush" { "New brush ID" } else { "Brush ID" }
-        "Node" => "Junction ID"
-        "Nodes" => "Junction IDs"
-        "Start node" => "From junction"
-        "End node" => "To junction"
+        "Run" => "Road"
+        "Brush" => if d.tool == "Sample road" || d.tool == "New brush" { "New brush" } else { "Brush" }
+        "Density" => "Tree density (%)"
+        "Forest preset" => "Tree palette"
+        "Warmth" => "Warmth (−100 to 100)"
+        "Spacing" => "Distance between homes"
+        "Forest" => "Forest name"
+        "Landform" => "Landform name"
+        "Light" => "Light ID"
+        "Street" => "Street name"
+        "District" => "District name"
+        "Preset" => "District preset"
+        "Zone" => "Primary zone"
+        "Size" => "Building size"
+        "Variation" => "Variation (%)"
+        "Setback" => "Road setback"
+        "Details" => "Additional details"
+        "Node" => "Junction"
+        "Nodes" => "Junctions"
+        "Start node" => "Start junction"
+        "End node" => "End junction"
         _ => id.clone()
     }
     let input = v.open_col("input-$id", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
     defer v.end(move input)
     gmstyle.text(mut v, t, "name", label, .RowTitle)
+    if reference_field(d.tool, id) {
+        let current = text(d, id)
+        let automatic = id == "Brush" && d.tool == "Curve road"
+        let title = if !current.is_empty() { current.clone() } else if automatic { "Auto (stone)" } else { "Choose…" }
+        let expanded = s.referenceField == id
+        gmstyle.icon_label(mut v, t, "value", if expanded { "chevron.up" } else { "chevron.down" }, cut(title),
+            gmstyle.Control { name: "$label: $title" }, send(.ReferenceField(id.clone())))
+        v.describe(if expanded { ui.EXPANDED } else { 0 }, "")
+        if !expanded { field_edges(mut v, group, names, at, 0, 0, send); return }
+        let .Some(scene) = (try working_scene(s, c)).ok() else { caption(mut v, t, "Refresh the map to choose."); return }
+        let values = reference_choices(scene, id)
+        if automatic {
+            gmstyle.action(mut v, t, "automatic", "Auto (stone)", gmstyle.Control {
+                role: .List, w: .Fill, selected: current.is_empty(),
+            }, send(.Choose { id: id.clone(), value: "" }))
+        }
+        if values.is_empty() && !automatic { caption(mut v, t, "None available on this map.") }
+        for value in values {
+            gmstyle.action(mut v, t, "option-$value", cut(value), gmstyle.Control {
+                role: .List, w: .Fill, selected: value == current, name: "$label: $value",
+            }, send(.Choose { id: id.clone(), value: value.clone() }))
+        }
+        return
+    }
     if choices.is_empty() {
         let spec = gmstyle.field_spec(mut v, t, "value")
         v.text_field("value", "", field(d, id), spec) { move change =>
@@ -203,6 +341,64 @@ priv fn input<M>(d: Draft, names: Vec<str>, at: u64, t: gmstyle.Theme, mut v: ui
     }
 }
 
+priv fn road_focus_stops(group: ui.Id) -> Vec<ui.Id> {
+    [
+        group.child("menu"),
+        group.child("road-setting-Surface").child("choices").child("choice-0"),
+        group.child("road-setting-Surface").child("choices").child("choice-1"),
+        group.child("slider-Road width").child("track").child("action"),
+        group.child("road-setting-Snap").child("choices").child("choice-0"),
+        group.child("road-setting-Snap").child("choices").child("choice-1"),
+        group.child("road-setting-Shape").child("choices").child("choice-0"),
+        group.child("road-setting-Shape").child("choices").child("choice-1"),
+    ]
+}
+
+priv fn road_focus_edges<M>(mut v: ui.View<M>, stops: Vec<ui.Id>, index: u64, send: |move Msg| -> M) {
+    if index > 0 { visit(mut v, stops[index], stops[index - 1], true, send) }
+    if index + 1 < stops.len() { visit(mut v, stops[index], stops[index + 1], false, send) }
+}
+
+priv fn road_segment<M>(mut v: ui.View<M>, t: gmstyle.Theme, id: str, values: Vec<str>, selected: str,
+    offset: u64, stops: Vec<ui.Id>, send: |move Msg| -> M) {
+    v.col("road-setting-$id", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
+        gmstyle.text(mut v, t, "label", id, .RowTitle)
+        v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
+            for index in 0..values.len() {
+                let value = values[index]
+                gmstyle.action(mut v, t, "choice-$index", value, gmstyle.Control {
+                    role: .Tab, w: .Fill, selected: value == selected, name: "$id: $value",
+                }, send(.Choose { id: id.clone(), value: value.clone() }))
+                road_focus_edges(mut v, stops, offset + index, send)
+            }
+        }
+    }
+}
+
+priv fn road_settings<M>(d: Draft, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let group = v.scope_id()
+    let stops = road_focus_stops(group)
+    road_segment(mut v, t, "Surface", ["dirt", "stone"], text(d, "Surface"), 1, stops, send)
+    let label = "Road width · ${text(d, "Road width")} px"
+    let width = contract.version(text(d, "Road width")) ?? 16
+    gmstyle.text(mut v, t, "range-Road width", label, .RowTitle)
+    v.col("slider-Road width", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let sliderWidth = slider_width(mut v, t)
+        gmstyle.slider_with_focus(mut v, t, "track", label, width, 4, 48, sliderWidth,
+            .Some(send(.Visit { source: stops[3], target: stops[2] })),
+            .Some(send(.Visit { source: stops[3], target: stops[4] })),
+            { value => send(.Choose { id: "Road width", value: "${value}" }) })
+    }
+    road_segment(mut v, t, "Snap", ["yes", "no"], text(d, "Snap"), 4, stops, send)
+    road_segment(mut v, t, "Shape", ["curve", "straight"], text(d, "Shape"), 6, stops, send)
+}
+
+priv fn slider_width<M>(mut v: ui.View<M>, t: gmstyle.Theme) -> f32 {
+    let preferred = 192.0 * t.scale
+    let available = v.width()
+    if available > 0.0 && available < preferred { available } else { preferred }
+}
+
 priv fn catalog<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     v.row("search", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
         primary(mut v, t, "brief", "Plot brief", ready, send(.Site))
@@ -219,24 +415,60 @@ priv fn catalog<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, s
         for item in hits.candidates {
             let kind = if item.editable { "editable" } else { "decoration" }
             let fit = if item.fits { "fits" } else { "too large" }
-            caption(mut v, t, cut("${item.name} · v${item.version}"))
-            caption(mut v, t, "${item.width}×${item.height} · $kind · $fit")
-            caption(mut v, t, "${item.origin} · ${item.permission}")
-            if item.entrance { caption(mut v, t, "Includes a door") }
-            if item.uncertain { caption(mut v, t, "Provenance uncertain") }
-            if !item.r#match { caption(mut v, t, "Some parts still needed") }
-            button(mut v, t, item.id, "Place this copy", send(.Choose { id: "Asset", value: item.id.clone() }))
-            if item.kind == "part" {
-                button(mut v, t, "swap-${item.id}", "Swap selected part", send(.Choose { id: "Swap", value: item.id.clone() }))
+            let card = v.open_row("asset-${item.id}", ui.Box { w: .Fill, align: .Center, gap: gmstyle.space(.Tight) })
+            let thumbnail = asset_thumbnail_key(item.id, item.version)
+            if s.assetThumbnails.get_view(thumbnail) is .Some(image) {
+                v.image("thumbnail", ui.Size { w: 64.0, h: 64.0 }, image)
+                v.decorative()
             }
+            v.col("details", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
+                caption(mut v, t, cut("${item.name} · v${item.version}"))
+                caption(mut v, t, "${item.width}×${item.height} · $kind · $fit")
+                caption(mut v, t, "${item.origin} · ${item.permission}")
+                if item.entrance { caption(mut v, t, "Includes a door") }
+                if item.uncertain { caption(mut v, t, "Provenance uncertain") }
+                if !item.r#match { caption(mut v, t, "Some parts still needed") }
+                button(mut v, t, item.id, "Place this copy", send(.Choose { id: "Asset", value: item.id.clone() }))
+                if item.kind == "part" {
+                    button(mut v, t, "swap-${item.id}", "Swap selected part", send(.Choose { id: "Swap", value: item.id.clone() }))
+                }
+            }
+            v.end(move card)
         }
     }
 }
 
-priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn road_inspector<M>(s: State, c: client.State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if s.draft.page != "Roads" || s.draft.tool != "Reroute" && s.draft.tool != "Passage" && s.draft.tool != "Check route" { return }
+    let runId = text(s.draft, "Run")
+    if runId.is_empty() { return }
+    let .Some(scene) = (try working_scene(s, c)).ok() else { return }
+    let .Some(run) = scene.roads.runs.get_view(runId) else { return }
+    if run.legs.is_empty() { return }
+    let first = run.legs[0]
+    let last = run.legs[run.legs.len() - 1]
+    let brushSummary = if scene.roads.brushes.get_view(first.brush) is .Some(brush) {
+        "${brush.kit} width ${brush.width}"
+    } else {
+        "brush ${first.brush}"
+    }
+    let visibility = if run.visible { "visible after publish" } else { "private" }
+    gmstyle.text(mut v, t, "road-inspector", cut("$brushSummary · ${run.access.mode} access"), .RowTitle)
+    gmstyle.text(mut v, t, "road-details", cut("$runId · ${run.legs.len()} legs · ${first.a} to ${last.b}"), .Caption)
+    caption(mut v, t, visibility)
+    v.row("road-context-actions-0", ui.Box.row(t.gap)) { mut v =>
+        button(mut v, t, "road-edit-route", "Edit route", send(.Tool("Reroute")))
+        button(mut v, t, "road-edit-access", "Edit access", send(.Tool("Passage")))
+    }
+    v.row("road-context-actions-1", ui.Box.row(t.gap)) { mut v =>
+        button(mut v, t, "road-check", "Check route", send(.Tool("Check route")))
+    }
+}
+
+priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let d = s.draft
     if d.tool.is_empty() {
-        tool_menu(d.page, t, mut v, send)
+        tool_menu(s, t, mut v, send)
         if d.page == "Parts" && s.scene is .Some(scene) {
             for g in scene.groups.values_view() {
                 button(mut v, t, "group-${g.id}", cut("Edit ${g.id}"), send(.Pick { group: g.id.clone(), part: "" }))
@@ -250,36 +482,179 @@ priv fn editor<M>(s: State, ready: bool, t: gmstyle.Theme, mut v: ui.View<M>, se
                 if roof { button(mut v, t, "lift-${g.id}", cut("Lift roof · ${g.id}"), send(.Lift(g.id.clone()))) }
             }
         }
-        if d.page == "Roads" && s.scene is .Some(scene) {
-            for id in scene.roads.nodes.keys_view() { caption(mut v, t, cut("Junction $id")) }
-            for id in scene.roads.brushes.keys_view() { caption(mut v, t, cut("Brush $id")) }
-            for id in scene.roads.runs.keys_view() { caption(mut v, t, cut("Road $id")) }
+        if d.page == "Roads" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
+            let roadIds: Vec<str> = []
+            for id in scene.roads.runs.keys_view() { roadIds.push(id.clone()) }
+            roadIds.sort()
+            for id in roadIds {
+                button(mut v, t, "inspect-road-$id", cut("Inspect $id"), send(.InspectRoad(id.clone())))
+            }
         }
-        if d.page == "Sites" && s.scene is .Some(scene) {
+        if d.page == "Sites" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
+            for conflict in structure.water_conflicts(scene) { caption(mut v, t, conflict) }
+            for conflict in structure.relief_conflicts(scene) { caption(mut v, t, "Locked scenery overlaps relief · $conflict") }
+            if s.current is .Some(row) {
+                let map = (try decode<maps.MapRecord>(row.body)).ok()
+                if map is .Some(dimensions) {
+                    let suggestions = structure.bridge_suggestions(scene, dimensions.width, dimensions.height) ?? []
+                    for index in 0..suggestions.len() {
+                        let stamp = suggestions[index]
+                        button(mut v, t, "bridge-$index", "Add bridge · ${stamp.x}, ${stamp.y} · ${structure.sprite_name(stamp.sprite)}",
+                            send(.Bridge(index)))
+                    }
+                    let relief = structure.relief_suggestions(scene, dimensions.width, dimensions.height) ?? []
+                    for index in 0..relief.len() {
+                        let stamp = relief[index]
+                        button(mut v, t, "relief-$index", "Add ${structure.sprite_name(stamp.sprite)} · ${stamp.x}, ${stamp.y}",
+                            send(.ReliefSuggestion(index)))
+                    }
+                }
+            }
+            for id in scene.lights.keys_view() {
+                button(mut v, t, "edit-light-$id", cut("Edit light · $id"), send(.EditLight(id.clone())))
+                button(mut v, t, "remove-light-$id", cut("Remove light · $id"), send(.RemoveLight(id.clone())))
+            }
+            for id in scene.forests.keys_view() {
+                button(mut v, t, "forest-$id", cut("Edit forest · $id"), send(.EditForest(id.clone())))
+                button(mut v, t, "forest-boundary-$id", cut("Edit forest boundary · $id"), send(.EditForestBoundary(id.clone())))
+                button(mut v, t, "remove-forest-$id", cut("Remove forest · $id"), send(.RemoveForest(id.clone())))
+                button(mut v, t, "clear-$id", cut("Clear trees · $id"), send(.ClearForest(id.clone())))
+            }
+            for id in scene.landforms.keys_view() {
+                let .Some(form) = scene.landforms.get_view(id) else { continue }
+                let kind = boundary_title(form)
+                button(mut v, t, "edit-landform-$id", cut("Edit $kind · $id"), send(.EditLandform(id.clone())))
+                button(mut v, t, "remove-landform-$id", cut("Remove landform · $id"), send(.RemoveLandform(id.clone())))
+            }
             for id in scene.sites.keys_view() { caption(mut v, t, cut("Plot $id")) }
+            if d.page == "Sites" {
+                for id in scene.frontages.keys_view() {
+                    let frontage = scene.frontages.get_view(id) ?? continue
+                    if !frontage.street.preset.is_empty() {
+                        button(mut v, t, "district-$id", cut("Edit district · $id · ${frontage.street.run}"), send(.EditDistrict(id.clone())))
+                    }
+                }
+            }
         }
         return
     }
     button(mut v, t, "menu", "All ${d.page} tools", send(.Page(d.page.clone())))
-    let names = fields(d.tool)
+    let saving = if s.pending is .Some(p) { p.method == "map.draw" } else { false }
+    let direct = saving || direct_tool(d)
+    let names = fields(d.tool).filter { field => !direct || !(field == "Forest" || field == "Landform" || field == "Light") }
     if !names.is_empty() {
         let parent = v.scope_id()
-        visit(mut v, parent.child("menu"), control(parent, names[0], false), false, send)
+        let firstControl = if d.tool == "Draw road" { road_focus_stops(parent)[1] }
+            else if names[0] == "Material" { parent.child("material-row-0").child("material-${material_choices(d.tool, "")[0]}").child("choice") }
+            else { control(parent, names[0], false) }
+        visit(mut v, parent.child("menu"), firstControl, false, send)
     }
-    gmstyle.text(mut v, t, "heading", "${d.page} · ${d.tool}", .Section)
-    let info = hint(d.tool)
+    gmstyle.text(mut v, t, "heading", d.tool, .PanelTitle)
+    if d.tool == "Edit boundary" { caption(mut v, t, "Selected boundary · ${text(d, "Boundary owner")}") }
+    road_inspector(s, c, t, mut v, send)
+    let info = if direct && d.tool == "Draw road" { "Drag to draw. Release to save privately. Esc cancels." }
+        else if direct && (d.tool == "Terrain" || d.tool == "Lake" || d.tool == "Forest") { "Drag diagonally or trace an area. Release to save privately." }
+        else { hint(d.tool) }
     if !info.is_empty() { caption(mut v, t, info) }
     if !d.points.is_empty() { caption(mut v, t, "${d.points.len()} captured points") }
+    if d.tool == "District" {
+        let pickLabel = if s.pickingRoads { "Finish picking roads" } else { "Pick roads on map" }
+        button(mut v, t, "district-pick-roads", pickLabel, send(.ToggleDistrictRoadPicking))
+        caption(mut v, t, "Selected roads")
+        let selectedRuns = district_runs(d)
+        if selectedRuns.is_empty() { caption(mut v, t, "None") }
+        for id in selectedRuns {
+            button(mut v, t, "district-remove-road-$id", "Remove · $id", send(.ToggleDistrictRoad(id.clone())))
+        }
+        let rerollLabel = "Regenerate with new seed"
+        button(mut v, t, "district-reroll", rerollLabel, send(.RerollDistrictSeed))
+    }
+    if s.selectionHits.len() > 1 {
+        button(mut v, t, "selection-cycle", "Next overlapping object (${s.selectionIndex + 1} of ${s.selectionHits.len()})", send(.SelectionCycle))
+    }
+    if d.tool == "Select" { return }
+    if d.tool == "Reroute" && !text(d, "Run").is_empty() {
+        button(mut v, t, "plan-district", "Plan district along this road", send(.Tool("District")))
+    }
+    if d.tool == "Edit boundary" {
+        button(mut v, t, "snap-boundary", if s.snapScenery { "Snap boundary handles: 4 px" } else { "Snap boundary handles: off" }, send(.Scenery("snap")))
+    }
+    if d.tool == "Illustration" {
+        illustration_palette(s, c, t, mut v, send)
+        return
+    }
+    if d.tool == "Select scenery" {
+        scenery_panel(s, t, mut v, send)
+        return
+    }
+    if d.tool == "Draw road" { road_settings(d, t, mut v, send) }
     for at in 0..names.len() {
         let id = names[at]
+        if d.tool == "Draw road" { break }
+        if d.tool == "District" {
+            if id == "Street density" && text(d, "Layout") == "existing" { continue }
+            if id == "Setback" {
+                button(mut v, t, "district-advanced", if s.districtAdvanced { "Hide advanced options" } else { "Advanced options" }, send(.DistrictOptions))
+            }
+            if !s.districtAdvanced && (id == "Setback" || id == "Seed" || id == "Details") { continue }
+        }
+        let boundaryKind = text(d, "Boundary kind")
+        if d.tool == "Edit boundary" && (id == "Boundary material" && boundaryKind == "Forest" || id == "Width" && !boundary_has_width(boundaryKind) || (id == "Density" || id == "Roughness" || id == "Seed") && boundaryKind != "Mountain" || id == "Elevation" && !relief_tool(boundaryKind)) { continue }
+        if d.tool == "Forest" && (id == "Tree size" || id == "Variation" || id == "Density") {
+            let label = match id {
+                "Tree size" => "Tree size · ${text(d, id)}",
+                "Density" => "Tree density · ${text(d, id)}%",
+                _ => "Variation · ${text(d, id)}%",
+            }
+            gmstyle.text(mut v, t, "label-$id", label, .RowTitle)
+            let default = if id == "Tree size" { 7 } else if id == "Density" { 60 } else { 40 }
+            let value = contract.version(text(d, id)) ?? default
+            let low = if id == "Tree size" { 2 } else if id == "Density" { 1 } else { 0 }
+            let high = if id == "Tree size" { 256 } else { 100 }
+            v.scope("slider-$id", { move n: u64 => send(.Choose { id: id.clone(), value: "${n}" }) }) { mut child =>
+                let width = slider_width(mut child, t)
+                gmstyle.integer_slider(mut child, t, "track", label, value, low, high, width)
+            }
+            continue
+        }
+        let roadRange = slider_range(d.tool, id)
+        if roadRange is .Some(range) {
+            let label = slider_label(d.tool, id, text(d, id))
+            gmstyle.text(mut v, t, "range-$id", label, .RowTitle)
+            let value = contract.version(text(d, id)) ?? range.0
+            v.scope("slider-$id", { move n: u64 => send(.Choose { id: id.clone(), value: "${n}" }) }) { mut child =>
+                let width = slider_width(mut child, t)
+                gmstyle.integer_slider(mut child, t, "track", label, value, range.0, range.1, width)
+            }
+            continue
+        }
         if id == "Public" { caption(mut v, t, "Players see changes only after you publish.") }
         if id == "Exclusions" { caption(mut v, t, "Each exclusion uses x,y,w,h.") }
-        input(d, names, at, t, mut v, send)
+        if material_picker(s, id, t, mut v, send) { continue }
+        input(s, c, d, names, at, t, mut v, send)
+        if d.tool == "District" && id == "District" && s.pickingRoads && ready && (try working_scene(s, c)).ok() is .Some(scene) {
+            for roadId in scene.roads.runs.keys_view() {
+                if !authored_road(scene, roadId) || district_runs(d).contains(roadId) { continue }
+                button(mut v, t, "road-choice-$roadId", cut("Add · $roadId"), send(.ToggleDistrictRoad(roadId.clone())))
+            }
+        }
     }
+    if d.tool == "District" && ready && (try working_scene(s, c)).ok() is .Some(scene) {
+        if (scene.frontages.values_view().any { front => !front.street.preset.is_empty() }) { gmstyle.text(mut v, t, "district-options", "Existing districts", .RowTitle) }
+        for id in scene.frontages.keys_view() {
+            let frontage = scene.frontages.get_view(id) ?? continue
+            if !frontage.street.preset.is_empty() {
+                button(mut v, t, "edit-district-$id", cut("Edit $id · ${frontage.street.run}"), send(.EditDistrict(id.clone())))
+            }
+        }
+        caption(mut v, t, district_summary(s, c))
+    }
+    if d.tool == "Sun" { button(mut v, t, "reset-sun", "Reset sun", send(.ResetSun)) }
+    if d.tool == "Clear trees" { return }
     if d.tool == "Protect piece" || d.tool == "Omit piece" { pieces(s, t, mut v, send) }
     if d.tool == "Check route" { route(s, t, mut v) }
     else if d.tool == "Find assets" { catalog(s, ready, t, mut v, send) }
-    else { primary(mut v, t, "add", "Add to draft", true, send(.Queue)) }
+    else if !direct { primary(mut v, t, "add", "Add to draft", true, send(.Queue)) }
 }
 
 priv fn apply_block(s: State, c: client.State, ctx: gmview.Context, ready: bool) -> str {
@@ -383,12 +758,14 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
             }
         }
     }
-    if !s.notice.is_empty() { gmstyle.text(mut v, t, "notice", s.notice, .Status) }
+    if !s.previewError.is_empty() { gmstyle.text(mut v, t, "error", s.previewError, .Error) }
+    else if !s.notice.is_empty() { gmstyle.text(mut v, t, "notice", s.notice, .Status) }
     if s.lifted.is_some() { button(mut v, t, "lower", "Put the roof back", send(.Lower)) }
     v.scroll(scroll, ui.Box.fill()) { mut v =>
         v.col("tools", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
             if s.draft.page == "Review" { review(s, ctx, blocked, t, mut v, send) }
-            else { editor(s, ready, t, mut v, send) }
+            else { editor(s, c, ready, t, mut v, send) }
+            if s.pending is .Some(p) && p.method == "map.draw" { return }
             if !s.draft.steps.is_empty() {
                 caption(mut v, t, "Draft · ${action_count(s.draft)} of 64 changes")
                 for step in s.draft.steps { caption(mut v, t, cut(step.label)) }
@@ -399,7 +776,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
             if !s.draft.redo.is_empty() { button(mut v, t, "redo", "Redo map change", send(.Redo(s.draft.redo.clone()))) }
         }
     }
-    if !s.draft.steps.is_empty() && s.review.is_none() {
+    if !s.draft.steps.is_empty() && s.review.is_none() && s.pending.is_none() {
         if behind(s) { primary(mut v, t, "replan", "Replan on updated map", ready, send(.Replan)) }
         else { primary(mut v, t, "propose", "Propose draft", ready, send(.Propose)) }
     }

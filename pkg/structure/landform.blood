@@ -1,0 +1,197 @@
+namespace structure;
+
+priv const LANDFORM_MAX_POINTS: u64 = 64
+priv const LANDFORM_MAX_AXIS: u64 = 1048576
+
+priv fn land_invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+
+priv fn land_cross(a: roads.Point, b: roads.Point, c: roads.Point) -> f64 {
+    (b.x.to_f64() - a.x.to_f64()) * (c.y.to_f64() - a.y.to_f64()) -
+        (b.y.to_f64() - a.y.to_f64()) * (c.x.to_f64() - a.x.to_f64())
+}
+
+priv fn land_on_segment(a: roads.Point, b: roads.Point, p: roads.Point) -> bool {
+    land_cross(a, b, p) == 0.0 && p.x >= std.num.min(a.x, b.x) && p.x <= std.num.max(a.x, b.x) &&
+        p.y >= std.num.min(a.y, b.y) && p.y <= std.num.max(a.y, b.y)
+}
+
+priv fn land_segments_intersect(a: roads.Point, b: roads.Point, c: roads.Point, d: roads.Point) -> bool {
+    let ab_c = land_cross(a, b, c)
+    let ab_d = land_cross(a, b, d)
+    let cd_a = land_cross(c, d, a)
+    let cd_b = land_cross(c, d, b)
+    if ab_c == 0.0 && land_on_segment(a, b, c) { return true }
+    if ab_d == 0.0 && land_on_segment(a, b, d) { return true }
+    if cd_a == 0.0 && land_on_segment(c, d, a) { return true }
+    if cd_b == 0.0 && land_on_segment(c, d, b) { return true }
+    (ab_c < 0.0) != (ab_d < 0.0) && (cd_a < 0.0) != (cd_b < 0.0)
+}
+
+priv fn land_point_inside(points: Vec<roads.Point>, x: f64, y: f64) -> bool {
+    if points.len() < 3 { return false }
+    let inside = false
+    let j = points.len() - 1
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[j]
+        let ax = a.x.to_f64()
+        let ay = a.y.to_f64()
+        let bx = b.x.to_f64()
+        let by = b.y.to_f64()
+        let cross = (x - ax) * (by - ay) - (y - ay) * (bx - ax)
+        if cross == 0.0 && x >= std.f64.min(ax, bx) && x <= std.f64.max(ax, bx) &&
+            y >= std.f64.min(ay, by) && y <= std.f64.max(ay, by) { return true }
+        if (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay) { inside = !inside }
+        j = i
+    }
+    inside
+}
+
+priv fn land_segment_distance(a: roads.Point, b: roads.Point, x: f64, y: f64) -> f64 {
+    let ax = a.x.to_f64()
+    let ay = a.y.to_f64()
+    let dx = b.x.to_f64() - ax
+    let dy = b.y.to_f64() - ay
+    let length_squared = dx * dx + dy * dy
+    let along = if length_squared == 0.0 { 0.0 } else { std.f64.clamp(((x - ax) * dx + (y - ay) * dy) / length_squared, 0.0, 1.0) }
+    let ex = x - (ax + along * dx)
+    let ey = y - (ay + along * dy)
+    std.f64.sqrt(ex * ex + ey * ey)
+}
+
+pub fn land_distance(points: Vec<roads.Point>, channel: u64, x: u64, y: u64) -> f64 {
+    if points.is_empty() { return std.f64.sqrt(1.0e30) }
+    let px = x.to_f64()
+    let py = y.to_f64()
+    if channel > 0 {
+        let distance = std.f64.sqrt(1.0e30)
+        if points.len() == 1 {
+            return land_segment_distance(points[0], points[0], px, py) - channel.to_f64() * 0.5
+        }
+        for i in 1..points.len() { distance = std.f64.min(distance, land_segment_distance(points[i - 1], points[i], px, py)) }
+        return distance - channel.to_f64() * 0.5
+    }
+    if points.len() < 3 { return std.f64.sqrt(1.0e30) }
+    let distance = std.f64.sqrt(1.0e30)
+    for i in 0..points.len() {
+        distance = std.f64.min(distance, land_segment_distance(points[i], points[(i + 1) % points.len()], px, py))
+    }
+    if land_point_inside(points, px, py) { -distance } else { distance }
+}
+
+priv fn land_rect_contains(rect: Rect, x: f64, y: f64) -> bool {
+    x >= rect.x.to_f64() && x <= (rect.x + rect.width).to_f64() &&
+        y >= rect.y.to_f64() && y <= (rect.y + rect.height).to_f64()
+}
+
+pub fn land_intersects(form: Landform, rect: Rect) -> bool {
+    if form.points.is_empty() || rect.width == 0 || rect.height == 0 { return false }
+    if form.width > 0 {
+        let radius = form.width.to_f64() * 0.5
+        for point in form.points {
+            let px = point.x.to_f64()
+            let py = point.y.to_f64()
+            let nearest_x = std.f64.clamp(px, rect.x.to_f64(), (rect.x + rect.width).to_f64())
+            let nearest_y = std.f64.clamp(py, rect.y.to_f64(), (rect.y + rect.height).to_f64())
+            if std.f64.sqrt((px - nearest_x) * (px - nearest_x) + (py - nearest_y) * (py - nearest_y)) <= radius { return true }
+        }
+        for i in 1..form.points.len() {
+            if land_segment_distance_to_rect(form.points[i - 1], form.points[i], rect) <= radius { return true }
+        }
+        return false
+    }
+    for point in form.points { if land_rect_contains(rect, point.x.to_f64(), point.y.to_f64()) { return true } }
+    for corner in [
+        (rect.x.to_f64(), rect.y.to_f64()),
+        ((rect.x + rect.width).to_f64(), rect.y.to_f64()),
+        (rect.x.to_f64(), (rect.y + rect.height).to_f64()),
+        ((rect.x + rect.width).to_f64(), (rect.y + rect.height).to_f64()),
+    ] { if land_point_inside(form.points, corner.0, corner.1) { return true } }
+    for i in 0..form.points.len() {
+        let a = form.points[i]
+        let b = form.points[(i + 1) % form.points.len()]
+        for edge in [
+            (roads.Point { x: rect.x, y: rect.y }, roads.Point { x: rect.x + rect.width, y: rect.y }),
+            (roads.Point { x: rect.x + rect.width, y: rect.y }, roads.Point { x: rect.x + rect.width, y: rect.y + rect.height }),
+            (roads.Point { x: rect.x + rect.width, y: rect.y + rect.height }, roads.Point { x: rect.x, y: rect.y + rect.height }),
+            (roads.Point { x: rect.x, y: rect.y + rect.height }, roads.Point { x: rect.x, y: rect.y }),
+        ] { if land_segments_intersect(a, b, edge.0, edge.1) { return true } }
+    }
+    false
+}
+
+priv fn land_segment_distance_to_rect(a: roads.Point, b: roads.Point, rect: Rect) -> f64 {
+    if land_rect_contains(rect, a.x.to_f64(), a.y.to_f64()) || land_rect_contains(rect, b.x.to_f64(), b.y.to_f64()) { return 0.0 }
+    let corners = [
+        roads.Point { x: rect.x, y: rect.y },
+        roads.Point { x: rect.x + rect.width, y: rect.y },
+        roads.Point { x: rect.x + rect.width, y: rect.y + rect.height },
+        roads.Point { x: rect.x, y: rect.y + rect.height },
+    ]
+    let distance = std.f64.sqrt(1.0e30)
+    for i in 0..4 {
+        let c = corners[i]
+        let d = corners[(i + 1) % 4]
+        if land_segments_intersect(a, b, c, d) { return 0.0 }
+        distance = std.f64.min(distance, land_segment_distance(a, b, c.x.to_f64(), c.y.to_f64()))
+        distance = std.f64.min(distance, land_segment_distance(c, d, a.x.to_f64(), a.y.to_f64()))
+        distance = std.f64.min(distance, land_segment_distance(c, d, b.x.to_f64(), b.y.to_f64()))
+    }
+    distance
+}
+
+pub fn is_water(form: Landform) -> bool { form.material == "shallow" || form.material == "deep" }
+
+priv fn land_material(material: str) -> bool {
+    material == "scree" || material == "granite" || material == "snow" || material == "alpine" ||
+        material == "cliff" || material == "ash" || material == "moss" || material == "slate" || material == "ice" ||
+        material == "grass" || material == "earth" || material == "sand" || material == "stone" ||
+        material == "marsh" || material == "shallow" || material == "deep" || material == "bank" || material == "woodland"
+}
+
+priv fn validate_landform(form: Landform, dim: Dimensions) fails { contract.Problem } {
+    if form.id.is_empty() || form.points.len() > LANDFORM_MAX_POINTS || !land_material(form.material) ||
+        dim.width == 0 || dim.height == 0 || dim.width > LANDFORM_MAX_AXIS || dim.height > LANDFORM_MAX_AXIS { fail land_invalid() }
+    if form.relief.is_empty() {
+        if form.elevation != 0 { fail invalid() }
+    } else {
+        if form.elevation < 1 || form.elevation > 8 || is_water(form) { fail invalid() }
+        match form.relief {
+            "raise" | "lower" | "mountain" | "plateau" | "slope" => { if form.width != 0 { fail invalid() } }
+            "cliff" | "pass" => { if form.width == 0 { fail invalid() } }
+            _ => fail invalid()
+        }
+    }
+    if form.density == 0 || form.density > 100 || form.roughness > 100 { fail invalid() }
+    if form.relief != "mountain" && !form.overrides.is_empty() { fail invalid() }
+    if form.overrides.len() > 1024 { fail excess() }
+    for key in form.overrides.keys_view() {
+        let .Some(item) = form.overrides.get_view(key) else { fail invalid() }
+        if mountain_parse_slot(key).is_none() || !slug(key) || item.slot != key || item.turns > 3 ||
+            item.size > 256 || (item.locked && item.size < 2) ||
+            (!item.removed && (item.sprite < 74 || item.sprite > 89)) ||
+            (item.size > 0 && !in_bounds(item.x, item.y, item.size, item.size, dim)) { fail invalid() }
+    }
+    if form.width > 0 {
+        if form.points.len() < 2 || form.width < 2 || form.width > 512 || (form.relief.is_empty() && !is_water(form)) { fail land_invalid() }
+        for i in 0..form.points.len() {
+            let point = form.points[i]
+            if point.x > dim.width || point.y > dim.height { fail land_invalid() }
+            if i > 0 && point == form.points[i - 1] { fail land_invalid() }
+        }
+        return
+    }
+    if form.points.len() < 3 { fail land_invalid() }
+    let area = 0.0
+    for i in 0..form.points.len() {
+        let a = form.points[i]
+        let b = form.points[(i + 1) % form.points.len()]
+        if a.x > dim.width || a.y > dim.height || a == b { fail land_invalid() }
+        area += a.x.to_f64() * b.y.to_f64() - b.x.to_f64() * a.y.to_f64()
+        for j in (i + 1)..form.points.len() {
+            if j == i + 1 || (i == 0 && j == form.points.len() - 1) { continue }
+            if land_segments_intersect(a, b, form.points[j], form.points[(j + 1) % form.points.len()]) { fail land_invalid() }
+        }
+    }
+    if area == 0.0 { fail land_invalid() }
+}

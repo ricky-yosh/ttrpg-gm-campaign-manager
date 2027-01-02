@@ -5,6 +5,9 @@ priv const EDIT_SAVED: str = "Edit saved"
 @derive(Copy, std.Eq)
 priv enum Pane { Records, Map, Puzzle, Table, Settings, Import }
 
+@derive(Copy, std.Eq)
+priv struct DragPoint { x: u64, y: u64 }
+
 priv struct ReturnTo {
     origin: Ticket,
     destination: Ticket,
@@ -37,6 +40,11 @@ priv enum Msg {
     PaletteMove(bool)
     PalettePick(str)
     PaletteClear
+    PresentationMore
+    PresentationMoreClose
+    PresentationMoreMove(bool)
+    PresentationMorePick(str)
+    PresentationMorePage(u32)
     Review(Direction)
     Reverse(Reversal)
     Query(ui.FieldChange)
@@ -112,10 +120,13 @@ priv struct State {
     mapDisplayPending: Option<SavedMapDisplay> = .None,
     mapDisplayChangedAt: u64 = 0,
     ctx: gmview.Context = gmview.Context {},
+    canopyFrameMs: u64 = 0,
     forms: gmforms.State = gmforms.open_for(4),
     board: gmmap.State = gmmap.open_for(4),
     links: LinkHost = LinkHost {},
     author: gmauthor.State = gmauthor.open(),
+    dragPreviewPath: Vec<DragPoint> = [],
+    dragPreviewSerial: u64 = 0,
     activity: gmactivity.State = gmactivity.open(),
     puzzle: gmpuzzle.State = gmpuzzle.open_for(4),
     files: launchpad.Browser,
@@ -125,6 +136,8 @@ priv struct State {
     commandFeedbackRevision: u64 = 0,
     query: ui.TextField = ui.TextField {},
     palette: ui.kit.MenuState = ui.kit.MenuState {},
+    presentationMore: ui.kit.MenuState = ui.kit.MenuState {},
+    presentationMorePage: u32 = 0,
     paletteReturn: ui.Id = ui.Id.none(),
     revealCommand: bool = false,
     tab: Pane = .Records,
@@ -175,8 +188,23 @@ priv fn plans(s: State) -> bool {
 priv fn notes(s: State) -> bool { s.tab == .Map && s.notes }
 
 priv fn display_plan(mut s: State) {
-    if plans(s) { gmmap.overlay(mut s.board, gmauthor.preview(s.author)) }
-    else { gmmap.overlay(mut s.board, .None) }
+    if plans(s) {
+        let preview = gmauthor.canvas_preview_result(s.author, s.c)
+        gmauthor.record_preview_problem(mut s.author, preview.problem)
+        if preview.parts.is_some() || preview.problem.is_none() { gmmap.overlay(mut s.board, preview.parts) }
+        gmmap.overlay_atmosphere(mut s.board, gmauthor.preview_atmosphere(s.author))
+        gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
+        gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
+        gmmap.district_proposal(mut s.board, gmauthor.district_proposal(s.author, s.c))
+        gmmap.district_road(mut s.board, gmauthor.district_road(s.author, s.c))
+    } else {
+        gmmap.overlay(mut s.board, .None)
+        gmmap.overlay_atmosphere(mut s.board, .None)
+        gmmap.boundary_selection(mut s.board, [], false)
+        gmmap.scenery_selection(mut s.board, [])
+        gmmap.district_proposal(mut s.board, [])
+        gmmap.district_road(mut s.board, [])
+    }
 }
 
 priv fn refresh(mut s: State) {
@@ -185,6 +213,9 @@ priv fn refresh(mut s: State) {
         gmmap.refresh(mut s.board, s.c, s.ctx)
     }
     s.ctx.map = gmmap.selected(s.board)
+    let scope = reviewed_scope(s.table.current.liveScope)
+    let playerTokens = if scope.map == s.ctx.map { presenter.approved_tokens(scope) } else { [] }
+    gmmap.set_player_tokens(mut s.board, move playerTokens)
     gmauthor.refresh(mut s.author, s.c, s.ctx)
     display_plan(mut s)
     gmactivity.refresh(mut s.activity, s.c, s.ctx)
@@ -296,7 +327,7 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
     }
     if !result.error.is_empty() {
         s.notice = explain(result.error)
-    } else if result.method == "history.clearActivity" || result.method == "map.apply" ||
+    } else if result.method == "history.clearActivity" || result.method == "map.apply" || result.method == "map.draw" ||
         result.method == "history.undo" || result.method == "history.redo" {
         s.checking = true
     } else if result.method == "campaign.edit" { s.notice = EDIT_SAVED }
@@ -347,7 +378,10 @@ priv fn enqueue(mut s: State, port: Port, method: str, move effect: gmview.Effec
 priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.Cmds<Msg>)
     fails { contract.Problem } {
     if effect is .Call { method, .. } && method.starts_with("proposal.") { fail issue("access.denied") }
-    if proposal_blocks(s, effect) { fail issue("proposal.pending") }
+    if proposal_blocks(s, effect) {
+        if effect is .Call { method, .. } && method == "map.draw" { refused(mut s, port, method, "proposal.pending"); return }
+        fail issue("proposal.pending")
+    }
     match move effect {
         .None => {}
         .Save(edit) => enqueue(mut s, port, "campaign.edit", .Save(move edit))

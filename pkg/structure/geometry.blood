@@ -94,6 +94,7 @@ priv fn check_site(site: Site, dim: Dimensions, cache: Map<str, contract.Row>) f
 }
 
 priv fn check_group(g: Group, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
+    if g.turns > 3 || g.sprite != 0 && !building_sprite(g.sprite) { fail invalid() }
     if !slug(g.id) || !ref_id(g.asset, "asset:") || !in_bounds(g.x, g.y, g.width, g.height, dim) { fail invalid() }
     let source = load<Asset>(cache, g.asset)?
     if source.version != g.sourceVersion || source.width != g.width || source.height != g.height { fail invalid() }
@@ -122,16 +123,27 @@ priv fn check_group(g: Group, dim: Dimensions, cache: Map<str, contract.Row>) fa
 }
 
 priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
-    if scene.sites.len() > 64 || scene.patches.len() > 256 || scene.groups.len() > 256 { fail excess() }
+    if scene.sites.len() > 64 || scene.patches.len() > 256 || scene.stamps.len() > 256 || scene.groups.len() > 256 { fail excess() }
     for id in scene.sites.keys_view() {
         let .Some(site) = scene.sites.get_view(id) else { fail invalid() }
         if site.id != id { fail invalid() }
         check_site(site, dim, cache)?
     }
+    validate_landscape(scene.landforms, dim)?
+    validate_districts(scene, dim)?
+    validate_details(scene)?
+    validate_lighting(scene, dim)?
+    let _ = mountain_parts(scene.landforms, dim.width, dim.height)?
     for id in scene.patches.keys_view() {
         let .Some(p) = scene.patches.get_view(id) else { fail invalid() }
         if dim.publicImage || !slug(id) || p.id != id || !hex(p.image, 64) || p.image != dim.image ||
             !in_bounds(p.x, p.y, p.width, p.height, dim) || !hex(p.color, 6) { fail invalid() }
+    }
+    for id in scene.stamps.keys_view() {
+        let .Some(stamp) = scene.stamps.get_view(id) else { fail invalid() }
+        if !slug(id) || stamp.id != id || !illustration_id(stamp.sprite) ||
+            stamp.turns > 3 || !dimension(stamp.size) ||
+            !in_bounds(stamp.x, stamp.y, stamp.size, stamp.size, dim) { fail invalid() }
     }
     for id in scene.groups.keys_view() {
         let .Some(g) = scene.groups.get_view(id) else { fail invalid() }
@@ -139,5 +151,7 @@ priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.R
         check_group(g, dim, cache)?
     }
     let art = layout(scene, dim, false)?
+    if !valid_atmosphere(scene.atmosphere) { fail invalid() }
+    let _ = forest_parts(scene, dim.width, dim.height)?
     roads.validate(scene.roads, dim.width, dim.height, art.doors)?
 }

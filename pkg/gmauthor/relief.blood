@@ -1,0 +1,96 @@
+namespace gmauthor;
+
+pub fn relief_tool(name: str) -> bool {
+    match name {
+        "Raise" | "Lower" | "Mountain" | "Cliff" | "Plateau" | "Slope" | "Pass" => true
+        _ => false
+    }
+}
+
+priv fn boundary_title(form: structure.Landform) -> str {
+    for name in ["Raise", "Lower", "Mountain", "Cliff", "Plateau", "Slope", "Pass"] {
+        if std.text.lower(name) == form.relief { return name.clone() }
+    }
+    if form.width > 0 { "River" } else { "Landform" }
+}
+
+pub fn fixture_name(sprite: u64) -> str {
+    match sprite {
+        90 => "campfire"
+        91 => "lantern"
+        92 => "brazier"
+        93 => "crystal"
+        94 => "torch"
+        95 => "window"
+        96 => "blue crystal"
+        97 => "bonfire"
+        _ => ""
+    }
+}
+
+pub fn fixture_sprite(name: str) -> u64 {
+    for sprite in 90..98 {
+        if fixture_name(sprite) == name { return sprite }
+    }
+    0
+}
+
+priv fn fill_sun(mut d: Draft, sun: structure.Sun) {
+    fill(mut d, "Direction", "${sun.direction}")
+    fill(mut d, "Altitude", "${sun.altitude}")
+    fill(mut d, "Ambient", "${sun.ambient}")
+    fill(mut d, "Warmth", "${sun.warmth}")
+    fill(mut d, "Softness", "${sun.softness}")
+    fill(mut d, "Public", if sun.visible { "yes" } else { "no" })
+}
+
+priv fn fill_light(mut d: Draft, lamp: structure.Light) {
+    fill(mut d, "Light", lamp.id)
+    fill(mut d, "Fixture", fixture_name(lamp.sprite))
+    fill(mut d, "Radius", "${lamp.radius}")
+    fill(mut d, "Intensity", "${lamp.intensity}")
+    fill(mut d, "Color", lamp.color)
+    fill(mut d, "Flicker", if lamp.flicker { "yes" } else { "no" })
+    fill(mut d, "Public", if lamp.visible { "yes" } else { "no" })
+    fill(mut d, "X", "${lamp.x}")
+    fill(mut d, "Y", "${lamp.y}")
+}
+
+priv fn start_environment(mut s: State, c: client.State, name: str) fails { contract.Problem } {
+    if relief_tool(name) {
+        let prefix = std.text.lower(name)
+        fill(mut s.draft, "Landform", "$prefix-${s.sceneVersion}-${s.draft.serial}")
+        let material = match name {
+            "Mountain" => "granite"
+            "Cliff" => "cliff"
+            "Pass" => "scree"
+            _ => "grass"
+        }
+        fill(mut s.draft, "Material", material)
+        fill(mut s.draft, "Width", "24")
+        fill(mut s.draft, "Elevation", if name == "Mountain" { "6" } else { "2" })
+        fill(mut s.draft, "Density", "60")
+        fill(mut s.draft, "Roughness", "50")
+        fill(mut s.draft, "Seed", "1")
+    } else if name == "Light" {
+        let lamp = structure.Light { id: "light-${s.sceneVersion}-${s.draft.serial}", x: 0, y: 0 }
+        fill_light(mut s.draft, lamp)
+    } else if name == "Sun" {
+        let scene = working_scene(s, c)?
+        fill_sun(mut s.draft, scene.sun ?? structure.Sun {})
+    }
+}
+
+priv fn queue_environment(mut s: State, c: client.State, move step: Step) fails { contract.Problem } {
+    if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
+    let candidate = s.clone()
+    record_base(mut candidate)
+    candidate.draft.steps.push(move step)
+    candidate.draft.tool = ""
+    candidate.draft.points.clear()
+    candidate.draft.changed = false
+    candidate.draft.serial += 1
+    let _ = working_scene(candidate, c)?
+    s.draft = move candidate.draft
+    s.notice = "Added to private draft"
+}

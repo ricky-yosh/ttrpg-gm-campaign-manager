@@ -13,7 +13,43 @@ pub struct Point {
     pub y: u64,
 }
 
-@derive(Copy)
+pub fn sample_path(points: Vec<Point>, maximum: u64) -> Vec<Point> {
+    let sampled: Vec<Point> = []
+    if points.is_empty() || maximum == 0 { return sampled }
+    let count = std.num.min(points.len(), maximum)
+    if count == 1 { sampled.push(points[0]); return sampled }
+    if count == points.len() { return points.clone() }
+    let cumulative: Vec<u64> = [0]
+    for index in 1..points.len() {
+        let before = points[index - 1]
+        let point = points[index]
+        let dx = if point.x >= before.x { point.x - before.x } else { before.x - point.x }
+        let dy = if point.y >= before.y { point.y - before.y } else { before.y - point.y }
+        cumulative.push(cumulative[cumulative.len() - 1] + dx + dy)
+    }
+    let total = cumulative[cumulative.len() - 1]
+    if total == 0 { sampled.push(points[0]); return sampled }
+    sampled.push(points[0])
+    let previous = 0u64
+    for target in 1..count - 1 {
+        let targetDistance = total * target / (count - 1)
+        let chosen = previous + 1
+        let best = total
+        let lastAllowed = points.len() - count + target
+        for index in previous + 1..lastAllowed + 1 {
+            let distance = if cumulative[index] > targetDistance {
+                cumulative[index] - targetDistance
+            } else { targetDistance - cumulative[index] }
+            if distance < best { chosen = index; best = distance }
+        }
+        if chosen > previous && points[chosen] != sampled[sampled.len() - 1] { sampled.push(points[chosen]) }
+        previous = chosen
+    }
+    if points[points.len() - 1] != sampled[sampled.len() - 1] { sampled.push(points[points.len() - 1]) }
+    sampled
+}
+
+@derive(Copy, std.Json)
 pub struct Sample {
     pub x: f64,
     pub y: f64,

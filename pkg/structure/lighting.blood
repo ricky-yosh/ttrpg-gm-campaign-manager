@@ -1,0 +1,58 @@
+namespace structure;
+
+pub fn building_sprite(id: u64) -> bool {
+    (id >= 17 && id <= 32) || (id >= 115 && id <= 194) || id == 259
+}
+
+pub const LAST_ILLUSTRATION: u64 = 259
+
+pub fn illustration_id(id: u64) -> bool {
+    (id >= 1 && id <= 64) || (id >= 74 && id <= 105) || (id >= 115 && id <= LAST_ILLUSTRATION)
+}
+
+priv fn validate_lighting(scene: Scene, dim: Dimensions) fails { contract.Problem } {
+    if scene.sun is .Some(sun) {
+        if sun.direction > 359 || sun.altitude == 0 || sun.altitude > 90 ||
+            sun.ambient > 150 || sun.warmth < -100 || sun.warmth > 100 || sun.softness > 100 { fail invalid() }
+    }
+    if scene.lights.len() > 64 { fail excess() }
+    let area: u64 = 0
+    for key in scene.lights.keys_view() {
+        let .Some(light) = scene.lights.get_view(key) else { fail invalid() }
+        if !slug(key) || key != light.id || light.x >= dim.width || light.y >= dim.height ||
+            light.radius < 2 || light.radius > 512 || light.intensity == 0 || light.intensity > 100 ||
+            !hex(light.color, 6) || light.sprite < 90 || light.sprite > 97 { fail invalid() }
+        let side = 2 * light.radius + 1
+        area += side * side
+        if area > 16777216 { fail excess() }
+    }
+}
+
+priv fn draw_lighting(mut parts: Vec<Part>, scene: Scene, dim: Dimensions, publicOnly: bool) fails { contract.Problem } {
+    validate_lighting(scene, dim)?
+    let ids = scene.lights.keys_view().to_vec()
+    ids.sort()
+    let glows: Vec<Part> = []
+    for id in ids {
+        let .Some(light) = scene.lights.get_view(id) else { fail invalid() }
+        if publicOnly && !light.visible { continue }
+        let size = std.num.min(std.num.min(dim.width, dim.height), std.num.clamp(light.radius / 3, 4, 20))
+        let x = std.num.min(dim.width - size, light.x - std.num.min(light.x, size / 2))
+        let y = std.num.min(dim.height - size, light.y - std.num.min(light.y, size / 2))
+        parts.push(Part { kind: "illustration", x, y, width: size, height: size,
+            sprite: light.sprite, color: "ffffff" })
+        let left = light.x - std.num.min(light.x, light.radius)
+        let top = light.y - std.num.min(light.y, light.radius)
+        glows.push(Part {
+            kind: "light", points: [roads.Point { x: light.x, y: light.y }],
+            x: left, y: top, width: std.num.min(dim.width, light.x + light.radius + 1) - left,
+            height: std.num.min(dim.height, light.y + light.radius + 1) - top,
+            color: light.color.clone(), intensity: light.intensity, channel: light.radius,
+            flicker: light.flicker && !publicOnly,
+        })
+    }
+    if scene.sun is .Some(sun) && (!publicOnly || sun.visible) {
+        parts.push(Part { kind: "sun", x: 0, y: 0, width: dim.width, height: dim.height, color: "ffffff", sun })
+    }
+    for glow in glows { parts.push(glow.clone()) }
+}

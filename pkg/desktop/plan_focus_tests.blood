@@ -59,6 +59,33 @@ priv fn walk_form(mut s: State, mut r: ui.app.Runner<u64,Msg>, page: str, tool: 
     assert client.draft_serial(s.c) == serial && gmauthor.dirty(s.author)
 }
 
+priv fn walk_road_form(mut s: State, mut r: ui.app.Runner<u64,Msg>)
+    needs { ui.WindowHost,routing.Native } fails { contract.Problem } {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s,.Plan(.Page("Roads")),mut cmds)?
+    update(mut s,.Plan(.Tool("Draw road")),mut cmds)?
+    s.changed = true
+    sibling_frame(mut s,mut r)
+    let form = plans_content(s).child("tools")
+    let stops: Vec<ui.Id> = [
+        form.child("menu"),
+        form.child("road-setting-Surface").child("choices").child("choice-0"),
+        form.child("road-setting-Surface").child("choices").child("choice-1"),
+        form.child("slider-Road width").child("track").child("action"),
+        form.child("road-setting-Snap").child("choices").child("choice-0"),
+        form.child("road-setting-Snap").child("choices").child("choice-1"),
+        form.child("road-setting-Shape").child("choices").child("choice-0"),
+        form.child("road-setting-Shape").child("choices").child("choice-1"),
+    ]
+    let serial = client.draft_serial(s.c)
+    key_frame(mut s,mut r,.Focus(stops[0]),stops[0])?
+    for index in 1..stops.len() { key_frame(mut s,mut r,.Key { key:.Tab },stops[index])? }
+    for index in 1..stops.len() {
+        key_frame(mut s,mut r,.Key { key:.Tab,mods:ui.Mods { shift:true } },stops[stops.len()-1-index])?
+    }
+    assert client.draft_serial(s.c) == serial && gmauthor.dirty(s.author)
+}
+
 test "J2-U.7 a long Plans review and grouped map inputs keep keyboard stops visible in both directions" {
     provide { ui.WindowHost,routing.Native } {
         let s = arranged()?
@@ -170,8 +197,7 @@ test "J2-U.7 a long Plans review and grouped map inputs keep keyboard stops visi
             "Style examples","Needs","Exclusions","Level","Facing","Scale"])?
         walk_form(mut s,mut r,"Roads","New brush",["Brush","Road width","Paving","Left curb",
             "Right curb","Short end","Lamp spacing","Paving colors","Curb color","Lamp color","Blend","Version"])?
-        walk_form(mut s,mut r,"Roads","Draw road",["Run","Brush","Nodes","Start node","End node",
-            "Level","Passage","Supported","Locked","Order","Public"])?
+        walk_road_form(mut s,mut r)?
         assert s.c.cache.cursor == 1
         assert s.table.current == basis && s.press.is_none()
     }

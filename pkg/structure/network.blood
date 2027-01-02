@@ -1,0 +1,124 @@
+namespace structure;
+
+priv struct StreetSketch {
+    priv nodes: Vec<roads.Point>,
+    priv edges: Vec<(u64, u64)> = [],
+}
+
+priv fn toward(start: u64, end: u64, step: u64, count: u64) -> u64 {
+    if end >= start { start + (end - start) * step / count } else { start - (start - end) * step / count }
+}
+
+priv fn street_sketch(street: Street, anchor: roads.Point) -> StreetSketch {
+    let left = anchor.x
+    let right = anchor.x
+    let top = anchor.y
+    let bottom = anchor.y
+    for point in street.points {
+        left = std.num.min(left, point.x)
+        right = std.num.max(right, point.x)
+        top = std.num.min(top, point.y)
+        bottom = std.num.max(bottom, point.y)
+    }
+    let endX = if right - anchor.x >= anchor.x - left { right } else { left }
+    let endY = if bottom - anchor.y >= anchor.y - top { bottom } else { top }
+    let plan = StreetSketch { nodes: [anchor] }
+    if street.layout == "grid" {
+        let columns: u64 = if street.streetDensity < 35 { 2 } else { 3 }
+        let rows: u64 = if street.streetDensity < 70 { 2 } else { 3 }
+        for row in 0..rows {
+            for column in 0..columns {
+                let index = row * columns + column
+                if index == 0 { continue }
+                plan.nodes.push(roads.Point {
+                    x: toward(anchor.x, endX, column * 4, (columns - 1) * 5),
+                    y: toward(anchor.y, endY, row * 4, (rows - 1) * 5),
+                })
+                if column > 0 { plan.edges.push((index - 1, index)) }
+                if row > 0 { plan.edges.push((index - columns, index)) }
+            }
+        }
+    } else if street.layout == "radial" {
+        let count = 3 + street.streetDensity / 20
+        let targets = [(endX, anchor.y), (anchor.x, endY), (left, top), (right, bottom),
+            (left, bottom), (right, top), (if endX == right { left } else { right }, anchor.y),
+            (anchor.x, if endY == top { bottom } else { top })]
+        for i in 0..count {
+            let (x, y) = targets[i]
+            plan.nodes.push(roads.Point { x: toward(anchor.x, x, 4, 5), y: toward(anchor.y, y, 4, 5) })
+            plan.edges.push((0, i + 1))
+        }
+    } else {
+        let horizontal = std.num.max(right - anchor.x, anchor.x - left) >= std.num.max(bottom - anchor.y, anchor.y - top)
+        let count = 2 + street.streetDensity / 25
+        let rng = std.rand.seeded(street.seed)
+        for i in 1..count + 1 {
+            let bend = if street.layout == "organic" { 1 + rng.below(5) } else { 0 }
+            let x = if horizontal { toward(anchor.x, endX, i * 5, count * 6) } else { toward(anchor.x, endX, bend, 10) }
+            let y = if horizontal { toward(anchor.y, endY, bend, 10) } else { toward(anchor.y, endY, i * 5, count * 6) }
+            plan.nodes.push(roads.Point { x, y })
+            plan.edges.push((i - 1, i))
+        }
+    }
+    plan
+}
+
+priv fn plan_network(mut scene: Scene, mut street: Street, dim: Dimensions) fails { contract.Problem } {
+    if !street_valid_id(street.id) || !street_valid_id(street.run) || street.streetDensity == 0 || street.streetDensity > 100 ||
+        street.id.len() > 32 ||
+        !(street.layout == "existing" || street.layout == "linear" || street.layout == "grid" || street.layout == "organic" || street.layout == "radial") {
+        fail invalid()
+    }
+    if street.layout == "existing" { street.generatedRuns.clear(); return }
+    if street.points.len() < 3 || street.points.len() > 64 { fail invalid() }
+    validate_landform(Landform { id: street.id.clone(), material: "grass", points: street.points.clone() }, dim)?
+    let main = scene.roads.runs.get(street.run) ?? fail invalid()
+    if main.legs.is_empty() { fail invalid() }
+    let anchorId = ""
+    let anchor = roads.Point { x: 0, y: 0 }
+    for leg in main.legs {
+        let .Some(node) = scene.roads.nodes.get_view(leg.a) else { fail invalid() }
+        if land_point_inside(street.points, node.site.x.to_f64(), node.site.y.to_f64()) { anchorId = leg.a.clone(); anchor = node.site; break }
+        let .Some(node) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
+        if land_point_inside(street.points, node.site.x.to_f64(), node.site.y.to_f64()) { anchorId = leg.b.clone(); anchor = node.site; break }
+    }
+    if anchorId.is_empty() { fail invalid() }
+    let sketch = street_sketch(street, anchor)
+    street.generatedRuns.clear()
+    let brushId = "street-${street.id}"
+    let roadWidth = 1
+    for leg in main.legs {
+        let .Some(brush) = scene.roads.brushes.get_view(leg.brush) else { fail invalid() }
+        roadWidth = std.num.max(roadWidth, brush.width)
+    }
+    let requiredBrush = roads.Brush { width: roadWidth, stones: ["8b8176"], curb: "61564b" }
+    if scene.roads.brushes.get_view(brushId) is .Some(existingBrush) {
+        if existingBrush != requiredBrush { fail stale() }
+    } else { scene.roads.brushes.insert(brushId.clone(), requiredBrush) }
+    let connected: Set<u64> = Set.new()
+    connected.insert(0)
+    for index in 0..sketch.edges.len() {
+        let (from, to) = sketch.edges[index]
+        if !connected.contains(from) { continue }
+        let start = sketch.nodes[from]
+        let target = sketch.nodes[to]
+        if !street_segment_clear(scene, street, start, target, roadWidth) { continue }
+        let fromId = if from == 0 { anchorId.clone() } else { "street-${street.id}-n$from" }
+        let nodeId = "street-${street.id}-n$to"
+        let runId = "street-${street.id}-r$index"
+        if scene.roads.runs.contains(runId) { fail stale() }
+        if connected.insert(to) {
+            if scene.roads.nodes.contains(nodeId) { fail stale() }
+            scene.roads.nodes.insert(nodeId.clone(), roads.Node { site: target })
+        }
+        scene.roads.runs.insert(runId.clone(), roads.Run {
+            legs: [roads.Leg { a: fromId, b: nodeId, brush: brushId.clone() }],
+            access: roads.Pass { mode: "foot", supported: true },
+            order: index, visible: false,
+        })
+        street.generatedRuns.push(runId)
+    }
+    if street.generatedRuns.is_empty() { fail invalid() }
+    let art = layout(scene, dim, false)?
+    scene.roads = roads.refit(scene.roads, dim.width, dim.height, art.doors)?
+}

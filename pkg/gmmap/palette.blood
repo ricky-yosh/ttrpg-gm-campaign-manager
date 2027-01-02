@@ -13,7 +13,7 @@ priv fn popup(s: State) -> bool { s.more && s.layers.pane == .Closed && s.import
 
 priv fn sheet_width(s: State) -> f32 {
     let scale = s.theme.scale
-    let reserve = if s.vertical { 3.0 * INSET + TOOL_SIZE + 2.0 * PAD } else { 2.0 * INSET }
+    let reserve = if s.vertical { 3.0 * INSET + tool_side(s) + 2.0 * PAD } else { 2.0 * INSET }
     let width = if popup(s) { 250.0 }
         else if wide_layers(s) { 368.0 }
         else if wide_inspector(s) && s.layers.pane == .Brush { 398.0 }
@@ -34,8 +34,11 @@ priv fn on_bar(s: State) -> u64 {
     let span = if s.vertical { s.height } else { s.width }
     let space = span / s.theme.scale - 2.0 * (INSET + PAD)
     let available = if s.vertical { space + GAP } else { space }
-    let reserved = if s.vertical && zoom_pad(s) { 128.0 } else { 0.0 }
-    std.f32.clamp((available - reserved) / (TOOL_SIZE + GAP) - 2.0, 0.0, 8.0).to_u64()
+    let reserved = if s.vertical && zoom_pad(s) { 128.0 }
+        else if !s.vertical && s.width >= 490.0 * s.theme.scale { 2.0 * (ZOOM_SIZE + 2.0 * ZOOM_PAD + GAP) }
+        else { 0.0 }
+    let maximum = if !s.vertical && span < 512.0 * s.theme.scale { 7.0 } else { 8.0 }
+    std.f32.clamp((available - reserved) / (tool_side(s) + GAP) - 3.0, 0.0, maximum).to_u64()
 }
 
 priv fn zoom_pad(s: State) -> bool {
@@ -60,10 +63,10 @@ priv fn instrument(tool: Tool) -> str {
 
 priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    let side = TOOL_SIZE * t.scale
+    let side = tool_side(s) * t.scale
     let count = on_bar(s)
-    let list = [Tool.Move, .Pan, .Add, .Measure, .Reveal, .Conceal, .Author]
     let ready = client.ready(c)
+    let list = [Tool.Move, .Pan, .Add, .Measure, .Reveal, .Conceal, .Author]
     for i in 0..list.len() {
         if (i >= count) != overflow { continue }
         let tool = list[i]
@@ -90,6 +93,11 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
         }
         return
     }
+    let mode = if s.buildMode { "Switch to Play mode" } else { "Switch to Build mode" }
+    let modeMark = if s.buildMode { "play.fill" } else { "map" }
+    gmstyle.tool(mut v, t, "mode", modeMark, mode, gmstyle.Instrument {
+        disabled: s.board.id.is_empty() || !s.layers.form.method.is_empty() || (!ready && s.tool != .Pan),
+    }, side, send(.Mode(!s.buildMode)))
     if count == 8 {
         gmstyle.tool(mut v, t, "snap", "square.grid.3x3", "Snap to grid", gmstyle.Instrument { selected: s.board.map.snap, disabled: !ready || s.board.id.is_empty() }, side, send(.Snap))
     }
@@ -103,10 +111,11 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
             "More map tools, ${tool_name(s.tool)} active", s.more, send(.More))
         return
     }
-    gmstyle.action(mut v, t, "more", "•••", gmstyle.Control {
-        role: if s.more { .Active } else { .Tab }, w: .Fixed { pt: side }, h: .Fixed { pt: side },
+    gmstyle.icon_label(mut v, t, "more", "ellipsis", "", gmstyle.Control {
+        name: "More map tools",
+        role: if s.more { .Active } else { .Tool }, w: .Fixed { pt: side }, h: .Fixed { pt: side },
     }, send(.More))
-    v.describe(expanded, "More map tools")
+    v.describe(expanded, "")
 }
 
 priv fn map_options<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -131,7 +140,7 @@ priv fn waiting_for_map(s: State) -> bool {
 }
 
 priv fn idle_move(s: State) -> bool {
-    s.tool == .Move && s.marker.is_empty() && s.author.is_none() &&
+    s.tool == .Move && s.marker.is_empty() && !has_author_preview(s) &&
         !s.gesture.active && !s.gesture.keyboard
 }
 

@@ -1,0 +1,56 @@
+namespace gmauthor;
+
+test "Select opens the first stable overlapping target and cycles to generated scenery" {
+    let c = woodland_client()?
+    let s = open()
+    let parts = structure.gm_parts(c.cache.rows, "map:m")?
+    let target = parts[parts.len() - 1]
+    let point = maps.Point { x: target.x + 1, y: target.y + 1 }
+    let _ = update(mut s, mut c, context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, context(), .Tool("Select"))?
+    stroke(mut s, c, context(), [point])?
+    assert s.draft.tool == "Select scenery"
+    assert s.selectionHits.len() > 1 && s.selectionHits[0].kind == "scenery"
+    let foundBoundary = false
+    for _ in 0..s.selectionHits.len() {
+        cycle_selection(mut s, c)?
+        if s.draft.tool == "Edit boundary" { foundBoundary = true; break }
+    }
+    assert foundBoundary
+    assert s.selectionHits[0].kind == "scenery"
+}
+
+test "Select drag moves an eligible tree through the private scenery draft" {
+    let c = woodland_client()?
+    let s = open()
+    let parts = structure.gm_parts(c.cache.rows, "map:m")?
+    let target = parts[parts.len() - 1]
+    let first = maps.Point { x: target.x + 1, y: target.y + 1 }
+    let last = maps.Point { x: first.x + 8, y: first.y + 4 }
+    let _ = update(mut s, mut c, context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, context(), .Tool("Select"))?
+    stroke(mut s, c, context(), [first, last])?
+    assert s.draft.steps.len() == 1 && s.scenery.len() == 1
+    assert s.scenery[0].x == target.x + 8 && s.scenery[0].y == target.y + 4
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts.is_empty()
+}
+
+test "Select detects an open channel landform by its rendered width" {
+    let c = town()?
+    let scene = structure.Scene { map: "map:m" }
+    scene.landforms.insert("river", structure.Landform {
+        id: "river", material: "deep", width: 8,
+        points: [roads.Point { x: 20, y: 20 }, roads.Point { x: 130, y: 20 }],
+    })
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: std.json.encode(scene) })
+    let s = open()
+    let _ = update(mut s, mut c, context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, context(), .Tool("Select"))?
+    stroke(mut s, c, context(), [maps.Point { x: 84, y: 23 }])?
+    assert s.draft.tool == "Edit boundary"
+    assert s.selectionHits[0].kind == "landform" && s.selectionHits[0].id == "river"
+    assert !fields(s.draft.tool).contains("Boundary owner")
+    let points = s.draft.points.clone()
+    assert (try update(mut s, mut c, context(), .Choose { id: "Boundary owner", value: "other" })).ok().is_none()
+    assert text(s.draft, "Boundary owner") == "river" && s.draft.points == points
+}

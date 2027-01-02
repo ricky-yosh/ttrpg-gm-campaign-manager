@@ -1,0 +1,31 @@
+namespace artwork;
+
+test "modular roof silhouette keeps the ridge, pitched planes and eaves inside its bounds" {
+    assert roof_pixel([180, 80, 40], 40, 20, 80, 50) == .Some([255, 113, 56])
+    assert roof_pixel([180, 80, 40], 40, 0, 80, 50) == .Some([86, 38, 19])
+    assert roof_pixel([180, 80, 40], 40, 43, 80, 50) == .Some([86, 38, 19])
+    assert roof_pixel([180, 80, 40], 40, 44, 80, 50).is_none()
+    assert roof_pixel([180, 80, 40], 80, 20, 80, 50).is_none()
+    assert roof_pixel([180, 80, 40], 40, 0, 0, 50).is_none()
+}
+
+test "shingle seams, staggered courses and both pitch colors render deterministically" {
+    let base: [u8] = [144, 72, 36]
+    let ridge = roof_pixel(base, 40, 20, 80, 50)
+    let west = roof_pixel(base, 22, 21, 80, 50)
+    let east = roof_pixel(base, 62, 21, 80, 50)
+    let seam = roof_pixel(base, 20, 15, 80, 50)
+    let nextCourse = roof_pixel(base, 20, 16, 80, 50)
+    assert ridge != west
+    assert west != east
+    assert seam != nextCourse
+    assert roof_pixel(base, 22, 21, 80, 50) == west
+}
+
+test "roof material shading preserves color identity and supports narrow scaled parts" {
+    let terracotta = roof_pixel([160, 64, 40], 8, 6, 16, 12)
+    let slate = roof_pixel([48, 72, 112], 8, 6, 16, 12)
+    assert terracotta != slate
+    assert roof_pixel([160, 64, 40], 8, 6, 16, 12) == terracotta
+    assert roof_pixel([48, 72, 112], 8, 11, 16, 12).is_none()
+}

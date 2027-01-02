@@ -49,6 +49,16 @@ test "clue-v1 conceals both underlying samples and hidden tokens" {
     }
 }
 
+test "token footprint eligibility rejects fog crossing beyond the revealed center" {
+    let map = maps.MapRecord { name: "grid", width: 4, height: 4, fogWidth: 4, fogHeight: 4 }
+    let center = maps.Point { x: 1, y: 1 }
+    assert marker_uncovered(map, maps.Fog { map: "map:m", cells: "fff0" }, center)
+    assert marker_footprint_uncovered(map, maps.Fog { map: "map:m", cells: "fff0" }, center, 1)
+    assert marker_uncovered(map, maps.Fog { map: "map:m", cells: "ffb0" }, center)
+    assert !marker_footprint_uncovered(map, maps.Fog { map: "map:m", cells: "ffb0" }, center, 1)
+    assert !marker_footprint_uncovered(map, maps.Fog { map: "map:m", cells: "fff0" }, maps.Point { x: 0, y: 1 }, 1)
+}
+
 test "styled fog blends opaque RGB with validated opacity and keeps hidden markers masked" {
     provide { Native } {
         let rows = clue()
@@ -79,6 +89,156 @@ test "private base image requires explicit style opt-in" {
             { _hash => .Ok(ppm(samples)) })?
         assert shown.pixels == samples
     }
+}
+
+test "tree art has a shaded canopy and trunk inside its full bounds" {
+    let image = Raster { width: 12, height: 12, rgb: Vec.filled(432, 0) }
+    let tree = structure.Part { kind: "tree", x: 0, y: 0, width: 12, height: 12, color: "4a9b42" }
+    paint(mut image, [tree])?
+    let crown: u64 = 3 * (2 * 12 + 6)
+    let trunk: u64 = 3 * (9 * 12 + 6)
+    assert image.rgb[crown + 1] > image.rgb[crown]
+    assert image.rgb[trunk] > image.rgb[trunk + 1]
+    assert image.rgb[0] == 0 && image.rgb[1] == 0 && image.rgb[2] == 0
+    assert image.rgb[crown + 1] != image.rgb[3 * (2 * 12 + 3) + 1]
+}
+
+test "clipped tree raster matches the same crop from a full render" {
+    let map = maps.MapRecord { name: "woods", width: 18, height: 16, fogWidth: 18, fogHeight: 16 }
+    let tree = structure.Part { kind: "tree", x: 3, y: 2, width: 12, height: 12, color: "4a9b42" }
+    let full = Plane { width: 18, height: 16, rgb: Vec.filled(18 * 16 * 3, 0) }
+    draw_parts(mut full, map, [tree.clone()], mut SpriteCache {})?
+    let clipped = Plane { width: 7, height: 6, rgb: Vec.filled(7 * 6 * 3, 0), left: 6, top: 5 }
+    draw_parts(mut clipped, map, [tree], mut SpriteCache {})?
+    for y in 0..clipped.height {
+        for x in 0..clipped.width {
+            let fullPixel = 3 * ((clipped.top + y) * full.width + clipped.left + x)
+            let clippedPixel = 3 * (y * clipped.width + x)
+            assert clipped.rgb[clippedPixel] == full.rgb[fullPixel]
+            assert clipped.rgb[clippedPixel + 1] == full.rgb[fullPixel + 1]
+            assert clipped.rgb[clippedPixel + 2] == full.rgb[fullPixel + 2]
+        }
+    }
+}
+
+test "landform textures feather their edges and render identically in a clipped plane" {
+    let map = maps.MapRecord { name: "shore", width: 48, height: 40, fogWidth: 48, fogHeight: 40 }
+    let land = structure.Part {
+        kind: "landform", x: 4, y: 5, width: 32, height: 27, color: "000000", sprite: 65,
+        points: [roads.Point { x: 8, y: 8 }, roads.Point { x: 30, y: 9 }, roads.Point { x: 29, y: 27 }, roads.Point { x: 9, y: 26 }],
+    }
+    let full = Plane { width: 48, height: 40, rgb: Vec.filled(48 * 40 * 3, 0x24) }
+    draw_parts(mut full, map, [land.clone()], mut SpriteCache {})?
+    let crop = Plane { width: 19, height: 18, rgb: Vec.filled(19 * 18 * 3, 0x24), left: 13, top: 10 }
+    draw_parts(mut crop, map, [land], mut SpriteCache {})?
+    let changed: u64 = 0
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * full.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == full.rgb[fullAt + channel] }
+            if crop.rgb[cropAt] != 0x24 || crop.rgb[cropAt + 1] != 0x24 || crop.rgb[cropAt + 2] != 0x24 { changed += 1 }
+        }
+    }
+    assert changed > 0
+}
+
+test "landform textures mirror at repeat seams and water receives shallow and sandy edge bands" {
+    let texture = decode_sprite(65)?.levels[0].view_of()
+    for y in 0..64 {
+        assert mirrored_texture_pixel(texture, 0, y) == mirrored_texture_pixel(texture, 127, y)
+        assert mirrored_texture_pixel(texture, 63, y) == mirrored_texture_pixel(texture, 64, y)
+    }
+    assert terrain_bank_coverage(0.0) > terrain_bank_coverage(3.9)
+    assert terrain_shallow_coverage(-0.1) > terrain_shallow_coverage(-3.9)
+    assert terrain_coverage(-2.0) > terrain_coverage(2.0)
+    let deep = structure.Part {
+        kind: "landform", x: 4, y: 10, width: 32, height: 20, color: "000000", sprite: 71, channel: 12,
+        points: [roads.Point { x: 8, y: 20 }, roads.Point { x: 32, y: 20 }],
+    }
+    let cache = SpriteCache {}
+    let middle = landform_pixel(deep, 20, 23, mut cache)?
+    let deepTexture = decode_sprite(71)?.levels[0].view_of()
+    assert middle != mirrored_texture_pixel(deepTexture, 20, 23)
+    assert landform_pixel(deep, 20, 28, mut cache)?.a > 0
+    assert landform_pixel(deep, 20, 31, mut cache)?.a == 0
+}
+
+test "illustrated stamps blend alpha and preserve quarter turns in full and clipped renders" {
+    let map = maps.MapRecord { name: "woods", width: 70, height: 70, fogWidth: 70, fogHeight: 70 }
+    let sample = std.text.from_hex(structure.sprite_rgba(1))?
+    let transparent: u64 = 0
+    let colored: u64 = 0
+    for at in 0..64 * 64 {
+        if sample[4 * at + 3] == 0 { transparent += 1 }
+        if sample[4 * at + 3] > 0 { colored += 1 }
+    }
+    assert transparent > 0 && colored > 0
+    let sprite: u64 = 1
+    let normal = Plane { width: 70, height: 70, rgb: Vec.filled(70 * 70 * 3, 0x24) }
+    let turned = Plane { width: 70, height: 70, rgb: Vec.filled(70 * 70 * 3, 0x24) }
+    let asymmetric = false
+    while sprite <= 64 {
+        normal.rgb = Vec.filled(70 * 70 * 3, 0x24)
+        turned.rgb = Vec.filled(70 * 70 * 3, 0x24)
+        let normalPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite }
+        let turnedPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite, turns: 1 }
+        draw_parts(mut normal, map, [normalPart], mut SpriteCache {})?
+        draw_parts(mut turned, map, [turnedPart], mut SpriteCache {})?
+        if normal.rgb != turned.rgb { asymmetric = true; break }
+        sprite += 1
+    }
+    assert asymmetric
+    sprite = 1
+    let normalPart = structure.Part { kind: "illustration", x: 3, y: 2, width: 64, height: 64, color: "ffffff", sprite }
+    normal.rgb = Vec.filled(70 * 70 * 3, 0x24)
+    draw_parts(mut normal, map, [normalPart.clone()], mut SpriteCache {})?
+    let crop = Plane { width: 19, height: 21, rgb: Vec.filled(19 * 21 * 3, 0x24), left: 22, top: 20 }
+    draw_parts(mut crop, map, [normalPart], mut SpriteCache {})?
+    for y in 0..crop.height {
+        for x in 0..crop.width {
+            let fullAt = 3 * ((crop.top + y) * normal.width + crop.left + x)
+            let cropAt = 3 * (y * crop.width + x)
+            for channel in 0..3 { assert crop.rgb[cropAt + channel] == normal.rgb[fullAt + channel] }
+        }
+    }
+}
+
+test "tree and roof parts use selected sprites with rectangular scaling and turns" {
+    let map = maps.MapRecord { name: "village", width: 96, height: 72, fogWidth: 96, fogHeight: 72 }
+    let plain = structure.Part { kind: "tree", x: 4, y: 5, width: 24, height: 16, color: "4a9b42" }
+    let illustrated = structure.Part { kind: "tree", x: 4, y: 5, width: 24, height: 16, color: "4a9b42", sprite: 1 }
+    let roof = structure.Part { kind: "roof", x: 34, y: 5, width: 40, height: 20, color: "704c3e", sprite: 20, turns: 1 }
+    let image = Plane { width: 96, height: 72, rgb: Vec.filled(96 * 72 * 3, 0) }
+    let procedural = Plane { width: 96, height: 72, rgb: Vec.filled(96 * 72 * 3, 0) }
+    draw_parts(mut image, map, [illustrated, roof], mut SpriteCache {})?
+    draw_parts(mut procedural, map, [plain], mut SpriteCache {})?
+    assert image.rgb != procedural.rgb
+    let colored: u64 = 0
+    for value in image.rgb { if value != 0 { colored += 1 } }
+    assert colored > 0
+}
+
+test "player raster painting uses selected sprite art for tree and roof parts" {
+    let sprite = structure.Part { kind: "roof", x: 0, y: 0, width: 20, height: 12, color: "704c3e", sprite: 20 }
+    let procedural = structure.Part { kind: "roof", x: 0, y: 0, width: 20, height: 12, color: "704c3e" }
+    let illustratedImage = Raster { width: 20, height: 12, rgb: Vec.filled(20 * 12 * 3, 0) }
+    let proceduralImage = Raster { width: 20, height: 12, rgb: Vec.filled(20 * 12 * 3, 0) }
+    paint(mut illustratedImage, [sprite])?
+    paint(mut proceduralImage, [procedural])?
+    assert illustratedImage.rgb != proceduralImage.rgb
+}
+
+test "one render decodes each selected sprite once across repeated parts" {
+    let map = maps.MapRecord { name: "village", width: 48, height: 24, fogWidth: 48, fogHeight: 24 }
+    let parts: Vec<structure.Part> = []
+    parts.push(structure.Part { kind: "tree", x: 0, y: 0, width: 12, height: 12, color: "4a9b42", sprite: 1 })
+    parts.push(structure.Part { kind: "tree", x: 12, y: 0, width: 12, height: 12, color: "4a9b42", sprite: 1 })
+    parts.push(structure.Part { kind: "roof", x: 24, y: 0, width: 24, height: 12, color: "704c3e", sprite: 20 })
+    let image = Plane { width: 48, height: 24, rgb: Vec.filled(48 * 24 * 3, 0) }
+    let sprites = SpriteCache {}
+    draw_parts(mut image, map, parts, mut sprites)?
+    assert sprites.sprites.len() == 2
 }
 
 test "explicit markers use fixed z-order, no private caption or linked content" {
@@ -271,4 +431,56 @@ test "transparent underlay uses black ground, opaque fog and only flat public RG
         bytes[16] = 2
         assert (try build(rows, "map:m", { _hash => .Ok(bytes.clone()) })).is_err()
     }
+}
+
+test "staged maps shade revealed art before opaque fog covers hidden pixels" {
+    provide { Native } {
+        let rows = clue()
+        let samples = "ffffffffffffffffffffffff"
+        let day = project(rows, samples)?
+        set_row(mut rows, "scene:m", std.json.encode(structure.Scene { map: "map:m", atmosphere: "night" }))
+        let night = project(rows, samples)?
+        assert night.pixels != day.pixels && night.pixels.ends_with("24282c")
+        assert night.dependencies.contains("scene:m")
+    }
+}
+
+test "every palette illustration has visible content and a transparent background" {
+    let names: Set<str> = Set.new()
+    assert !structure.illustration_id(0) && !structure.illustration_id(65) && !structure.illustration_id(73)
+    assert !structure.illustration_id(106)
+    for id in 1..structure.LAST_ILLUSTRATION + 1 {
+        if !structure.illustration_id(id) { continue }
+        let name = structure.sprite_name(id)
+        assert !name.is_empty() && names.insert(name)
+        let bytes = std.text.from_hex(structure.sprite_rgba(id))?
+        assert bytes.len() == 64 * 64 * 4 && bytes[3] == 0
+        let ink: u64 = 0
+        for i in 0..4096 {
+            if bytes[4 * i + 3] > 128 { ink += 1 }
+        }
+        assert ink > 256 && ink < 4096
+    }
+    assert names.len() == 241
+}
+
+test "terrain material textures are fully opaque and named" {
+    for id in 106..115 {
+        assert !structure.sprite_name(id).is_empty()
+        let bytes = std.text.from_hex(structure.sprite_rgba(id))?
+        assert bytes.len() == 64 * 64 * 4
+        for i in 0..4096 { assert bytes[4 * i + 3] == 255 }
+    }
+}
+
+test "sprite contact shadows stay below ink when the illustration turns" {
+    let pixels: Vec<u8> = Vec.filled(64 * 64 * 4, 0)
+    pixels[4 * (32 * 64 + 32) + 3] = 255
+    let part = structure.Part { kind: "illustration", x: 0, y: 0, width: 64, height: 64, color: "ffffff", sprite: 49 }
+    assert grounded_sprite(pixels.view_of(), part, 0, 32, 32).a == 65535
+    assert grounded_sprite(pixels.view_of(), part, 0, 32, 33).a > 0
+    assert grounded_sprite(pixels.view_of(), part, 0, 32, 31).a == 0
+    part.turns = 1
+    assert grounded_sprite(pixels.view_of(), part, 0, 31, 33).a > 0
+    assert grounded_sprite(pixels.view_of(), part, 0, 31, 31).a == 0
 }

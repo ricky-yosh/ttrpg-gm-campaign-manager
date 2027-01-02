@@ -1,0 +1,62 @@
+namespace structure;
+
+test "sun and lights edit persist, render privately, and roundtrip" {
+    let cache = town()
+    let puts = changes(request("0", r#"{"sun":{"direction":225,"altitude":38,"ambient":72,"warmth":16,"softness":44,"visible":true}}, {"light":{"id":"lantern","x":48,"y":32,"radius":28,"intensity":85,"color":"ffc070","sprite":91,"flicker":true,"visible":true}}"#)?, cache)?
+    assert puts.len() == 1 && puts[0].id == "scene:m"
+    install(mut cache, puts, "3")?
+    let scene = scene_for(cache, "map:m")?
+    assert scene.sun == .Some(Sun { direction: 225, altitude: 38, ambient: 72, warmth: 16, softness: 44, visible: true })
+    assert scene.lights.get("lantern")? == (Light {
+        id: "lantern", x: 48, y: 32, radius: 28, intensity: 85,
+        color: "ffc070", sprite: 91, flicker: true, visible: true,
+    })
+    let encoded = std.json.encode(scene)
+    let decoded = decode<Scene>(encoded)?
+    assert decoded.sun == scene.sun && decoded.lights == scene.lights
+    let private_parts = gm_parts(cache, "map:m")?
+    let sun = scene.sun ?? Sun {}
+    assert private_parts.any { part => part.kind == "sun" && part.sun == sun }
+    assert private_parts.any { part => part.kind == "light" && part.points[0].x == 48 && part.flicker }
+}
+
+test "sun can be reset and public rendering filters hidden daylight" {
+    let cache = town()
+    let first = changes(request("0", r#"{"sun":{"direction":180,"altitude":45,"ambient":100,"visible":false}}, {"light":{"id":"hidden","x":20,"y":20,"visible":false}}, {"light":{"id":"shown","x":40,"y":30,"visible":true,"flicker":true}}"#)?, cache)?
+    install(mut cache, first, "3")?
+    let public = public_parts(cache, "map:m")?
+    assert !public.parts.any { part => part.kind == "sun" }
+    let public_lights: Vec<Part> = []
+    for part in public.parts { if part.kind == "light" { public_lights.push(part.clone()) } }
+    assert public_lights.len() == 1 && public_lights[0].points[0].x == 40 && !public_lights[0].flicker
+    assert public.parts.any { part => part.kind == "illustration" && part.sprite == 90 }
+    let reset = changes(request("3", r#"{"sun":null}"#)?, cache)?
+    install(mut cache, reset, "4")?
+    let scene = scene_for(cache, "map:m")?
+    assert scene.sun == .None
+    assert !gm_parts(cache, "map:m")?.any { part => part.kind == "sun" }
+}
+
+test "invalid sun and light values are rejected during scene validation" {
+    let cache = town()
+    for raw in [
+        r#"{"sun":{"direction":360}}"#,
+        r#"{"sun":{"altitude":0}}"#,
+        r#"{"sun":{"ambient":151}}"#,
+        r#"{"sun":{"warmth":101}}"#,
+        r#"{"light":{"id":"bad","x":160,"y":10}}"#,
+        r#"{"light":{"id":"bad","x":10,"y":10,"radius":1}}"#,
+        r#"{"light":{"id":"bad","x":10,"y":10,"color":"zzzzzz"}}"#,
+        r#"{"light":{"id":"bad","x":10,"y":10,"sprite":89}}"#,
+    ] {
+        assert (try changes(request("0", raw)?, cache)).is_err()
+    }
+}
+
+test "resetting staged daylight can preview the original without admitting an empty revision" {
+    let cache = town()
+    let request = request("0", r#"{"sun":{"ambient":42}},{"sun":null}"#)?
+    assert draft_scene(request, cache)?.sun.is_none()
+    assert draft_parts(request, cache)? == gm_parts(cache, "map:m")?
+    assert (try changes(request, cache)).is_err()
+}

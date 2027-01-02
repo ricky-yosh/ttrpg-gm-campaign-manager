@@ -12,7 +12,7 @@ pub fn public_base(s: State) -> bool { s.board.map.publicImage && !s.board.map.i
 
 pub fn can_arm(s: State) -> bool {
     !s.gesture.active && s.layers.form.method.is_empty() && s.layers.drag.id.is_empty() &&
-        s.pending.method.is_empty() && s.author.is_none()
+        s.pending.method.is_empty() && !has_author_preview(s)
 }
 
 pub fn authorize(mut s: State, tool: str) {

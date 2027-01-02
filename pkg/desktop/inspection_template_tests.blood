@@ -1,0 +1,39 @@
+namespace desktop;
+
+priv fn template_item(id: str, x: f64, kind: gmmap.MeasureKind) -> gmmap.TemplateInfo {
+    gmmap.TemplateInfo {
+        id: id.clone(), kind, start: maps.Sample { x, y: 4.0 }, end: maps.Sample { x: x + 3.0, y: 7.0 }, shared: false,
+    }
+}
+
+test "sharing a template sets its map scope and preserves other explicit approvals" {
+    let original = presenter.LiveScope {
+        map: "map:m", tokens: ["token:t"], reveal: true, bounds: [[0, 1, 3]],
+    }
+    let chosen = template_item("combat-template:2", 4.0, .Cone)
+    let raw = template_scope(original, "map:m", chosen, true)
+    let shared = std.json.decode<presenter.LiveScope>(raw) ?? presenter.LiveScope {}
+    assert shared.map == "map:m" && shared.templates.len() == 1
+    assert shared.templates[0].id == chosen.id && shared.templates[0].kind == "cone"
+    assert shared.templates[0].start.x == 4.0 && shared.templates[0].end.y == 7.0
+    assert presenter.approved_tokens(shared) == ["token:t"] && shared.reveal && shared.bounds == [[0, 1, 3]]
+}
+
+test "template only approval survives and hiding its final template clears the scope" {
+    let empty = presenter.LiveScope {}
+    let item = template_item("combat-template:1", 2.0, .Radius)
+    let shown = std.json.decode<presenter.LiveScope>(template_scope(empty, "map:m", item, true)) ?? presenter.LiveScope {}
+    assert shown.map == "map:m" && shown.templates.len() == 1 && shown.templates[0].kind == "radius"
+    assert template_scope(shown, "map:m", item, false).is_empty()
+}
+
+test "reconfirming a placed template replaces its geometry snapshot" {
+    let old = presenter.Template {
+        id: "combat-template:3", kind: "line",
+        start: presenter.TemplatePoint { x: 1.0, y: 2.0 }, end: presenter.TemplatePoint { x: 2.0, y: 3.0 },
+    }
+    let stale = presenter.LiveScope { map: "map:m", templates: [old] }
+    let updated = template_item("combat-template:3", 8.0, .Cone)
+    let next = std.json.decode<presenter.LiveScope>(template_scope(stale, "map:m", updated, true)) ?? presenter.LiveScope {}
+    assert next.templates.len() == 1 && next.templates[0].kind == "cone" && next.templates[0].start.x == 8.0
+}

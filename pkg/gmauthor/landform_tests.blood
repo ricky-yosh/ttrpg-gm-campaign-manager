@@ -1,0 +1,129 @@
+namespace gmauthor;
+
+priv fn landform_op(step: Step) -> structure.Landform fails { contract.Problem } {
+    let .Some(raw) = step.actions[0].get_view("landform") else { fail road_invalid() }
+    road_decode<structure.Landform>(std.json.encode(raw))?
+}
+
+test "river authoring interpolates a private curved channel with bounded width" {
+    let s = open()
+    s.draft.tool = "River"
+    s.draft.points = [
+        maps.Point { x: 12, y: 20 },
+        maps.Point { x: 28, y: 20 },
+        maps.Point { x: 36, y: 32 },
+    ]
+    fill(mut s.draft, "Landform", "river-1-0")
+    fill(mut s.draft, "Material", "deep")
+    fill(mut s.draft, "Width", "36")
+    let form = landform_op(make_step(s)?)?
+    assert form.id == "river-1-0" && form.material == "deep" && form.width == 36 && !form.visible
+    assert form.points.len() == 5 && form.points[0] == roads.Point { x: 12, y: 20 }
+    assert form.points[form.points.len() - 1] == roads.Point { x: 36, y: 32 }
+}
+
+test "lake coast and terrain authoring preserve polygon points and material" {
+    for (tool, material) in [("Lake", "shallow"), ("Coast", "shallow"), ("Terrain", "marsh")] {
+        let s = open()
+        s.draft.tool = tool.clone()
+        s.draft.points = [
+            maps.Point { x: 8, y: 12 },
+            maps.Point { x: 40, y: 12 },
+            maps.Point { x: 34, y: 44 },
+            maps.Point { x: 12, y: 40 },
+        ]
+        fill(mut s.draft, "Landform", "site-1-0")
+        fill(mut s.draft, "Material", material)
+        let form = landform_op(make_step(s)?)?
+        assert form.material == material && form.width == 0 && form.points.len() == 4
+    }
+}
+
+test "landform removal is an explicit operation by the selected saved name" {
+    let s = open()
+    s.draft.tool = "Remove landform"
+    fill(mut s.draft, "Landform", "quiet-marsh")
+    let step = make_step(s)?
+    let .Some(raw) = step.actions[0].get_view("removeLandform") else { fail road_invalid() }
+    assert road_decode<str>(std.json.encode(raw))? == "quiet-marsh"
+}
+
+test "boundary editing exposes selected handles and queues one revised outline" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Terrain"))?
+    fill(mut s.draft, "Landform", "ridge")
+    fill(mut s.draft, "Material", "stone")
+    stroke(mut s, c, road_context(), [
+        maps.Point { x: 10, y: 10 },
+        maps.Point { x: 50, y: 10 },
+        maps.Point { x: 50, y: 50 },
+        maps.Point { x: 10, y: 50 },
+    ])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let before = s.draft.steps.len()
+    let point = maps.Point { x: 12, y: 12 }
+    let _ = update(mut s, mut c, road_context(), .EditLandform("ridge"))?
+    assert boundary_handles(s).len() == 4 && boundary_closed(s)
+    stroke(mut s, c, road_context(), [point, maps.Point { x: 14, y: 16 }])?
+    assert s.draft.steps.len() == before + 1
+    let .Some(raw) = s.draft.steps[before].actions[0].get_view("landform") else { fail road_invalid() }
+    let moved = road_decode<structure.Landform>(std.json.encode(raw))?
+    assert moved.points[0] == roads.Point { x: 14, y: 16 }
+    assert boundary_handles(s)[0] == maps.Point { x: 14, y: 16 }
+    let _ = update(mut s, mut c, road_context(), .Drop)?
+    assert boundary_handles(s)[0] == maps.Point { x: 10, y: 10 }
+}
+
+test "forest boundary handles move an individual vertex without replacing forest settings" {
+    let c = road_client()?
+    let s = open()
+    let scene = road_scene(c)?
+    scene.forests.insert("pine", structure.Forest {
+        id: "pine", seed: 91, density: 74, preset: "evergreen", treeSize: 11, variation: 20,
+        points: [roads.Point { x: 20, y: 20 }, roads.Point { x: 80, y: 20 }, roads.Point { x: 80, y: 70 }, roads.Point { x: 20, y: 70 }],
+    })
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", body: std.json.encode(scene), version: "1" })
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .EditForest("pine"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Density", value: "65" })?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .EditForestBoundary("pine"))?
+    assert boundary_closed(s) && boundary_handles(s).len() == 4
+    stroke(mut s, c, road_context(), [maps.Point { x: 20, y: 20 }, maps.Point { x: 24, y: 26 }])?
+    let .Some(raw) = s.draft.steps[1].actions[0].get_view("forest") else { fail road_invalid() }
+    let forest = road_decode<structure.Forest>(std.json.encode(raw))?
+    assert forest.seed == 91 && forest.density == 65 && forest.preset == "evergreen"
+    assert forest.points[0] == roads.Point { x: 24, y: 26 }
+}
+
+test "coast closes against the selected map edge without requiring a typed name" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Coast"))?
+    stroke(mut s, c, road_context(), [maps.Point { x: 0, y: 40 }, maps.Point { x: 159, y: 50 }])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let water = landform_op(s.draft.steps[0])?
+    assert water.points.len() == 4 && water.points[2].y == 89 && water.points[3].y == 89
+    assert !water.visible && water.material == "shallow"
+    assert road_scene(c)?.landforms.is_empty()
+}
+
+test "a new river suggests a private bridge before either is saved" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("River"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Width", value: "6" })?
+    stroke(mut s, c, road_context(), [maps.Point { x: 18, y: 5 }, maps.Point { x: 18, y: 55 }])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .Bridge(0))?
+    let draft = working_scene(s, c)?
+    assert draft.stamps.len() == 1 && draft.landforms.len() == 1
+    assert structure.bridge_suggestions(draft, 160, 90)?.is_empty()
+    assert road_scene(c)?.stamps.is_empty()
+    let _ = update(mut s, mut c, road_context(), .Drop)?
+    assert working_scene(s, c)?.stamps.is_empty()
+}

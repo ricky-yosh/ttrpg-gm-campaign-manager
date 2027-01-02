@@ -1,5 +1,67 @@
 namespace desktop;
 
+priv fn update_drag_preview(mut s: State) {
+    if !plans(s) || !s.safe || !s.ctrl.trusted || s.c.isolated || s.c.shielded ||
+        s.ctx.generation == 0 || s.ctx.map != gmmap.selected(s.board) {
+        if !s.dragPreviewPath.is_empty() { gmauthor.record_preview_problem(mut s.author, .None) }
+        s.dragPreviewPath.clear()
+        gmmap.transient_overlay(mut s.board, .None)
+        gmmap.boundary_selection(mut s.board, [], false)
+        gmmap.snap_selection(mut s.board, [])
+        gmmap.scenery_selection(mut s.board, [])
+        gmmap.district_proposal(mut s.board, [])
+        gmmap.district_road(mut s.board, [])
+        s.dragPreviewSerial = gmmap.transient_serial(s.board)
+        return
+    }
+    let .Some(points) = gmmap.author_path(s.board) else {
+        if !s.dragPreviewPath.is_empty() { gmauthor.record_preview_problem(mut s.author, .None) }
+        s.dragPreviewPath.clear()
+        gmmap.transient_overlay(mut s.board, .None)
+        gmmap.boundary_selection(mut s.board, gmauthor.boundary_handles(s.author), gmauthor.boundary_closed(s.author))
+        gmmap.snap_selection(mut s.board, [])
+        gmmap.scenery_selection(mut s.board, gmauthor.selected_scenery(s.author))
+        s.dragPreviewSerial = gmmap.transient_serial(s.board)
+        return
+    }
+    let path: Vec<DragPoint> = []
+    for point in points { path.push(DragPoint { x: point.x, y: point.y }) }
+    if s.dragPreviewPath == path && s.dragPreviewSerial == gmmap.transient_serial(s.board) { return }
+    s.dragPreviewPath = move path
+    let result = gmauthor.drag_preview_result(s.author, s.c, s.ctx, points)
+    gmauthor.record_preview_problem(mut s.author, result.preview.problem)
+    if result.preview.parts.is_some() { gmmap.transient_overlay(mut s.board, result.preview.parts) }
+    gmmap.boundary_selection(mut s.board, result.handles, gmauthor.boundary_closed(s.author))
+    gmmap.snap_selection(mut s.board, result.snaps)
+    gmmap.scenery_selection(mut s.board, result.scenery)
+    s.dragPreviewSerial = gmmap.transient_serial(s.board)
+}
+
+priv fn share_selected_token(mut s: State, show: bool, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    if s.tab != .Map || !s.safe || !s.ctrl.trusted || s.c.isolated || s.c.shielded || !client.ready(s.c) {
+        fail blocked()
+    }
+    let token = gmmap.selected_token(s.board)
+    if token.is_empty() { fail blocked() }
+    let visibility = gmmap.selected_token_visibility(s.board, s.c)
+    let approved = reviewed_scope(s.table.current.liveScope)
+    let map = gmmap.selected(s.board)
+    let scope = if approved.map == map { approved } else { presenter.LiveScope { map: map.clone() } }
+    let included = presenter.includes_token(scope, token)
+    if show && visibility != "Eligible for player view" { fail issue("access.denied") }
+    if show == included {
+        s.notice = if show { "This token is already approved for player view." }
+            else { "This token is already private from player view." }
+        return
+    }
+    if s.table.inspect is .Some(existing) && existing.source.source != gmmap.selected(s.board) { fail blocked() }
+    let candidate = selection(s, map)
+    candidate.scope = token_scope(scope, map, token, show)
+    let inspected = if s.table.inspect is .Some(existing) { existing.status.stage.clone() } else { "" }
+    present(mut s, Press { action:.Inspect(move candidate), seen:s.table.current.clone(), inspected }, mut cmds)?
+    s.notice = "Review the private player preview, then choose Show to Players to confirm."
+}
+
 priv fn cancel(mut s: State) {
     if s.closeAsked { s.closeAsked = false; return }
     if layout_composing(s) || dismiss_link(mut s) { return }
@@ -89,6 +151,7 @@ priv fn toggle_map_panel(mut s: State, panel: MapPanel) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    let confirmedDisplay = s.table.current.clone()
     command_feedback_clear(mut s)
     s.serial += 1
     s.ctx.key = "${s.session}-${s.serial}"
@@ -126,6 +189,14 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .PaletteClear => {
             palette_clear(mut s)
             cmds.focus(query_id())
+        }
+        .PresentationMore => presentation_more_toggle(mut s)
+        .PresentationMoreClose => s.presentationMore.close()
+        .PresentationMoreMove(forward) => presentation_more_move(mut s, forward)
+        .PresentationMorePick(id) => presentation_more_pick(mut s, id, mut cmds)?
+        .PresentationMorePage(page) => {
+            s.presentationMorePage = page
+            s.presentationMore.highlighted = .None
         }
         .Review(direction) => review(mut s, direction)?
         .Reverse(seen) => reverse(mut s, seen)?
@@ -194,7 +265,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
-            if (m is .Inspect(_) || m is .OpenSelected) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
+            if (m is .Inspect(_) || m is .OpenSelected || m is .ShareToken(_)) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
+            if m is .ShareToken(show) {
+                share_selected_token(mut s, show, mut cmds)?
+                return
+            }
             if m is .Input(e) && canvas_focus(s) &&
                 e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. } &&
                 focus_bounds(s,layout_theme(s)).contains(e.x,e.y) {
@@ -202,9 +277,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 return
             }
             if live_input(mut s, m)? { return }
+            if m is .Mode(build) && s.authoring != build { toggle_map_panel(mut s, .Plans) }
             if m is .Choose(.Author) { s.authoring = true; display_plan(mut s) }
             let displayChange = m is .FogOpacity(_) | .PlayerOpacity(_) | .FogColor(_)
+            let wasSelecting = gmmap.selection_mode(s.board)
             let effect = gmmap.update(mut s.board, mut s.c, s.ctx, move m)?
+            if wasSelecting {
+                if !gmmap.selection_mode(s.board) { gmauthor.cancel_selection(mut s.author) }
+                else if gmmap.hover_point(s.board) is .Some(point) {
+                    gmmap.set_selection_hover(mut s.board, gmauthor.selection_hover(s.author, s.c, point))
+                } else { gmmap.set_selection_hover(mut s.board, .None) }
+            }
             if displayChange && !s.mapDisplayScope.is_empty() && gmmap.selected(s.board) == s.mapDisplayMap {
                 s.mapDisplayPending = .Some(SavedMapDisplay {
                     format: 1, scope: s.mapDisplayScope.clone(), gmOpacity: s.board.gmOpacity,
@@ -213,13 +296,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 s.mapDisplayChangedAt = s.ctx.nowMs
             }
             if gmmap.selected(s.board) != s.ctx.map { refresh(mut s) }
+            update_drag_preview(mut s)
             let path = gmmap.drawn(mut s.board)
             if !path.is_empty() {
                 s.authoring = true
                 client.advance_draft(mut s.c, s.active)
-                gmauthor.stroke(mut s.author, s.c, s.ctx, path)?
+                let drawing = gmauthor.release_stroke(mut s.author, s.c, s.ctx, path)?
+                act(mut s, .Author, move drawing, mut cmds)?
+                if wasSelecting && !gmauthor.selecting(s.author) { gmmap.set_selection_mode(mut s.board, false) }
                 display_plan(mut s)
             }
+            let effect = live_move_effect(mut s, move effect)
             act(mut s, .Map, move effect, mut cmds)?
         }
         .Plan(m) => {
@@ -229,7 +316,19 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 return
             }
             client.advance_draft(mut s.c, s.active)
+            let drawing = m is .EditDistrict(_) | .EditLight(_) | .EditLandform(_) | .EditForestBoundary(_) | .Sprite(_)
+            if m is .Tool(name) {
+                drawing = name == "Draw road" || name == "Curve road" || name == "New junction" || name == "Select" || name == "District" || gmauthor.relief_tool(name) || name == "Light" || name == "Select scenery" ||
+                    name == "Forest" || name == "Terrain" || name == "River" || name == "Lake" || name == "Coast"
+            }
             plan_action(mut s, move m, mut cmds)?
+            if drawing && plans(s) && s.table.motion.tool.is_empty() {
+                let effect = gmmap.update(mut s.board, mut s.c, s.ctx, .Choose(.Author))?
+                gmmap.set_selection_mode(mut s.board, gmauthor.selecting(s.author))
+                act(mut s, .Map, move effect, mut cmds)?
+            } else if gmmap.selection_mode(s.board) && !gmauthor.selecting(s.author) {
+                gmmap.set_selection_mode(mut s.board, false)
+            }
         }
         .Panel(_, m) | .Activity(m) => {
             if m is .Back { replay_back(mut s, mut cmds); return }
@@ -307,4 +406,54 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             cmds.quit()
         }
     }
+    if s.table.current != confirmedDisplay { s.presentationMore.close() }
+}
+
+priv fn presentation_more_pick(mut s: State, id: str, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    let entries = presentation_more_entries(s)
+    if !s.presentationMore.open { return }
+    let enabled = false
+    for entry in entries {
+        if entry is ui.kit.MenuEntry.Action { id:actionId, label:_, shortcut:_, disabled, destructive:_ } &&
+            actionId == id && !disabled {
+            enabled = true
+            break
+        }
+    }
+    if !enabled { return }
+    s.presentationMore.close()
+    let t = s.table
+    match id {
+        "clear" => present(mut s, presentation_intent(t, .Blank), mut cmds)?
+        "show-window" => present(mut s, presentation_intent(t, .ShowView), mut cmds)?
+        "return" => present(mut s, presentation_intent(t, .Return), mut cmds)?
+        "check" => present(mut s, presentation_intent(t, .Check), mut cmds)?
+        "move" => present(mut s, presentation_intent(t, .Arm("move")), mut cmds)?
+        "reveal" => present(mut s, presentation_intent(t, .Arm("reveal")), mut cmds)?
+        "conceal" => present(mut s, presentation_intent(t, .Arm("conceal")), mut cmds)?
+        "preview" => present(mut s, presentation_inspect_intent(t, selection(s, selected(s))), mut cmds)?
+        "portrait" => {
+            let choice = selection(s, selected(s))
+            let photo = choice
+            photo.portrait = "image"
+            present(mut s, presentation_inspect_intent(t, move photo), mut cmds)?
+        }
+        "trace" => {
+            let id = selected(s)
+            let scene = "scene:${id[4..id.len()]}"
+            present(mut s, presentation_intent(t, .Stage(scene)), mut cmds)?
+        }
+        "stage" => present(mut s, presentation_intent(t, .Stage(selected(s))), mut cmds)?
+        "inspect-next" => navigate(mut s, .Table)
+        "cancel" => present(mut s, presentation_intent(t, .CancelLive), mut cmds)?
+        _ => {}
+    }
+}
+
+priv fn presentation_intent(t: Table, move action: Action) -> Press {
+    Press { action: move action, seen: t.current.clone() }
+}
+
+priv fn presentation_inspect_intent(t: Table, move candidate: presenter.Stage) -> Press {
+    Press { action: .Inspect(move candidate), seen: t.current.clone() }
 }

@@ -69,6 +69,11 @@ test "J2-U.7 private map palette floats above a full canvas without shifting its
         assert item.w >= 30.0 && item.h >= 30.0 && item.x >= rail.x && item.right() <= rail.right()
         assert item.y >= rail.y && item.bottom() <= rail.bottom()
     }
+    press_control(mut scene, mut f, tools.child("mode").child("action"))?
+    assert f.s.buildMode && f.s.tool == .Author
+    let authorControl = tools.child("Author").child("action")
+    assert scene.rect_of(authorControl).is_some() && scene.a11y.speak(authorControl).contains("Author")
+    press_control(mut scene, mut f, tools.child("mode").child("action"))?
     press_control(mut scene, mut f, tools.child("Reveal").child("action"))?
     assert f.s.tool == .Reveal && !f.s.gesture.active && f.calls.is_empty()
     press_control(mut scene, mut f, moveID)?
@@ -87,6 +92,28 @@ test "J2-U.7 private map palette floats above a full canvas without shifting its
     let submitted = decode<maps.Move>(params)?
     assert method == "token.move" && key == "edit1" && submitted.x == 3 && submitted.y == 3
     assert f.c.cache.cursor == 1
+}
+
+test "build and play modes expose Author without changing saved map state or the default play tool" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(2048, 1100.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), 1100.0, 760.0)
+    let root = ui.key("panel")
+    let tools = root.child("dock").child("tools")
+    let mode = tools.child("mode").child("action")
+    let initial = bookmark(f.s)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert f.s.tool == .Move && !f.s.buildMode
+    assert scene.a11y.speak(mode).contains("Switch to Build mode")
+    press_control(mut scene, mut f, mode)?
+    assert f.s.buildMode && f.s.tool == .Author && bookmark(f.s) == initial
+    assert scene.rect_of(tools.child("Author").child("action")).is_some()
+    assert scene.a11y.speak(mode).contains("Switch to Play mode")
+    press_control(mut scene, mut f, mode)?
+    assert !f.s.buildMode && f.s.tool == .Move && bookmark(f.s) == initial
 }
 
 test "J2-U.7 scaled narrow Map reveals overflow without a second active tool or a route behind a shield" {

@@ -1,0 +1,61 @@
+namespace structure;
+
+priv fn land_square(material: str = "grass") -> Landform {
+    Landform {
+        id: "field", material: material.clone(), points: [
+            roads.Point { x: 10, y: 10 }, roads.Point { x: 30, y: 10 },
+            roads.Point { x: 30, y: 30 }, roads.Point { x: 10, y: 30 },
+        ],
+    }
+}
+
+test "land distance is signed for polygon interior and exterior" {
+    let square = land_square()
+    assert land_distance(square.points, 0, 20, 20) < 0.0
+    assert land_distance(square.points, 0, 40, 20) > 0.0
+    assert std.f64.abs(land_distance(square.points, 0, 20, 10)) < 0.001
+}
+
+test "river distance uses a bounded width around every polyline segment" {
+    let points: Vec<roads.Point> = [roads.Point { x: 10, y: 10 }, roads.Point { x: 30, y: 10 }]
+    assert land_distance(points, 8, 20, 13) < 0.0
+    assert land_distance(points, 8, 20, 15) > 0.0
+    assert land_distance(points, 8, 10, 10) < 0.0
+}
+
+test "land intersection detects containment, overlap, and disjoint regions" {
+    let square = land_square()
+    assert land_intersects(square, Rect { x: 15, y: 15, width: 2, height: 2 })
+    assert land_intersects(square, Rect { x: 28, y: 28, width: 8, height: 8 })
+    assert !land_intersects(square, Rect { x: 40, y: 40, width: 4, height: 4 })
+    let container = Rect { x: 0, y: 0, width: 50, height: 50 }
+    assert land_intersects(square, container)
+}
+
+test "river intersection tests its complete capsule footprint" {
+    let river = Landform {
+        id: "creek", material: "shallow", width: 8,
+        points: [roads.Point { x: 10, y: 10 }, roads.Point { x: 30, y: 10 }],
+    }
+    assert is_water(river)
+    assert land_intersects(river, Rect { x: 17, y: 12, width: 2, height: 2 })
+    assert !land_intersects(river, Rect { x: 17, y: 15, width: 2, height: 2 })
+}
+
+test "landform validation rejects degenerate and self crossing polygons" {
+    let dim = Dimensions { width: 100, height: 100 }
+    validate_landform(land_square(), dim)?
+    let bow = Landform {
+        id: "bow", material: "grass",
+        points: [
+            roads.Point { x: 10, y: 10 }, roads.Point { x: 30, y: 30 },
+            roads.Point { x: 10, y: 30 }, roads.Point { x: 30, y: 10 },
+        ],
+    }
+    assert (try validate_landform(bow, dim)).is_err()
+    let bad_river = Landform {
+        id: "bad", material: "grass", width: 8,
+        points: [roads.Point { x: 10, y: 10 }, roads.Point { x: 30, y: 10 }],
+    }
+    assert (try validate_landform(bad_river, dim)).is_err()
+}

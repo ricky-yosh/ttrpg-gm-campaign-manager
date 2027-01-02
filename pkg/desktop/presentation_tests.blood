@@ -470,7 +470,8 @@ test "mounted controls require distinct keyboard review, keep safety reachable o
     assert decision.action is .Review && !s.table.current.reviewed
     s.tab = .Import
     s.table.check = true
-    s.table.returnFocus = root.child("player").child("check")
+    let more = root.child("player").child("more").child("action")
+    s.table.returnFocus = more
     uiTest.invalidate()
     let _ = uiTest.step_with(s, mut host, ui.OutlineText {}, test_display)
     assert uiTest.rect_of(preview_id()).is_some()
@@ -478,12 +479,12 @@ test "mounted controls require distinct keyboard review, keep safety reachable o
     assert inspector.overlay && !inspector.blocks_input && inspector.clip_children
     assert inspector.shadow_alpha == gmstyle.surface(layout_theme(s), .Inspector).shadow_alpha
     let .Some(card) = uiTest.rect_of(preview_id()) else { fail mismatch() }
-    for key in ["pause", "blank", "stop"] {
-        assert uiTest.rect_of(root.child("player").child(key)).is_some()
-        let .Some(rect) = uiTest.rect_of(root.child("player").child(key)) else { fail mismatch() }
+    for key in ["pause", "blank", "more"] {
+        let target = root.child("player").child(key).child("action")
+        let .Some(rect) = uiTest.rect_of(target) else { fail mismatch() }
         assert rect.y >= card.bottom() && rect.right() <= s.width && rect.w > 0.0
     }
-    let .Some(hide) = uiTest.rect_of(root.child("player").child("blank")) else { fail mismatch() }
+    let .Some(hide) = uiTest.rect_of(root.child("player").child("blank").child("action")) else { fail mismatch() }
     let x = hide.x + hide.w / 2.0
     let y = hide.y + hide.h / 2.0
     uiTest.input_with(mut s, .Down { x, y }, test_display, test_action)
@@ -492,13 +493,13 @@ test "mounted controls require distinct keyboard review, keep safety reachable o
     let .Some(decision) = s.press.take() else { fail mismatch() }
     assert decision.action is .Blank && !s.table.check
     s.table.check = true
-    s.table.returnFocus = root.child("player").child("check")
+    s.table.returnFocus = more
     let cmds = ui.Cmds.new<Msg>()
     assert cancel_presenter(mut s, mut cmds)
     let focus = cmds.pop()
     assert focus is .Some(.Focus { .. })
     let .Some(.Focus { key }) = focus else { fail mismatch() }
-    assert key == root.child("player").child("check") && !s.table.check && s.press.is_none()
+    assert key == more && !s.table.check && s.press.is_none()
 }
 
 test "new portraits always start with the saved image and opt-in name never falls back to the private title" {
@@ -545,7 +546,8 @@ test "new portraits always start with the saved image and opt-in name never fall
 priv fn test_motion(x: presenter.Status) -> Motion {
     let packet = presenter.Gesture {
         generation: x.generation.clone(), gesture: x.sequence + 1, host: "1.2.3.4",
-        frame: x.frame, digest: x.live.clone(), tool: "move", number: 0, x: 1.0, y: 1.0, key: "drag1",
+        frame: x.frame, digest: x.live.clone(), tool: "move", token: "token:t", number: 0,
+        x: 1.0, y: 1.0, key: "drag1",
     }
     Motion {
         tool: "move", token: "token:t", board: "map:m", data: 1, host: packet.host.clone(),
@@ -703,7 +705,7 @@ test "a Cancel fence still permits Pause and a pending Stop cannot arm a new ses
 }
 
 priv fn scaled_safety(s: State, mut v: ui.View<Msg>) {
-    safety_bar(s, 36.0, mut v)
+    safety_bar(2, s, 36.0, mut v)
 }
 
 test "maximum text size keeps all three emergency actions accessible in a narrow private host" {
@@ -773,10 +775,22 @@ test "main safety bar stays in bounds alongside a map with every supported publi
     let host = ui.FakeShell {}
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
     let row = ui.key("root").child("player")
-    for key in ["check", "move", "reveal", "preview", "trace", "stage", "pause", "blank", "show-window"] {
-        assert scene.rect_of(row.child(key)).is_some()
-        let .Some(rect) = scene.rect_of(row.child(key)) else { fail mismatch() }
+    for key in ["pause", "blank"] {
+        let id = row.child(key).child("action")
+        assert scene.rect_of(id).is_some()
+        let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
         assert rect.w > 0.0 && rect.x >= 0.0 && rect.right() <= 908.0 && rect.bottom() <= s.height
+    }
+    let more = row.child("more").child("action")
+    let .Some(moreRect) = scene.rect_of(more) else { fail mismatch() }
+    assert moreRect.w > 0.0 && moreRect.x >= 0.0 && moreRect.right() <= 908.0 && moreRect.bottom() <= s.height
+    let menuActions = presentation_more_entries(s)
+    let menuIds: Vec<str> = []
+    for entry in menuActions {
+        if entry is ui.kit.MenuEntry.Action { id, .. } { menuIds.push(id.clone()) }
+    }
+    for id in ["clear", "check", "move", "reveal", "conceal", "preview", "trace", "stage"] {
+        assert menuIds.contains(id)
     }
     let held = s.table.current.clone()
     s.hosts.entries[0].phase = .Mounted
@@ -789,8 +803,15 @@ test "main safety bar stays in bounds alongside a map with every supported publi
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
     assert !available(s, "move") && !available(s, "reveal")
-    assert scene.rect_of(row.child("move")).is_none() && scene.rect_of(row.child("reveal")).is_none()
-    for key in ["pause", "blank", "show-window"] { assert scene.rect_of(row.child(key)).is_some() }
+    for key in ["pause", "blank", "more"] {
+        let id = row.child(key).child("action")
+        assert scene.rect_of(id).is_some()
+    }
+    let unavailableIds: Vec<str> = []
+    for entry in presentation_more_entries(s) {
+        if entry is ui.kit.MenuEntry.Action { id, .. } { unavailableIds.push(id.clone()) }
+    }
+    assert !unavailableIds.contains("move") && !unavailableIds.contains("reveal")
     let cmds = ui.Cmds.new<Msg>()
     assert (try present(mut s, stale, mut cmds)).is_err()
     assert s.table.motion.tool.is_empty() && s.press.is_none() && s.table.current == held && !gmmap.can_arm(s.board)
@@ -812,6 +833,42 @@ test "unknown exposure rules cannot be shown as an ordinary still" {
     x.liveScope = ""
     x.scope = r#"{"map":"map:m"}"#
     assert (try status_update(mut t, "presenter.status", x)).is_err()
+}
+
+test "ordinary approved token drags enter the live protocol without an arm click" {
+    let s = connected()?
+    s.safe = true
+    s.ctrl.trusted = true
+    s.focused = true
+    s.tab = .Map
+    s.ctx.generation = 1
+    s.ctx.key = "drag-live"
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "1",
+        body: r#"{"name":"Moat","width":8,"height":8,"gridSize":2,"snap":true,"fogWidth":4,"fogHeight":4}"# })
+    s.c.cache.rows.insert("token:t", contract.Row { id: "token:t", version: "1",
+        body: r#"{"map":"map:m","x":1,"y":1,"label":"Hero","hidden":false}"# })
+    s.c.cache.rows.insert("fog:f", contract.Row { id: "fog:f", version: "1", body: r#"{"map":"map:m","cells":"ffff"}"# })
+    gmmap.refresh(mut s.board, s.c, s.ctx)
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    s.hosts.dispatch = ticket(s, 1, s.active)
+    s.table.current = frame_test()
+    s.table.current.liveScope = std.json.encode(presenter.LiveScope { map: "map:m", tokens: ["token:t"] })
+    let expected: Map<str, str> = Map.new()
+    expected.insert("token:t", "1")
+    expected.insert("map:m", "1")
+    let movement = maps.Move {
+        campaign: "campaign", epoch: "epoch", key: "drag-live", expected,
+        id: "token:t", map: "map:m", x: 3, y: 1,
+    }
+    let intercepted = live_move_effect(mut s, .Call {
+        method: "token.move", params: std.json.encode(movement), key: "drag-live",
+    })
+    assert intercepted is .None && s.table.motion.tool == "move"
+    let .Some(request) = stream(mut s) else { fail mismatch() }
+    assert request.method == "presenter.live.begin"
+    let packet = std.json.decode<presenter.Gesture>(request.params)?
+    assert packet.token == "token:t" && packet.x == 1.0 && packet.y == 1.0
 }
 
 test "a refused Cancel reconciles owner-side invalidation without replay or loss of GM control" {
@@ -999,4 +1056,20 @@ test "J2.5 data replay leaves Presenter offline and rejects a delayed Start" {
     let cmds = ui.Cmds.new<Msg>()
     assert (try present(mut s, start, mut cmds)).is_err()
     assert cmds.is_empty() && s.press.is_none() && s.table.current == stopped()
+}
+
+test "short presentation menus reach every action and cycle to the first page" {
+    let s = chrome_fixture(800.0, 420.0, 1.0)?
+    s.table.current = frame_test()
+    let entries = presentation_more_entries(s)
+    assert entries.len() > 2
+    for i in 1..entries.len() {
+        let page = presentation_more_menu_entries(s, 72.0)
+        assert page.len() == 2
+        let ui.kit.MenuEntry.Action { id, .. } = entries[i] else { fail mismatch() }
+        assert page[0] is ui.kit.MenuEntry.Action { id: shown, .. } && shown == id
+        let .PresentationMorePage(next) = presentation_menu_pick(page.view_of(), 1, s.presentationMorePage) else { fail mismatch() }
+        s.presentationMorePage = next
+    }
+    assert s.presentationMorePage == 0
 }

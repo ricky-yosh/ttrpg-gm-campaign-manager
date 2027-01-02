@@ -10,7 +10,19 @@ test "map toolbar identifies staged content as private while the player display 
     defer scene.close()
     let host = ui.FakeShell {}
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    let next = ui.key("root").child("player").child("inspect")
+    let root = ui.key("root")
+    let more = root.child("player").child("more").child("action")
+    assert scene.control(more).is_some()
+    scene.input_with(mut s, .Activate(more), command_view, command_input)
+    assert s.presentationMore.open
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let entries = presentation_more_entries(s)
+    let nextIndex: u64 = 0
+    for i in 0..entries.len() {
+        if entries[i] is ui.kit.MenuEntry.Action { id: "inspect-next", .. } { nextIndex = i }
+    }
+    let next = root.child("presentation-more-overlay").child("presentation-more-menu")
+        .child("frame").child("middle").child("panel").index(nextIndex).child("box").child("item")
     assert scene.control(next).is_some()
     assert player_label(s.table) == "Live · Frame 1"
     let label = std.text.lower(scene.a11y.speak(next))

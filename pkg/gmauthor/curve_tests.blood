@@ -1,0 +1,133 @@
+namespace gmauthor;
+
+test "curve road interpolates a winding capture while keeping its endpoints" {
+    let captured: Vec<maps.Point> = [
+        maps.Point { x: 10, y: 20 },
+        maps.Point { x: 20, y: 20 },
+        maps.Point { x: 20, y: 30 },
+    ]
+    let curved = curve_points(captured)?
+    assert curved.len() == 5
+    assert curved[0] == captured[0] && curved[curved.len() - 1] == captured[captured.len() - 1]
+    assert curved[1] == maps.Point { x: 15, y: 19 }
+    assert curved[3] == maps.Point { x: 21, y: 25 }
+    assert curved[2] == captured[1]
+}
+
+test "curve road collapses repeated samples and stays within the operation budget" {
+    let repeated: Vec<maps.Point> = [
+        maps.Point { x: 12, y: 12 },
+        maps.Point { x: 12, y: 12 },
+        maps.Point { x: 12, y: 12 },
+    ]
+    let collapsed = curve_points(repeated)?
+    assert collapsed == [maps.Point { x: 12, y: 12 }]
+
+    let captured: Vec<maps.Point> = []
+    for index in 0..32 {
+        captured.push(maps.Point { x: index * 8, y: if index % 2 == 0 { 8 } else { 16 } })
+    }
+    let curved = curve_points(captured)?
+    assert curved.len() <= 63
+    assert curved[0] == maps.Point { x: 0, y: 8 }
+    assert curved[curved.len() - 1] == maps.Point { x: 248, y: 16 }
+    let s = open()
+    s.draft.tool = "Curve road"
+    s.draft.points = captured
+    fill(mut s.draft, "Run", "winding")
+    fill(mut s.draft, "Brush", "stone")
+    let step = make_step(s)?
+    assert step.actions.len() == 64
+}
+
+test "curve road queues editable junctions and one ordinary road operation" {
+    let s = open()
+    s.draft.tool = "Curve road"
+    s.draft.points = [
+        maps.Point { x: 10, y: 20 },
+        maps.Point { x: 20, y: 20 },
+        maps.Point { x: 20, y: 30 },
+    ]
+    fill(mut s.draft, "Run", "bend")
+    fill(mut s.draft, "Brush", "stone")
+    let step = make_step(s)?
+    assert step.actions.len() == 6
+    let first = step.actions[0].get("road") ?? fail invalid()
+    let first_op = decode<roads.Op>(std.json.encode(first))?
+    let .Some(first_node) = first_op.node else { fail invalid() }
+    assert first_op.kind == "node" && first_node.site == roads.Point { x: 10, y: 20 }
+    let middle = step.actions[2].get("road") ?? fail invalid()
+    let middle_op = decode<roads.Op>(std.json.encode(middle))?
+    let .Some(middle_node) = middle_op.node else { fail invalid() }
+    assert middle_op.kind == "node" && middle_node.site == roads.Point { x: 20, y: 20 }
+    let final = step.actions[5].get("road") ?? fail invalid()
+    let final_op = decode<roads.Op>(std.json.encode(final))?
+    assert final_op.kind == "draw" && final_op.line.len() == 5
+}
+
+test "curve road rejects captures outside the stroke bounds" {
+    let too_many: Vec<maps.Point> = []
+    for index in 0..33 { too_many.push(maps.Point { x: index, y: 1 }) }
+    assert (try curve_points(too_many)).is_err()
+    assert (try curve_points([maps.Point { x: 0, y: 0 }, maps.Point { x: 1048576, y: 0 }])).is_err()
+}
+
+test "one captured road can populate a private settlement without a preexisting brush" {
+    let c = road_client()?
+    let _ = c.cache.rows.remove("scene:m")
+    let s = open()
+    let plans = structure.Plans {}
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Curve road"))?
+    fill(mut s.draft, "Homes", "both")
+    let id = required(s.draft, "Run")?
+    stroke(mut s, c, road_context(), [
+        maps.Point { x: 12, y: 40 }, maps.Point { x: 72, y: 50 }, maps.Point { x: 136, y: 40 },
+    ])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let offer = road_offer(mut plans, mut s, mut c)?
+    let review = road_review(mut plans, mut s, mut c, offer)?
+    assert !c.cache.rows.contains("scene:m")
+    let found = false
+    for put in review.after {
+        if put.id != "scene:m" { continue }
+        let scene = decode<structure.Scene>(put.body)?
+        assert scene.roads.runs.contains(id)
+        assert scene.groups.len() > 1 && scene.frontages.contains("homes-$id")
+        for home in scene.groups.values_view() { assert home.visible.is_empty() }
+        found = true
+    }
+    assert found
+}
+
+test "dragging a junction previews the moved road without editing campaign rows" {
+    let c = road_client()?
+    let s = open()
+    let before = road_scene(c)?
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Move junction"))?
+    stroke(mut s, c, road_context(), [maps.Point { x: 26, y: 20 }, maps.Point { x: 28, y: 18 }])?
+    assert s.draft.steps.len() == 1 && text(s.draft, "Node") == "fork"
+    let .Some(parts) = canvas_preview(s, c) else { fail invalid() }
+    assert parts != structure.gm_parts(c.cache.rows, "map:m")?
+    assert std.json.encode(before) == std.json.encode(road_scene(c)?)
+}
+
+test "transient procedural stroke previews do not alter the author draft" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Curve road"))?
+    fill(mut s.draft, "Run", "transient")
+    fill(mut s.draft, "Brush", "stone")
+    let before = s.draft.serial
+    let points: Vec<maps.Point> = [
+        maps.Point { x: 10, y: 20 },
+        maps.Point { x: 18, y: 20 },
+        maps.Point { x: 24, y: 25 },
+    ]
+    let .Some(parts) = canvas_preview_with_stroke(s, c, road_context(), points) else { fail road_invalid() }
+    assert !parts.is_empty() && s.draft.steps.is_empty() && s.draft.points.is_empty()
+    assert s.draft.serial == before
+    assert c.cache.rows.get("scene:m")?.body == std.json.encode(road_scene(c)?)
+}

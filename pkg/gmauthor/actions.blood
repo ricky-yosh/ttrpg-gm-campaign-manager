@@ -84,21 +84,104 @@ priv fn rpc(mut s: State, c: client.State, ctx: gmview.Context, msg: Msg) -> gmv
     }
 }
 
+priv fn restore_boundary(mut s: State, c: client.State) fails { contract.Problem } {
+    let id = text(s.draft, "Boundary owner")
+    let scene = working_scene(s, c)?
+    s.draft.points.clear()
+    if text(s.draft, "Boundary kind") == "Forest" {
+        if scene.forests.get_view(id) is .Some(plot) {
+            fill(mut s.draft, "Seed", "${plot.seed}")
+            fill(mut s.draft, "Density", "${plot.density}")
+            fill(mut s.draft, "Forest preset", plot.preset.clone())
+            fill(mut s.draft, "Tree size", "${plot.treeSize}")
+            fill(mut s.draft, "Variation", "${plot.variation}")
+            fill(mut s.draft, "Public", if plot.visible { "yes" } else { "no" })
+            for point in plot.points { s.draft.points.push(maps.Point { x: point.x, y: point.y }) }
+        }
+    } else if scene.landforms.get_view(id) is .Some(form) {
+        fill(mut s.draft, "Boundary kind", boundary_title(form))
+        fill(mut s.draft, "Elevation", "${form.elevation}")
+        fill(mut s.draft, "Density", "${form.density}")
+        fill(mut s.draft, "Roughness", "${form.roughness}")
+        fill(mut s.draft, "Seed", "${form.seed}")
+        fill(mut s.draft, "Boundary material", form.material.clone())
+        fill(mut s.draft, "Width", "${form.width}")
+        fill(mut s.draft, "Public", if form.visible { "yes" } else { "no" })
+        for point in form.points { s.draft.points.push(maps.Point { x: point.x, y: point.y }) }
+    }
+    if s.draft.points.is_empty() { s.draft.tool = "" }
+}
+
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
     refresh(mut s, c, ctx)
+    if s.pending is .Some(p) && p.method == "map.draw" { return .None }
     s.notice = ""
+    if !(msg is .ReferenceField(_) | .Visit { .. }) { s.referenceField = "" }
+    let reliefSuggestion = msg is .ReliefSuggestion(_)
+    let forestBoundary = msg is .EditForestBoundary(_)
+    if msg is .Tool(_) | .Page(_) | .Drop | .Queue | .Discard | .EditDistrict(_) {
+        s.selectionHits.clear()
+        s.selectionOrigin = .None
+    }
     match msg {
+        .SelectionCycle => cycle_selection(mut s, c)?
+        .EditDistrict(id) => edit_district(mut s, c, id)?
+        .ReferenceField(id) => s.referenceField = if s.referenceField == id { "" } else { id.clone() }
+        .InspectRoad(id) => choose_hit(mut s, c, SelectionHit { kind: "road", id: id.clone(), slot: "" })?
+        .DistrictOptions => s.districtAdvanced = !s.districtAdvanced
+        .ToggleDistrictRoadPicking => {
+            if s.draft.tool != "District" { fail invalid() }
+            s.pickingRoads = !s.pickingRoads
+        }
+        .ToggleDistrictRoad(id) => {
+            let scene = working_scene(s, c)?
+            if s.draft.tool != "District" || !authored_road(scene, id) { fail stale() }
+            toggle_district_road(mut s, id)
+        }
+        .RerollDistrictSeed => {
+            if s.draft.tool != "District" { fail invalid() }
+            let current = number(s.draft, "Seed")?
+            fill(mut s.draft, "Seed", "${if current >= 2147483647 { 1 } else { current + 1 }}")
+            record_base(mut s)
+            s.draft.changed = true
+        }
         .Page(name) => {
             if name != "Review" { s.review = .None }
             s.draft.page = name.clone()
+            s.toolGroup = ""
             s.lifted = .None
             s.draft.tool = ""
+            s.scenery = []
         }
+        .ToolGroup(name) => s.toolGroup = if s.toolGroup == name { "" } else { name.clone() }
         .Tool(name) => {
+            s.draft.editingExisting = false
             s.draft.tool = name.clone()
+            s.pickingRoads = false
+            s.scenery = []
+            if name == "District" { start_district(mut s, c)? }
+            if name == "Draw road" { road_defaults(mut s.draft, s.sceneVersion) }
+            if name == "Curve road" {
+                for field in ["Brush", "Nodes", "Start node", "End node"] { fill(mut s.draft, field, "") }
+                for field in ["Passage", "Supported", "Locked", "Order", "Level"] { fill(mut s.draft, field, default_text(field)) }
+                fill(mut s.draft, "Run", "road-${s.sceneVersion}-${s.draft.serial}")
+            }
+            if name == "New junction" { fill(mut s.draft, "Node", "junction-${s.sceneVersion}-${s.draft.serial}") }
+            if name == "Roadside homes" { fill(mut s.draft, "Street", "homes-${s.sceneVersion}-${s.draft.serial}") }
+            if name == "Forest" { fill(mut s.draft, "Forest", "wood-${s.sceneVersion}-${s.draft.serial}") }
+            if name == "River" || name == "Lake" || name == "Coast" || name == "Terrain" {
+                let prefix = if name == "River" { "river" } else if name == "Lake" { "lake" } else if name == "Coast" { "coast" } else { "terrain" }
+                fill(mut s.draft, "Landform", "$prefix-${s.sceneVersion}-${s.draft.serial}")
+                fill(mut s.draft, "Material", if name == "River" { "deep" } else if name == "Lake" || name == "Coast" { "shallow" } else { "grass" })
+                fill(mut s.draft, "Width", "24")
+                if name == "Coast" { fill(mut s.draft, "Sea edge", "south") }
+            }
+            if name == "Atmosphere" && s.scene is .Some(scene) { fill(mut s.draft, "Weather", scene.atmosphere.clone()) }
             s.pieceStart = 0
             if name != "Visibility" { fill(mut s.draft, "Public", "no") }
             s.draft.points.clear()
+            start_environment(mut s, c, name)?
+            if name != "Illustration" { s.selectedStamp = "" }
         }
         .Edit { id, change } => {
             let was = text(s.draft, id)
@@ -108,8 +191,104 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             if id == "Nodes" { s.draft.points.clear() }
             if s.draft.changed { record_base(mut s) }
         }
+        .IllustrationFilter(change) => {
+            if s.illustrationFilter.apply_change(change) is .Changed && s.illustrationFilter.value.len() > 256 {
+                fail limit()
+            }
+        }
+        .Sprite(sprite) => {
+            if !structure.illustration_id(sprite) { fail invalid() }
+            s.draft.page = "Sites"
+            s.draft.editingExisting = false
+            s.draft.tool = "Illustration"
+            s.selectedSprite = sprite
+            s.selectedStamp = ""
+            s.draft.points.clear()
+        }
+        .SelectStamp(id) => {
+            let stamp = placed(s, c)?.get(id) ?? fail stale()
+            s.draft.page = "Sites"
+            s.draft.editingExisting = false
+            s.draft.tool = "Illustration"
+            s.selectedSprite = stamp.sprite
+            s.selectedStamp = id.clone()
+            s.draft.points.clear()
+        }
+        .ClearForest(id) => {
+            let scene = working_scene(s, c)?
+            if !scene.forests.contains(id) { fail stale() }
+            s.draft.page = "Sites"
+            s.draft.tool = "Clear trees"
+            fill(mut s.draft, "Forest", id)
+            s.draft.points.clear()
+        }
+        .StampEligibility => {
+            let stamp = selected_stamp(s, c)?
+            stamp.visible = !stamp.visible
+            queue_illustration(mut s, stamp)?
+        }
+        .TurnStamp => {
+            let stamp = selected_stamp(s, c)?
+            stamp.turns = (stamp.turns + 1) % 4
+            queue_illustration(mut s, stamp)?
+        }
+        .ResizeStamp(larger) => {
+            let stamp = selected_stamp(s, c)?
+            stamp.size = if larger { std.num.min(1024, stamp.size + 1) } else { std.num.max(1, stamp.size - 1) }
+            queue_illustration(mut s, stamp)?
+        }
+        .DeleteStamp => {
+            let stamp = selected_stamp(s, c)?
+            let step = Step { label: "Remove illustration · ${stamp.id}" }
+            append(mut step, "removeStamp", stamp.id.clone())?
+            if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
+            record_base(mut s)
+            s.draft.steps.push(move step)
+            s.draft.serial += 1
+            s.selectedStamp = ""
+            s.notice = "Illustration removal added to private draft"
+        }
+        .EditLight(id) => {
+            let scene = working_scene(s, c)?
+            let .Some(lamp) = scene.lights.get_view(id) else { fail stale() }
+            s.draft.editingExisting = true
+            s.draft.tool = "Light"
+            s.draft.points = [maps.Point { x: lamp.x, y: lamp.y }]
+            fill_light(mut s.draft, lamp)
+        }
+        .RemoveLight(id) => {
+            let step = Step { label: "Remove light · $id" }
+            append(mut step, "removeLight", id)?
+            queue_environment(mut s, c, move step)?
+        }
+        .ResetSun => {
+            let step = Step { label: "Reset sun" }
+            let empty: Option<structure.Sun> = .None
+            append(mut step, "sun", empty)?
+            queue_environment(mut s, c, move step)?
+        }
+        .Bridge(index) | .ReliefSuggestion(index) => {
+            let scene = working_scene(s, c)?
+            let .Some(row) = s.current else { fail stale() }
+            let map = decode<maps.MapRecord>(row.body)?
+            let suggestions = if reliefSuggestion { structure.relief_suggestions(scene, map.width, map.height)? } else { structure.bridge_suggestions(scene, map.width, map.height)? }
+            if index >= suggestions.len() { fail stale() }
+            let stamp = suggestions[index].clone()
+            if scene.stamps.contains(stamp.id) { fail stale() }
+            stamp.visible = false
+            s.draft.page = "Sites"
+            s.draft.editingExisting = false
+            s.draft.tool = "Illustration"
+            s.selectedSprite = stamp.sprite
+            queue_illustration(mut s, stamp)?
+            s.selectedStamp = stamp.id
+        }
         .Choose { id, value } => {
-            fill(mut s.draft, id, value)
+            if id == "Boundary owner" { fail invalid() }
+            if id == "Run" && s.draft.tool == "Reroute" && value != text(s.draft, "Run") {
+                choose_hit(mut s, c, SelectionHit { kind: "road", id: value.clone(), slot: "" })?
+            } else { fill(mut s.draft, id, value) }
+            if id == "Preset" && s.draft.tool == "District" { district_defaults(mut s.draft, value) }
             if id == "Swap" {
                 fill(mut s.draft, "Asset", value)
                 s.draft.tool = "Swap part"
@@ -120,8 +299,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
                 s.draft.page = "Parts"
             }
             if id == "Nodes" { s.draft.points.clear() }
-            record_base(mut s)
-            s.draft.changed = true
+            if !direct_tool(s.draft) { record_base(mut s); s.draft.changed = true }
         }
         .Lift(id) => s.lifted = .Some(RoofPreview { group: id.clone(), parts: lift(s, id)? })
         .Lower => s.lifted = .None
@@ -129,14 +307,70 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             if forward { s.pieceStart += 6 }
             else if s.pieceStart >= 6 { s.pieceStart -= 6 }
         }
-        .Pick { group, part } => pick(mut s, group, part)?
-        .Queue => queue(mut s)?
+        .EditForest(id) => {
+            let scene = working_scene(s, c)?
+            let .Some(plot) = scene.forests.get_view(id) else { fail stale() }
+            s.draft.editingExisting = true
+            s.draft.tool = "Forest"
+            fill(mut s.draft, "Forest", id.clone())
+            fill(mut s.draft, "Seed", "${plot.seed}")
+            fill(mut s.draft, "Density", "${plot.density}")
+            fill(mut s.draft, "Forest preset", plot.preset.clone())
+            fill(mut s.draft, "Tree size", "${plot.treeSize}")
+            fill(mut s.draft, "Variation", "${plot.variation}")
+            fill(mut s.draft, "Public", if plot.visible { "yes" } else { "no" })
+            s.draft.points.clear()
+            for p in plot.points { s.draft.points.push(maps.Point { x: p.x, y: p.y }) }
+            record_base(mut s)
+        }
+        .EditForestBoundary(id) | .EditLandform(id) => {
+            s.draft.page = "Sites"
+            s.draft.tool = "Edit boundary"
+            fill(mut s.draft, "Boundary kind", if forestBoundary { "Forest" } else { "Landform" })
+            fill(mut s.draft, "Boundary owner", id)
+            restore_boundary(mut s, c)?
+            record_base(mut s)
+        }
+        .RemoveLandform(id) => {
+            let scene = working_scene(s, c)?
+            if !scene.landforms.contains(id) { fail stale() }
+            s.draft.tool = "Remove landform"
+            fill(mut s.draft, "Landform", id)
+            s.draft.points.clear()
+        }
+        .RemoveForest(id) => {
+            let scene = working_scene(s, c)?
+            if !scene.forests.contains(id) { fail stale() }
+            s.draft.tool = "Remove forest"
+            fill(mut s.draft, "Forest", id)
+            s.draft.points.clear()
+        }
+        .Scenery(action) => scenery_action(mut s, c, action)?,
+        .RestoreScenery { owner, slot } => restore_scenery(mut s, c, owner, slot)?,
+        .Pick { group, part } => pick(mut s, c, group, part)?
+        .Queue => {
+            let tool = s.draft.tool.clone()
+            if tool == "District" || relief_tool(tool) || tool == "Sun" || tool == "Light" || tool == "River" || tool == "Lake" || tool == "Coast" || tool == "Terrain" || tool == "Edit boundary" {
+                let candidate = s.clone()
+                queue(mut candidate)?
+                let _ = working_scene(candidate, c)?
+                candidate.draft.tool = ""
+                s.draft = move candidate.draft
+                s.notice = candidate.notice.clone()
+            } else { queue(mut s)? }
+        }
         .Drop => {
             let _ = s.draft.steps.pop() ?? fail invalid()
+            s.scenery.clear()
+            if s.draft.tool == "Edit boundary" { restore_boundary(mut s, c)? }
             s.draft.serial += 1
             if s.draft.steps.is_empty() { s.draft.baseMap = "" }
         }
         .Discard => {
+            s.draft.tool = ""
+            s.draft.editingExisting = false
+            s.selectedStamp = ""
+            s.scenery.clear()
             s.draft.steps.clear()
             s.draft.points.clear()
             s.draft.fields.clear()

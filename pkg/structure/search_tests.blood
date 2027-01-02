@@ -22,6 +22,7 @@ test "brief and ranked catalog are restricted to the approved plot" {
     let hits = decode<Candidates>(result)?
     assert hits.candidates.len() == 2
     assert hits.candidates[0].id == "asset:inn" && hits.candidates[0].entrance
+    assert hits.candidates[0].preview is .Some(asset) && asset.id == "asset:inn" && asset.parts.len() > 0
     assert !hits.candidates[1].editable && !hits.candidates[1].r#match
     assert result.contains(r#""match":true"#)
     for query in [r#"{"map":"map:m","site":"empty"}"#, r#"{"map":"map:m","site":"plot","need":"roof","query":"Slate"}"#] {

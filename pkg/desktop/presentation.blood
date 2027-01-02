@@ -24,6 +24,10 @@ priv fn selection(s: State, id: str) -> presenter.Stage {
         choice.includeBase = gmmap.has_base(s.board) && !gmmap.public_base(s.board)
         choice.fogOpacity = gmmap.player_fog_opacity(s.board)
         choice.fogColor = s.board.fogColor
+        if !s.table.current.liveScope.is_empty() {
+            let live = std.json.decode<presenter.LiveScope>(s.table.current.liveScope) ?? presenter.LiveScope {}
+            if live.map == id { choice.scope = std.json.encode(live) }
+        }
     }
     choice
 }

@@ -1,0 +1,94 @@
+namespace structure;
+
+priv fn obstacle_segment_distance(a: roads.Point, b: roads.Point, c: roads.Point, d: roads.Point) -> f64 {
+    if land_segments_intersect(a, b, c, d) { return 0.0 }
+    std.f64.min(
+        std.f64.min(land_segment_distance(a, b, c.x.to_f64(), c.y.to_f64()), land_segment_distance(a, b, d.x.to_f64(), d.y.to_f64())),
+        std.f64.min(land_segment_distance(c, d, a.x.to_f64(), a.y.to_f64()), land_segment_distance(c, d, b.x.to_f64(), b.y.to_f64())),
+    )
+}
+
+priv fn obstacle_land_intersects(form: Landform, a: roads.Point, b: roads.Point, radius: f64) -> bool {
+    if form.points.is_empty() { return false }
+    if form.width > 0 {
+        let reach = radius + form.width.to_f64() * 0.5
+        for i in 1..form.points.len() {
+            let c = form.points[i - 1]
+            let d = form.points[i]
+            if obstacle_segment_distance(a, b, c, d) <= reach { return true }
+        }
+        return false
+    }
+    if land_point_inside(form.points, a.x.to_f64(), a.y.to_f64()) || land_point_inside(form.points, b.x.to_f64(), b.y.to_f64()) { return true }
+    for point in form.points {
+        if land_segment_distance(a, b, point.x.to_f64(), point.y.to_f64()) <= radius { return true }
+    }
+    for i in 0..form.points.len() {
+        let c = form.points[i]
+        let d = form.points[(i + 1) % form.points.len()]
+        if obstacle_segment_distance(a, b, c, d) <= radius { return true }
+    }
+    false
+}
+
+priv fn obstacle_rect_intersects(rect: Rect, a: roads.Point, b: roads.Point, radius: f64) -> bool {
+    if rect.width == 0 || rect.height == 0 { return false }
+    land_segment_distance_to_rect(a, b, rect) <= radius
+}
+
+priv fn obstacle_corridor_inside(points: Vec<roads.Point>, a: roads.Point, b: roads.Point, radius: f64) -> bool {
+    if points.is_empty() { return true }
+    if points.len() < 3 || !land_point_inside(points, a.x.to_f64(), a.y.to_f64()) ||
+        !land_point_inside(points, b.x.to_f64(), b.y.to_f64()) { return false }
+    for i in 0..points.len() {
+        let c = points[i]
+        let d = points[(i + 1) % points.len()]
+        if land_segments_intersect(a, b, c, d) || obstacle_segment_distance(a, b, c, d) < radius { return false }
+    }
+    true
+}
+
+priv fn street_junction(a: roads.Point, b: roads.Point, c: roads.Point, d: roads.Point) -> bool {
+    if a != c && a != d && b != c && b != d { return false }
+    let origin = if a == c || a == d { a } else { b }
+    let p = if origin == a { b } else { a }
+    let q = if origin == c { d } else { c }
+    let dx = p.x.to_i64() - origin.x.to_i64()
+    let dy = p.y.to_i64() - origin.y.to_i64()
+    let ex = q.x.to_i64() - origin.x.to_i64()
+    let ey = q.y.to_i64() - origin.y.to_i64()
+    dx * ey != dy * ex || dx * ex + dy * ey < 0
+}
+
+priv fn street_segment_clear(scene: Scene, street: Street, a: roads.Point, b: roads.Point, width: u64) -> bool {
+    if street.id.is_empty() || width == 0 || width > 512 || a == b { return false }
+    let radius = width.to_f64() * 0.5
+    if !obstacle_corridor_inside(street.points, a, b, radius) { return false }
+    for form in scene.landforms.values_view() {
+        if is_water(form) && obstacle_land_intersects(form, a, b, radius) { return false }
+        let steep = form.relief == "cliff" || form.relief == "mountain" && form.elevation >= 6 ||
+            form.relief == "slope" && form.elevation >= 7
+        if steep && obstacle_land_intersects(form, a, b, radius) { return false }
+    }
+    for group in scene.groups.values_view() {
+        if obstacle_rect_intersects(Rect { x: group.x, y: group.y, width: group.width, height: group.height }, a, b, radius) { return false }
+    }
+    for stamp in scene.stamps.values_view() {
+        if building_sprite(stamp.sprite) &&
+            obstacle_rect_intersects(Rect { x: stamp.x, y: stamp.y, width: stamp.size, height: stamp.size }, a, b, radius) { return false }
+    }
+    for run in scene.roads.runs.values_view() {
+        for leg in run.legs {
+            let .Some(from) = scene.roads.nodes.get_view(leg.a) else { return false }
+            let .Some(to) = scene.roads.nodes.get_view(leg.b) else { return false }
+            if street_junction(a, b, from.site, to.site) { continue }
+            let .Some(brush) = scene.roads.brushes.get_view(leg.brush) else { return false }
+            if obstacle_segment_distance(a, b, from.site, to.site) <= radius + brush.width.to_f64() * 0.5 { return false }
+        }
+    }
+    for fixed in scene.roads.fixed.values_view() {
+        let piece = fixed.piece
+        if obstacle_segment_distance(a, b, piece.start, piece.last) <= radius + piece.width.to_f64() * 0.5 { return false }
+    }
+    true
+}

@@ -143,6 +143,7 @@ test "native author controls inspect parts, lift a roof, and queue linked buildi
     assert text(f.author.draft, "Hall") == "location:hall" && f.author.draft.steps.len() == 2
 
     inn_ui_press(mut scene, mut f, "All Parts tools")?
+    inn_ui_press(mut scene, mut f, "Edit buildings")?
     inn_ui_press(mut scene, mut f, "Swap part")?
     inn_ui_enter(mut scene, mut f, "Group", "inn")
     inn_ui_enter(mut scene, mut f, "Part", "roof")
@@ -197,15 +198,20 @@ test "parts chooser leads with building creation, keeps 32 point targets, and se
     scene.prefer(.Instant)
     inn_ui_step(mut scene, f)
     let tools = ui.Id.root().child("author-map:m").child("content-Parts-").child("tools")
-    let start = tools.child("tools-0").child("New building")
-    let place = tools.child("tools-0").child("Place")
-    let remove = tools.child("tools-6").child("Remove part")
-    let reuse = tools.child("tools-4").child("New part")
+    let start = tools.child("tools-0-0").child("New building")
+    let place = tools.child("tools-0-0").child("Place")
+    let remove = tools.child("tools-3-0").child("Remove part")
+    let reuse = tools.child("tools-2-0").child("New part")
     let startBounds = scene.rect_of(start) ?? fail invalid()
     let placeBounds = scene.rect_of(place) ?? fail invalid()
-    let removeBounds = scene.rect_of(remove) ?? fail invalid()
+    assert startBounds.h >= 32.0 && placeBounds.h >= 32.0
+    assert scene.rect_of(remove).is_none() && scene.rect_of(reuse).is_none()
+    assert scene.a11y.speak(start).contains("New building")
+    inn_ui_press(mut scene, mut f, "Save and reuse")?
     let reuseBounds = scene.rect_of(reuse) ?? fail invalid()
-    assert startBounds.h >= 32.0 && placeBounds.h >= 32.0 && removeBounds.h >= 32.0 && reuseBounds.h >= 32.0
-    assert startBounds.y < reuseBounds.y && reuseBounds.y < removeBounds.y
-    assert scene.a11y.speak(start).contains("New building") && scene.a11y.speak(remove).contains("Remove part")
+    assert reuseBounds.h >= 32.0 && scene.rect_of(remove).is_none()
+    inn_ui_press(mut scene, mut f, "Remove")?
+    let removeBounds = scene.rect_of(remove) ?? fail invalid()
+    assert removeBounds.h >= 32.0 && scene.rect_of(reuse).is_none()
+    assert scene.a11y.speak(remove).contains("Remove part")
 }

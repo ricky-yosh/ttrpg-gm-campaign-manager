@@ -8,6 +8,7 @@ priv struct Step {
 priv struct Draft {
     fields: Map<str, ui.TextField> = Map.new(),
     changed: bool = false,
+    editingExisting: bool = false,
     tool: str = "",
     page: str = "Parts",
     points: Vec<maps.Point> = [],
@@ -36,6 +37,7 @@ priv struct Review {
     expected: Map<str, str>,
     lines: Vec<str>,
     parts: Option<Vec<structure.Part>> = .None,
+    atmosphere: Option<str> = .None,
     before: bool = false,
     page: u64 = 0,
 }
@@ -63,18 +65,42 @@ pub struct State {
     priv brief: Option<structure.Brief> = .None,
     priv lifted: Option<RoofPreview> = .None,
     priv pieceStart: u64 = 0,
+    priv previewError: str = "",
     priv notice: str = "",
+    pub thumbnails: Map<u64, ui.ImageId> = Map.new(),
+    pub assetThumbnails: Map<str, ui.ImageId> = Map.new(),
+    priv illustrationFilter: ui.TextField = ui.TextField {},
+    priv selectedSprite: u64 = 1,
+    priv selectedStamp: str = "",
+    priv selectionHits: Vec<SelectionHit> = [],
+    priv selectionIndex: u64 = 0,
+    priv selectionOrigin: Option<maps.Point> = .None,
+    priv scenery: Vec<structure.Part> = [],
+    priv multiple: bool = false,
+    priv snapScenery: bool = false,
+    priv districtAdvanced: bool = false,
+    priv pickingRoads: bool = false,
+    priv toolGroup: str = "",
+    priv referenceField: str = "",
 }
 
 pub enum Msg {
     Visit { pub source: ui.Id, pub target: ui.Id }
     Page(str)
     Tool(str)
+    ToolGroup(str)
     Edit { pub id: str, pub change: ui.FieldChange }
     Choose { pub id: str, pub value: str }
+    InspectRoad(str)
+    ReferenceField(str)
     Lift(str)
     Lower
     Pieces(bool)
+    EditForest(str)
+    EditForestBoundary(str)
+    EditLandform(str)
+    RemoveForest(str)
+    RemoveLandform(str)
     Pick { pub group: str, pub part: str }
     Queue
     Drop
@@ -91,6 +117,27 @@ pub enum Msg {
     Redo(str)
     Site
     Search
+    IllustrationFilter(ui.FieldChange)
+    Sprite(u64)
+    SelectStamp(str)
+    TurnStamp
+    Scenery(str)
+    RestoreScenery { pub owner: str, pub slot: str }
+    StampEligibility
+    ClearForest(str)
+    ResizeStamp(bool)
+    DeleteStamp
+    Bridge(u64)
+    ReliefSuggestion(u64)
+    SelectionCycle
+    EditDistrict(str)
+    DistrictOptions
+    ToggleDistrictRoadPicking
+    ToggleDistrictRoad(str)
+    RerollDistrictSeed
+    EditLight(str)
+    RemoveLight(str)
+    ResetSun
 }
 
 pub fn open() -> State { State {} }
@@ -173,6 +220,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         s.notice = ""
     }
     if rebound || switched || c.cache.stale || c.isolated {
+        s.selectedStamp = ""
         s.review = .None
         s.lifted = .None
         if rebound { s.pending = .None }
@@ -185,6 +233,9 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     let key = scene_id(s.map)
     let next = version(c, key)
     if switched || rebound || next != s.sceneVersion || version(c, s.map) != map_version(s) {
+        s.selectionHits.clear()
+        s.selectionOrigin = .None
+        s.scenery.clear()
         s.current = c.cache.rows.lookup(s.map)
         if s.current is .Some(row) && row.body == "null" { s.current = .None }
         s.lifted = .None
@@ -203,4 +254,15 @@ pub fn preview(s: State) -> Option<Vec<structure.Part>> {
     if s.draft.page == "Parts" && s.lifted is .Some(view) { return .Some(view.parts.clone()) }
     if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.parts.clone() }
     .None
+}
+
+pub fn preview_atmosphere(s: State) -> Option<str> {
+    if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.atmosphere.clone() }
+    .None
+}
+
+pub fn cancel_selection(mut s: State) {
+    s.selectionOrigin = .None
+    s.selectionHits.clear()
+    if s.draft.tool == "Select" { s.draft.tool = "" }
 }

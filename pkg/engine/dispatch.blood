@@ -63,7 +63,7 @@ priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, 
                 fail contract.Problem { kind: "access.denied" }
             }
             if promote && !image.scope.is_empty() {
-                authorize_live(owner, data, image, decode<artwork.Basis>(image.basis)?, "")?
+                authorize_live(owner, data, image, decode<artwork.Basis>(image.basis)?, "", "")?
             }
         }
         if promote {
@@ -132,9 +132,9 @@ priv fn perform(mut owner: Owner, session: wire.Session, method: str, raw: str, 
         if !session.capabilities.contains("media.write") { fail contract.Problem { kind: "access.denied" } }
         if method == "media.put" { return media_put(mut owner, session, raw)? }
     }
-    if (method == "map.apply" || method == "art.eligibility" || method == "record.eligibility") && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+    if (method == "map.apply" || method == "map.draw" || method == "art.eligibility" || method == "record.eligibility") && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
     if maps.art_method(method) || contract.flat_edits().contains(method) || method == "fog.reveal" || method == "fog.conceal" ||
-        method == "record.eligibility" || method == "campaign.edit" || method == "npc.update" || method == "map.replaceImage" ||
+        method == "record.eligibility" || method == "campaign.edit" || method == "npc.update" || method == "map.replaceImage" || method == "map.draw" ||
         painting(method) || method == "token.move" || method == "pin.move" || method == "fog.edit" || method == "map.apply" ||
         method == "history.undo" || method == "history.redo" {
         if !ctx.trusted && !(session.editor && session.capabilities.contains("state.write")) {

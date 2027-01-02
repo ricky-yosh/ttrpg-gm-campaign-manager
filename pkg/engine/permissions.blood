@@ -74,7 +74,7 @@ priv fn preflight_write(owner: Owner, session: wire.Session, method: str, raw: s
         if !retained_access(owner, session, target, method) { fail denied() }
         return
     }
-    if method == "map.apply" { return }
+    if method == "map.apply" || method == "map.draw" { return }
     require_guards(session, owner.state.rows, decode<Guards>(raw)?.expected)?
     if method == "map.replaceImage" {
         let image = decode<ImageEdit>(raw)?

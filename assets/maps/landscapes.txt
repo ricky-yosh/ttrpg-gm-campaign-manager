@@ -1,0 +1,9 @@
+grass
+earth
+sand
+stone
+marsh
+shallow water
+deep water
+riverbank
+forest floor

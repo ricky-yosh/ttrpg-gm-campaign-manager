@@ -138,7 +138,12 @@ priv fn editor_refresh(mut s: State) {
             gmmap.refresh(mut e.board, s.c, e.ctx)
             e.ctx.map = gmmap.selected(e.board)
             gmauthor.refresh(mut e.author, s.c, e.ctx)
-            if e.tab == .Map && e.authoring { gmmap.overlay(mut e.board, gmauthor.preview(e.author)) }
+            if e.tab == .Map && e.authoring {
+                let preview = gmauthor.canvas_preview_result(e.author, s.c)
+                gmauthor.record_preview_problem(mut e.author, preview.problem)
+                if preview.parts.is_some() || preview.problem.is_none() { gmmap.overlay(mut e.board, preview.parts) }
+                gmmap.overlay_atmosphere(mut e.board, gmauthor.preview_atmosphere(e.author))
+            }
         }
         s.editors.insert(id, move e)
     }
@@ -341,7 +346,7 @@ priv fn finish_close(mut s: State, editor: u64, discard: bool) {
     if s.askEditor == editor { s.askEditor = 0 }
     if s.saveEditor == editor { s.saveEditor = 0 }
     materialize(mut s)
-    if s.editors.remove(editor) is .Some(e) { retire_editor(mut s, 1, move e.board, move e.forms) }
+    if s.editors.remove(editor) is .Some(e) { retire_editor(mut s, 1, move e.board, move e.forms, move e.author) }
 }
 
 priv fn refocus_layout_field(s: State, mut cmds: ui.Cmds<Msg>) {

@@ -1,0 +1,281 @@
+namespace structure;
+
+priv fn forest_fixture() -> Forest {
+    Forest {
+        id: "northwood", seed: 42, density: 100,
+        points: [
+            roads.Point { x: 8, y: 8 },
+            roads.Point { x: 184, y: 8 },
+            roads.Point { x: 184, y: 184 },
+            roads.Point { x: 8, y: 184 },
+        ],
+    }
+}
+
+priv fn forest_map() -> Map<str, Forest> {
+    let forests: Map<str, Forest> = Map.new()
+    forests.insert("northwood", forest_fixture())
+    forests
+}
+
+test "forest placement is deterministic and stays within its polygon" {
+    let first = forest_layer(forest_map(), [], 192, 192)?
+    let second = forest_layer(forest_map(), [], 192, 192)?
+    assert first == second
+    assert first.len() > 0
+    for part in first {
+        assert part.kind == "tree" && part.width >= 5 && part.width <= 9 && part.height == part.width
+        assert part.owner == "northwood" && !part.slot.is_empty() && part.sprite >= 1 && part.sprite <= 16
+        assert part.x >= 8 && part.y >= 8 && part.x + part.width <= 185 && part.y + part.height <= 185
+    }
+}
+
+test "land-aware forests keep trees out of water and retain locked trees" {
+    let forest = forest_fixture()
+    let locked = Forest {
+        id: forest.id.clone(), seed: forest.seed, density: forest.density, points: forest.points.clone(),
+        overrides: Map.new(),
+    }
+    let slot = forest_slot(5, 5)
+    locked.overrides.insert(slot.clone(), TreeOverride { slot, locked: true, x: 60, y: 60, size: 6 })
+    let forests: Map<str, Forest> = Map.new()
+    forests.insert(locked.id.clone(), locked)
+    let water: Map<str, Landform> = Map.new()
+    water.insert("lake", Landform {
+        id: "lake", material: "deep", points: [
+            roads.Point { x: 40, y: 40 }, roads.Point { x: 90, y: 40 },
+            roads.Point { x: 90, y: 90 }, roads.Point { x: 40, y: 90 },
+        ],
+    })
+    let parts = forest_land_layer(forests, [], 192, 192, water)?
+    assert parts.any { part => part.slot == forest_slot(5, 5) && part.x == 60 && part.y == 60 }
+    for part in parts {
+        if part.slot == forest_slot(5, 5) { continue }
+        assert !land_intersects(water.get("lake")?, Rect { x: part.x, y: part.y, width: part.width, height: part.height })
+    }
+}
+
+test "world grid slots stay stable through forest edits and new forests" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let changed = Forest {
+        id: forest.id.clone(), seed: forest.seed, density: forest.density,
+        points: [
+            roads.Point { x: 8, y: 8 }, roads.Point { x: 184, y: 8 },
+            roads.Point { x: 184, y: 184 }, roads.Point { x: 8, y: 184 },
+            roads.Point { x: 12, y: 100 },
+        ],
+    }
+    let changed_map: Map<str, Forest> = Map.new()
+    changed_map.insert("northwood", changed)
+    let revised = forest_layer(changed_map, [], 192, 192)?
+    for part in base {
+        for next in revised {
+            if next.slot == part.slot {
+                assert next.x == part.x && next.y == part.y && next.sprite == part.sprite
+            }
+        }
+    }
+    let extra = Forest { id: "southwood", seed: 99, density: 100, points: forest.points.clone() }
+    let expanded = forest_map()
+    expanded.insert("southwood", extra)
+    let combined = forest_layer(expanded, [], 192, 192)?
+    for part in base { assert combined.contains(part) }
+}
+
+test "tree overrides remove, customize, lock, and reset stable slots" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let chosen = base[0]
+    let edited = forest.clone()
+    edited.overrides.insert(chosen.slot.clone(), TreeOverride {
+        slot: chosen.slot.clone(), removed: true,
+    })
+    let removed = Map<str, Forest>.new()
+    removed.insert(edited.id.clone(), edited.clone())
+    let removedParts = forest_layer(removed, [], 192, 192)?
+    assert !removedParts.any { part => part.slot == chosen.slot }
+
+    edited.overrides.insert(chosen.slot.clone(), TreeOverride {
+        slot: chosen.slot.clone(), locked: true, x: 60, y: 60, size: 18, sprite: 13, turns: 2,
+    })
+    let customized = Map<str, Forest>.new()
+    customized.insert(edited.id.clone(), edited.clone())
+    let locked = forest_layer(customized, [Rect { x: 60, y: 60, width: 20, height: 20 }], 192, 192)?
+    let found = false
+    for tree in locked {
+        if tree.slot == chosen.slot {
+            found = true
+            assert tree.x == 60 && tree.y == 60 && tree.width == 18 && tree.sprite == 13 && tree.turns == 2
+        }
+    }
+    assert found
+
+    let _ = edited.overrides.remove(chosen.slot)
+    let reset = Map<str, Forest>.new()
+    reset.insert(edited.id.clone(), edited)
+    assert forest_layer(reset, [], 192, 192)?.contains(chosen)
+}
+
+test "forest presets bound sprite families and validate settings" {
+    let forest = Forest {
+        id: "autumn", seed: 12, density: 100, preset: "autumn", treeSize: 20, variation: 25,
+        points: forest_fixture().points.clone(),
+    }
+    let forests = Map<str, Forest>.new()
+    forests.insert("autumn", forest.clone())
+    let parts = forest_layer(forests, [], 192, 192)?
+    assert !parts.is_empty()
+    for part in parts { assert (part.sprite == 6 || part.sprite == 7 || part.sprite == 14) && part.width >= 15 && part.width <= 25 }
+    let bad = Map<str, Forest>.new()
+    bad.insert("autumn", Forest { id: "autumn", seed: 12, density: 100, preset: "birch", points: forest.points })
+    assert (try forest_layer(bad, [], 192, 192)).is_err()
+
+    let evergreen = Map<str, Forest>.new()
+    evergreen.insert("northwood", Forest {
+        id: "northwood", seed: 18, density: 100, preset: "evergreen", points: forest_fixture().points.clone(),
+    })
+    for part in forest_layer(evergreen, [], 192, 192)? {
+        assert part.sprite == 2 || part.sprite == 8 || part.sprite == 16
+    }
+}
+
+test "forest blockers clear tree canopies without reshuffling surviving placements" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let blocked = forest_layer(forest_map(), [Rect { x: 70, y: 70, width: 40, height: 40 }], 192, 192)?
+    assert base.len() > blocked.len()
+    for part in blocked {
+        assert base.contains(part)
+        let tree = Rect { x: part.x, y: part.y, width: part.width, height: part.height }
+        let obstacle = Rect { x: 68, y: 68, width: 44, height: 44 }
+        assert !forest_intersects(ForestRect { x: tree.x, y: tree.y, width: tree.width, height: tree.height },
+            ForestRect { x: obstacle.x, y: obstacle.y, width: obstacle.width, height: obstacle.height })
+    }
+    let changed = Forest {
+        id: forest.id.clone(), seed: forest.seed + 1, density: forest.density,
+        points: forest.points.clone(), visible: forest.visible,
+    }
+    let changed_map: Map<str, Forest> = Map.new()
+    changed_map.insert("northwood", changed)
+    assert base != forest_layer(changed_map, [], 192, 192)?
+    let extra = Forest { id: "southwood", seed: 99, density: 100, points: forest_fixture().points.clone() }
+    let expanded = forest_map()
+    expanded.insert("southwood", extra)
+    let combined = forest_layer(expanded, [], 192, 192)?
+    for part in base { assert combined.contains(part) }
+}
+
+test "persistent clearing removes trees along a trace without changing other placements" {
+    let forest = forest_fixture()
+    let base = forest_layer(forest_map(), [], 192, 192)?
+    let clearing = Clearing {
+        forest: "northwood", points: [roads.Point { x: 32, y: 32 }, roads.Point { x: 160, y: 160 }], radius: 8,
+    }
+    assert forest_clearing_hits(clearing, ForestRect { x: 28, y: 28, width: 8, height: 8 })
+    assert !forest_clearing_hits(clearing, ForestRect { x: 80, y: 24, width: 8, height: 8 })
+    let cleared_forest = Forest {
+        id: forest.id.clone(), seed: forest.seed, density: forest.density,
+        points: forest.points.clone(), visible: true, clearings: [clearing],
+    }
+    let cleared_map: Map<str, Forest> = Map.new()
+    cleared_map.insert("northwood", cleared_forest)
+    let cleared = forest_layer(cleared_map, [], 192, 192)?
+    assert cleared.len() < base.len()
+    for part in cleared { assert base.contains(part) }
+}
+
+test "invalid forest geometry and excessive work are rejected" {
+    let invalid = Forest { id: "bad", seed: 1, density: 101, points: forest_fixture().points.clone() }
+    let invalid_map: Map<str, Forest> = Map.new()
+    invalid_map.insert("bad", invalid)
+    assert (try forest_layer(invalid_map, [], 192, 192)).is_err()
+
+    let outside = Forest {
+        id: "outside", seed: 1, density: 50,
+        points: [roads.Point { x: 0, y: 0 }, roads.Point { x: 193, y: 0 }, roads.Point { x: 0, y: 8 }],
+    }
+    let outside_map: Map<str, Forest> = Map.new()
+    outside_map.insert("outside", outside)
+    assert (try forest_layer(outside_map, [], 192, 192)).is_err()
+
+    let malformed_obstacle = Rect { x: 190, y: 190, width: 5, height: 5 }
+    assert (try forest_layer(forest_map(), [malformed_obstacle], 192, 192)).is_err()
+}
+
+test "scene forests clear roads group footprints and site exclusions" {
+    let scene = Scene { map: "map:test" }
+    scene.forests.insert("northwood", forest_fixture())
+    scene.groups.insert("house", Group {
+        id: "house", asset: "asset:house", sourceVersion: "1", width: 32, height: 32,
+        x: 48, y: 48, parts: [],
+    })
+    scene.sites.insert("shrine", Site {
+        id: "shrine", x: 0, y: 0, width: 192, height: 192,
+        exclude: [Rect { x: 116, y: 116, width: 24, height: 24 }],
+    })
+    scene.roads.details.insert("lamp", roads.Detail {
+        site: roads.Point { x: 144, y: 144 }, kind: "lamp", color: "ffc34c",
+    })
+    let parts = forest_parts(scene, 192, 192)?
+    assert !parts.is_empty()
+    for part in parts {
+        let tree = ForestRect { x: part.x, y: part.y, width: part.width, height: part.height }
+        for blocked in [
+            ForestRect { x: 48, y: 48, width: 32, height: 32 },
+            ForestRect { x: 116, y: 116, width: 24, height: 24 },
+            ForestRect { x: 144, y: 144, width: 1, height: 1 },
+        ] {
+            assert !forest_intersects(tree, blocked)
+        }
+    }
+}
+
+test "dense 1024 by 768 forest indexes many road parts without exhausting collision work" {
+    let scene = Scene { map: "map:large" }
+    let forest = Forest {
+        id: "large", seed: 908, density: 100,
+        points: [
+            roads.Point { x: 8, y: 8 },
+            roads.Point { x: 1015, y: 8 },
+            roads.Point { x: 1015, y: 759 },
+            roads.Point { x: 8, y: 759 },
+        ],
+    }
+    scene.forests.insert("large", forest)
+    for index in 0..2000 {
+        scene.roads.details.insert("road-${index}", roads.Detail {
+            site: roads.Point { x: 4 + index * 37 % 1016, y: 4 + index * 89 % 760 },
+            kind: "marker", color: "746251",
+        })
+    }
+    let parts = forest_parts(scene, 1024, 768)?
+    assert parts.len() > 3000 && parts.len() <= FOREST_MAX_CANDIDATES
+}
+
+test "artwork follows forest settings until locked and removing an override restores the slot" {
+    let dim = Dimensions { width: 192, height: 192 }
+    let scene = Scene { map: "map:town", forests: forest_map() }
+    let original = forest_layer(scene.forests, [], dim.width, dim.height)?
+    let tree = original[0]
+    let op = SceneryEdit { owner: tree.owner.clone(), slot: tree.slot.clone(), action: "customize",
+        x: tree.x, y: tree.y, size: tree.width, sprite: 15, turns: 2 }
+    edit_scenery(mut scene, dim, op)?
+    let .Some(plot) = scene.forests.get_view(tree.owner) else { fail invalid() }
+    let .Some(style) = plot.overrides.get_view(tree.slot) else { fail invalid() }
+    assert !style.locked && style.size == 0
+    op.action = "lock"
+    op.x = 20
+    edit_scenery(mut scene, dim, op)?
+    op.action = "customize"
+    op.sprite = 14
+    edit_scenery(mut scene, dim, op)?
+    let changed = forest_layer(scene.forests, [], 192, 192)?
+    assert changed[0].x == 20 && changed[0].sprite == 14
+    op.action = "remove"
+    edit_scenery(mut scene, dim, op)?
+    assert forest_layer(scene.forests, [], 192, 192)?.len() + 1 == original.len()
+    op.action = "reset"
+    edit_scenery(mut scene, dim, op)?
+    assert forest_layer(scene.forests, [], 192, 192)? == original
+}

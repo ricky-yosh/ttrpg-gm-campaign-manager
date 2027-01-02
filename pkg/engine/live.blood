@@ -29,7 +29,7 @@ priv fn live_data(owner: Owner, session: wire.Session) -> wire.Session fails { c
 }
 
 priv fn authorize_live(owner: Owner, data: wire.Session, image: presenter.Candidate, b: artwork.Basis,
-    tool: str) fails { contract.Problem } {
+    tool: str, selectedToken: str) fails { contract.Problem } {
     for id in image.dependencies.keys_view() {
         let expected = image.dependencies.get(id) ?? ""
         let current = if owner.state.rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
@@ -40,9 +40,17 @@ priv fn authorize_live(owner: Owner, data: wire.Session, image: presenter.Candid
             wire.require_access(data, "media.read", id, "", expected)?
         }
     }
-    if tool == "move" || (tool.is_empty() && !b.token.is_empty()) {
-        if b.token.is_empty() { fail refused() }
-        wire.require_access(data, "token.move", b.token, "", image.dependencies.get(b.token) ?? "")?
+    if tool == "move" {
+        let approved = false
+        for position in b.tokens {
+            if position.id == selectedToken { approved = true }
+        }
+        if selectedToken.is_empty() || !approved { fail refused() }
+        wire.require_access(data, "token.move", selectedToken, "", image.dependencies.get(selectedToken) ?? "")?
+    } else if tool.is_empty() {
+        for approved in b.tokens {
+            wire.require_access(data, "token.move", approved.id, "", image.dependencies.get(approved.id) ?? "")?
+        }
     }
     if tool == "reveal" || (tool.is_empty() && b.reveal) {
         if !b.reveal { fail refused() }
@@ -63,9 +71,20 @@ priv fn live_candidate(owner: Owner, session: wire.Session, request: presenter.S
         fail contract.Problem { kind: "invalid.params" }
     }
     scope.map = request.source.clone()
+    scope.tokens = presenter.approved_tokens(scope)
+    scope.token = ""
+    let templates: Vec<artwork.AttackTemplate> = []
+    for template in scope.templates.clone() {
+        templates.push(artwork.AttackTemplate {
+            id: template.id.clone(), kind: template.kind.clone(),
+            start: maps.Sample { x: template.start.x, y: template.start.y },
+            end: maps.Sample { x: template.end.x, y: template.end.y },
+        })
+    }
     let media: Set<str> = Set.new()
     let choice = artwork.LiveSelection {
-        token: scope.token.clone(), reveal: scope.reveal, bounds: scope.bounds.clone(),
+        token: scope.token.clone(), tokens: presenter.approved_tokens(scope), reveal: scope.reveal,
+        bounds: scope.bounds.clone(), templates,
         art: request.art.clone(), omitImage: request.omitImage, style: fog_style(request),
     }
     let art = artwork.live_map(owner.state.rows, request.source, choice) { hash =>
@@ -81,7 +100,7 @@ priv fn live_candidate(owner: Owner, session: wire.Session, request: presenter.S
         pixels: art.pixels, media, dependencies: art.dependencies, scope: std.json.encode(scope),
         exposed: art.exposed, basis: std.json.encode(art.basis),
     }
-    authorize_live(owner, data, image, art.basis, "")?
+    authorize_live(owner, data, image, art.basis, "", "")?
     image
 }
 
@@ -114,9 +133,21 @@ priv fn begin_motion(mut owner: Owner, data: wire.Session, request: presenter.Ge
     let image = presenter.basis(owner.display)
     if image.kind != "map" || image.scope.is_empty() { fail refused() }
     let basis = decode<artwork.Basis>(image.basis)?
-    authorize_live(owner, data, image, basis, request.tool)?
+    authorize_live(owner, data, image, basis, request.tool, request.token)?
     let p = point(request, basis)?
+    if request.tool == "move" {
+        let position: Option<artwork.TokenPosition> = .None
+        for approved in basis.tokens {
+            if approved.id == request.token { position = .Some(approved.clone()) }
+        }
+        let .Some(position) = position else { fail refused() }
+        basis.token = position.id.clone()
+        basis.x = position.x
+        basis.y = position.y
+        basis.radius = position.radius
+    }
     let origin = maps.Point { x: basis.x, y: basis.y }
+    if request.tool == "move" { artwork.check_path(basis, origin, origin)? }
     let active = Gesture {
         start: request.clone(), origin, previous: p,
         ground: artwork.ground(basis, image.exposed, request.tool == "move")?,
@@ -141,7 +172,7 @@ priv fn begin_motion(mut owner: Owner, data: wire.Session, request: presenter.Ge
 priv fn same_gesture(start: presenter.Gesture, next: presenter.Gesture) -> bool {
     start.generation == next.generation && start.gesture == next.gesture && start.host == next.host &&
         start.frame == next.frame && start.digest == next.digest && start.key == next.key &&
-        start.tool == next.tool && start.radius == next.radius
+        start.tool == next.tool && start.token == next.token && start.radius == next.radius
 }
 
 priv fn advance(mut g: Gesture, request: presenter.Gesture, finish: bool, ctx: maps.Context,
@@ -183,7 +214,7 @@ priv fn process_motion(mut owner: Owner, session: wire.Session, request: present
         (request.number > 0 && request.number != g.number + 1) { fail stale_motion() }
     let number = request.number + 1
     presenter.check_motion(mut owner.display, request.gesture, number, now)?
-    authorize_live(owner, data, presenter.basis(owner.display), g.basis, request.tool)?
+    authorize_live(owner, data, presenter.basis(owner.display), g.basis, request.tool, request.token)?
     let command = advance(mut g, request, finish, live_context(data), owner.state.rows)?
     if finish && command.is_empty() {
         presenter.cancel(mut owner.display, request.gesture, now)?
@@ -199,6 +230,14 @@ priv fn process_motion(mut owner: Owner, session: wire.Session, request: present
     }
     let method = if request.tool == "move" { "token.move" } else { "fog.edit" }
     let id = if request.tool == "move" { g.basis.token.clone() } else { g.basis.fogId.clone() }
+    if request.tool == "move" {
+        for i in 0..g.basis.tokens.len() {
+            if g.basis.tokens[i].id == id {
+                g.basis.tokens[i].x = g.basis.x
+                g.basis.tokens[i].y = g.basis.y
+            }
+        }
+    }
     let prior = presenter.basis(owner.display)
     let next = presenter.Candidate {
         kind: "map", width: prior.width, height: prior.height, scope: prior.scope.clone(), pixels,

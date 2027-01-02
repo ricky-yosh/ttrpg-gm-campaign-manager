@@ -41,7 +41,7 @@ test "Private panel and row headings scale with the interface independently of d
         let heading = appearance(t, .PanelTitle)
         let row = appearance(t, .RowTitle)
         assert heading.font == ui.Font { line_height: 20.0 * scale, ..ui.Font.sized(16.0 * scale, ui.FACE_SEMIBOLD) }
-        assert row.font == ui.Font { line_height: 20.0 * scale, ..ui.Font.sized(14.0 * scale, ui.FACE_MEDIUM) }
+        assert row.font == ui.Font { line_height: 20.0 * scale, ..ui.Font.sized(14.0 * scale, ui.FACE_SEMIBOLD) }
         assert heading.bg.is_none() && row.bg.is_none()
         assert heading.color == appearance(t, .Title).color && row.color == appearance(t, .Text).color
     }
@@ -53,14 +53,27 @@ test "Chrome, reading text and symbols keep a common rhythm at enlarged sizes" {
     for scale in [1.0f32, 1.25, 1.5, 2.0] {
         let t = sea_glass(Preferences { scale })
         assert t.control == 32.0 + (scale - 1.0) * 16.0
-        let nativeInset = if std.os.macos() { space(.Tight) } else { 0.0 }
-        assert icon_size(t.control) == t.control * 0.5 + nativeInset
+        assert icon_size(t.control) == t.control * 0.5
         assert typeface(t, .Brand) == typeface(t, .PanelTitle)
-        for (role, size, pitch) in [(Role.Button, 13.0f32, 16.0f32), (.Text, 14.0, 20.0),
+        for (role, size, pitch) in [(Role.Button, 14.0f32, 20.0f32), (.Status, 13.0, 20.0), (.Tab, 14.0, 20.0), (.Text, 14.0, 20.0),
             (.Reading, 16.0, 24.0), (.Title, 20.0, 28.0), (.Document, 32.0, 40.0)] {
             let font = typeface(t, role)
             assert font.size_pt == size * scale && font.line_height == pitch * scale
         }
+    }
+}
+
+test "control and icon sizes follow Blood kit metrics at every interface scale" {
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        for size in [ui.kit.ButtonSize.Sm, .Md, .Lg] {
+            let native = size.metrics()
+            let height = control_height(size, scale)
+            assert height == native.h + space(.Inset) * (scale - 1.0)
+            assert native.icon_box < height
+        }
+        assert control_height(.Sm, scale) < control_height(.Md, scale)
+        assert control_height(.Md, scale) < control_height(.Lg, scale)
+        assert control_height(.Md, scale) == sea_glass(Preferences { scale }).control
     }
 }
 

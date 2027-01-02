@@ -54,7 +54,7 @@ priv fn strip(p: Piece, first: Point, last: Point) -> Part fails { contract.Prob
     Part {
         x: if p.vertical { x - (w - 1) / 2 } else { x },
         y: if p.vertical { y } else { y - (h - 1) / 2 },
-        width: w, height: h, color: p.color.clone(), kind: p.kind.clone(),
+        width: w, height: h, vertical: p.vertical, color: p.color.clone(), kind: p.kind.clone(),
     }
 }
 

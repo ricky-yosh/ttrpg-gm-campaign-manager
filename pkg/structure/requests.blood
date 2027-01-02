@@ -42,6 +42,7 @@ pub struct Candidate {
     pub editable: bool,
     pub entrance: bool,
     pub r#match: bool,
+    pub preview: Option<Asset> = .None,
 }
 
 @derive(std.Json)
@@ -124,6 +125,16 @@ pub struct Apply {
     pub id: str,
     pub version: str,
     pub digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Draw {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "human",
+    pub proposal: Proposal,
 }
 
 @derive(std.Json)

@@ -5,20 +5,42 @@ priv const CONE_ANGLE: f64 = 60.0
 priv fn measure_guidance(s: State) -> str {
     let calibrated = s.board.map.distancePerGrid > 0.0 && !s.board.map.distanceUnit.is_empty() && s.board.map.gridSize > 0
     let scale = if calibrated { "Distances use the map scale." } else { "Set distance per grid in Map settings for calibrated units." }
-    match s.measure.kind {
-        .Line => "Drag to measure a line. $scale Escape clears the measurement."
-        .Radius => "Drag from the center to set a radius. $scale Escape clears the measurement."
-        .Cone => "Drag to aim a 60° cone. $scale Escape clears the measurement."
+    let shape = match s.measure.kind {
+        .Line => "line"
+        .Radius => "radius"
+        .Cone => "60° cone"
     }
+    if s.measurePersistent {
+        if s.selectedTemplate == 0 { "Drag to place a $shape. $scale" }
+        else {
+            let instruction = "${selected_template_summary(s)} · Drag outline to move or tip to resize."
+            if selected_template_index(s) is .Some(i) {
+                let active = s.templates[i]
+                if active.kind != .Radius {
+                    let t = transform(s.camera, s.board.map)
+                    if rotation_ring(active.start, active.end, t.scale).is_some() { instruction.push(" Drag ring or use [ ] to rotate.") }
+                    else { instruction.push(" Use [ ] to rotate.") }
+                }
+            }
+            instruction
+        }
+    } else { "Drag to measure a $shape. Escape clears the temporary ruler. $scale" }
+}
+
+priv fn selected_template_summary(s: State) -> str {
+    let .Some(i) = selected_template_index(s) else { return "no template" }
+    let template = s.templates[i]
+    let label = measure_text(s, template.kind, measure_length(template.start, template.end))
+    match template.kind { .Line => "Line · $label", .Radius => label, .Cone => "Cone · $label" }
 }
 
 priv fn screen_point(t: Transform, p: maps.Sample) -> ui.canvas.Pt {
     ui.canvas.Pt.new((t.x + p.x * t.scale).to_f32(), (t.y + p.y * t.scale).to_f32())
 }
 
-priv fn measure_text(s: State, span: f64) -> str {
+priv fn measure_text(s: State, kind: MeasureKind, span: f64) -> str {
     let distance = maps.distance_label(s.board.map, span)
-    match s.measure.kind {
+    match kind {
         .Line => distance
         .Radius => "Radius $distance"
         .Cone => "Range $distance · Angle ${CONE_ANGLE.to_u64()}°"
@@ -31,6 +53,107 @@ priv fn measure_length(start: maps.Sample, end: maps.Sample) -> f64 {
     std.f64.sqrt(dx * dx + dy * dy)
 }
 
+priv fn selected_template_index(s: State) -> Option<u64> {
+    if s.selectedTemplate == 0 { return .None }
+    for i in 0..s.templates.len() { if s.templates[i].id == s.selectedTemplate { return .Some(i) } }
+    .None
+}
+
+priv fn edit_template(mut s: State, i: u64, next: CombatTemplate) {
+    if !inside(s.board.map, next.start) || !inside(s.board.map, next.end) { return }
+    save_template_undo(mut s)
+    s.templates[i] = next
+}
+
+priv fn translate_template(mut s: State, dx: f64, dy: f64) {
+    let .Some(i) = selected_template_index(s) else { return }
+    let next = s.templates[i]
+    next.start.x += dx
+    next.start.y += dy
+    next.end.x += dx
+    next.end.y += dy
+    edit_template(mut s, i, next)
+}
+
+priv fn adjust_endpoint(mut s: State, degrees: f64, amount: f64) {
+    let .Some(i) = selected_template_index(s) else { return }
+    let next = s.templates[i]
+    let radius = std.f64.max(1.0, measure_length(next.start, next.end) + amount)
+    let angle = std.f64.atan2(next.end.y - next.start.y, next.end.x - next.start.x) + degrees * std.f64.PI / 180.0
+    next.end.x = next.start.x + radius * std.f64.cos(angle)
+    next.end.y = next.start.y + radius * std.f64.sin(angle)
+    edit_template(mut s, i, next)
+}
+
+@derive(Copy, std.Eq)
+priv enum TemplateHandle { Move, Resize, Rotate }
+
+priv fn rotation_ring(start: maps.Sample, end: maps.Sample, scale: f64) -> Option<maps.Sample> {
+    let span = measure_length(start, end) * scale
+    if span < 80.0 { return .None }
+    let ratio = 32.0 / span
+    .Some(maps.Sample { x: end.x + (start.x - end.x) * ratio, y: end.y + (start.y - end.y) * ratio })
+}
+
+priv fn template_hit_one(template: CombatTemplate, index: u64, p: maps.Sample, scale: f64) -> Option<(u64, TemplateHandle)> {
+    let tolerance = 12.0 / std.f64.max(0.01, scale)
+    let handleDx = template.end.x - p.x
+    let handleDy = template.end.y - p.y
+    if std.f64.sqrt(handleDx * handleDx + handleDy * handleDy) <= tolerance { return .Some((index, .Resize)) }
+    if template.kind == .Radius {
+        let radius = measure_length(template.start, template.end)
+        if std.f64.abs(measure_length(template.start, p) - radius) <= tolerance { return .Some((index, .Move)) }
+        return .None
+    }
+    if near_segment(p, template.start, template.end, tolerance) { return .Some((index, .Move)) }
+    if template.kind == .Cone {
+        let angle = std.f64.atan2(template.end.y - template.start.y, template.end.x - template.start.x)
+        let half = CONE_ANGLE * std.f64.PI / 360.0
+        let length = measure_length(template.start, template.end)
+        for side in [-1.0f64, 1.0] {
+            let edgeEnd = maps.Sample {
+                x: template.start.x + length * std.f64.cos(angle + side * half),
+                y: template.start.y + length * std.f64.sin(angle + side * half),
+            }
+            if near_segment(p, template.start, edgeEnd, tolerance) { return .Some((index, .Move)) }
+        }
+        let distance = measure_length(template.start, p)
+        let bearing = std.f64.atan2(p.y - template.start.y, p.x - template.start.x)
+        let difference = std.f64.abs(std.f64.atan2(std.f64.sin(bearing - angle), std.f64.cos(bearing - angle)))
+        if std.f64.abs(distance - length) <= tolerance && difference <= half { return .Some((index, .Move)) }
+    }
+    .None
+}
+
+priv fn near_segment(p: maps.Sample, start: maps.Sample, end: maps.Sample, tolerance: f64) -> bool {
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    let length2 = dx * dx + dy * dy
+    let ratio = if length2 == 0.0 { 0.0 } else { std.f64.clamp(((p.x - start.x) * dx + (p.y - start.y) * dy) / length2, 0.0, 1.0) }
+    let nearX = start.x + ratio * dx
+    let nearY = start.y + ratio * dy
+    let nearDx = nearX - p.x
+    let nearDy = nearY - p.y
+    std.f64.sqrt(nearDx * nearDx + nearDy * nearDy) <= tolerance
+}
+
+priv fn rollback_template_drag(mut s: State) {
+    if s.templateDragOriginal is .Some(original) {
+        for i in 0..s.templates.len() {
+            if s.templates[i].id == original.id {
+                let shared = s.templates[i].shared
+                s.templates[i] = original
+                s.templates[i].shared = shared
+            }
+        }
+        if s.templateUndoSaved { let _ = s.templateUndo.pop() catch { std.NotFound { .. } => [] } }
+    }
+    s.templateDragStart = .None
+    s.templateDragOriginal = .None
+    s.templateDragHandle = .Move
+    s.templateUndoSaved = false
+}
+
 priv fn measure_bounds(start: ui.canvas.Pt, end: ui.canvas.Pt, radius: f32) -> ui.Rect {
     let left = std.f32.min(start.x, end.x) - radius
     let top = std.f32.min(start.y, end.y) - radius
@@ -39,19 +162,25 @@ priv fn measure_bounds(start: ui.canvas.Pt, end: ui.canvas.Pt, radius: f32) -> u
     ui.Rect.new(left, top, right - left, bottom - top)
 }
 
-priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform) -> Vec<ui.Rect> {
-    let .Some(start) = s.measure.start else { return marker_labels(mut v, s, t, ui.Rect.zero()) }
-    let .Some(end) = s.measure.end else { return marker_labels(mut v, s, t, ui.Rect.zero()) }
+priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, id: str, kind: MeasureKind, start: maps.Sample, end: maps.Sample, selected: bool, show_label: bool) -> Vec<ui.Rect> {
     let distance = measure_length(start, end)
-    if distance <= 0.0 { return marker_labels(mut v, s, t, ui.Rect.zero()) }
+    if distance <= 0.0 {
+        if show_label { return marker_labels(mut v, s, t, ui.Rect.zero()) }
+        return []
+    }
     let from = screen_point(t, start)
     let to = screen_point(t, end)
     let radius = (distance * t.scale).to_f32()
     let (ink, light) = gmstyle.map_outline(s.theme)
     let size = ui.Size { w: s.camera.w, h: s.camera.h }
-    v.canvas_static("measure_preview", size) { mut brush =>
+    v.canvas_static(id, size) { mut brush =>
         brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
-        match s.measure.kind {
+        if selected && kind != .Radius && rotation_ring(start, end, t.scale) is .Some(point) {
+            let ring = screen_point(t, point)
+            brush.arc(ring, 8.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 6.0, ink: light, caps: ui.CAP_ROUND })
+            brush.arc(ring, 8.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND })
+        }
+        match kind {
             .Line => {
                 brush.line(from, to, ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
                 brush.line(from, to, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
@@ -76,8 +205,14 @@ priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transfo
         }
     }
     v.decorative()
+    if selected {
+        let handle = ui.Rect.new(to.x - 6.0, to.y - 6.0, 12.0, 12.0)
+        let _ = v.paint_rect(ui.PaintRect { at: handle, fill: light, radius: 6.0, border_color: ink, border_w: 2.0 })
+        v.decorative()
+    }
+    if !show_label { return [] }
     let path = measure_bounds(from, to, HIT_RADIUS.to_f32())
-    let text = measure_text(s, distance)
+    let text = measure_text(s, kind, distance)
     let font = gmstyle.appearance(s.theme, .Caption).font
     let inset = gmstyle.space(.Group) * s.theme.scale
     let width = v.measure_text(text, font) + 2.0 * inset
@@ -87,7 +222,7 @@ priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transfo
     if at.w == 0.0 { return labels }
     let vertical = std.f32.max(0.0, (at.h - font.line_height) / 2.0)
     let label = v.style(ui.Style { color: .Some(light), font, pad: ui.Insets.xy(inset, vertical) })
-    v.stack("measure_label", anchored(at)) { mut v =>
+    v.stack("${id}/label", anchored(at)) { mut v =>
         let radius = gmstyle.appearance(s.theme, .Active).radius
         let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius })
         v.text_box("label", text, .Fixed { pt: at.w }, .Fixed { pt: at.h }, label)
@@ -96,13 +231,108 @@ priv fn draw_measure<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transfo
     labels
 }
 
+priv fn draw_templates<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform) {
+    for template in s.templates {
+        let selected = s.tool == .Measure && s.measurePersistent && template.id == s.selectedTemplate
+        draw_measure(mut v, s, c, t, "template/${template.id}", template.kind, template.start, template.end, selected, selected)
+    }
+}
+
 priv fn measure_controls<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let box = ui.Box { gap: gmstyle.space(.Tight), align: .Center }
     v.row("measure_shapes", box) { mut v =>
+        gmstyle.action(mut v, s.theme, "Ruler", "Ruler", gmstyle.Control { role: .Tab, selected: !s.measurePersistent }, send(.Ruler))
         for (kind, label) in [(MeasureKind.Line, "Line"), (.Radius, "Radius"), (.Cone, "Cone")] {
-            gmstyle.action(mut v, s.theme, label, label, gmstyle.Control { role: .Tab, selected: s.measure.kind == kind }, send(.Shape(kind)))
+            gmstyle.action(mut v, s.theme, label, label, gmstyle.Control { role: .Tab, selected: s.measurePersistent && s.measure.kind == kind }, send(.Shape(kind)))
         }
     }
+    if s.measurePersistent && !s.measure.active && (s.selectedTemplate != 0 || !s.templateUndo.is_empty()) {
+        v.row("template_actions", box) { mut v =>
+            if s.selectedTemplate != 0 {
+                gmstyle.action(mut v, s.theme, "duplicate", "Duplicate", gmstyle.Control {
+                    w: .Fill, name: "Duplicate selected template privately",
+                }, send(.TemplateDuplicate))
+                gmstyle.action(mut v, s.theme, "remove", "Delete", gmstyle.Control {
+                    w: .Fill, role: .Danger, name: "Delete selected template",
+                }, send(.TemplateRemove(template_key(s.selectedTemplate))))
+            }
+            gmstyle.action(mut v, s.theme, "undo", "Undo", gmstyle.Control {
+                w: .Fill, disabled: s.templateUndo.is_empty(), name: "Undo template edit",
+            }, send(.TemplateUndo))
+        }
+    }
+}
+
+priv fn duplicate_selected_template(mut s: State) {
+    let .Some(i) = selected_template_index(s) else { return }
+    save_template_undo(mut s)
+    let original = s.templates[i]
+    let step = s.board.map.gridSize.to_f64() / 2.0
+    let next = original
+    next.id = s.templateSerial + 1
+    next.start.x += step
+    next.start.y += step
+    next.end.x += step
+    next.end.y += step
+    next.shared = false
+    if !inside(s.board.map, next.start) || !inside(s.board.map, next.end) {
+        next.start = original.start
+        next.end = original.end
+    }
+    s.templateSerial = next.id
+    s.templates.push(next)
+    s.selectedTemplate = next.id
+}
+
+priv fn template_hit_cycle(s: State, p: maps.Sample, scale: f64, clicks: u32) -> Option<(u64, TemplateHandle)> {
+    if clicks == 1 && selected_template_index(s) is .Some(i) {
+        let active = s.templates[i]
+        if active.kind != .Radius && rotation_ring(active.start, active.end, scale) is .Some(ring) &&
+            measure_length(ring, p) * scale <= 12.0 { return .Some((i, .Rotate)) }
+    }
+    let first: Option<(u64, TemplateHandle)> = .None
+    let advance = false
+    for reverse in 0..s.templates.len() {
+        let i = s.templates.len() - reverse - 1
+        let .Some(hit) = template_hit_one(s.templates[i], i, p, scale) else { continue }
+        if advance { return .Some(hit) }
+        if first.is_none() { first = .Some(hit) }
+        if s.templates[i].id == s.selectedTemplate {
+            if clicks <= 1 { return .Some(hit) }
+            advance = true
+        }
+    }
+    first
+}
+
+priv fn drag_template(mut s: State, p: maps.Sample) -> bool {
+    let .Some(original) = s.templateDragOriginal else { return false }
+    let .Some(at) = s.templateDragStart else { return false }
+    let .Some(i) = selected_template_index(s) else { return false }
+    let next = original
+    if s.templateDragHandle == .Rotate {
+        let length = measure_length(original.start, original.end)
+        let span = measure_length(original.start, p)
+        if span == 0.0 { return true }
+        next.end.x = original.start.x + (p.x - original.start.x) * length / span
+        next.end.y = original.start.y + (p.y - original.start.y) * length / span
+    } else if s.templateDragHandle == .Resize {
+        next.end = p
+    } else {
+        let dx = p.x - at.x
+        let dy = p.y - at.y
+        next.start = maps.Sample { x: original.start.x + dx, y: original.start.y + dy }
+        next.end = maps.Sample { x: original.end.x + dx, y: original.end.y + dy }
+    }
+    if !inside(s.board.map, next.start) || !inside(s.board.map, next.end) || measure_length(next.start, next.end) == 0.0 { return true }
+    if !s.templateUndoSaved {
+        if p.x == at.x && p.y == at.y { return true }
+        save_template_undo(mut s)
+        s.templateUndoSaved = true
+    }
+    next.shared = s.templates[i].shared
+    s.templates[i] = next
+    true
 }
 
 priv fn measure_input(mut s: State, e: ui.InputEvent) {
@@ -111,18 +341,58 @@ priv fn measure_input(mut s: State, e: ui.InputEvent) {
     let inside_canvas = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
     let inside_map = inside(s.board.map, p)
     match e.kind {
-        .Down { button: .Left, .. } if inside_canvas && inside_map => {
-            s.measure.start = .Some(p)
-            s.measure.end = .Some(p)
-            s.measure.active = true
+        .Down { button: .Left, clicks } if inside_canvas && inside_map => {
+            if s.measurePersistent && template_hit_cycle(s, p, t.scale, clicks) is .Some((index, handle)) {
+                let template = s.templates[index]
+                s.selectedTemplate = template.id
+                s.templateDragStart = .Some(p)
+                s.templateDragOriginal = .Some(template)
+                s.templateDragHandle = handle
+                s.templateUndoSaved = false
+                s.measure.start = .None
+                s.measure.end = .None
+                s.measure.active = true
+            } else {
+                s.measure.start = .Some(p)
+                s.measure.end = .Some(p)
+                s.measure.active = true
+            }
         }
-        .Move if s.measure.active && inside_map => s.measure.end = .Some(p)
+        .Move if s.measure.active && inside_map => {
+            if !drag_template(mut s, p) { s.measure.end = .Some(p) }
+        }
         .Up { button: .Left } if s.measure.active && inside_canvas && inside_map => {
+            if drag_template(mut s, p) {
+                s.templateDragStart = .None
+                s.templateDragOriginal = .None
+                s.templateDragHandle = .Move
+                s.templateUndoSaved = false
+                s.measure.active = false
+                return
+            }
             s.measure.end = .Some(p)
             s.measure.active = false
+            if s.measurePersistent && s.measure.start is .Some(start) {
+                if measure_length(start, p) > 0.0 {
+                    save_template_undo(mut s)
+                    s.templateSerial += 1
+                    s.templates.push(CombatTemplate { id: s.templateSerial, kind: s.measure.kind, start, end: p })
+                    s.selectedTemplate = s.templateSerial
+                }
+            }
+            if s.measurePersistent {
+                s.measure.start = .None
+                s.measure.end = .None
+            }
         }
-        .Up { button: .Left } if s.measure.active => s.measure = MeasureState { kind: s.measure.kind },
-        .Cancel | .Blur => s.measure = MeasureState { kind: s.measure.kind },
+        .Up { button: .Left } if s.measure.active => {
+            rollback_template_drag(mut s)
+            s.measure = MeasureState { kind: s.measure.kind }
+        }
+        .Cancel | .Blur => {
+            rollback_template_drag(mut s)
+            s.measure = MeasureState { kind: s.measure.kind }
+        }
         _ => ()
     }
 }

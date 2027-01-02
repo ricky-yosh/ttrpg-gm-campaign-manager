@@ -1,0 +1,46 @@
+namespace artwork;
+
+priv fn atmosphere_mix(channel: u8, target: u8, opacity: u64) -> u8 {
+    ((channel.to_u64() * (100 - opacity) + target.to_u64() * opacity + 50) / 100).to_u8()
+}
+
+priv fn atmosphere_blend(mut image: Raster, x: u64, y: u64, color: [u8; 3], opacity: u64) {
+    if x >= image.width || y >= image.height { return }
+    let at = (y * image.width + x) * 3
+    image.rgb[at] = atmosphere_mix(image.rgb[at], color[0], opacity)
+    image.rgb[at + 1] = atmosphere_mix(image.rgb[at + 1], color[1], opacity)
+    image.rgb[at + 2] = atmosphere_mix(image.rgb[at + 2], color[2], opacity)
+}
+
+priv fn speckle(x: u64, y: u64, period: u64, seed: u64) -> bool {
+    ((x * 37 + y * 61 + seed * 17) % period) == 0
+}
+
+pub fn atmosphere(mut image: Raster, kind: str, originX: u64 = 0, originY: u64 = 0) {
+    if kind == "day" { return }
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let worldX = x + originX
+            let worldY = y + originY
+            if kind == "dusk" {
+                atmosphere_blend(mut image, x, y, [226, 111, 69], 18)
+            } else if kind == "night" {
+                atmosphere_blend(mut image, x, y, [22, 36, 82], 62)
+                if speckle(worldX, worldY, 211, 3) {
+                    atmosphere_blend(mut image, x, y, [208, 221, 255], 88)
+                }
+            } else if kind == "rain" {
+                atmosphere_blend(mut image, x, y, [52, 91, 132], 18)
+                if (worldX + worldY * 2) % 53 == 0 {
+                    atmosphere_blend(mut image, x, y, [174, 207, 231], 65)
+                    if y + 1 < image.height { atmosphere_blend(mut image, x, y + 1, [174, 207, 231], 65) }
+                }
+            } else if kind == "snow" {
+                atmosphere_blend(mut image, x, y, [178, 202, 220], 12)
+                if speckle(worldX, worldY, 67, 11) {
+                    atmosphere_blend(mut image, x, y, [247, 250, 255], 90)
+                }
+            }
+        }
+    }
+}

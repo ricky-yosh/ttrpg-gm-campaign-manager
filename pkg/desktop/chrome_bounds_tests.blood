@@ -1,5 +1,12 @@
 namespace desktop;
 
+priv fn presentation_has_action(entries: Vec<ui.kit.MenuEntry>, action: str) -> bool {
+    for entry in entries {
+        if entry is ui.kit.MenuEntry.Action { id, .. } && id == action { return true }
+    }
+    false
+}
+
 priv fn chrome_fixture(width: f32, height: f32, scale: f32) -> State fails { contract.Problem } {
     let s = arranged()?
     s.hosts.entries[0].phase = .Mounted
@@ -228,7 +235,8 @@ test "the private frame reserves the safety strip across live transitions and a 
         for key in ["pause", "blank", "stop"] {
             let id = root.child("player").child(key)
             let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
-            assert rect.x >= 0.0 && rect.right() <= s.width && rect.bottom() <= body.y && scene.control(id).is_some()
+            assert rect.x >= 0.0 && rect.right() <= s.width && rect.bottom() <= body.y
+            assert scene.control(id.child("action")).is_some()
         }
         assert s.press.is_none() && s.table.current == frame_test()
         s.table.current = stopped()
@@ -293,7 +301,7 @@ test "opening Player View retires private preview triggers and refuses delayed i
     let cmds = ui.Cmds.new<Msg>()
     let root = ui.key("root")
     let idle = root.child("toolbar").child("access").child("preview").child("action")
-    let active = root.child("player").child("preview")
+    let active = root.child("player").child("more").child("action")
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.control(idle).is_some() && scene.control(active).is_none()
     let target = selection(s, "session:s")
@@ -308,7 +316,14 @@ test "opening Player View retires private preview triggers and refuses delayed i
         }
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.control(idle).is_none() && scene.control(active).is_none()
+        assert scene.control(idle).is_none()
+        if scene.control(active).is_some() {
+            scene.input_with(mut s, .Activate(active), command_view, command_input)
+            assert s.presentationMore.open
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            assert !presentation_has_action(presentation_more_entries(s), "preview")
+            scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+        }
         let received = observed(s.table, .Inspect(target.clone()))
         assert (try present(mut s, received, mut cmds)).is_err()
         assert s.table.inspect.is_none() && s.table.current == stopped() && s.press.is_some() == queued
@@ -325,7 +340,12 @@ test "opening Player View retires private preview triggers and refuses delayed i
     s.table.current = starting.clone()
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-    assert scene.control(idle).is_none() && scene.control(active).is_none()
+    assert scene.control(idle).is_none() && scene.control(active).is_some()
+    scene.input_with(mut s, .Activate(active), command_view, command_input)
+    assert s.presentationMore.open
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !presentation_has_action(presentation_more_entries(s), "preview")
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
     assert scene.control(root.child("toolbar").child("end-show")).is_some()
     let transition = selection(s, "session:s")
     let delayed = observed(s.table, .Inspect(transition.clone()))
@@ -333,12 +353,19 @@ test "opening Player View retires private preview triggers and refuses delayed i
     assert (try command(s.table, observed(s.table, .Inspect(transition)), 123)).is_err()
     assert s.table.current == starting && s.press.is_none() && s.table.inspect.is_none()
     s.table.current = frame_test()
+    s.hosts.dispatch = ticket(s, 1, 0)
     scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.control(active).is_some() && scene.control(idle).is_none()
+    scene.input_with(mut s, .Activate(active), command_view, command_input)
+    assert s.presentationMore.open && presentation_has_action(presentation_more_entries(s), "preview")
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    s.hosts.dispatch = ticket(s, 1, 0)
     let next = selection(s, "session:s")
+    assert s.safe && s.ctrl.trusted && s.hosts.dispatch.host == 1
+    assert s.press.is_none() && preview_state(s.table.current) && valid_selection(s, next)
     let ready = observed(s.table, .Inspect(next))
-    present(mut s, ready, mut cmds)?
+    assert (try present(mut s, ready, mut cmds)).is_ok()
     let .Some(valid) = s.press.take() else { fail mismatch() }
     assert command(s.table, valid, 125)?.method == "presenter.inspect"
     assert s.table.inspect.is_some() && s.table.current == frame_test() && s.c.cache.cursor == 1
@@ -552,9 +579,13 @@ test "Q26 Pause and Blank retire private Preview until the owner settles, even b
         let host = ui.FakeShell {}
         let cmds = ui.Cmds.new<Msg>()
         let player = ui.key("root").child("player")
-        let preview = player.child("preview")
+        let more = player.child("more").child("action")
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.control(preview).is_some()
+        assert scene.control(more).is_some()
+        scene.input_with(mut s, .Activate(more), command_view, command_input)
+        assert s.presentationMore.open
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert presentation_has_action(presentation_more_entries(s), "preview")
         let old = selection(s, "session:s")
         let intent = observed(s.table, if blank { Action.Blank } else { Action.Pause })
         present(mut s, move intent, mut cmds)?
@@ -567,9 +598,10 @@ test "Q26 Pause and Blank retire private Preview until the owner settles, even b
             }
             scene.invalidate()
             let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-            assert scene.control(preview).is_none() && scene.control(ui.key("root").child("toolbar").child("end-show")).is_some()
-            assert scene.control(player.child("pause")).is_none()
-            assert scene.control(player.child("blank")).is_some() != blank
+            assert !presentation_has_action(presentation_more_entries(s), "preview")
+            assert scene.control(ui.key("root").child("toolbar").child("end-show")).is_some()
+            assert scene.control(player.child("pause").child("action")).is_none()
+            assert scene.control(player.child("blank").child("action")).is_some() != blank
             assert scene.control(player.child("stage")).is_none() && scene.control(player.child("check")).is_none()
             let repeated = observed(s.table, .Pause)
             present(mut s, move repeated, mut cmds)?
@@ -592,10 +624,12 @@ test "Q26 Pause and Blank retire private Preview until the owner settles, even b
         }
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert scene.control(preview).is_some() && scene.control(ui.key("root").child("toolbar").child("end-show")).is_some()
+        assert presentation_has_action(presentation_more_entries(s), "preview")
+        assert scene.control(ui.key("root").child("toolbar").child("end-show")).is_some()
         let before = s.table.current.clone()
         let fresh = selection(s, "session:s")
         let request = observed(s.table, .Inspect(fresh))
+        s.hosts.dispatch = ticket(s, 1, 0)
         present(mut s, move request, mut cmds)?
         let .Some(valid) = s.press.take() else { fail mismatch() }
         assert command(s.table, valid, 124)?.method == "presenter.inspect"
@@ -626,7 +660,7 @@ test "Q26 main display safety buttons keep their visible names and focus as text
             let label = if key == "pause" { "Pause" } else { "Blackout" }
             let id = player.child(key)
             let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
-            assert scene.control(id).is_some() && scene.a11y.speak(id).contains(label)
+            assert scene.control(id.child("action")).is_some() && scene.a11y.speak(id.child("action")).contains(label)
             assert rect.x >= previous && rect.right() <= s.width && rect.y >= strip.y && rect.bottom() <= strip.bottom()
             assert rect.w >= 28.0 * scale && rect.h >= 17.0 * scale
             previous = rect.right()

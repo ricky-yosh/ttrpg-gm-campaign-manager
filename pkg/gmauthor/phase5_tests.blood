@@ -1,0 +1,54 @@
+namespace gmauthor;
+
+test "relief tools stage private terrain and restore editable widths and elevations" {
+    for tool in ["Raise", "Lower", "Mountain", "Cliff", "Plateau", "Slope", "Pass"] {
+        let c = road_client()?
+        let s = open()
+        let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+        let _ = update(mut s, mut c, road_context(), .Tool(tool.clone()))?
+        let id = text(s.draft, "Landform")
+        let linear = tool == "Cliff" || tool == "Pass"
+        fill(mut s.draft, "Elevation", "4")
+        stroke(mut s, c, road_context(), [maps.Point { x: 8, y: 8 }, maps.Point { x: 54, y: 54 }])?
+        assert sketch(s, c)?.any { p => p.kind == "landform" && p.elevation == 4 }
+        let _ = update(mut s, mut c, road_context(), .Queue)?
+        let form = landform_op(s.draft.steps[0])?
+        assert form.relief == std.text.lower(tool) && !form.visible
+        assert form.width == (if linear { 24 } else { 0 })
+        let _ = update(mut s, mut c, road_context(), .EditLandform(id))?
+        assert boundary_closed(s) == !linear && text(s.draft, "Boundary kind") == tool
+        fill(mut s.draft, "Elevation", "5")
+        let _ = update(mut s, mut c, road_context(), .Queue)?
+        let revised = landform_op(s.draft.steps[1])?
+        assert revised.elevation == 5 && revised.relief == form.relief && revised.width == form.width
+    }
+}
+
+test "sun and local lights can be staged adjusted and undone without publishing" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Sun"))?
+    fill(mut s.draft, "Warmth", "-30")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .Tool("Light"))?
+    let id = text(s.draft, "Light")
+    fill(mut s.draft, "Fixture", "brazier")
+    stroke(mut s, c, road_context(), [maps.Point { x: 16, y: 20 }])?
+    assert sketch(s, c)?.any { p => p.kind == "light" }
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let scene = working_scene(s, c)?
+    let .Some(sun) = scene.sun else { fail road_invalid() }
+    let .Some(lamp) = scene.lights.get_view(id) else { fail road_invalid() }
+    assert sun.warmth == -30 && !sun.visible && !lamp.visible && lamp.sprite == 92 && lamp.x == 16
+    let _ = update(mut s, mut c, road_context(), .EditLight(id.clone()))?
+    fill(mut s.draft, "Radius", "17")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    assert working_scene(s, c)?.lights.get(id)?.radius == 17
+    let _ = update(mut s, mut c, road_context(), .RemoveLight(id))?
+    let _ = update(mut s, mut c, road_context(), .ResetSun)?
+    let cleared = working_scene(s, c)?
+    assert cleared.sun.is_none() && cleared.lights.is_empty()
+    let _ = update(mut s, mut c, road_context(), .Drop)?
+    assert working_scene(s, c)?.sun.is_some()
+}

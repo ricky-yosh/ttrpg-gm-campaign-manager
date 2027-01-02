@@ -69,6 +69,18 @@ pub struct Patch {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
+pub struct Stamp {
+    pub id: str,
+    pub sprite: u64,
+    pub x: u64,
+    pub y: u64,
+    pub size: u64,
+    pub turns: u64,
+    pub visible: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
 pub struct Group {
     pub id: str,
     pub asset: str,
@@ -81,27 +93,90 @@ pub struct Group {
     pub halls: Map<str, str> = Map.new(),
     pub sources: Map<str, str> = Map.new(),
     pub visible: Vec<str> = [],
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
+}
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(deny_unknown_fields: true)
+pub struct Sun {
+    pub direction: u64 = 180,
+    pub altitude: u64 = 45,
+    pub ambient: u64 = 100,
+    pub warmth: i64 = 0,
+    pub softness: u64 = 50,
+    pub visible: bool = false,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Light {
+    pub id: str,
+    pub x: u64,
+    pub y: u64,
+    pub radius: u64 = 32,
+    pub intensity: u64 = 80,
+    pub color: str = "ffbd70",
+    pub sprite: u64 = 90,
+    pub flicker: bool = false,
+    pub visible: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Landform {
+    pub relief: str = "",
+    pub elevation: u64 = 0,
+    pub density: u64 = 60,
+    pub roughness: u64 = 50,
+    pub seed: u64 = 1,
+    pub overrides: Map<str, TreeOverride> = Map.new(),
+    pub id: str,
+    pub material: str,
+    pub points: Vec<roads.Point>,
+    pub width: u64 = 0,
+    pub visible: bool = false,
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Scene {
+    pub sun: Option<Sun> = .None,
+    pub lights: Map<str, Light> = Map.new(),
+    pub landforms: Map<str, Landform> = Map.new(),
     pub map: str,
     pub groups: Map<str, Group> = Map.new(),
     pub sites: Map<str, Site> = Map.new(),
     pub patches: Map<str, Patch> = Map.new(),
+    pub stamps: Map<str, Stamp> = Map.new(),
+    pub details: Map<str, DetailSlot> = Map.new(),
+    pub frontages: Map<str, Frontage> = Map.new(),
+    pub forests: Map<str, Forest> = Map.new(),
+    pub atmosphere: str = "day",
     pub roads: roads.Network = roads.Network {},
 }
 
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Part {
+    pub sun: Sun = Sun {},
+    pub intensity: u64 = 0,
+    pub flicker: bool = false,
+    pub relief: str = "",
+    pub elevation: u64 = 0,
+    pub roughness: u64 = 50,
+    pub points: Vec<roads.Point> = [],
+    pub channel: u64 = 0,
+    pub owner: str = "",
+    pub slot: str = "",
     pub x: u64,
     pub y: u64,
     pub width: u64,
     pub height: u64,
     pub color: str,
     pub kind: str,
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
 }
 
 pub struct Layer {

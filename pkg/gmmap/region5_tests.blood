@@ -1,0 +1,100 @@
+namespace gmmap;
+
+priv fn raster_fixture(width: u64, height: u64) -> Fixture fails { contract.Problem } {
+    let f = fixture()?
+    f.s.board.map.width = width
+    f.s.board.map.height = height
+    f.s.camera.w = 4096.0
+    f.s.camera.h = 4096.0
+    f
+}
+
+test "region signatures include every structure field that can alter rendered pixels" {
+    let f = raster_fixture(256, 256)?
+    f.s.board.parts = [structure.Part { kind: "landform", x: 4, y: 4, width: 16, height: 16, color: "397d92" }]
+    plan_regions(mut f.s)?
+    let original = f.s.sheet.regions.get(0)?.signature
+    f.s.board.parts[0].relief = "ridge"
+    plan_regions(mut f.s)?
+    let relief = f.s.sheet.regions.get(0)?.signature
+    assert relief != original
+    f.s.board.parts[0].elevation = 4
+    plan_regions(mut f.s)?
+    let elevation = f.s.sheet.regions.get(0)?.signature
+    assert elevation != relief
+    f.s.board.parts[0].roughness = 73
+    plan_regions(mut f.s)?
+    let roughness = f.s.sheet.regions.get(0)?.signature
+    assert roughness != elevation
+    f.s.board.parts[0].channel = 12
+    plan_regions(mut f.s)?
+    let channel = f.s.sheet.regions.get(0)?.signature
+    assert channel != roughness
+    f.s.board.parts[0].points = [roads.Point { x: 5, y: 5 }]
+    plan_regions(mut f.s)?
+    let points = f.s.sheet.regions.get(0)?.signature
+    assert points != channel
+    f.s.board.parts[0].intensity = 55
+    plan_regions(mut f.s)?
+    let intensity = f.s.sheet.regions.get(0)?.signature
+    assert intensity != points
+    f.s.board.parts[0].flicker = true
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(0)?.signature != intensity
+}
+
+test "sun signatures span all visible map regions and invalidate when lighting changes" {
+    let f = raster_fixture(256, 256)?
+    f.s.board.atmosphere = "night"
+    f.s.board.parts = [structure.Part {
+        kind: "sun", x: 0, y: 0, width: 1, height: 1, color: "ffffff",
+        sun: structure.Sun { visible: true },
+    }]
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.len() >= 3
+    let before = f.s.sheet.regions.get(0)?.signature
+    f.s.board.parts[0].sun.ambient = 72
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(0)?.signature != before
+    assert f.s.sheet.todo.len() == f.s.sheet.regions.len()
+}
+
+test "light invalidation follows its point and channel bounds across a region edge" {
+    let f = raster_fixture(256, 256)?
+    f.s.board.parts = [structure.Part {
+        kind: "light", x: 0, y: 0, width: 1, height: 1, color: "ffbd70",
+        intensity: 80, channel: 20, points: [roads.Point { x: 128, y: 48 }],
+    }]
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.contains(0) && f.s.sheet.regions.contains(1)
+    assert !f.s.sheet.regions.contains(2) && !f.s.sheet.regions.contains(3)
+    let before = f.s.sheet.regions.get(1)?.signature
+    f.s.board.parts[0].points[0].x = 136
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(1)?.signature != before
+}
+
+test "region planning stays within the 4096 pixel renderer grid" {
+    let f = raster_fixture(4096, 2048)?
+    f.s.board.atmosphere = "night"
+    f.s.board.parts = [structure.Part {
+        kind: "tree", x: 4090, y: 2040, width: 64, height: 64, color: "227744",
+    }]
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.len() <= 1024
+    for index in f.s.sheet.regions.keys_view() { assert index < 1024 }
+}
+
+test "moving a caster invalidates its shadow across a region boundary" {
+    let f = raster_fixture(256, 256)?
+    f.s.board.parts = [
+        structure.Part { kind: "sun", x: 0, y: 0, width: 256, height: 256, color: "ffffff",
+            sun: structure.Sun { direction: 0, altitude: 45 } },
+        structure.Part { kind: "peak", x: 22, y: 108, width: 20, height: 20, color: "ffffff", sprite: 74 },
+    ]
+    plan_regions(mut f.s)?
+    let lower = f.s.sheet.regions.get(32)?.signature
+    f.s.board.parts[1].y = 12
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(32)?.signature != lower
+}

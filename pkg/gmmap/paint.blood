@@ -27,11 +27,188 @@ priv fn styled_image<M>(mut v: ui.View<M>, id: str, at: ui.Rect, texture: ui.Ima
 
 priv fn parts<M>(mut v: ui.View<M>, t: Transform, pieces: Vec<structure.Part>) {
     for item in pieces {
+        if item.kind == "sun" || item.kind == "light" || item.kind == "peak" || item.kind == "illustration" || item.kind == "landform" { continue }
         let rgb = std.text.from_hex(item.color) ?? []
         if rgb.len() == 3 {
             let at = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
-            fill(mut v, at, ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0))
+            if item.kind == "tree" {
+                let trunkW = std.f32.max(1.0, at.w * 0.14)
+                let trunkH = std.f32.max(1.0, at.h * 0.32)
+                fill(mut v, ui.Rect.new(at.x + (at.w - trunkW) / 2.0, at.y + at.h - trunkH, trunkW, trunkH),
+                    ui.Color.srgb(91, 62, 39, 1.0))
+                let crown = std.f32.min(at.w * 0.84, at.h * 0.78)
+                let center = ui.Rect.new(at.x + (at.w - crown) / 2.0, at.y + at.h * 0.08, crown, crown)
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: center, radius: crown / 2.0, fill: ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0),
+                })
+                let leaf = crown * 0.34
+                for offset in [0.27f32, 0.59] {
+                    let gleam = ui.Rect.new(center.x + crown * offset, center.y + crown * 0.19, leaf, leaf)
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: gleam, radius: leaf / 2.0, fill: ui.Color.srgb(213, 226, 147, 0.55),
+                    })
+                }
+            } else if item.kind == "roof" {
+                let base = ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0)
+                fill(mut v, at, base)
+                let ridgeH = std.f32.max(1.0, at.h * 0.13)
+                fill(mut v, ui.Rect.new(at.x, at.y, at.w, ridgeH), ui.Color.srgb(248, 215, 154, 0.72))
+                let seamW = std.f32.max(1.0, at.w * 0.08)
+                fill(mut v, ui.Rect.new(at.x + at.w * 0.48, at.y, seamW, at.h), ui.Color.srgb(70, 52, 47, 0.55))
+            } else {
+                fill(mut v, at, ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0))
+            }
         }
+    }
+}
+
+priv fn draw_boundary<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    if s.tool != .Author || s.handles.len() < 2 { return }
+    let (ink, edge) = gmstyle.map_outline(s.theme)
+    let size = ui.Size { w: s.camera.w, h: s.camera.h }
+    v.canvas_static("landscape-handles", size) { mut brush =>
+        brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        for i in 0..s.handles.len() {
+            let p = s.handles[i]
+            let at = ui.canvas.Pt.new((t.x + p.x.to_f64() * t.scale).to_f32(), (t.y + p.y.to_f64() * t.scale).to_f32())
+            if i > 0 || s.closedBoundary {
+                let q = s.handles[if i == 0 { s.handles.len() - 1 } else { i - 1 }]
+                let from = ui.canvas.Pt.new((t.x + q.x.to_f64() * t.scale).to_f32(), (t.y + q.y.to_f64() * t.scale).to_f32())
+                brush.line(from, at, ui.canvas.StrokeStyle { width: 3.0, ink: edge, caps: ui.CAP_ROUND })
+                brush.line(from, at, ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_ROUND })
+            }
+            brush.arc(at, 4.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 4.0, ink: edge, caps: ui.CAP_ROUND })
+            brush.arc(at, 4.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+priv fn draw_snap_markers<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    if s.tool != .Author || s.snapMarkers.is_empty() { return }
+    let size = ui.Size { w: s.camera.w, h: s.camera.h }
+    let ink = gmstyle.map_ink(s.theme, .Snap)
+    let (edge, _) = gmstyle.map_outline(s.theme)
+    v.canvas_static("road_snap_markers", size) { mut brush =>
+        brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        for point in s.snapMarkers {
+            let at = ui.canvas.Pt.new((t.x + point.x.to_f64() * t.scale).to_f32(), (t.y + point.y.to_f64() * t.scale).to_f32())
+            brush.arc(at, 8.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 4.0, ink: edge, caps: ui.CAP_ROUND })
+            brush.arc(at, 8.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+            brush.arc(at, 2.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 4.0, ink, caps: ui.CAP_ROUND })
+            brush.arc(at, 2.0, 0.0, 2.0 * std.f32.PI, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+priv fn draw_scenery_selection<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    let (dark, light) = gmstyle.map_outline(s.theme)
+    for part in s.selectedScenery {
+        if part.width == 0 || part.height == 0 { continue }
+        let at = box(t, part.x.to_f64(), part.y.to_f64(), part.width.to_f64(), part.height.to_f64())
+        let _ = v.paint_rect(ui.PaintRect {
+            at, border_w: 4.0, border_color: dark.with_alpha(0.92), fill: ui.Color.clear(),
+        })
+        if at.w > 4.0 && at.h > 4.0 {
+            let inner = ui.Rect.new(at.x + 2.0, at.y + 2.0, at.w - 4.0, at.h - 4.0)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: inner, border_w: 1.5, border_color: light.with_alpha(0.98), fill: ui.Color.clear(),
+            })
+        }
+    }
+    if s.selecting && s.hoveredScenery is .Some(part) && part.width > 0 && part.height > 0 {
+        draw_hover_part(mut v, s, t, part, dark, light)
+    }
+}
+
+priv fn draw_district_proposal<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    let (dark, light) = gmstyle.map_outline(s.theme)
+    for road in s.districtRoad {
+        let at = box(t, road.x.to_f64(), road.y.to_f64(), road.width.to_f64(), road.height.to_f64())
+        let _ = v.paint_rect(ui.PaintRect {
+            at, border_w: 2.0, border_color: dark.with_alpha(0.98), fill: gmstyle.map_ink(s.theme, .Road).with_alpha(0.32),
+        })
+    }
+    for part in s.proposedDistrict {
+        if part.width == 0 || part.height == 0 { continue }
+        let at = box(t, part.x.to_f64(), part.y.to_f64(), part.width.to_f64(), part.height.to_f64())
+        let color = gmstyle.map_ink(s.theme, if part.kind == "blocked" { .Blocked } else if part.kind == "protected" { .Protected } else { .Proposed })
+        if part.kind == "blocked" {
+            let _ = v.paint_rect(ui.PaintRect { at, border_w: 2.0, border_color: color, fill: color.with_alpha(0.12) })
+            if at.w >= 12.0 && at.h >= 12.0 {
+                let y = at.y + at.h * 0.5
+                fill(mut v, ui.Rect.new(at.x + at.w * 0.5 - 5.0, y - 2.0, 10.0, 4.0), light)
+                fill(mut v, ui.Rect.new(at.x + at.w * 0.5 - 4.0, y - 1.0, 8.0, 2.0), color)
+            }
+            continue
+        }
+        let _ = v.paint_rect(ui.PaintRect {
+            at, border_w: 2.0, border_color: if part.kind == "protected" { color } else { dark }, fill: color.with_alpha(0.18),
+        })
+        if at.w > 4.0 && at.h > 4.0 {
+            let inner = ui.Rect.new(at.x + 2.0, at.y + 2.0, at.w - 4.0, at.h - 4.0)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: inner, border_w: 1.0, border_color: light.with_alpha(0.98), fill: ui.Color.clear(),
+            })
+        }
+    }
+}
+
+priv fn draw_hover_part<M>(mut v: ui.View<M>, s: State, t: Transform, part: structure.Part,
+    dark: ui.Color, light: ui.Color) {
+    if part.kind == "light" {
+        let x = if part.points.is_empty() { part.x } else { part.points[0].x }
+        let y = if part.points.is_empty() { part.y } else { part.points[0].y }
+        let center = box(t, x.to_f64(), y.to_f64(), 0.0, 0.0)
+        let radius = std.f32.max(7.0, part.channel.to_f32() * t.scale.to_f32())
+        v.canvas_static("scenery-hover-light", ui.Size { w: s.camera.w, h: s.camera.h }) { mut brush =>
+            brush.set_clip(ui.Rect.new(0.0, 0.0, s.camera.w, s.camera.h))
+            let at = ui.canvas.Pt.new(center.x, center.y)
+            brush.arc(at, radius, 0.0, 2.0 * std.f32.PI,
+                ui.canvas.StrokeStyle { width: 4.0, ink: dark.with_alpha(0.96), caps: ui.CAP_ROUND })
+            brush.arc(at, radius, 0.0, 2.0 * std.f32.PI,
+                ui.canvas.StrokeStyle { width: 2.0, ink: light.with_alpha(0.98), caps: ui.CAP_ROUND })
+        }
+        return
+    }
+    if part.points.len() >= 2 && (part.kind == "landform" || part.kind == "forest") {
+        let closed = part.channel == 0
+        let baseWidth = if closed { 4.0 } else { std.f32.max(4.0, part.channel.to_f32() * t.scale.to_f32() + 4.0) }
+        let innerWidth = if closed { 2.0 } else { std.f32.max(2.0, part.channel.to_f32() * t.scale.to_f32()) }
+        v.canvas_static("scenery-hover-boundary", ui.Size { w: s.camera.w, h: s.camera.h }) { mut brush =>
+            brush.set_clip(ui.Rect.new(0.0, 0.0, s.camera.w, s.camera.h))
+            for index in 1..part.points.len() {
+                let fromPoint = part.points[index - 1]
+                let toPoint = part.points[index]
+                let from = ui.canvas.Pt.new((t.x + fromPoint.x.to_f64() * t.scale).to_f32(),
+                    (t.y + fromPoint.y.to_f64() * t.scale).to_f32())
+                let to = ui.canvas.Pt.new((t.x + toPoint.x.to_f64() * t.scale).to_f32(),
+                    (t.y + toPoint.y.to_f64() * t.scale).to_f32())
+                brush.line(from, to, ui.canvas.StrokeStyle { width: baseWidth, ink: dark.with_alpha(0.96), caps: ui.CAP_ROUND })
+                brush.line(from, to, ui.canvas.StrokeStyle { width: innerWidth, ink: light.with_alpha(0.98), caps: ui.CAP_ROUND })
+            }
+            if closed {
+                let fromPoint = part.points[part.points.len() - 1]
+                let toPoint = part.points[0]
+                let from = ui.canvas.Pt.new((t.x + fromPoint.x.to_f64() * t.scale).to_f32(),
+                    (t.y + fromPoint.y.to_f64() * t.scale).to_f32())
+                let to = ui.canvas.Pt.new((t.x + toPoint.x.to_f64() * t.scale).to_f32(),
+                    (t.y + toPoint.y.to_f64() * t.scale).to_f32())
+                brush.line(from, to, ui.canvas.StrokeStyle { width: baseWidth, ink: dark.with_alpha(0.96), caps: ui.CAP_ROUND })
+                brush.line(from, to, ui.canvas.StrokeStyle { width: innerWidth, ink: light.with_alpha(0.98), caps: ui.CAP_ROUND })
+            }
+        }
+        return
+    }
+    if part.width == 0 || part.height == 0 { return }
+    let at = box(t, part.x.to_f64(), part.y.to_f64(), part.width.to_f64(), part.height.to_f64())
+    let _ = v.paint_rect(ui.PaintRect {
+        at, border_w: 4.0, border_color: dark.with_alpha(0.96), fill: gmstyle.map_ink(s.theme, .Selected).with_alpha(0.14),
+    })
+    if at.w > 4.0 && at.h > 4.0 {
+        let inner = ui.Rect.new(at.x + 2.0, at.y + 2.0, at.w - 4.0, at.h - 4.0)
+        let _ = v.paint_rect(ui.PaintRect {
+            at: inner, border_w: 1.5, border_color: light.with_alpha(0.98), fill: ui.Color.clear(),
+        })
     }
 }
 
@@ -73,27 +250,27 @@ priv fn badge<M>(mut v: ui.View<M>, t: Transform, p: maps.Sample, token: bool, i
 }
 
 priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
-    let selection = ui.Color.srgb(252, 239, 128, 1.0)
+    let selection = gmstyle.map_ink(s.theme, .Selected)
     for a in s.board.markers {
         let token = a.id.starts_with("token:")
         let p = center(s.board.map, token, a.point)
-        let color = if token { ui.Color.srgb(30, 102, 187, 1.0) } else { ui.Color.srgb(174, 73, 18, 1.0) }
+        let color = gmstyle.map_ink(s.theme, if token { .Token } else { .Pin })
         if a.id == s.hoveredMarker && s.tool == .Move {
             let (dark, light) = gmstyle.map_outline(s.theme)
             badge(mut v, t, p, token, ui.Color.clear(), dark, 16.0)
             badge(mut v, t, p, token, ui.Color.clear(), light, 14.0)
         }
         if a.id == s.marker { badge(mut v, t, p, token, ui.Color.clear(), selection, 12.0) }
-        let ink = if a.hidden { ui.Color.srgb(34, 40, 55, 1.0) } else { color }
+        let ink = if a.hidden { gmstyle.map_ink(s.theme, .Concealed) } else { color }
         let edge = if a.hidden { color } else { ui.Color.srgb(255, 255, 255, 1.0) }
         badge(mut v, t, p, token, ink, edge, 9.0)
     }
     for i in 0..s.board.markers.len() {
         let a = s.board.markers[i]
-        if a.hidden { private_marker_icon(mut v, a.id, marker_position(s.board, t, i), s.camera) }
+        if a.hidden { private_marker_icon(mut v, s.theme, a.id, marker_position(s.board, t, i), s.camera) }
     }
     if !s.gesture.active { return }
-    let ink = ui.Color.srgb(26, 183, 148, 0.75)
+    let ink = gmstyle.map_ink(s.theme, .Preview).with_alpha(0.75)
     if s.tool == .Move {
         if s.gesture.drag is .Some(d) {
             if d.ghost() is .Some(p) { badge(mut v, t, center(s.board.map, true, p), true, ink, selection, 11.0) }
@@ -101,17 +278,46 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
             badge(mut v, t, s.gesture.cursor, false, ink, selection, 11.0)
         }
     } else if s.tool == .Author {
-        for p in s.gesture.points { badge(mut v, t, center(s.board.map, false, p), true, ink, selection, 5.0) }
+        author_stroke(mut v, s, t, ink, selection)
     }
 }
 
-priv fn private_marker_icon<M>(mut v: ui.View<M>, id: str, at: ui.Rect, c: Camera) {
+priv fn author_stroke<M>(mut v: ui.View<M>, s: State, t: Transform, ink: ui.Color, edge: ui.Color) {
+    if s.gesture.points.is_empty() { return }
+    let size = ui.Size { w: s.camera.w, h: s.camera.h }
+    let path: Vec<maps.Sample> = []
+    for p in s.gesture.points {
+        path.push(center(s.board.map, false, p))
+    }
+    if path[path.len() - 1].x != s.gesture.cursor.x || path[path.len() - 1].y != s.gesture.cursor.y {
+        path.push(s.gesture.cursor)
+    }
+    v.canvas_static("author_stroke_preview", size) { mut brush =>
+        brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        for i in 1..path.len() {
+            let from = ui.canvas.Pt.new((t.x + path[i - 1].x * t.scale).to_f32(), (t.y + path[i - 1].y * t.scale).to_f32())
+            let to = ui.canvas.Pt.new((t.x + path[i].x * t.scale).to_f32(), (t.y + path[i].y * t.scale).to_f32())
+            brush.line(from, to, ui.canvas.StrokeStyle { width: 5.0, ink: edge, caps: ui.CAP_ROUND })
+            brush.line(from, to, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+        }
+        for p in path {
+            let at = ui.canvas.Pt.new((t.x + p.x * t.scale).to_f32(), (t.y + p.y * t.scale).to_f32())
+            brush.arc(at, 5.0, 0.0, 2.0 * std.f32.PI,
+                ui.canvas.StrokeStyle { width: 3.5, ink: edge, caps: ui.CAP_ROUND })
+            brush.arc(at, 5.0, 0.0, 2.0 * std.f32.PI,
+                ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND })
+        }
+    }
+    v.decorative()
+}
+
+priv fn private_marker_icon<M>(mut v: ui.View<M>, theme: gmstyle.Theme, id: str, at: ui.Rect, c: Camera) {
     let bounds = private_marker_bounds(at, c)
     if bounds.w == 0.0 { return }
     let badge = v.open_col("private-marker/$id", ui.Box {
         w: .Fixed { pt: bounds.right() }, h: .Fixed { pt: bounds.bottom() }, align: .End, justify: .End,
     })
-    gmstyle.symbol(mut v, "icon", "eye.slash", bounds.w, ui.Color.srgb(34, 40, 55, 1.0))
+    gmstyle.symbol(mut v, "icon", "eye.slash", bounds.w, gmstyle.map_ink(theme, .Concealed))
     v.describe(0, "GM only")
     v.end(move badge)
 }
@@ -338,11 +544,12 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     if !s.sheet.preview.isolated {
         if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
         v.stack("repairs", ui.Box.fill()) { mut v =>
-            if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
+            if author_preview(s) is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
         }
     }
-    draw_regions(mut v, s, t)
+    draw_regions(mut v, s, t, atmosphere_transition_opacity(s, ctx.nowMs, ctx.frame.animated))
     if s.sheet.preview.isolated { return }
+    canopy(mut v, s, t, ctx)
     let terrain = v.open_stack("terrain", ui.Box.fill())
     fog_plane(mut v, s, t, at)
     v.end(move terrain)
@@ -354,10 +561,15 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
         runs(mut v, m, t, s.gesture.preview, color.with_alpha(0.55))
     }
     let stamp = fog_cursor(mut v, s, t)
+    draw_scenery_selection(mut v, s, t)
+    draw_district_proposal(mut v, s, t)
+    draw_boundary(mut v, s, t)
+    draw_snap_markers(mut v, s, t)
     mark(mut v, s, t)
     let fogLabel = fog_label(mut v, s, c, t, stamp)
-    let labels = if s.tool == .Measure && s.measure.start.is_some() {
-        draw_measure(mut v, s, c, t)
+    draw_templates(mut v, s, c, t)
+    let labels = if s.tool == .Measure && s.measure.start is .Some(start) && s.measure.end is .Some(end) {
+        draw_measure(mut v, s, c, t, "measure_preview", s.measure.kind, start, end, false, true)
     } else if measurement(s) is .Some(span) && span.pixels != 0 {
         ruler(mut v, s, c, t, span)
     } else { marker_labels(mut v,s,t,stamp) }

@@ -99,7 +99,7 @@ pub fn sea_glass(prefs: Preferences) -> Theme { themed(prefs, Metrics {}) }
 pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
     let scale = if std.f32.is_finite(prefs.scale) { std.f32.clamp(prefs.scale, 1.0, 2.0) } else { 1.0 }
     let gap = rhythm(metrics.spacing)
-    let control = ui.kit.ButtonSize.Md.metrics().h + space(.Inset) * (scale - 1.0)
+    let control = control_height(.Md, scale)
     Theme { prefs, metrics, scale, gap, control, colors: palette(prefs.contrast) }
 }
 
@@ -111,9 +111,9 @@ pub fn sync(mut current: Theme, source: Theme) {
 
 priv fn face(role: Role) -> u8 {
     match role {
-        .Title | .PanelTitle | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
+        .Title | .PanelTitle | .RowTitle | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
         .Document | .Section => ui.FACE_USER
-        .RowTitle | .Entry | .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
+        .Tool | .Danger | .Entry | .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
         _ => ui.FACE_REGULAR
     }
 }
@@ -143,6 +143,25 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
     }
 }
 
+@derive(Copy, std.Eq)
+pub enum MapInk { Proposed, Road, Protected, Blocked, Snap, Selected, Preview, Concealed, Token, Pin }
+
+pub fn map_ink(t: Theme, role: MapInk) -> ui.Color {
+    let contrast = t.prefs.contrast
+    match role {
+        .Blocked => t.colors.danger
+        .Protected => t.colors.primary
+        .Road => ink(if contrast { 0xffa200 } else { 0xffd649 })
+        .Proposed => ink(if contrast { 0xffed66 } else { 0xf8d65b })
+        .Snap => ink(if contrast { 0x00ffff } else { 0xffd34f })
+        .Selected => ink(if contrast { 0xffff00 } else { 0xfcef80 })
+        .Preview => ink(if contrast { 0x00ffd5 } else { 0x1ab794 })
+        .Concealed => ink(if contrast { 0x000000 } else { 0x222837 })
+        .Token => ink(if contrast { 0x004ec4 } else { 0x1e66bb })
+        .Pin => ink(if contrast { 0x933000 } else { 0xae4912 })
+    }
+}
+
 pub fn map_outline(t: Theme) -> (ui.Color,ui.Color) {
     (if t.prefs.contrast { t.colors.base.text } else { ink(0x103831) }, t.colors.raised)
 }
@@ -164,7 +183,7 @@ pub fn dossier_theme(t: Theme, width: f32, height: f32) -> Theme {
 pub fn chrome_list(t: Theme, large: bool) -> Theme {
     let result = t.clone()
     result.colors.base.surface = t.colors.base.bg
-    if large { result.scale = t.scale * (16.0 / 13.0) }
+    if large { result.scale = t.scale * (16.0 / 14.0) }
     result
 }
 
@@ -177,12 +196,10 @@ pub fn typeface(t: Theme, role: Role) -> ui.Font {
         .Document => (32.0, 40.0)
         .Section => (20.0, 28.0)
         .Reading | .Entry => (16.0, 24.0)
-        .Link | .Disabled => (14.0, 20.0)
-        .Caption => (13.0, 20.0)
+        .Caption | .Status | .Pending => (13.0, 20.0)
         .Title => (20.0, 28.0)
         .PanelTitle | .Brand => (16.0, 20.0)
-        .RowTitle | .Text | .Difference | .Field => (14.0, 20.0)
-        _ => (ui.kit.ButtonSize.Md.metrics().font_pt, 16.0)
+        _ => (14.0, 20.0)
     }
     ui.Font { line_height: pitch * t.scale, ..ui.Font.sized(point * t.scale, face(role)) }
 }
@@ -224,7 +241,11 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
         pressed_border: .Some(focus), hover_border: .Some(focus),
         border: if solid || role == .Command || role == .Danger { if solid { .Some(bg) } else { base.color } } else { .Some(edge) },
         border_w: if quiet { 0.0 } else if t.prefs.contrast { ui.tokens.BORDER_FOCUS } else { ui.tokens.BORDER_HAIRLINE },
-        radius: if role == .Splitter { 0.0 } else { radius },
+        radius: match role {
+            .Splitter => 0.0
+            .List | .Tab | .Selected => std.f32.min(space(.Tight), radius)
+            _ => radius
+        },
         pad: if role == .Splitter { ui.Insets.zero() } else { ui.Insets.xy(t.gap, space(.Tight)) },
         text_align: .Some(if field || role is .List | .Link { .Left } else { .Center }),
         caret_ink: if field { .Some(focus) } else { .None },

@@ -36,8 +36,13 @@ priv fn reviewed_scope(raw: str) -> presenter.LiveScope {
 priv fn readable_scope(raw: str) -> bool {
     if raw.is_empty() { return true }
     let allowed = reviewed_scope(raw)
+    let validTokens = true
+    for token in allowed.tokens {
+        if !token.starts_with("token:") { validTokens = false }
+    }
     allowed.map.starts_with("map:") && (allowed.token.is_empty() || allowed.token.starts_with("token:")) &&
-        (allowed.reveal || !allowed.token.is_empty())
+        allowed.tokens.len() <= 64 && validTokens &&
+        (allowed.reveal || !presenter.approved_tokens(allowed).is_empty() || !allowed.templates.is_empty())
 }
 
 priv fn available(s: State, tool: str) -> bool {
@@ -48,7 +53,9 @@ priv fn available(s: State, tool: str) -> bool {
         s.writing || s.ordinary.is_some() || s.table.inspect.is_some() || s.table.check { return false }
     let approved = reviewed_scope(x.liveScope)
     if approved.map.is_empty() || approved.map != gmmap.selected(s.board) { return false }
-    if tool == "move" { return gmmap.can_reveal(s.board) && !approved.token.is_empty() && approved.token == gmmap.live_token(s.board) }
+    if tool == "move" {
+        return presenter.includes_token(approved, gmmap.live_token(s.board))
+    }
     (tool == "reveal" || tool == "conceal") && approved.reveal && gmmap.can_reveal(s.board)
 }
 
@@ -61,10 +68,56 @@ priv fn arm(mut s: State, tool: str) fails { contract.Problem } {
     if host.is_empty() { fail blocked() }
     gmmap.authorize(mut s.board, tool)
     s.table.motion = Motion {
-        tool: tool.clone(), board: approved.map, token: approved.token, bounds: move approved.bounds,
+        tool: tool.clone(), board: approved.map,
+        token: if tool == "move" { gmmap.live_token(s.board) } else { "" }, bounds: move approved.bounds,
         host, data: s.ctx.generation, editor: s.active,
     }
     s.notice = LIVE_INSTRUCTION
+}
+
+priv fn approved_move(mut s: State, raw: str) -> bool {
+    if !available(s, "move") { return false }
+    let movement = std.json.decode<maps.Move>(raw) catch { std.json.Bad { .. } => return false }
+    if movement.id != gmmap.live_token(s.board) || movement.map != gmmap.selected(s.board) { return false }
+    let .Some(row) = s.c.cache.rows.get_view(movement.id) else { return false }
+    let .Some(mapRow) = s.c.cache.rows.get_view(movement.map) else { return false }
+    let token = std.json.decode<maps.Token>(row.body) catch { std.json.Bad { .. } => return false }
+    let map = std.json.decode<maps.MapRecord>(mapRow.body) catch { std.json.Bad { .. } => return false }
+    let .Some(tokenVersion) = movement.expected.get_view(movement.id) else { return false }
+    let .Some(mapVersion) = movement.expected.get_view(movement.map) else { return false }
+    if movement.key != s.ctx.key || token.map != movement.map || tokenVersion != row.version ||
+        mapVersion != mapRow.version { return false }
+    let status = s.table.current
+    let offset = if map.snap && map.gridSize % 2 == 0 { 0.0 } else { 0.5 }
+    let host = live_host(s)
+    if host.is_empty() || s.ctx.key.is_empty() { return false }
+    let startX = token.x.to_f64() + offset
+    let startY = token.y.to_f64() + offset
+    let endX = movement.x.to_f64() + offset
+    let endY = movement.y.to_f64() + offset
+    s.table.motion = Motion {
+        tool: "move", token: movement.id.clone(), board: movement.map.clone(), data: s.ctx.generation,
+        editor: s.active, host: host.clone(), ending: true,
+        packet: .Some(presenter.Gesture {
+            generation: status.generation.clone(), gesture: status.sequence + 1, host: host.clone(),
+            frame: status.frame, digest: status.live.clone(), tool: "move", token: movement.id,
+            number: 0, x: startX, y: startY, key: s.ctx.key.clone(),
+        }),
+        queue: [Point { x: endX, y: endY, end: true }],
+    }
+    s.notice = "Moving shared token…"
+    s.changed = true
+    true
+}
+
+priv fn live_move_effect(mut s: State, move effect: gmview.Effect) -> gmview.Effect {
+    match move effect {
+        .Call { method, params, key } if method == "token.move" => {
+            if approved_move(mut s, params) { .None }
+            else { .Call { method, params, key } }
+        }
+        other => other,
+    }
 }
 
 priv fn clear_motion(mut s: State) {
@@ -129,7 +182,7 @@ priv fn live_input(mut s: State, msg: gmmap.Msg) -> bool fails { contract.Proble
         s.table.motion.packet = .Some(presenter.Gesture {
             generation: status.generation.clone(), gesture: status.sequence + 1, host: s.table.motion.host.clone(),
             frame: status.frame, digest: status.live.clone(), tool: s.table.motion.tool.clone(),
-            number: 0, x, y, radius, key: s.ctx.key.clone(),
+            token: s.table.motion.token.clone(), number: 0, x, y, radius, key: s.ctx.key.clone(),
         })
         return true
     }

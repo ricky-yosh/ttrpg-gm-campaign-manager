@@ -1,0 +1,57 @@
+namespace engine
+
+priv fn review_combat_frame(mut owner: Owner, mut table: Table, scope: presenter.LiveScope) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let before = presenter.status(owner.display, owner.state.rows)
+    let stage = presenter.Stage {
+        source: "map:m", generation: before.generation.clone(), sequence: before.sequence + 1, scope: std.json.encode(scope),
+    }
+    let staged = control_call(mut owner, table.gm, "stage", stage)?
+    let approval = presenter.Approval {
+        generation: before.generation.clone(), sequence: staged.sequence + 1, stage: staged.stage.clone(),
+        digest: staged.digest.clone(), scopeDigest: staged.scopeDigest.clone(),
+    }
+    let pixels = ""
+    for exposed in [false, true] {
+        let read = presenter.Read { generation: before.generation.clone(), stage: staged.stage.clone(), offset: 0, exposed }
+        let raw = route(mut owner, table.gm, "presenter.preview", std.json.encode(read), 100) { _key => .None }?
+        if !exposed { pixels = decode<presenter.Preview>(raw)?.pixels }
+    }
+    assert control_call(mut owner, table.gm, "review", approval)?.reviewed
+    assert take_output(mut owner).is_empty()
+    approval.sequence += 1
+    assert control_call(mut owner, table.gm, "publish", approval)?.pending
+    assert apply_output(mut owner, mut table)? == pixels
+    pixels
+}
+
+test "Approved attack geometry survives a live token move and leaves no pixels after removal" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("combat-overlay-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let scope = presenter.LiveScope { tokens: ["token:t"], templates: [presenter.Template {
+            id: "combat-template:1", kind: "line",
+            start: presenter.TemplatePoint { x: 2.0, y: 0.0 }, end: presenter.TemplatePoint { x: 3.0, y: 0.0 },
+        }] }
+        let preview = review_combat_frame(mut owner, mut table, scope)?
+        assert preview[12..24] != "000000000000"
+        let movement = press(owner, "move", "combat-move")
+        let _ = control_call(mut owner, table.gm, "live.begin", movement)?
+        movement.number += 1
+        movement.x = 1.5
+        let _ = control_call(mut owner, table.gm, "live.release", movement)?
+        let moved = apply_output(mut owner, mut table)?
+        assert moved != preview && moved[12..24] == preview[12..24]
+        scope.templates = []
+        let cleared = review_combat_frame(mut owner, mut table, scope)?
+        let cover = std.text.repeat("24282c", 11)
+        assert cleared == "00000000665e000000000000000000$cover"
+    }
+}

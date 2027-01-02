@@ -1,0 +1,26 @@
+namespace desktop;
+
+test "token visibility edits only the staged live scope and preserves other approvals" {
+    let original = presenter.LiveScope { map:"map:m", token:"token:a", reveal:true, bounds:[[0,1,3]] }
+    let hidden = std.json.decode<presenter.LiveScope>(token_scope(original, "map:m", "token:a", false)) ?? presenter.LiveScope {}
+    assert hidden.token.is_empty() && hidden.tokens.is_empty() && hidden.reveal && hidden.bounds == [[0,1,3]]
+    let shown = std.json.decode<presenter.LiveScope>(token_scope(hidden, "map:m", "token:b", true)) ?? presenter.LiveScope {}
+    assert shown.map == "map:m" && shown.tokens == ["token:b"] && shown.reveal
+    assert presenter.includes_token(original, "token:a") && !presenter.includes_token(original, "token:b")
+}
+
+test "hiding the last token clears an otherwise empty staged scope" {
+    let only = presenter.LiveScope { map:"map:m", tokens:["token:a"] }
+    assert token_scope(only, "map:m", "token:a", false).is_empty()
+}
+
+test "token player state names concealed, private, pending and confirmed states" {
+    let empty = presenter.LiveScope { map:"map:m" }
+    let shown = presenter.LiveScope { map:"map:m", tokens:["token:a"] }
+    assert token_review_status(empty, empty, "token:a", "Hidden by fog") == "Concealed by fog · GM only"
+    assert token_review_status(empty, empty, "token:a", "Private record") == "Private record · GM only"
+    assert token_review_status(shown, empty, "token:a", "Eligible for player view") == "Pending review · show to players"
+    assert token_review_status(empty, shown, "token:a", "Eligible for player view") == "Pending review · hide from players"
+    assert token_review_status(shown, shown, "token:a", "Eligible for player view") == "Shared · confirmed for player view"
+    assert token_review_status(empty, empty, "token:a", "Eligible for player view") == "Private · GM only"
+}

@@ -44,7 +44,9 @@ priv fn header_height(t: gmstyle.Theme) -> f32 {
     pad.top + chrome_bar(t) + pad.bottom
 }
 
-priv fn session_height(t: gmstyle.Theme) -> f32 { std.num.max(36.0, chrome_bar(t)) }
+priv fn session_height(t: gmstyle.Theme) -> f32 {
+    std.num.max(28.0 * t.scale + 2.0, std.num.max(36.0, chrome_bar(t)))
+}
 
 priv fn session_bar(s: State) -> bool {
     s.table.current.mode != "stopped" || s.ctrl.method == "presenter.start" || stopping(s)
@@ -179,6 +181,29 @@ priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn presenter_action(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
+    if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated { return }
+    if !s.table.motion.tool.is_empty() {
+        let label = if width >= gmstyle.icon_label_width(mut v, t, "Cancel Live", .Danger) { "Cancel Live" } else { "" }
+        gmstyle.icon_label(mut v, t, "cancel-live", "xmark", label, gmstyle.Control {
+            role: .Danger, name: "Cancel Live",
+        }, press(s.table, .CancelLive))
+        return
+    }
+    if !session_bar(s) || s.table.current.blackout || fence_waiting(s) { return }
+    let id = selected(s)
+    if !preview_ready(s, id) { return }
+    let previewWidth = gmstyle.icon_label_width(mut v, t, "Preview", .Button)
+    let label = if width >= previewWidth { "Preview" } else { "" }
+    gmstyle.icon_label(mut v, t, "preview", "eye", label, gmstyle.Control { name: "Preview" },
+        inspect_choice(s.table, selection(s, id)))
+    if settled(s.table.current) && s.table.current.stage.is_empty() &&
+        width >= previewWidth + t.gap + gmstyle.icon_label_width(mut v, t, "Prepare", .Button) {
+        gmstyle.icon_label(mut v, t, "prepare", "square.and.arrow.down", "Prepare",
+            gmstyle.Control { name: "Prepare privately" }, press(s.table, .Stage(id)))
+    }
+}
+
 priv fn present_action(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let x = s.table.current
     let compact = s.width < 760.0 || s.width < 760.0 * t.scale
@@ -233,12 +258,19 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
         return
     }
     v.row("access", ui.Box { h: .Fill, gap: t.gap, align: .Center, justify: .End }) { mut row =>
-        if side >= 270.0 || side >= 225.0 * t.scale {
+        let showPrivacy = side >= 270.0 || side >= 225.0 * t.scale
+        if !session_bar(s) { idle_preview(s, t, mut row) }
+        else {
+            let stopWidth = if s.width < 760.0 * t.scale { t.control } else { gmstyle.icon_label_width(mut row, t, "End Show", .Danger) }
+            let privacyWidth = if showPrivacy { gmstyle.icon_size(t.control) + 2.0 * t.gap +
+                row.measure_text("GM only", gmstyle.typeface(t, .Caption)) } else { 0.0 }
+            presenter_action(s, t, side - stopWidth - gmstyle.space(.Tight) - privacyWidth, mut row)
+        }
+        if showPrivacy {
             let ink = gmstyle.appearance(t, .Caption)
             gmstyle.symbol(mut row, "lock", "lock", gmstyle.icon_size(t.control), ink.color ?? ui.Color.clear())
             row.text_box("privacy", "GM only", .Hug, .Hug, row.style(ink))
         }
-        if !session_bar(s) { idle_preview(s, t, mut row) }
     }
     present_action(s, t, mut v)
 }
@@ -250,6 +282,9 @@ priv fn status_box(s: State, t: gmstyle.Theme) -> ui.Box {
 priv fn preview_trigger(s: State, key: str) -> ui.Id {
     let root = ui.key("root")
     if !session_bar(s) { return root.child("toolbar").child("access").child(key).child("action") }
-    let button = root.child("player").child(key)
-    if s.width < 760.0 || layout_theme(s).scale > 1.15 { button.child("action") } else { button }
+    if key == "preview" && s.width >= 760.0 && !s.table.current.blackout &&
+        !fence_waiting(s) && preview_ready(s, selected(s)) {
+        return root.child("toolbar").child("access").child(key)
+    }
+    root.child("player").child("more").child("action")
 }

@@ -1,0 +1,70 @@
+namespace structure;
+
+priv fn network_scene() -> Scene {
+    let scene = Scene { map: "map:network" }
+    scene.roads.nodes.insert("junction", roads.Node { site: roads.Point { x: 32, y: 32 } })
+    scene.roads.nodes.insert("outside", roads.Node { site: roads.Point { x: 8, y: 32 } })
+    scene.roads.brushes.insert("stone", roads.Brush { width: 3 })
+    scene.roads.runs.insert("main", roads.Run {
+        legs: [roads.Leg { a: "outside", b: "junction", brush: "stone" }],
+        access: roads.Pass { mode: "foot", supported: true },
+        visible: true,
+    })
+    scene
+}
+
+priv fn network_district() -> Vec<roads.Point> {
+    [
+        roads.Point { x: 16, y: 16 },
+        roads.Point { x: 80, y: 16 },
+        roads.Point { x: 80, y: 80 },
+        roads.Point { x: 16, y: 80 },
+    ]
+}
+
+test "generated internal street layouts are connected and deterministic" {
+    let dim = Dimensions { width: 100, height: 100 }
+    for layoutName in ["linear", "grid", "organic", "radial"] {
+        let street = Street { id: "ward", spacing: 8, side: "both", run: "main", layout: layoutName.clone(), streetDensity: 75, points: network_district() }
+        let first = network_scene()
+        let second = first.clone()
+        let firstStreet = street.clone()
+        let secondStreet = street.clone()
+        plan_network(mut first, mut firstStreet, dim)?
+        plan_network(mut second, mut secondStreet, dim)?
+        assert !firstStreet.generatedRuns.is_empty()
+        assert std.json.encode(first.roads) == std.json.encode(second.roads)
+        for runId in firstStreet.generatedRuns {
+            let run = first.roads.runs.get(runId)?
+            assert run.legs.len() == 1
+            assert first.roads.nodes.contains(run.legs[0].a)
+            assert first.roads.nodes.contains(run.legs[0].b)
+            if layoutName == "radial" { assert run.legs[0].a == "junction" }
+        }
+        if layoutName == "linear" || layoutName == "organic" {
+            assert first.roads.runs.get(firstStreet.generatedRuns[1])?.legs[0].a == first.roads.runs.get(firstStreet.generatedRuns[0])?.legs[0].b
+        }
+        if layoutName == "grid" {
+            assert firstStreet.generatedRuns.len() == 12
+            assert first.roads.nodes.len() == 10
+            assert first.roads.runs.get(firstStreet.generatedRuns[0])?.legs[0].a == "junction"
+            assert first.roads.runs.get(firstStreet.generatedRuns[1])?.legs[0].a == first.roads.runs.get(firstStreet.generatedRuns[0])?.legs[0].b
+        }
+        roads.validate(first.roads, dim.width, dim.height, Map.new())?
+    }
+}
+
+test "existing street layout adds no generated geometry" {
+    let scene = network_scene()
+    let before = std.json.encode(scene.roads)
+    let street = Street { id: "ward", spacing: 8, side: "both", run: "main", points: network_district() }
+    plan_network(mut scene, mut street, Dimensions { width: 100, height: 100 })?
+    assert street.generatedRuns.is_empty()
+    assert std.json.encode(scene.roads) == before
+}
+
+test "street network requires an in-district connected road junction" {
+    let scene = Scene { map: "map:empty" }
+    let street = Street { id: "ward", spacing: 8, side: "both", run: "missing", layout: "linear", streetDensity: 50, points: network_district() }
+    assert (try plan_network(mut scene, mut street, Dimensions { width: 100, height: 100 })).is_err()
+}

@@ -61,8 +61,11 @@ test "J2-U.6 a protected detached window conceals the pending Dock destination a
             let names = std.text.from_utf8_slice(protected.session.scene.a11y.curr.name_bytes())?
             assert !names.contains(hidden) && !names.contains(s.notice) && names.contains("Private work is protected")
             let controls = root.child("player")
-            assert protected.session.scene.control(controls.child("blank")).is_some()
-            assert protected.session.scene.control(controls.child("stop")).is_some()
+            let blank = controls.child("blank").child("action")
+            let stop = controls.child("stop").child("action")
+            assert protected.session.scene.control(blank).is_some()
+            assert protected.session.scene.a11y.speak(blank).contains("Clear Display")
+            assert protected.session.scene.control(stop).is_some()
             runner.restore_slot(at, move protected)
             let cmds = ui.Cmds.new<Msg>()
             on(mut s, .Host(.Changed(owner, ui.WindowInfo { focused:true, w:640.0, h:680.0 })), mut cmds)
@@ -80,12 +83,12 @@ test "J2-U.6 a protected detached window conceals the pending Dock destination a
             assert_held(s, mut held)
             let live = runner.take_slot(at)
             let .Some(window) = move live else { fail mismatch() }
-            window.session.scene.input_with(mut s, .Activate(controls.child("blank")), replay_side, command_input)
+            window.session.scene.input_with(mut s, .Activate(blank), replay_side, command_input)
             let .Some(intent) = s.press else { fail mismatch() }
             assert intent.action is .Blank && current_press(s, intent) && s.hosts.intent == owner
             let request = command(s.table, intent, 100)?
             assert request.method == "presenter.blank" && s.active == main.editor
-            window.session.scene.input_with(mut s, .Activate(controls.child("stop")), replay_side, command_input)
+            window.session.scene.input_with(mut s, .Activate(stop), replay_side, command_input)
             assert s.serial == serial + 2 && s.press.is_none() && s.active == main.editor
             assert s.c.drafts == drafts && s.layout.tree == tree && s.table.current == held.status
             runner.restore_slot(at, move window)

@@ -1,0 +1,186 @@
+namespace structure;
+
+priv const MOUNTAIN_CELL_SPACING: u64 = 24
+priv const MOUNTAIN_MAX_AXIS: u64 = 1048576
+priv const MOUNTAIN_MAX_CANDIDATES: u64 = 16384
+
+priv fn mountain_invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn mountain_excess() -> contract.Problem { contract.Problem { kind: "limit.exceeded" } }
+
+priv fn mountain_slot(kind: str, column: u64, row: u64) -> str {
+    "${kind}-${column}-${row}"
+}
+
+priv fn mountain_inside(points: Vec<roads.Point>, x: u64, y: u64) -> bool {
+    if points.len() < 3 { return false }
+    let inside = false
+    let j = points.len() - 1
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[j]
+        let px = x.to_i64()
+        let py = y.to_i64()
+        let ax = a.x.to_i64()
+        let ay = a.y.to_i64()
+        let bx = b.x.to_i64()
+        let by = b.y.to_i64()
+        let cross = (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+        if cross == 0 && px >= std.num.min(ax, bx) && px <= std.num.max(ax, bx) &&
+            py >= std.num.min(ay, by) && py <= std.num.max(ay, by) { return true }
+        if (ay > py) != (by > py) && px < ax + (py - ay) * (bx - ax) / (by - ay) { inside = !inside }
+        j = i
+    }
+    inside
+}
+
+priv fn mountain_square_inside(points: Vec<roads.Point>, x: u64, y: u64, size: u64) -> bool {
+    mountain_inside(points, x, y) && mountain_inside(points, x + size - 1, y) &&
+        mountain_inside(points, x, y + size - 1) && mountain_inside(points, x + size - 1, y + size - 1) &&
+        mountain_inside(points, x + size / 2, y + size / 2)
+}
+
+priv fn mountain_hash(form: Landform, column: u64, row: u64) -> u64 {
+    let coarse = (column / 4) * 104729 + (row / 4) * 13007
+    (coarse + form.seed % 9973) * 48271 % 2147483647
+}
+
+priv fn mountain_sprite(form: Landform, foothill: bool, mut rng: std.rand.Rng) -> u64 {
+    if foothill { return 86 + rng.below(4) }
+    if form.material == "ash" { return 82 + rng.below(4) }
+    if form.material == "snow" || form.elevation >= 6 { return 78 + rng.below(4) }
+    74 + rng.below(4)
+}
+
+priv fn mountain_part(form: Landform, slot: str, x: u64, y: u64, size: u64,
+    foothill: bool, mut rng: std.rand.Rng) -> Part {
+    Part {
+        x, y, width: size, height: size,
+        color: if form.material == "ash" { "55514d" } else if form.material == "snow" || form.elevation >= 6 { "eeeeee" } else { "77736b" },
+        kind: "peak",
+        owner: form.id.clone(), slot: slot.clone(), sprite: mountain_sprite(form, foothill, mut rng), turns: rng.below(4),
+    }
+}
+
+priv fn mountain_validate(form: Landform, width: u64, height: u64) fails { contract.Problem } {
+    if form.id.is_empty() || form.points.len() < 3 || form.points.len() > 64 ||
+        !(form.relief == "mountain" || form.relief == "cliff" || form.relief == "raise" ||
+          form.relief == "lower" || form.relief == "plateau" || form.relief == "slope" || form.relief == "pass") ||
+        form.elevation == 0 || form.elevation > 8 || form.density == 0 || form.density > 100 || form.roughness > 100 ||
+        width == 0 || height == 0 || width > MOUNTAIN_MAX_AXIS || height > MOUNTAIN_MAX_AXIS ||
+        form.overrides.len() > MOUNTAIN_MAX_CANDIDATES { fail mountain_invalid() }
+    for point in form.points { if point.x > width || point.y > height { fail mountain_invalid() } }
+    for key in form.overrides.keys_view() {
+        let .Some(override) = form.overrides.get_view(key) else { fail mountain_invalid() }
+        if !key.starts_with("peak-") || key != override.slot || override.turns > 3 || override.sprite > 89 ||
+            override.size > 256 || (override.locked && override.size == 0) ||
+            (override.size > 0 && (override.x >= width || override.y >= height ||
+                override.size > width - override.x || override.size > height - override.y)) { fail mountain_invalid() }
+    }
+}
+
+priv fn mountain_form_parts(form: Landform, exclusions: Map<str, Landform>, width: u64, height: u64, mut candidates: u64) -> Vec<Part> fails { contract.Problem } {
+    mountain_validate(form, width, height)?
+    let left = width
+    let top = height
+    let right: u64 = 0
+    let bottom: u64 = 0
+    for point in form.points {
+        left = std.num.min(left, point.x)
+        top = std.num.min(top, point.y)
+        right = std.num.max(right, point.x)
+        bottom = std.num.max(bottom, point.y)
+    }
+    let first_column = left / MOUNTAIN_CELL_SPACING
+    let last_column = right / MOUNTAIN_CELL_SPACING
+    let first_row = top / MOUNTAIN_CELL_SPACING
+    let last_row = bottom / MOUNTAIN_CELL_SPACING
+    let count = (last_column - first_column + 1) * (last_row - first_row + 1)
+    candidates += count + form.overrides.len()
+    if candidates > MOUNTAIN_MAX_CANDIDATES { fail mountain_excess() }
+    let parts: Vec<Part> = []
+    for row in first_row..=last_row {
+        for column in first_column..=last_column {
+            let slot = mountain_slot("peak", column, row)
+            let rng = std.rand.seeded(form.seed ^ (column * 73856093) ^ (row * 19349663))
+            let offset = rng.below(MOUNTAIN_CELL_SPACING)
+            let x = column * MOUNTAIN_CELL_SPACING + offset
+            let y = row * MOUNTAIN_CELL_SPACING + rng.below(MOUNTAIN_CELL_SPACING)
+            let cluster = mountain_hash(form, column, row) % 100
+            let peak_zone = cluster < form.density * (50 + form.roughness / 2) / 100
+            let peak_slot = (column * 92821 + row * 68917 + form.seed % 9973) % 100
+            let peak = mountain_inside(form.points, x, y) && peak_zone && peak_slot < 70
+            let foothill = mountain_inside(form.points, x, y) && !peak && cluster < form.density
+            let selected = peak || foothill
+            let base_size = if foothill { 6 + rng.below(5) } else { 12 + form.elevation * 3 + rng.below(9) }
+            let .Some(override) = form.overrides.get_view(slot) else {
+                if !selected || x + base_size > width || y + base_size > height ||
+                    !mountain_square_inside(form.points, x, y, base_size) { continue }
+                let footprint = Rect { x, y, width: base_size, height: base_size }
+                if (exclusions.values_view().any { excluded => land_intersects(excluded, footprint) }) { continue }
+                parts.push(mountain_part(form, slot, x, y, base_size, foothill, mut rng))
+                continue
+            }
+            if override.removed { continue }
+            if !selected && !override.locked { continue }
+            let place_x = if override.size == 0 { x } else { override.x }
+            let place_y = if override.size == 0 { y } else { override.y }
+            let size = if override.size == 0 { base_size } else { override.size }
+            if place_x + size > width || place_y + size > height { fail mountain_invalid() }
+            let part = mountain_part(form, slot, place_x, place_y, size, foothill, mut rng)
+            if override.sprite > 0 { part.sprite = override.sprite }
+            part.turns = override.turns
+            parts.push(part)
+        }
+    }
+    for key in form.overrides.keys_view() {
+        let .Some(override) = form.overrides.get_view(key) else { fail mountain_invalid() }
+        if !override.locked || override.removed || (parts.any { part => part.slot == key }) { continue }
+        let .Some((column, row)) = mountain_parse_slot(key) else { fail mountain_invalid() }
+        let rng = std.rand.seeded(form.seed ^ (column * 73856093) ^ (row * 19349663))
+        let size = override.size
+        if size == 0 || override.x + size > width || override.y + size > height { fail mountain_invalid() }
+        let part = mountain_part(form, key, override.x, override.y, size, false, mut rng)
+        let final_part = part
+        if override.sprite > 0 { final_part.sprite = override.sprite }
+        final_part.turns = override.turns
+        parts.push(final_part)
+    }
+    parts
+}
+
+priv fn mountain_parse_slot(slot: str) -> Option<(u64, u64)> {
+    let pieces = slot.split("-")
+    if pieces.len() != 3 || pieces[0] != "peak" { return .None }
+    let column = std.num.parse_u64(pieces[1]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    let row = std.num.parse_u64(pieces[2]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if column > MOUNTAIN_MAX_AXIS / MOUNTAIN_CELL_SPACING || row > MOUNTAIN_MAX_AXIS / MOUNTAIN_CELL_SPACING { return .None }
+    .Some((column, row))
+}
+
+pub fn mountain_parts(forms: Map<str, Landform>, width: u64, height: u64) -> Vec<Part> fails { contract.Problem } {
+    if width == 0 || height == 0 || width > MOUNTAIN_MAX_AXIS || height > MOUNTAIN_MAX_AXIS { fail mountain_invalid() }
+    let candidates: u64 = 0
+    if forms.len() > 64 { fail mountain_excess() }
+    let ids = forms.keys_view().to_vec()
+    ids.sort()
+    let parts: Vec<Part> = []
+    let exclusions: Map<str, Landform> = Map.new()
+    for id in ids {
+        let .Some(form) = forms.get_view(id) else { fail mountain_invalid() }
+        if is_water(form) || form.relief == "pass" { exclusions.insert(id.clone(), form.to_owned()) }
+    }
+    for id in ids {
+        let .Some(form) = forms.get_view(id) else { fail mountain_invalid() }
+        if form.id != id { fail mountain_invalid() }
+        if is_water(form) { continue }
+        if form.relief != "mountain" { continue }
+        for part in mountain_form_parts(form.to_owned(), exclusions, width, height, mut candidates)? { parts.push(part.clone()) }
+    }
+    parts
+}

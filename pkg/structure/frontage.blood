@@ -1,0 +1,461 @@
+namespace structure;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct FrontageSlot {
+    pub group: str,
+    pub state: str,
+    pub rect: Rect,
+    pub sprite: u64 = 0,
+    pub turns: u64 = 0,
+    pub visible: Vec<str> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Frontage {
+    pub street: Street,
+    pub generatedRunSnapshots: Map<str, str> = Map.new(),
+    pub generatedNodeSnapshots: Map<str, str> = Map.new(),
+    pub generatedBrushSnapshot: str = "",
+    pub generatedBrushOwned: bool = false,
+    pub generated: Map<str, Rect> = Map.new(),
+    pub slots: Map<str, FrontageSlot> = Map.new(),
+    pub roadSnapshot: str,
+    pub width: u64,
+    pub height: u64,
+}
+
+priv fn frontage_road_snapshot(scene: Scene, street: Street) -> str fails { contract.Problem } {
+    if !scene.roads.runs.contains(street.run) { fail invalid() }
+    let snapshot = std.json.encode(street)
+    snapshot.push(std.json.encode(scene.roads))
+    snapshot.push(std.json.encode(scene.sites))
+    snapshot.push(std.json.encode(scene.patches))
+    let landformIds = scene.landforms.keys_view().to_vec()
+    landformIds.sort()
+    for id in landformIds {
+        let .Some(form) = scene.landforms.get_view(id) else { continue }
+        if is_water(form) || !form.relief.is_empty() { snapshot.push(std.json.encode(form)) }
+    }
+    for stamp in scene.stamps.values_view() {
+        if building_sprite(stamp.sprite) { snapshot.push(std.json.encode(stamp)) }
+    }
+    for group in scene.groups.values_view() {
+        if frontage_state(scene, group.id).is_empty() && !group.asset.starts_with("asset:street-") {
+            snapshot.push("${group.id}/${group.x}/${group.y}/${group.width}/${group.height};")
+        }
+    }
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(snapshot)))
+}
+
+pub fn frontage_state(scene: Scene, groupId: str) -> str {
+    for frontage in scene.frontages.values_view() {
+        if frontage.slots.get_view(groupId) is .Some(slot) { return slot.state.clone() }
+        if frontage.generated.contains(groupId) { return "managed" }
+    }
+    ""
+}
+
+pub fn pin_frontage_group(mut scene: Scene, groupId: str) {
+    frontage_set_state(mut scene, groupId, "pinned")
+}
+
+pub fn customize_frontage_group(mut scene: Scene, groupId: str) {
+    frontage_set_state(mut scene, groupId, "customized")
+}
+
+pub fn suppress_frontage_group(mut scene: Scene, groupId: str) {
+    frontage_set_state(mut scene, groupId, "suppressed")
+}
+
+pub fn reset_frontage_group(mut scene: Scene, groupId: str) {
+    frontage_set_state(mut scene, groupId, "managed")
+}
+
+priv fn frontage_set_state(mut scene: Scene, groupId: str, state: str) {
+    for id in scene.frontages.keys_view().to_vec() {
+        let .Some(current) = scene.frontages.get_view(id) else { continue }
+        if !current.slots.contains(groupId) && !current.generated.contains(groupId) { continue }
+        let frontage = current.to_owned()
+        let slot = frontage.slots.remove(groupId) ?? FrontageSlot {
+            group: groupId.clone(), state: "managed", rect: frontage.generated.get(groupId) ?? Rect { x: 0, y: 0, width: 0, height: 0 },
+        }
+        slot.state = state.clone()
+        if state == "managed" { frontage.roadSnapshot = "" }
+        frontage.slots.insert(groupId.clone(), move slot)
+        let _ = frontage.generated.remove(groupId)
+        scene.frontages.insert(id.clone(), move frontage)
+        return
+    }
+}
+
+priv fn frontage_candidate_id(street: Street, station: u64, side: str) -> str {
+    let key = "${street.id}:${station}:${side}"
+    let suffix = std.enc.hex_32(std.crypto.sha256(key))[0..15]
+    "${street.id}-${suffix}"
+}
+
+priv fn frontage_snapshot(scene: Scene, ids: Set<str>) -> Map<str, FrontageSlot> {
+    let snapshots: Map<str, FrontageSlot> = Map.new()
+    for id in ids.items_view() {
+        let .Some(group) = scene.groups.get_view(id) else { continue }
+        let rect = Rect { x: group.x, y: group.y, width: group.width, height: group.height }
+        snapshots.insert(id.clone(), FrontageSlot {
+            group: id.clone(), state: "managed", rect, sprite: group.sprite, turns: group.turns, visible: group.visible.clone(),
+        })
+    }
+    snapshots
+}
+
+priv fn attach_frontage(mut scene: Scene, street: Street, dim: Dimensions) fails { contract.Problem } {
+    if scene.frontages.contains(street.id) { fail invalid() }
+    let existing: Set<str> = Set.new()
+    for id in scene.groups.keys_view() { existing.insert(id.clone()) }
+    let roadSnapshot = frontage_road_snapshot(scene, street)?
+    populate_street(mut scene, street, dim, Set.new())?
+    let generated: Set<str> = Set.new()
+    for id in scene.groups.keys_view() {
+        if !existing.contains(id) { generated.insert(id.clone()) }
+    }
+    if generated.is_empty() && street.preset.is_empty() { fail invalid() }
+    scene.frontages.insert(street.id.clone(), Frontage {
+        street: street.clone(),
+        slots: frontage_snapshot(scene, generated),
+        roadSnapshot,
+        width: dim.width,
+        height: dim.height,
+    })
+    refresh_frontage_details(mut scene, street.id, dim)?
+}
+
+priv fn refresh_frontage_details(mut scene: Scene, streetId: str, dim: Dimensions) fails { contract.Problem } {
+    let .Some(frontage) = scene.frontages.get_view(streetId) else { return }
+    let buildingIds: Vec<str> = []
+    for slot in frontage.slots.values_view() {
+        if scene.groups.contains(slot.group) { buildingIds.push(slot.group.clone()) }
+    }
+    for groupId in frontage.generated.keys_view() {
+        if scene.groups.contains(groupId) && !buildingIds.contains(groupId) { buildingIds.push(groupId.clone()) }
+    }
+    buildingIds.sort()
+    regenerate_details(mut scene, streetId, buildingIds, dim)?
+}
+
+priv fn keep_frontage_slot(scene: Scene, street: Street, slot: FrontageSlot) -> bool {
+    if slot.state == "pinned" || slot.state == "suppressed" { return true }
+    let .Some(group) = scene.groups.get_view(slot.group) else { return false }
+    !group.visible.is_empty() || !street.preset.is_empty() && slot.state == "customized"
+}
+
+priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Problem } {
+    let ids = scene.frontages.keys_view().to_vec()
+    ids.sort()
+    let removedIds: Vec<str> = []
+    for id in ids {
+        let .Some(frontageView) = scene.frontages.get_view(id) else { continue }
+        let frontage = frontageView.to_owned()
+        if !frontage.generated.is_empty() {
+            for groupId in frontage.generated.keys_view() {
+                let .Some(rect) = frontage.generated.get_view(groupId) else { continue }
+                frontage.slots.insert(groupId.clone(), FrontageSlot {
+                    group: groupId.clone(), state: "managed", rect: rect.to_owned(),
+                })
+            }
+            frontage.generated = Map.new()
+            scene.frontages.insert(id.clone(), frontage.clone())
+        }
+        let street = frontage.street.clone()
+        if !scene.roads.runs.contains(street.run) {
+            let _ = scene.frontages.remove(id)
+            removedIds.push(id.clone())
+            continue
+        }
+        let roadSnapshot = frontage_road_snapshot(scene, street)?
+        if roadSnapshot == frontage.roadSnapshot && dim.width == frontage.width && dim.height == frontage.height { continue }
+        let retained: Map<str, FrontageSlot> = Map.new()
+        let skipped: Set<str> = Set.new()
+        let customized: Map<str, FrontageSlot> = Map.new()
+        let artwork: Map<str, (u64, u64, Vec<str>)> = Map.new()
+        for slotId in frontage.slots.keys_view() {
+            let .Some(slot) = frontage.slots.lookup(slotId) else { continue }
+            if keep_frontage_slot(scene, street, slot) {
+                if slot.state == "pinned" && !scene.groups.contains(slot.group) { fail invalid() }
+                retained.insert(slotId.clone(), slot.clone())
+                skipped.insert(slot.group.clone())
+                continue
+            }
+            if slot.state == "customized" {
+                customized.insert(slotId.clone(), slot.clone())
+                if scene.groups.lookup(slot.group) is .Some(group) {
+                    artwork.insert(slot.group.clone(), (group.sprite, group.turns, group.visible.clone()))
+                }
+            }
+            let _ = scene.groups.remove(slot.group)
+        }
+        let _ = scene.frontages.remove(id)
+        let sceneStart: Set<str> = Set.new()
+        for groupId in scene.groups.keys_view() { sceneStart.insert(groupId.clone()) }
+        populate_street(mut scene, street, dim, skipped, true)?
+        let generated: Set<str> = Set.new()
+        for groupId in scene.groups.keys_view() {
+            if !sceneStart.contains(groupId) { generated.insert(groupId.clone()) }
+        }
+        let nextSlots = frontage_snapshot(scene, generated)
+        for slotId in customized.keys_view() {
+            let .Some(slot) = customized.lookup(slotId) else { continue }
+            let ownedSlot = slot.clone()
+            if artwork.lookup(slot.group) is .Some(saved) {
+                ownedSlot.sprite = saved.0
+                ownedSlot.turns = saved.1
+                ownedSlot.visible = saved.2.clone()
+            }
+            if nextSlots.lookup(slotId) is .Some(generatedSlot) {
+                ownedSlot.rect = generatedSlot.rect
+                let .Some(group) = scene.groups.lookup(slot.group) else { continue }
+                let owned = group.clone()
+                owned.sprite = ownedSlot.sprite
+                owned.turns = ownedSlot.turns
+                owned.visible = ownedSlot.visible.clone()
+                scene.groups.insert(slot.group.clone(), move owned)
+            }
+            nextSlots.insert(slotId.clone(), move ownedSlot)
+        }
+        for slotId in retained.keys_view() {
+            let .Some(slot) = retained.get_view(slotId) else { continue }
+            nextSlots.insert(slotId.clone(), slot.to_owned())
+        }
+        scene.frontages.insert(id.clone(), Frontage {
+            street: frontage.street.clone(),
+            generatedRunSnapshots: frontage.generatedRunSnapshots.clone(),
+            generatedNodeSnapshots: frontage.generatedNodeSnapshots.clone(),
+            generatedBrushSnapshot: frontage.generatedBrushSnapshot.clone(),
+            generatedBrushOwned: frontage.generatedBrushOwned,
+            slots: nextSlots, roadSnapshot,
+            width: dim.width, height: dim.height,
+        })
+    }
+    for id in removedIds { regenerate_details(mut scene, id, [], dim)? }
+    let refreshedIds = scene.frontages.keys_view().to_vec()
+    refreshedIds.sort()
+    for id in refreshedIds { refresh_frontage_details(mut scene, id, dim)? }
+}
+
+priv fn network_digest<T: std.Json>(value: T) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.json.encode(value))))
+}
+
+priv fn remove_generated_street_runs(mut scene: Scene, streetId: str) fails { contract.Problem } {
+    let .Some(frontage) = scene.frontages.get_view(streetId) else { return }
+    for runId in frontage.street.generatedRuns {
+        let .Some(expected) = frontage.generatedRunSnapshots.get_view(runId) else { fail invalid() }
+        let .Some(current) = scene.roads.runs.get_view(runId) else { fail invalid() }
+        if network_digest(current) != expected { fail stale() }
+    }
+    for nodeId in frontage.generatedNodeSnapshots.keys_view() {
+        let .Some(expected) = frontage.generatedNodeSnapshots.get_view(nodeId) else { fail invalid() }
+        let .Some(current) = scene.roads.nodes.get_view(nodeId) else { fail invalid() }
+        if network_digest(current) != expected { fail stale() }
+        for runId in scene.roads.runs.keys_view() {
+            if frontage.street.generatedRuns.contains(runId) { continue }
+            let .Some(run) = scene.roads.runs.get_view(runId) else { continue }
+            for leg in run.legs { if leg.a == nodeId || leg.b == nodeId { fail stale() } }
+        }
+    }
+    let brushId = "street-$streetId"
+    if frontage.generatedBrushOwned {
+        let .Some(expected) = scene.roads.brushes.get_view(brushId) else { fail invalid() }
+        if network_digest(expected) != frontage.generatedBrushSnapshot { fail stale() }
+        for runId in scene.roads.runs.keys_view() {
+            if frontage.street.generatedRuns.contains(runId) { continue }
+            let .Some(run) = scene.roads.runs.get_view(runId) else { continue }
+            for leg in run.legs { if leg.brush == brushId { fail stale() } }
+        }
+    }
+    for runId in frontage.street.generatedRuns { let _ = scene.roads.runs.remove(runId) }
+    for nodeId in frontage.generatedNodeSnapshots.keys_view().to_vec() { let _ = scene.roads.nodes.remove(nodeId) }
+    if frontage.generatedBrushOwned { let _ = scene.roads.brushes.remove(brushId) }
+}
+
+priv fn capture_generated_street_runs(scene: Scene, street: Street) -> Map<str, str> fails { contract.Problem } {
+    let snapshots: Map<str, str> = Map.new()
+    for runId in street.generatedRuns {
+        if snapshots.contains(runId) { fail invalid() }
+        let .Some(run) = scene.roads.runs.get_view(runId) else { fail invalid() }
+        snapshots.insert(runId.clone(), network_digest(run))
+    }
+    snapshots
+}
+
+priv fn capture_generated_street_nodes(scene: Scene, street: Street) -> Map<str, str> fails { contract.Problem } {
+    let snapshots: Map<str, str> = Map.new()
+    for runId in street.generatedRuns {
+        let .Some(run) = scene.roads.runs.get_view(runId) else { fail invalid() }
+        for leg in run.legs {
+            let .Some(node) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
+            snapshots.insert(leg.b.clone(), network_digest(node))
+        }
+    }
+    snapshots
+}
+
+priv fn clear_managed_frontage_groups(mut scene: Scene, street: Street) {
+    let .Some(frontage) = scene.frontages.get_view(street.id) else { return }
+    for slot in frontage.slots.values_view() {
+        if !keep_frontage_slot(scene, street, slot) { let _ = scene.groups.remove(slot.group) }
+    }
+}
+
+priv fn prepare_district_preview(mut scene: Scene, street: Street, dim: Dimensions) -> (Street, bool) fails { contract.Problem } {
+    if !street.generatedRuns.is_empty() || street.runs.len() >= MAX_STREET_RUNS { fail invalid() }
+    let inputs = street_run_ids(street)
+    if inputs.len() != street.runs.len() + 1 { fail invalid() }
+    for front in scene.frontages.values_view() {
+        for run in inputs { if front.street.generatedRuns.contains(run) { fail invalid() } }
+    }
+    let request = street.clone()
+    if scene.frontages.contains(street.id) {
+        remove_generated_street_runs(mut scene, street.id)?
+        clear_managed_frontage_groups(mut scene, street)
+    }
+    if !scene.roads.runs.contains(street.run) { fail invalid() }
+    if street.layout == "existing" { return (request, false) }
+    let ownsBrush = !scene.roads.brushes.contains("street-${street.id}")
+    plan_network(mut scene, mut request, dim)?
+    (request, ownsBrush)
+}
+
+priv fn district_generation_report(scene: Scene, street: Street, dim: Dimensions) -> LotReport fails { contract.Problem } {
+    let previewScene = scene.clone()
+    let skipped: Set<str> = Set.new()
+    if previewScene.frontages.get_view(street.id) is .Some(frontage) {
+        for slot in frontage.slots.values_view() {
+            if keep_frontage_slot(scene, street, slot) {
+                skipped.insert(slot.group.clone())
+            } else {
+                let _ = previewScene.groups.remove(slot.group)
+            }
+        }
+    }
+    if street.preset.is_empty() {
+        let before: Set<str> = Set.new()
+        for id in previewScene.groups.keys_view() { before.insert(id.clone()) }
+        populate_street(mut previewScene, street, dim, skipped, true)?
+        let report = LotReport {}
+        for id in previewScene.groups.keys_view() {
+            if !before.contains(id) { report.placed += 1 }
+        }
+        report
+    } else {
+        populate_lots(mut previewScene, street, dim, skipped, true)?
+    }
+}
+
+pub fn district_preview(scene: Scene, street: Street, width: u64, height: u64) -> LotReport fails { contract.Problem } {
+    let dim = Dimensions { width, height }
+    let previewScene = scene.clone()
+    let prepared = prepare_district_preview(mut previewScene, street, dim)?
+    let preparedStreet = prepared.0
+    let report = district_generation_report(previewScene, preparedStreet.clone(), dim)?
+    report.roads = street_run_ids(preparedStreet).len()
+    report
+}
+
+pub fn district_regenerate(mut target: Scene, street: Street, width: u64, height: u64) -> LotReport fails { contract.Problem } {
+    let scene = target.clone()
+    let dim = Dimensions { width, height }
+    let prepared = prepare_district_preview(mut scene, street, dim)?
+    let preparedStreet = prepared.0
+    let generatedBrushOwned = prepared.1
+    let report = district_generation_report(scene, preparedStreet.clone(), dim)?
+    report.roads = street_run_ids(preparedStreet).len()
+    let generatedRunSnapshots = capture_generated_street_runs(scene, preparedStreet)?
+    let generatedNodeSnapshots = capture_generated_street_nodes(scene, preparedStreet)?
+    let generatedBrushSnapshot = if generatedBrushOwned {
+        let .Some(brush) = scene.roads.brushes.get_view("street-${preparedStreet.id}") else { fail invalid() }
+        network_digest(brush)
+    } else { "" }
+    if scene.frontages.get_view(preparedStreet.id) is .Some(currentView) {
+        let frontage = currentView.to_owned()
+        frontage.street = preparedStreet.clone()
+        frontage.generatedRunSnapshots = generatedRunSnapshots
+        frontage.generatedNodeSnapshots = generatedNodeSnapshots
+        frontage.generatedBrushSnapshot = generatedBrushSnapshot
+        frontage.generatedBrushOwned = generatedBrushOwned
+        frontage.roadSnapshot = ""
+        scene.frontages.insert(preparedStreet.id.clone(), move frontage)
+        refresh_frontages(mut scene, dim)?
+    } else {
+        attach_frontage(mut scene, preparedStreet.clone(), dim)?
+        let .Some(view) = scene.frontages.get_view(preparedStreet.id) else { fail invalid() }
+        let frontage = view.to_owned()
+        frontage.generatedRunSnapshots = generatedRunSnapshots
+        frontage.generatedNodeSnapshots = generatedNodeSnapshots
+        frontage.generatedBrushSnapshot = generatedBrushSnapshot
+        frontage.generatedBrushOwned = generatedBrushOwned
+        scene.frontages.insert(preparedStreet.id.clone(), move frontage)
+    }
+    target = move scene
+    report
+}
+
+pub fn validate_districts(scene: Scene, dim: Dimensions) fails { contract.Problem } {
+    if scene.frontages.len() > 32 { fail excess() }
+    for id in scene.frontages.keys_view() {
+        let .Some(frontage) = scene.frontages.get_view(id) else { fail invalid() }
+        if frontage.street.id != id || !street_valid_id(id) || !scene.roads.runs.contains(frontage.street.run) ||
+            frontage.street.spacing == 0 || frontage.street.spacing > 256 ||
+            !(frontage.street.side == "left" || frontage.street.side == "right" || frontage.street.side == "both") ||
+            !(frontage.street.layout == "existing" || frontage.street.layout == "linear" || frontage.street.layout == "grid" ||
+                frontage.street.layout == "organic" || frontage.street.layout == "radial") ||
+            frontage.street.streetDensity == 0 || frontage.street.streetDensity > 100 ||
+            frontage.width == 0 || frontage.height == 0 || frontage.width > dim.width || frontage.height > dim.height ||
+            frontage.slots.len() > 512 || frontage.generated.len() > 512 || frontage.street.generatedRuns.len() > 64 ||
+            frontage.generatedRunSnapshots.len() != frontage.street.generatedRuns.len() ||
+            frontage.generatedNodeSnapshots.len() > frontage.street.generatedRuns.len() ||
+            frontage.generatedBrushOwned != !frontage.generatedBrushSnapshot.is_empty() {
+            fail invalid()
+        }
+        let allRuns = street_run_ids(frontage.street)
+        if allRuns.len() > MAX_STREET_RUNS || allRuns.len() != 1 + frontage.street.runs.len() + frontage.street.generatedRuns.len() { fail invalid() }
+        for runId in allRuns { if !scene.roads.runs.contains(runId) { fail invalid() } }
+        for runId in frontage.street.generatedRuns {
+            let .Some(snapshot) = frontage.generatedRunSnapshots.get_view(runId) else { fail invalid() }
+            if !runId.starts_with("street-$id-r") || !hex(snapshot, 64) { fail invalid() }
+        }
+        for nodeId in frontage.generatedNodeSnapshots.keys_view() {
+            let .Some(snapshot) = frontage.generatedNodeSnapshots.get_view(nodeId) else { fail invalid() }
+            if !nodeId.starts_with("street-$id-n") || !scene.roads.nodes.contains(nodeId) || !hex(snapshot, 64) { fail invalid() }
+        }
+        if frontage.generatedBrushOwned && (!scene.roads.brushes.contains("street-$id") || !hex(frontage.generatedBrushSnapshot, 64)) { fail invalid() }
+        if frontage.street.layout == "existing" && !frontage.street.generatedRuns.is_empty() ||
+            frontage.street.layout != "existing" && (frontage.street.points.len() < 3 || frontage.street.generatedRuns.is_empty()) {
+            fail invalid()
+        }
+        if frontage.street.preset.is_empty() {
+            if frontage.street.zone != "mixed" || frontage.street.density != 100 || frontage.street.size != 8 ||
+                frontage.street.variation != 40 || frontage.street.setback != 0 || frontage.street.seed != 1 ||
+                !frontage.street.points.is_empty() || frontage.street.details {
+                fail invalid()
+            }
+        } else {
+            if !lot_preset(frontage.street.preset) || !lot_zone(frontage.street.zone) ||
+                frontage.street.density == 0 || frontage.street.density > 100 || frontage.street.size < 8 || frontage.street.size > 32 ||
+                frontage.street.variation > 100 || frontage.street.setback > 64 || frontage.street.seed > 2147483647 ||
+                frontage.street.points.len() > 64 || frontage.street.points.len() == 1 || frontage.street.points.len() == 2 {
+                fail invalid()
+            }
+            for point in frontage.street.points {
+                if point.x >= dim.width || point.y >= dim.height { fail invalid() }
+            }
+        }
+        for slotId in frontage.slots.keys_view() {
+            let .Some(slot) = frontage.slots.get_view(slotId) else { fail invalid() }
+            if slot.group != slotId || !(slot.state == "managed" || slot.state == "pinned" || slot.state == "customized" || slot.state == "suppressed") ||
+                slot.rect.width == 0 || slot.rect.height == 0 || slot.sprite != 0 && !building_sprite(slot.sprite) || slot.turns > 3 {
+                fail invalid()
+            }
+            if slot.state == "pinned" && !scene.groups.contains(slot.group) { fail invalid() }
+        }
+    }
+}

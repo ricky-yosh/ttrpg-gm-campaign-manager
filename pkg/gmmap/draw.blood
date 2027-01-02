@@ -24,6 +24,7 @@ priv fn hint(s: State, c: client.State) -> str {
         if !reason.is_empty() { return reason }
     }
     if !s.status.is_empty() { return s.status.clone() }
+    if s.selecting { return "Select scenery · Hover to highlight · Escape returns to Author" }
     if !s.pending.method.is_empty() { return "Waiting for the saved artwork." }
     if !s.sheet.error.is_empty() { return "Artwork unavailable. Open Layers to retry." }
     if loading_layers(s) { return "Loading artwork…" }
@@ -34,7 +35,10 @@ priv fn hint(s: State, c: client.State) -> str {
     if !s.art.error.is_empty() { return "Image unavailable. ${s.art.error}" }
     if !s.art.digest.is_empty() && s.art.texture.is_none() { return "Loading map image…" }
     if s.gesture.keyboard { return "Arrow keys adjust the preview · Enter commits · Escape cancels" }
-    if s.author.is_some() { return "Private proposal · Review in Plans" }
+    if has_author_preview(s) {
+        if s.tool == .Author { return "Private preview" }
+        return "Private proposal · Review in Plans"
+    }
     if s.gesture.active && !s.gesture.presenting && s.tool is .Move | .Reveal | .Conceal {
         return "Private preview · Release to apply · Escape cancels"
     }
@@ -87,6 +91,13 @@ priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, s
         gmstyle.action(mut v, t, "orientation", axis, gmstyle.Control {
             w: width, name: "Use $axis tools",
         }, send(.Orientation))
+    }
+    if s.vertical != overflow {
+        gmstyle.action(mut v, t, "mode", if s.buildMode { "Play" } else { "Build" }, gmstyle.Control {
+            w: width,
+            disabled: s.board.id.is_empty() || s.access != .Ready || c.isolated || !s.layers.form.method.is_empty() || (!ready && s.tool != .Pan),
+            name: if s.buildMode { "Switch to Play mode" } else { "Switch to Build mode" },
+        }, send(.Mode(!s.buildMode)))
     }
     for i in 0..choices.len() {
         if (i >= count) != overflow { continue }
@@ -358,7 +369,7 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     let compact = !s.vertical && !over_map(s) && s.layers.pane == .Closed &&
         s.imported.is_none() && !s.board.id.is_empty()
     let short = compact && options_height(s) < s.theme.control * 2.0
-    let review = short && !pending && !error && s.author.is_some() && s.tool == .Move &&
+    let review = short && !pending && !error && has_author_preview(s) && s.tool == .Move &&
         s.marker.is_empty() && !s.gesture.active && !s.gesture.keyboard
     if review {
         gmstyle.text(mut v, s.theme, "hint", hint(s, c), .Status)
@@ -393,7 +404,7 @@ priv fn details<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
     }
     if quiet_stack(s) { return }
     if s.layers.pane == .Brush && !editing && !s.gesture.active && !s.gesture.keyboard &&
-        !s.more && s.imported.is_none() && s.author.is_none() && brush_block(s).is_empty() { return }
+        !s.more && s.imported.is_none() && !has_author_preview(s) && brush_block(s).is_empty() { return }
     if !review && !pending && !error && !s.board.id.is_empty() && !folded && !(idle && popup(s) && over_map(s)) {
         gmstyle.text(mut v, s.theme, "hint", hint(s, c), role)
     }
@@ -452,7 +463,8 @@ priv fn canvas<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View
             if e.kind is .Move | .Leave && hover_target(s, c, e) != s.hoveredMarker { return .Send(send(.Input(move e))) }
             if e.kind is .Blur | .Cancel && !s.hoveredMarker.is_empty() { return .Send(send(.Input(move e))) }
         }
-        let hover = (s.tool is .Paint | .Erase) && (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel))
+        let hover = s.selecting || ((s.tool is .Paint | .Erase) &&
+            (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel)))
         let tracking = s.gesture.active || s.measure.active || s.spaceHeld
         if s.access == .Ready && (accepts(e, tracking) || hover) { .Send(send(.Input(move e))) } else { .Pass }
     }

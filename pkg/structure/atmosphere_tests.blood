@@ -1,0 +1,14 @@
+namespace structure;
+
+test "scene atmosphere defaults to day and exposes only valid persisted values" {
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: r#"{"width":8,"height":8}"# })
+    assert atmosphere(rows, "map:m")? == "day"
+    for value in ["day", "dusk", "night", "rain", "snow"] {
+        rows.insert("scene:m", contract.Row {
+            id: "scene:m", version: "2", body: std.json.encode(Scene { map: "map:m", atmosphere: value.clone() }),
+        })
+        assert atmosphere(rows, "map:m")? == value
+    }
+    assert !valid_atmosphere("fog")
+}

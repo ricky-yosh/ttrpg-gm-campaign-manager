@@ -8,6 +8,7 @@ pub enum Msg {
     Art(ArtMsg)
     Map(bool)
     Choose(Tool)
+    Mode(bool)
     Marker(bool)
     EditMap
     EditMarker
@@ -18,6 +19,11 @@ pub enum Msg {
     Snap
     OpenSelected
     Shape(MeasureKind)
+    Ruler
+    ShareToken(bool)
+    TemplateRemove(str)
+    TemplateDuplicate
+    TemplateUndo
     Orientation
     More
     Adjust(ui.KeyIn)
@@ -48,6 +54,7 @@ priv struct Board {
     version: str = "",
     revision: u64 = 0,
     map: maps.MapRecord = maps.MapRecord { name: "", width: 1, height: 1 },
+    atmosphere: str = "day",
     markers: Vec<Marker> = [],
     fog: str = "",
     fogVersion: str = "",
@@ -70,14 +77,41 @@ pub struct State {
     grid: bool = true,
     spaceHeld: bool = false,
     measure: MeasureState = MeasureState {},
+    measurePersistent: bool = false,
+    templates: Vec<CombatTemplate> = [],
+    playerTokens: Vec<str> = [],
+    templateSerial: u64 = 0,
+    selectedTemplate: u64 = 0,
+    templateUndo: Vec<Vec<CombatTemplate>> = [],
+    templateDragStart: Option<maps.Sample> = .None,
+    templateDragOriginal: Option<CombatTemplate> = .None,
+    templateDragHandle: TemplateHandle = .Move,
+    templateUndoSaved: bool = false,
     tool: Tool = .Move,
+    buildMode: bool = false,
     radius: u64 = 0,
     markerActions: bool = false,
     marker: str = "",
     hoveredMarker: str = "",
+    selecting: bool = false,
+    hoverPoint: Option<maps.Point> = .None,
+    hoveredScenery: Option<structure.Part> = .None,
     missedMarker: bool = false,
     gesture: Gesture = Gesture {},
     author: Option<Vec<structure.Part>> = .None,
+    transientAuthor: Option<Vec<structure.Part>> = .None,
+    snapMarkers: Vec<maps.Point> = [],
+    transientSerial: u64 = 0,
+    handles: Vec<maps.Point> = [],
+    closedBoundary: bool = false,
+    selectedScenery: Vec<structure.Part> = [],
+    proposedDistrict: Vec<structure.Part> = [],
+    districtRoad: Vec<structure.Part> = [],
+    atmospherePreview: Option<str> = .None,
+    atmosphereFrom: str = "day",
+    atmosphereTo: str = "day",
+    atmosphereStarted: u64 = 0,
+    atmosphereActive: bool = false,
     path: Vec<maps.Point> = [],
     art: Art = Art {},
     sheet: Sheet = Sheet {},
@@ -100,6 +134,82 @@ pub struct State {
 pub fn open() -> State { State {} }
 pub fn open_for(editor: u64) -> State { State { editor } }
 pub fn selected(s: State) -> str { s.board.id.clone() }
+
+pub fn templates(s: State) -> Vec<TemplateInfo> {
+    let result: Vec<TemplateInfo> = []
+    for template in s.templates {
+        result.push(TemplateInfo { id: template_key(template.id), kind: template.kind, start: template.start, end: template.end, shared: template.shared })
+    }
+    result
+}
+
+priv fn save_template_undo(mut s: State) {
+    s.templateUndo.push(s.templates.clone())
+    if s.templateUndo.len() > 32 { let _ = s.templateUndo.remove(0) catch { std.NotFound { .. } => [] } }
+}
+
+priv fn remove_template(mut s: State, id: str) {
+    for i in 0..s.templates.len() {
+        if template_key(s.templates[i].id) == id {
+            save_template_undo(mut s)
+            let _ = s.templates.remove(i) catch { std.NotFound { .. } => return }
+            if template_key(s.selectedTemplate) == id { s.selectedTemplate = 0 }
+            return
+        }
+    }
+}
+
+pub fn set_shared(mut s: State, ids: Vec<str>) {
+    for i in 0..s.templates.len() {
+        let included = false
+        let id = template_key(s.templates[i].id)
+        for j in 0..ids.len() { if ids[j] == id { included = true } }
+        s.templates[i].shared = included
+    }
+}
+
+pub fn set_player_tokens(mut s: State, move tokens: Vec<str>) {
+    s.playerTokens = move tokens
+}
+
+pub fn player_token_visible(s: State, id: str) -> bool {
+    for visible in s.playerTokens { if visible == id { return true } }
+    false
+}
+
+priv fn undo_template(mut s: State) {
+    let previous = s.templateUndo.pop() catch { std.NotFound { .. } => return }
+    for i in 0..previous.len() {
+        previous[i].shared = false
+        for current in s.templates { if current.id == previous[i].id { previous[i].shared = current.shared } }
+    }
+    s.templates = move previous
+    if s.selectedTemplate != 0 {
+        let exists = false
+        for template in s.templates { if template.id == s.selectedTemplate { exists = true } }
+        if !exists { s.selectedTemplate = 0 }
+    }
+}
+
+pub fn set_selection_mode(mut s: State, active: bool) {
+    if s.selecting == active { return }
+    if active {
+        cancel(mut s)
+        s.tool = .Author
+        s.buildMode = true
+    } else {
+        s.hoverPoint = .None
+        s.hoveredScenery = .None
+    }
+    s.selecting = active
+}
+
+pub fn selection_mode(s: State) -> bool { s.selecting }
+pub fn hover_point(s: State) -> Option<maps.Point> { s.hoverPoint }
+
+pub fn set_selection_hover(mut s: State, part: Option<structure.Part>) {
+    s.hoveredScenery = if s.selecting { part.clone() } else { .None }
+}
 
 @derive(std.Eq)
 pub struct Bookmark {
@@ -137,7 +247,9 @@ priv fn release_capture(mut s: State) {
     s.missedMarker = false
     s.spaceHeld = false
     s.gesture = Gesture {}
+    clear_transient_overlay(mut s)
     s.measure = MeasureState { kind: s.measure.kind }
+    rollback_template_drag(mut s)
     s.layers.drag = Organizing {}
     s.layers.hover = .None
     s.layers.choosingTexture = false
@@ -147,14 +259,120 @@ priv fn release_capture(mut s: State) {
 pub fn cancel(mut s: State) {
     s.layers.form = Form {}
     release_capture(mut s)
+    s.selecting = false
+    s.hoverPoint = .None
+    s.hoveredScenery = .None
 }
 pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
     if s.author != parts {
         cancel(mut s)
-        retire_regions(mut s.sheet)
+        s.sheet.rebuild = true
         s.author = parts.clone()
     }
+}
+
+pub fn author_path(s: State) -> Option<Vec<maps.Point>> {
+    if !s.gesture.active || s.tool != .Author || s.gesture.points.is_empty() { return .None }
+    let points = if s.gesture.points.len() > 31 { maps.sample_path(s.gesture.points, 31) }
+        else { s.gesture.points.clone() }
+    let cursor = maps.Point { x: s.gesture.cursor.x.to_u64(), y: s.gesture.cursor.y.to_u64() }
+    if points[points.len() - 1] == cursor { return .Some(points) }
+    points.push(cursor)
+    .Some(move points)
+}
+
+priv fn clear_transient_overlay(mut s: State) {
+    if s.transientAuthor.is_none() { return }
+    s.transientAuthor = .None
+    s.transientSerial += 1
+    s.sheet.rebuild = true
+}
+
+pub fn transient_overlay(mut s: State, move parts: Option<Vec<structure.Part>>) {
+    if s.transientAuthor == parts { return }
+    s.transientAuthor = move parts
+    s.transientSerial += 1
+    s.sheet.rebuild = true
+}
+
+pub fn transient_serial(s: State) -> u64 { s.transientSerial }
+
+pub fn boundary_selection(mut s: State, move points: Vec<maps.Point>, closed: bool) {
+    s.handles = move points
+    s.closedBoundary = closed
+}
+
+pub fn snap_selection(mut s: State, move points: Vec<maps.Point>) {
+    s.snapMarkers = move points
+}
+
+pub fn scenery_selection(mut s: State, pieces: Vec<structure.Part>) {
+    let bounded: Vec<structure.Part> = []
+    for part in pieces {
+        if bounded.len() == 64 { break }
+        bounded.push(part.clone())
+    }
+    s.selectedScenery = move bounded
+}
+
+pub fn district_proposal(mut s: State, pieces: Vec<structure.Part>) {
+    let bounded: Vec<structure.Part> = []
+    for part in pieces {
+        if bounded.len() == 320 { break }
+        bounded.push(part.clone())
+    }
+    s.proposedDistrict = move bounded
+}
+
+pub fn district_road(mut s: State, pieces: Vec<structure.Part>) {
+    let bounded: Vec<structure.Part> = []
+    for part in pieces {
+        if bounded.len() == 512 { break }
+        bounded.push(part.clone())
+    }
+    s.districtRoad = move bounded
+}
+
+priv fn has_author_preview(s: State) -> bool {
+    s.transientAuthor.is_some() || s.author.is_some()
+}
+
+priv fn author_preview(s: State) -> Option<Vec<structure.Part>> {
+    if s.transientAuthor is .Some(parts) { return .Some(parts.clone()) }
+    s.author.clone()
+}
+
+pub fn overlay_atmosphere(mut s: State, atmosphere: Option<str>) {
+    if s.atmospherePreview == atmosphere { return }
+    s.atmospherePreview = atmosphere.clone()
+    retire_regions(mut s.sheet)
+}
+
+pub const ATMOSPHERE_TRANSITION_MS: u64 = 420
+
+pub fn atmosphere_transition_active(s: State, nowMs: u64) -> bool {
+    s.atmosphereActive && nowMs >= s.atmosphereStarted && nowMs - s.atmosphereStarted < ATMOSPHERE_TRANSITION_MS
+}
+
+pub fn atmosphere_transition_opacity(s: State, nowMs: u64, animated: bool) -> f32 {
+    if !s.atmosphereActive { return 1.0 }
+    if !animated || nowMs < s.atmosphereStarted { return 1.0 }
+    std.f32.clamp((nowMs - s.atmosphereStarted).to_f32() / ATMOSPHERE_TRANSITION_MS.to_f32(), 0.0, 1.0)
+}
+
+pub fn advance_atmosphere(mut s: State, nowMs: u64, reduced: bool) -> bool {
+    if !s.atmosphereActive { return false }
+    if reduced || nowMs < s.atmosphereStarted || nowMs - s.atmosphereStarted >= ATMOSPHERE_TRANSITION_MS {
+        s.atmosphereActive = false
+        s.atmosphereStarted = 0
+        for texture in s.sheet.transitionTextures.values_view() {
+            if !texture.is_none() { s.sheet.retired.push(texture) }
+        }
+        s.sheet.transitionTextures = Map.new()
+        return true
+    }
+    false
 }
 
 priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
@@ -184,6 +402,7 @@ priv fn project(c: client.State, id: str) -> Board fails { contract.Problem } {
     if !id.starts_with("map:") || base.body == "null" { fail invalid() }
     let b = Board {
         id: id.clone(), version: base.version.clone(), revision: c.cache.cursor, map: decode<maps.MapRecord>(base.body)?,
+        atmosphere: structure.atmosphere(c.cache.rows, id)?,
         parts: structure.gm_parts(c.cache.rows, id)?, art: layer_board(c.cache.rows, id)?,
     }
     for row in c.cache.rows.values_view() {
@@ -218,6 +437,12 @@ priv fn find(b: Board, id: str) -> Option<u64> {
 }
 
 priv fn install(mut s: State, move next: Board) {
+    if s.board.id != next.id {
+        s.templates.clear()
+        s.templateUndo.clear()
+        s.selectedTemplate = 0
+        s.measure = MeasureState { kind: s.measure.kind }
+    }
     if s.board.revision != next.revision {
         s.hoveredMarker = ""
         s.missedMarker = false
@@ -229,6 +454,8 @@ priv fn install(mut s: State, move next: Board) {
         s.playerOpacity = 100
         s.fogColor = gmstyle.FOG_CHARCOAL
         s.author = .None
+        s.proposedDistrict.clear()
+        s.districtRoad.clear()
         s.path = []
         s.markerActions = false
         s.marker = ""
@@ -296,6 +523,15 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
             s.status = "This map could not be read."
             return
         }
+    }
+    if s.board.id != next.id {
+        s.atmosphereActive = false
+        s.atmosphereStarted = 0
+    } else if s.board.atmosphere != next.atmosphere {
+        s.atmosphereFrom = s.board.atmosphere.clone()
+        s.atmosphereTo = next.atmosphere.clone()
+        s.atmosphereStarted = ctx.nowMs
+        s.atmosphereActive = !c.reduced && !s.sheet.regions.is_empty() && s.atmosphereFrom != s.atmosphereTo
     }
     if !current(s, c, ctx) { cancel(mut s) }
     if !client.ready(c) { leave_brush(mut s) }

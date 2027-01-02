@@ -1,0 +1,77 @@
+namespace structure;
+
+priv fn validate_landscape(forms: Map<str, Landform>, dim: Dimensions) fails { contract.Problem } {
+    if forms.len() > 64 { fail excess() }
+    let vertices: u64 = 0
+    for id in forms.keys_view() {
+        let .Some(form) = forms.get_view(id) else { fail invalid() }
+        if !slug(id) || form.id != id { fail invalid() }
+        vertices += form.points.len()
+        if vertices > 1024 { fail excess() }
+        validate_landform(form, dim)?
+    }
+}
+
+pub fn landscape_texture(material: str) -> u64 fails { contract.Problem } {
+    match material {
+        "scree" => 106
+        "granite" => 107
+        "snow" => 108
+        "alpine" => 109
+        "cliff" => 110
+        "ash" => 111
+        "moss" => 112
+        "slate" => 113
+        "ice" => 114
+        "grass" => 65
+        "earth" => 66
+        "sand" => 67
+        "stone" => 68
+        "marsh" => 69
+        "shallow" => 70
+        "deep" => 71
+        "bank" => 72
+        "woodland" => 73
+        _ => fail invalid()
+    }
+}
+
+pub fn landscape_materials() -> Vec<str> {
+    ["grass", "earth", "sand", "stone", "marsh", "shallow", "deep", "bank", "woodland",
+        "scree", "granite", "snow", "alpine", "cliff", "ash", "moss", "slate", "ice"]
+}
+
+priv fn draw_landscape(mut parts: Vec<Part>, forms: Map<str, Landform>, dim: Dimensions) fails { contract.Problem } {
+    validate_landscape(forms, dim)?
+    let ids = forms.keys_view().to_vec()
+    ids.sort()
+    for layer in 0..4 {
+        for id in ids {
+            let .Some(form) = forms.get_view(id) else { fail invalid() }
+            let water = is_water(form)
+            let order = if water { 3 } else if form.relief == "pass" { 2 } else if !form.relief.is_empty() { 1 } else { 0 }
+            if layer != order { continue }
+            let left = dim.width
+            let top = dim.height
+            let right: u64 = 0
+            let bottom: u64 = 0
+            for p in form.points {
+                left = std.num.min(left, p.x)
+                top = std.num.min(top, p.y)
+                right = std.num.max(right, p.x)
+                bottom = std.num.max(bottom, p.y)
+            }
+            let pad = (form.width + 1) / 2 + 4
+            left -= std.num.min(left, pad)
+            top -= std.num.min(top, pad)
+            right = std.num.min(dim.width, right + pad + 1)
+            bottom = std.num.min(dim.height, bottom + pad + 1)
+            parts.push(Part {
+                x: left, y: top, width: right - left, height: bottom - top,
+                color: if water { "397d92" } else { "889459" }, kind: "landform",
+                relief: form.relief.clone(), elevation: form.elevation, roughness: form.roughness,
+                sprite: landscape_texture(form.material)?, points: form.points.clone(), channel: form.width,
+            })
+        }
+    }
+}

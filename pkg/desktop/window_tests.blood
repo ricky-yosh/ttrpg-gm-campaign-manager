@@ -7,6 +7,7 @@ test "GM view ports never grant presentation or puzzle actions to other panels" 
         assert !privileged(port, "debug.call")
         assert privileged(port, "puzzle.start") == (port == .Puzzle)
         assert privileged(port, "puzzle.reset") == (port == .Puzzle)
+        assert privileged(port, "map.draw") == (port == .Author)
         assert privileged(port, "map.apply") == (port == .Author)
         assert privileged(port, "history.clearActivity") == (port == .Activity)
     }
@@ -385,5 +386,22 @@ test "Activity takes keyboard focus beside Notes with and without a stacked Plan
             scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
             assert s.c.panel.pinned && s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
         }
+    }
+}
+
+test "map windows upload illustration thumbnails and retire them before moving hosts" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let s = initial("/", "test")
+        r.set_idle_wait_ms(0)
+        r.wake_now()
+        assert r.next(mut s, shell, draw, on)
+        let _ = gmauthor.update(mut s.author, mut s.c, s.ctx, .Tool("Illustration"))?
+        let active = s.active
+        let _ = r.with_window(1) { mut w => editor_resource(mut s, active, mut w, .Upload) }
+        assert s.author.thumbnails.len() == 241
+        let _ = r.with_window(1) { mut w => editor_resource(mut s, active, mut w, .Move) }
+        assert s.author.thumbnails.is_empty()
     }
 }

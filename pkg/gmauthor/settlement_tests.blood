@@ -1,0 +1,80 @@
+namespace gmauthor;
+
+test "a district follows a staged road through preview regeneration review and private apply" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let before = structure.public_parts(c.cache.rows, "map:m")?.parts
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("Draw road"))?
+    fill(mut s.draft, "Run", "market-road")
+    fill(mut s.draft, "Brush", "stone")
+    stroke(mut s, c, road_context(), [maps.Point { x: 70, y: 55 }, maps.Point { x: 145, y: 55 }])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .Tool("District"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Preset", value: "market" })?
+    let id = text(s.draft, "District")
+    assert text(s.draft, "Run") == "market-road"
+    stroke(mut s, c, road_context(), [maps.Point { x: 62, y: 24 }, maps.Point { x: 158, y: 87 }])?
+    assert district_summary(s, c).contains("buildings")
+    assert sketch(s, c)?.any { part => part.kind == "roof" && part.sprite >= 115 }
+    let original = structure.gm_parts(c.cache.rows, "map:m")?
+    let proposed = district_proposal(s, c)
+    assert !proposed.is_empty() && proposed.all { part => !original.any { prior => prior == part } }
+    assert !district_road(s, c).is_empty()
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let staged = working_scene(s, c)?
+    assert staged.frontages.contains(id) && !staged.groups.is_empty()
+    assert !staged.stamps.is_empty() && placed(s, c)?.len() == staged.stamps.len()
+    let _ = update(mut s, mut c, road_context(), .EditDistrict(id.clone()))?
+    assert s.draft.points.len() == 4
+    fill(mut s.draft, "Seed", "33")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    assert road_scene(c)?.frontages.is_empty()
+    let offer = village_offer(mut plans, mut s, mut c, "66666666666666666666666666666666")?
+    let comparison = road_review(mut plans, mut s, mut c, offer)?
+    let after = village_after_scene(comparison)?
+    assert after.frontages.get(id)?.street.seed == 33
+    village_apply(mut plans, mut s, mut c, offer, "market-district")?
+    assert road_scene(c)?.frontages.get(id)?.street.seed == 33
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == before
+}
+
+test "map picks and a reshaped grid district survive private review and apply" {
+    let c = road_client()?
+    let s = open()
+    let plans = structure.Plans {}
+    let before = structure.public_parts(c.cache.rows, "map:m")?.parts
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("District"))?
+    let _ = update(mut s, mut c, road_context(), .ToggleDistrictRoad("lane"))?
+    let _ = update(mut s, mut c, road_context(), .ToggleDistrictRoadPicking)?
+    stroke(mut s, c, road_context(), [maps.Point { x: 26, y: 28 }])?
+    assert district_runs(s.draft) == ["lane", "approach"]
+    assert s.draft.points.is_empty()
+    let _ = update(mut s, mut c, road_context(), .ToggleDistrictRoadPicking)?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Layout", value: "grid" })?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Street density", value: "40" })?
+    stroke(mut s, c, road_context(), [maps.Point { x: 48, y: 4 }, maps.Point { x: 152, y: 84 }])?
+    stroke(mut s, c, road_context(), [maps.Point { x: 48, y: 4 }, maps.Point { x: 49, y: 6 }])?
+    assert s.draft.points.len() == 4 && s.draft.points[0].x == 49
+    let id = text(s.draft, "District")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let staged = working_scene(s, c)?
+    assert staged.frontages.get(id)?.street.generatedRuns.len() == 7
+    assert !staged.groups.is_empty()
+    let _ = update(mut s, mut c, road_context(), .EditDistrict(id.clone()))?
+    assert district_runs(s.draft) == ["lane", "approach"]
+    assert text(s.draft, "Layout") == "grid"
+    let _ = update(mut s, mut c, road_context(), .RerollDistrictSeed)?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let offer = village_offer(mut plans, mut s, mut c, "71717171717171717171717171717171")?
+    let comparison = road_review(mut plans, mut s, mut c, offer)?
+    let after = village_after_scene(comparison)?
+    assert after.frontages.get(id)?.street.seed == 2
+    assert after.roads.runs.len() == staged.roads.runs.len()
+    assert road_scene(c)?.frontages.is_empty()
+    village_apply(mut plans, mut s, mut c, offer, "grid-district")?
+    assert road_scene(c)?.roads == after.roads
+    assert structure.public_parts(c.cache.rows, "map:m")?.parts == before
+}

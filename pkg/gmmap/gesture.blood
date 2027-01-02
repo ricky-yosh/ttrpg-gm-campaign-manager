@@ -14,6 +14,7 @@ priv struct Gesture {
     stroke: Option<Stroke> = .None,
     id: str = "",
     version: str = "",
+    sceneVersion: str = "",
     origin: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
     cursor: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
     grab: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
@@ -25,6 +26,12 @@ priv struct Gesture {
 
 priv fn binding(ctx: gmview.Context) -> maps.Context {
     maps.Context { campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), generation: ctx.generation }
+}
+
+priv fn drawing_version(c: client.State, map: str) -> str {
+    if !map.starts_with("map:") { return "" }
+    let .Some(row) = c.cache.rows.get_view("scene:${map[4..map.len()]}") else { return "" }
+    row.version.clone()
 }
 
 priv fn matches(c: client.State, id: str, version: str) -> bool {
@@ -42,11 +49,7 @@ priv fn trace(mut path: Vec<maps.Point>, p: maps.Sample) {
     let point = maps.Point { x: p.x.to_u64(), y: p.y.to_u64() }
     if !path.is_empty() && path[path.len() - 1] == point { return }
     if path.len() >= 32 {
-        let shorter: Vec<maps.Point> = []
-        for i in 0..path.len() {
-            if i % 2 == 0 { shorter.push(path[i]) }
-        }
-        path = move shorter
+        path = maps.sample_path(path, 31)
     }
     path.push(point)
 }
@@ -85,6 +88,7 @@ priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: map
     s.status = ""
     if map_tool(s.tool) { start_art(mut s, c, ctx, p, keyboard)?; return }
     let g = Gesture { active: true, keyboard, origin: p }
+    if s.tool == .Author { g.sceneVersion = drawing_version(c, s.board.id) }
     if s.tool == .Move {
         let chosen = if keyboard { find(s.board, s.marker) } else { hit(s.board, p, transform(s.camera, s.board.map)) }
         let .Some(index) = chosen else { s.missedMarker = true; return }
@@ -125,6 +129,10 @@ priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Samp
     if !g.active || g.presenting || !valid || s.tool == .Pan ||
         (s.tool == .Move && !g.keyboard && !g.moved) { return .None }
     if s.tool == .Author {
+        if g.sceneVersion != drawing_version(c, s.board.id) {
+            s.status = "Map changed while drawing. Draw again."
+            return .None
+        }
         trace(mut g.points, p)
         s.path = move g.points
         return .None

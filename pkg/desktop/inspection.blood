@@ -11,24 +11,110 @@ priv fn inspect_choice(t: Table, move candidate: presenter.Stage) -> Msg {
     .Show(Press { action: .Inspect(move candidate), seen: t.current.clone(), inspected: id })
 }
 
+priv fn encode_scope(scope: presenter.LiveScope) -> str {
+    if scope.token.is_empty() && scope.tokens.is_empty() && scope.templates.is_empty() && !scope.reveal { return "" }
+    std.json.encode(scope)
+}
+
+priv fn token_scope(scope: presenter.LiveScope, map: str, id: str, shown: bool) -> str {
+    let next = scope.clone()
+    next.map = map.clone()
+    next.token = ""
+    next.tokens = presenter.approved_tokens(scope)
+    let included = presenter.includes_token(scope, id)
+    if shown && !included { next.tokens.push(id.clone()) }
+    if !shown && included { next.tokens.retain { token => token != id } }
+    encode_scope(next)
+}
+
+priv fn template_scope(scope: presenter.LiveScope, map: str, item: gmmap.TemplateInfo, shown: bool) -> str {
+    let next = scope.clone()
+    next.map = map.clone()
+    next.templates.retain { template => template.id != item.id }
+    if shown {
+        next.templates.push(presenter.Template {
+            id: item.id.clone(), kind: template_kind(item.kind),
+            start: presenter.TemplatePoint { x: item.start.x, y: item.start.y },
+            end: presenter.TemplatePoint { x: item.end.x, y: item.end.y },
+        })
+    }
+    encode_scope(next)
+}
+
+priv fn template_label(kind: str, number: u64, shown: bool) -> str {
+    if shown { "Hide $kind $number from players" } else { "Show $kind $number to players" }
+}
+
+priv fn scope_template(scope: presenter.LiveScope, id: str) -> Option<presenter.Template> {
+    for template in scope.templates { if template.id == id { return .Some(template.clone()) } }
+    .None
+}
+
+priv fn same_template(a: presenter.Template, b: gmmap.TemplateInfo) -> bool {
+    a.kind == template_kind(b.kind) && a.start.x == b.start.x && a.start.y == b.start.y &&
+        a.end.x == b.end.x && a.end.y == b.end.y
+}
+
+priv fn template_status(candidate: presenter.LiveScope, approved: presenter.LiveScope, item: gmmap.TemplateInfo) -> str {
+    let proposed = scope_template(candidate, item.id)
+    let confirmed = scope_template(approved, item.id)
+    if proposed is .Some(value) && !same_template(value, item) { return "Player preview differs from this shape" }
+    if proposed.is_some() && confirmed is .Some(value) && !same_template(value, item) { return "Pending review · update player template" }
+    if (proposed.is_some()) != (confirmed.is_some()) {
+        return if proposed.is_some() { "Pending review · show to players" } else { "Pending review · hide from players" }
+    }
+    match confirmed {
+        .Some(value) => if same_template(value, item) { "Shared · confirmed for player view" } else { "Shared · player copy differs" }
+        .None => "Private · GM only"
+    }
+}
+
+priv fn template_kind(kind: gmmap.MeasureKind) -> str {
+    match kind {
+        .Line => "line"
+        .Radius => "radius"
+        .Cone => "cone"
+    }
+}
+
+priv fn token_review_status(candidate: presenter.LiveScope, approved: presenter.LiveScope, id: str, visibility: str) -> str {
+    if visibility == "Hidden by fog" { return "Concealed by fog · GM only" }
+    if visibility == "Private record" { return "Private record · GM only" }
+    if visibility == "GM only" { return "Private · GM only" }
+    let wanted = presenter.includes_token(candidate, id)
+    let current = presenter.includes_token(approved, id)
+    if wanted != current { return if wanted { "Pending review · show to players" } else { "Pending review · hide from players" } }
+    if current { return "Shared · confirmed for player view" }
+    "Private · GM only"
+}
+
 priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, art: Vec<gmmap.ArtChoice>, mut v: ui.View<Msg>) {
     let t = s.table
-    let live = reviewed_scope(choice.scope)
-    let selected = gmmap.live_token(s.board)
-    if !live.token.is_empty() || (!selected.is_empty() && gmmap.can_reveal(s.board)) {
-        let subject = if live.token.is_empty() { selected.clone() } else { live.token.clone() }
-        let pick = live.clone()
-        pick.token = if live.token.is_empty() { selected } else { "" }
-        let change = choice.clone()
-        change.scope = if pick.token.is_empty() && !pick.reveal { "" } else { std.json.encode(pick) }
-        gmstyle.action(mut v, theme, "move", "Allow $subject and distance",
-            gmstyle.Control { selected: !live.token.is_empty(), w: .Fill }, inspect_choice(t, move change))
+    let map = gmmap.selected(s.board)
+    let proposed = reviewed_scope(choice.scope)
+    let live = if proposed.map == map { proposed } else { presenter.LiveScope { map: map.clone() } }
+    let confirmed = reviewed_scope(t.current.liveScope)
+    let approved = if confirmed.map == map { confirmed } else { presenter.LiveScope { map: map.clone() } }
+    let selected = gmmap.selected_token(s.board)
+    if !selected.is_empty() {
+        let visibility = gmmap.selected_token_visibility(s.board, s.c)
+        let included = presenter.includes_token(live, selected)
+        let eligible = visibility == "Eligible for player view"
+        if eligible || included {
+            let next = token_scope(live, gmmap.selected(s.board), selected, !included)
+            let change = choice.clone()
+            change.scope = next
+            gmstyle.action(mut v, theme, "token-player-visibility", if included { "Hide from players" } else { "Show to players" },
+                gmstyle.Control { selected: included, disabled: !included && !eligible, w: .Fill }, inspect_choice(t, move change))
+        }
+        gmstyle.text(mut v, theme, "token-player-state", token_review_status(live, approved, selected, visibility),
+            if visibility == "Eligible for player view" { .Status } else { .Conflict })
     }
     if live.reveal || gmmap.can_reveal(s.board) {
         let pick = live.clone()
         pick.reveal = !live.reveal
         let change = choice.clone()
-        change.scope = if pick.token.is_empty() && !pick.reveal { "" } else { std.json.encode(pick) }
+        change.scope = encode_scope(pick)
         gmstyle.action(mut v, theme, "reveal", "Allow live reveal and conceal",
             gmstyle.Control { selected: live.reveal, w: .Fill }, inspect_choice(t, move change))
     }
@@ -45,6 +131,51 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, art
         }, inspect_choice(t, move change))
         let coverage = if limited { "Only the selected area." } else { "The entire map." }
         gmstyle.text(mut v, theme, "coverage", coverage, .Status)
+    }
+    let placed = gmmap.templates(s.board)
+    let ready = gmmap.can_reveal(s.board)
+    if !ready && (!placed.is_empty() || !selected.is_empty()) {
+        gmstyle.text(mut v, theme, "fog-required", "Use Reveal to add fog and uncover the play area before sharing.", .Status)
+    }
+    for i in 0..placed.len() {
+        let template = placed[i].clone()
+        let current = scope_template(live, template.id)
+        let included = current.is_some()
+        let update = match current {
+            .Some(value) => !same_template(value, template)
+            .None => false
+        }
+        let label = if update { "Update ${template_kind(template.kind)} ${i + 1} for players" }
+            else { template_label(template_kind(template.kind), i + 1, included) }
+        let change = choice.clone()
+        change.scope = template_scope(live, gmmap.selected(s.board), template, update || !included)
+        gmstyle.action(mut v, theme, "template-${template.id}", label,
+            gmstyle.Control { w: .Fill, disabled: !ready && (update || !included) }, inspect_choice(t, move change))
+        if update {
+            let hide = choice.clone()
+            hide.scope = template_scope(live, map, template, false)
+            gmstyle.action(mut v, theme, "hide-${template.id}", "Hide from players", gmstyle.Control { w: .Fill }, inspect_choice(t, move hide))
+        }
+        gmstyle.text(mut v, theme, "template-status-${template.id}", template_status(live, approved, template), .Status)
+    }
+    let hiddenNumber = placed.len()
+    for staged in live.templates {
+        let exists = false
+        for template in placed { if template.id == staged.id { exists = true } }
+        if exists { continue }
+        hiddenNumber += 1
+        let change = choice.clone()
+        let next = live.clone()
+        next.templates.retain { template => template.id != staged.id }
+        change.scope = encode_scope(next)
+        gmstyle.action(mut v, theme, "template-${staged.id}", template_label(staged.kind, hiddenNumber, true),
+            gmstyle.Control { w: .Fill }, inspect_choice(t, move change))
+        let item = gmmap.TemplateInfo {
+            id: staged.id.clone(), kind: if staged.kind == "radius" { .Radius } else if staged.kind == "cone" { .Cone } else { .Line },
+            start: maps.Sample { x: staged.start.x, y: staged.start.y },
+            end: maps.Sample { x: staged.end.x, y: staged.end.y }, shared: true,
+        }
+        gmstyle.text(mut v, theme, "template-status-${staged.id}", template_status(live, approved, item), .Status)
     }
     for item in art {
         let change = choice.clone()
@@ -146,7 +277,7 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
         hasOptions = !i.source.portrait.is_empty()
         if i.source.source.starts_with("map:") && s.tab == .Map && !awaiting_pixels(i) {
             art = gmmap.art_choices(s.c, i.source.source)
-            hasOptions = !art.is_empty() || !i.source.scope.is_empty() || gmmap.can_reveal(s.board)
+            hasOptions = !art.is_empty() || !i.source.scope.is_empty() || gmmap.can_reveal(s.board) || !gmmap.templates(s.board).is_empty()
         }
     }
     let short = height < 320.0 * theme.scale || width < 240.0 * theme.scale

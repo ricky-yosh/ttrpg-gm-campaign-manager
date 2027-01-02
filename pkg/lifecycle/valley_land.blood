@@ -1,0 +1,127 @@
+namespace lifecycle
+
+priv const VALLEY_MAP: str = "map:bellwater-valley"
+priv const VALLEY_WIDTH: u64 = 960
+priv const VALLEY_HEIGHT: u64 = 640
+
+priv fn valley_land() -> structure.Scene {
+    let scene = structure.Scene { map: VALLEY_MAP }
+    scene.sun = .Some(structure.Sun {
+        direction: 225,
+        altitude: 48,
+        ambient: 92,
+        warmth: 10,
+        softness: 62,
+        visible: false,
+    })
+
+    scene.landforms.insert("meadow", structure.Landform {
+        id: "meadow", material: "grass",
+        points: [
+            roads.Point { x: 0, y: 0 }, roads.Point { x: VALLEY_WIDTH, y: 0 },
+            roads.Point { x: VALLEY_WIDTH, y: VALLEY_HEIGHT }, roads.Point { x: 0, y: VALLEY_HEIGHT },
+        ],
+    })
+    scene.landforms.insert("reed-beds", structure.Landform {
+        id: "reed-beds", material: "marsh",
+        points: [
+            roads.Point { x: 668, y: 440 }, roads.Point { x: 734, y: 478 },
+            roads.Point { x: 768, y: 531 }, roads.Point { x: 742, y: 592 },
+            roads.Point { x: 794, y: 640 }, roads.Point { x: 607, y: 640 },
+            roads.Point { x: 647, y: 566 },
+        ],
+    })
+    scene.landforms.insert("north-range", structure.Landform {
+        id: "north-range",
+        material: "granite",
+        relief: "mountain",
+        elevation: 5,
+        density: 68,
+        roughness: 58,
+        seed: 731,
+        points: [
+            roads.Point { x: 0, y: 143 },
+            roads.Point { x: 0, y: 104 },
+            roads.Point { x: 104, y: 37 },
+            roads.Point { x: 190, y: 91 },
+            roads.Point { x: 298, y: 24 },
+            roads.Point { x: 395, y: 82 },
+            roads.Point { x: 512, y: 34 },
+            roads.Point { x: 604, y: 90 },
+            roads.Point { x: 690, y: 29 },
+            roads.Point { x: 780, y: 76 },
+            roads.Point { x: 872, y: 22 },
+            roads.Point { x: 959, y: 75 },
+            roads.Point { x: 959, y: 147 },
+        ],
+    })
+    scene.landforms.insert("river", structure.Landform {
+        id: "river",
+        material: "shallow",
+        width: 44,
+        points: [
+            roads.Point { x: 680, y: 0 },
+            roads.Point { x: 680, y: 130 },
+            roads.Point { x: 676, y: 250 },
+            roads.Point { x: 684, y: 390 },
+            roads.Point { x: 680, y: 520 },
+            roads.Point { x: 680, y: 639 },
+        ],
+    })
+
+    let forest = structure.Forest {
+        id: "chapel-wood",
+        seed: 8841,
+        density: 66,
+        preset: "mixed",
+        treeSize: 16,
+        variation: 35,
+        points: [
+            roads.Point { x: 750, y: 82 },
+            roads.Point { x: 812, y: 50 },
+            roads.Point { x: 887, y: 66 },
+            roads.Point { x: 940, y: 108 },
+            roads.Point { x: 955, y: 205 },
+            roads.Point { x: 920, y: 286 },
+            roads.Point { x: 830, y: 296 },
+            roads.Point { x: 760, y: 260 },
+        ],
+        clearings: [structure.Clearing {
+            forest: "chapel-wood",
+            radius: 28,
+            points: [roads.Point { x: 851, y: 163 }],
+        }],
+    }
+    scene.landforms.insert("woodland", structure.Landform {
+        id: "woodland", material: "woodland", points: forest.points.clone(),
+    })
+    scene.forests.insert("chapel-wood", forest)
+
+    scene.stamps.insert("chapel", structure.Stamp {
+        id: "chapel",
+        sprite: 259,
+        x: 833,
+        y: 145,
+        size: 36,
+        turns: 0,
+    })
+    scene.stamps.insert("river-waterfall", structure.Stamp {
+        id: "river-waterfall",
+        sprite: 98,
+        x: 668,
+        y: 137,
+        size: 24,
+        turns: 0,
+    })
+    scene.lights.insert("chapel-lantern", structure.Light {
+        id: "chapel-lantern",
+        x: 851,
+        y: 164,
+        radius: 34,
+        intensity: 42,
+        color: "f6dda3",
+        sprite: 91,
+        flicker: false,
+    })
+    scene
+}

@@ -1,0 +1,76 @@
+namespace structure;
+
+priv fn obstacle_scene() -> Scene {
+    Scene { map: "map" }
+}
+
+priv fn obstacle_street() -> Street {
+    Street { id: "generated", run: "run", spacing: 8, side: "left" }
+}
+
+test "street corridor checks concave landform geometry without its empty bounding box" {
+    let scene = obstacle_scene()
+    scene.landforms.insert("cove", Landform {
+        id: "cove", material: "grass", points: [
+            roads.Point { x: 10, y: 10 }, roads.Point { x: 40, y: 10 },
+            roads.Point { x: 40, y: 20 }, roads.Point { x: 20, y: 20 },
+            roads.Point { x: 20, y: 30 }, roads.Point { x: 40, y: 30 },
+            roads.Point { x: 40, y: 40 }, roads.Point { x: 10, y: 40 },
+        ],
+    })
+    assert street_segment_clear(scene, obstacle_street(), roads.Point { x: 24, y: 25 }, roads.Point { x: 36, y: 25 }, 2)
+    let clipped = obstacle_street()
+    clipped.points = [
+        roads.Point { x: 10, y: 10 }, roads.Point { x: 40, y: 10 },
+        roads.Point { x: 40, y: 20 }, roads.Point { x: 20, y: 20 },
+        roads.Point { x: 20, y: 30 }, roads.Point { x: 40, y: 30 },
+        roads.Point { x: 40, y: 40 }, roads.Point { x: 10, y: 40 },
+    ]
+    assert !street_segment_clear(obstacle_scene(), clipped, roads.Point { x: 24, y: 25 }, roads.Point { x: 36, y: 25 }, 2)
+}
+
+test "street corridor rejects water and steep relief across its full width" {
+    let street = obstacle_street()
+    let a = roads.Point { x: 4, y: 20 }
+    let b = roads.Point { x: 44, y: 20 }
+    let water = obstacle_scene()
+    water.landforms.insert("river", Landform {
+        id: "river", material: "shallow", points: [roads.Point { x: 24, y: 8 }, roads.Point { x: 24, y: 32 }], width: 4,
+    })
+    assert !street_segment_clear(water, street, a, b, 4)
+    let cliff = obstacle_scene()
+    cliff.landforms.insert("cliff", Landform {
+        id: "cliff", material: "stone", relief: "cliff", elevation: 8,
+        points: [roads.Point { x: 22, y: 18 }, roads.Point { x: 26, y: 18 }, roads.Point { x: 26, y: 22 }, roads.Point { x: 22, y: 22 }],
+    })
+    assert !street_segment_clear(cliff, street, a, b, 4)
+    cliff.landforms.insert("distant-pass", Landform { id: "distant-pass", material: "grass", relief: "pass", width: 3, points: [roads.Point { x: 8, y: 10 }, roads.Point { x: 8, y: 28 }] })
+    assert !street_segment_clear(cliff, street, a, b, 4)
+}
+
+test "street corridor rejects protected buildings and unrelated roads" {
+    let street = obstacle_street()
+    let a = roads.Point { x: 4, y: 20 }
+    let b = roads.Point { x: 44, y: 20 }
+    let building = obstacle_scene()
+    building.groups.insert("protected", Group {
+        id: "protected", asset: "asset:sample", sourceVersion: "1", width: 8, height: 8,
+        x: 22, y: 18, parts: [],
+    })
+    assert !street_segment_clear(building, street, a, b, 4)
+    let crossing = obstacle_scene()
+    crossing.roads.nodes.insert("north", roads.Node { site: roads.Point { x: 24, y: 8 } })
+    crossing.roads.nodes.insert("south", roads.Node { site: roads.Point { x: 24, y: 32 } })
+    crossing.roads.brushes.insert("stone", roads.Brush {})
+    crossing.roads.runs.insert("cross", roads.Run {
+        legs: [roads.Leg {
+            a: "north", b: "south", brush: "stone", pieces: [roads.Piece {
+                id: "cross-paving", kind: "paving", start: roads.Point { x: 24, y: 8 }, last: roads.Point { x: 24, y: 32 },
+                vertical: true, width: 4, color: "808080",
+            }],
+        }], access: roads.Pass {}, visible: false,
+    })
+    assert !street_segment_clear(crossing, street, a, b, 4)
+    assert street_segment_clear(crossing, street, roads.Point { x: 24, y: 8 }, roads.Point { x: 44, y: 8 }, 4)
+    assert !street_segment_clear(crossing, street, roads.Point { x: 24, y: 8 }, roads.Point { x: 24, y: 40 }, 4)
+}

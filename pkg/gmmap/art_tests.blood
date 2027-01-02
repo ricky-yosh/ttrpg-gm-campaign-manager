@@ -1,5 +1,32 @@
 namespace gmmap;
 
+test "committed and review atmospheres rebuild map raster regions without changing the scene" {
+    let f = fixture()?
+    let day = region_pixels(f.s, 0, false)?
+    f.s.board.atmosphere = "night"
+    let night = region_pixels(f.s, 0, false)?
+    assert night != day
+    overlay_atmosphere(mut f.s, .Some("rain"))
+    let rain = region_pixels(f.s, 0, false)?
+    assert rain != night && f.s.board.atmosphere == "night" && f.s.sheet.rebuild
+    overlay_atmosphere(mut f.s, .None)
+    assert region_pixels(f.s, 0, false)? == night
+}
+
+test "plain map region planning includes static tree and roof parts and bounds oversized atmospheres" {
+    let f = fixture()?
+    f.s.board.parts = [
+        structure.Part { kind: "tree", x: 1, y: 1, width: 4, height: 5, color: "227744" },
+        structure.Part { kind: "roof", x: 4, y: 1, width: 3, height: 4, color: "995522" },
+    ]
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.contains(0)
+    let pixels = region_pixels(f.s, 0, false)?
+    assert pixels != parchment(f.s.board.map, 0).rgb
+    assert rendered_atmosphere(maps.MapRecord { name: "Wide", width: 4097, height: 8 }, "snow") == "day"
+    assert rendered_atmosphere(maps.MapRecord { name: "Tall", width: 8, height: 8192 }, "rain") == "day"
+}
+
 priv fn stock(mut f: Fixture, id: str, row: str, pixels: u64, color: [u8; 3]) fails { contract.Problem } {
     let bytes = std.bytes.of_str("P6\n$row\n255\n")
     for _ in 0..pixels {
@@ -161,4 +188,37 @@ test "J2-M.7 cancelling layer reorder by capture loss never emits a delayed edit
     start.kind = .Up { button: .Left }
     assert art_action(mut f, .Drag { id: "layer:mill", event: start })? is .None
     assert f.s.pending.method.is_empty() && f.c.cache.cursor == 1
+}
+
+test "illustration rotations and replacements invalidate a region at the same location" {
+    let f = fixture()?
+    f.s.board.parts = [structure.Part {
+        kind: "illustration", sprite: 17, x: 1, y: 1, width: 4, height: 4, color: "ffffff",
+    }]
+    plan_regions(mut f.s)?
+    let initial = f.s.sheet.regions.get(0)?.signature
+    f.s.board.parts[0].turns = 1
+    plan_regions(mut f.s)?
+    let rotated = f.s.sheet.regions.get(0)?.signature
+    assert rotated != initial
+    f.s.board.parts[0].sprite = 18
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(0)?.signature != rotated
+}
+
+test "a shoreline edit changes the region signature even inside unchanged bounds" {
+    let f = fixture()?
+    f.s.board.parts = [structure.Part {
+        kind: "landform", sprite: 71, x: 0, y: 0, width: 8, height: 8, color: "397d92",
+        points: [roads.Point { x: 0, y: 0 }, roads.Point { x: 4, y: 0 }, roads.Point { x: 4, y: 4 }],
+    }]
+    plan_regions(mut f.s)?
+    let before = f.s.sheet.regions.get(0)?.signature
+    f.s.board.parts[0].points[1].y = 2
+    plan_regions(mut f.s)?
+    let shifted = f.s.sheet.regions.get(0)?.signature
+    assert shifted != before
+    f.s.board.parts[0].channel = 4
+    plan_regions(mut f.s)?
+    assert f.s.sheet.regions.get(0)?.signature != shifted
 }

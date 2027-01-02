@@ -104,6 +104,25 @@ pub fn marker_uncovered(m: maps.MapRecord, fog: maps.Fog, point: maps.Point) -> 
     point.x < m.width && point.y < m.height && open_pixel(m, fog, point.x, point.y)
 }
 
+pub fn marker_footprint_uncovered(m: maps.MapRecord, fog: maps.Fog, point: maps.Point, radius: u64) -> bool {
+    if m.width == 0 || m.height == 0 || radius > point.x || radius > point.y ||
+        point.x >= m.width || point.y >= m.height { return false }
+    let x = point.x - radius
+    let y = point.y - radius
+    let width = radius * 2 + 1
+    if width > m.width - x || width > m.height - y { return false }
+    let left = x * m.fogWidth / m.width
+    let right = ((x + width) * m.fogWidth + m.width - 1) / m.width
+    let top = y * m.fogHeight / m.height
+    let bottom = ((y + width) * m.fogHeight + m.height - 1) / m.height
+    for row in top..bottom {
+        for column in left..right {
+            if !maps.revealed(m, fog, column, row) { return false }
+        }
+    }
+    true
+}
+
 pub fn target_publishable(rows: Map<str, contract.Row>, target: str) -> bool {
     let dependencies: Map<str, str> = Map.new()
     let .Ok(allowed) = try public_target(rows, target, mut dependencies) else { return false }
@@ -185,24 +204,11 @@ priv fn overlays(
 }
 
 priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Problem } {
-    let area: u64 = 0
-    for p in parts {
-        if p.x >= image.width || p.y >= image.height || p.width == 0 || p.height == 0 ||
-            p.width > image.width - p.x || p.height > image.height - p.y || p.color.len() != 6 {
-            fail invalid()
-        }
-        area += p.width * p.height
-        if area > 33554432 { fail limit() }
-        let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
-        for y in p.y..p.y + p.height {
-            for x in p.x..p.x + p.width {
-                let i = 3 * (y * image.width + x)
-                image.rgb[i] = color[0]
-                image.rgb[i + 1] = color[1]
-                image.rgb[i + 2] = color[2]
-            }
-        }
-    }
+    let map = maps.MapRecord { name: "artwork", width: image.width, height: image.height,
+        fogWidth: image.width, fogHeight: image.height }
+    let plane = art_plane(image)?
+    draw_parts(mut plane, map, parts, mut SpriteCache {})?
+    art_rgb(plane, mut image)
 }
 
 priv fn map_candidate(
@@ -221,6 +227,7 @@ priv fn map_candidate(
     let layer = structure.public_parts(rows, id)?
     if tracing && layer.parts.is_empty() { fail denied() }
     let image = layered_base(rows, id, m, tracing || omitImage, art, layer.parts, mut layer.dependencies, read)?
+    atmosphere(mut image, structure.atmosphere(rows, id)?)
     overlays(rows, id, m, tracing, mut image, style, mut layer.dependencies)?
     finish(image, move layer.dependencies)
 }

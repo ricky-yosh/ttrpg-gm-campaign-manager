@@ -1,0 +1,79 @@
+namespace structure;
+
+priv fn interaction_water() -> Landform {
+    Landform {
+        id: "river", material: "shallow", relief: "", width: 8,
+        points: [roads.Point { x: 24, y: 8 }, roads.Point { x: 24, y: 56 }],
+    }
+}
+
+priv fn interaction_road() -> roads.Network fails { contract.Problem } {
+    let network = roads.Network {}
+    network = roads.edit(network, roads.Op {
+        kind: "node", id: "north", node: .Some(roads.Node { site: roads.Point { x: 24, y: 8 } }),
+    }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op {
+        kind: "node", id: "south", node: .Some(roads.Node { site: roads.Point { x: 24, y: 56 } }),
+    }, 64, 64, Map.new())?
+    network = roads.edit(network, roads.Op { kind: "brush", id: "stone", recipe: .Some(roads.Brush { width: 3 }) }, 64, 64, Map.new())?
+    roads.edit(network, roads.Op { kind: "draw", id: "main", brush: "stone", line: ["north", "south"] }, 64, 64, Map.new())?
+}
+
+test "relief conflicts preserve and report locked scenery in stable order" {
+    let scene = Scene { map: "map:test" }
+    scene.landforms.insert("cliff", Landform {
+        id: "cliff", material: "stone", relief: "cliff", elevation: 8,
+        points: [roads.Point { x: 16, y: 16 }, roads.Point { x: 48, y: 16 }, roads.Point { x: 48, y: 48 }, roads.Point { x: 16, y: 48 }],
+    })
+    let forest = Forest {
+        id: "wood", seed: 1, density: 40,
+        points: [roads.Point { x: 2, y: 2 }, roads.Point { x: 60, y: 2 }, roads.Point { x: 60, y: 60 }, roads.Point { x: 2, y: 60 }],
+    }
+    forest.overrides.insert("1/1", TreeOverride { slot: "1/1", locked: true, x: 20, y: 20, size: 7 })
+    scene.forests.insert("wood", forest)
+    let result = relief_conflicts(scene)
+    assert result == ["tree:wood:1/1"]
+}
+
+test "relief suggestions identify cliff road crossings and respect passes" {
+    let scene = Scene { map: "map:test", roads: interaction_road()? }
+    scene.landforms.insert("cliff", Landform {
+        id: "cliff", material: "stone", relief: "cliff", elevation: 8,
+        points: [roads.Point { x: 20, y: 20 }, roads.Point { x: 28, y: 20 }, roads.Point { x: 28, y: 44 }, roads.Point { x: 20, y: 44 }],
+    })
+    let stairs = relief_suggestions(scene, 64, 64)?
+    assert !stairs.is_empty() && stairs.all { stamp => stamp.sprite == 100 && stamp.turns == 0 }
+    scene.landforms.insert("pass", Landform {
+        id: "pass", material: "stone", relief: "pass", elevation: 3,
+        points: [roads.Point { x: 20, y: 20 }, roads.Point { x: 28, y: 20 }, roads.Point { x: 28, y: 44 }, roads.Point { x: 20, y: 44 }],
+    })
+    let pass = relief_suggestions(scene, 64, 64)?
+    assert !pass.is_empty() && pass.all { stamp => stamp.sprite == 99 }
+}
+
+test "river cliff intersections place waterfall at an off-center water contact" {
+    let scene = Scene { map: "map:test" }
+    scene.landforms.insert("river", interaction_water())
+    scene.landforms.insert("fall", Landform {
+        id: "fall", material: "stone", relief: "cliff", elevation: 8,
+        points: [roads.Point { x: 20, y: 46 }, roads.Point { x: 22, y: 46 }, roads.Point { x: 22, y: 54 }, roads.Point { x: 30, y: 54 }, roads.Point { x: 30, y: 56 }, roads.Point { x: 20, y: 56 }],
+    })
+    let result = relief_suggestions(scene, 64, 64)?
+    assert result.len() == 1 && result[0].sprite == 98 && result[0].size == 8
+    let contact = roads.Point { x: result[0].x + 4, y: result[0].y + 4 }
+    let .Some(river) = scene.landforms.get_view("river") else { fail invalid() }
+    let .Some(fall) = scene.landforms.get_view("fall") else { fail invalid() }
+    assert land_distance(river.points, river.width, contact.x, contact.y) <= 0.0
+    assert land_distance(fall.points, fall.width, contact.x, contact.y) <= 0.0
+    assert relief_suggestions(scene, 64, 64)?[0].id == result[0].id
+}
+
+test "waterfall suggestion requires actual form contact rather than overlapping bounds" {
+    let scene = Scene { map: "map:test" }
+    scene.landforms.insert("river", interaction_water())
+    scene.landforms.insert("ridge", Landform {
+        id: "ridge", material: "stone", relief: "cliff", elevation: 8,
+        points: [roads.Point { x: 29, y: 8 }, roads.Point { x: 40, y: 8 }, roads.Point { x: 40, y: 56 }, roads.Point { x: 29, y: 56 }],
+    })
+    assert relief_suggestions(scene, 64, 64)?.is_empty()
+}

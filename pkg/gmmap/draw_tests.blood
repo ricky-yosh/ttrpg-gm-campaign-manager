@@ -80,6 +80,93 @@ test "map captions paint a dark backing under each pin and token label" {
     scene.close()
 }
 
+test "procedural author previews update privately without cancelling the active bounded drag" {
+    let f = fixture()?
+    let original = structure.Part { kind: "tree", x: 1, y: 1, width: 2, height: 2, color: "227744" }
+    let proposed = structure.Part { kind: "tree", x: 3, y: 3, width: 2, height: 2, color: "227744" }
+    overlay(mut f.s, .Some([original.clone()]))
+    f.s.tool = .Author
+    f.s.gesture.active = true
+    f.s.gesture.points = [maps.Point { x: 2, y: 3 }]
+    f.s.gesture.cursor = maps.Sample { x: 4.0, y: 5.0 }
+    let path = author_path(f.s) ?? fail invalid()
+    assert path == [maps.Point { x: 2, y: 3 }, maps.Point { x: 4, y: 5 }]
+    let serial = transient_serial(f.s)
+    transient_overlay(mut f.s, .Some([proposed.clone()]))
+    assert f.s.gesture.active && f.s.gesture.points.len() == 1
+    assert author_preview(f.s) == .Some([proposed.clone()]) && transient_serial(f.s) == serial + 1
+    transient_overlay(mut f.s, .Some([proposed.clone()]))
+    assert transient_serial(f.s) == serial + 1
+    cancel(mut f.s)
+    assert !f.s.gesture.active && author_preview(f.s) == .Some([original])
+    assert transient_serial(f.s) == serial + 2
+}
+
+test "district preview highlights proposed assets and its selected road only in the GM canvas" {
+    let f = fixture()?
+    f.s.proposedDistrict = [structure.Part { kind: "roof", x: 2, y: 2, width: 3, height: 3, color: "884422" }]
+    f.s.districtRoad = [structure.Part { x: 1, y: 6, width: 6, height: 2, color: "555555", kind: "road" }]
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let roadPainted = false
+    let proposalPainted = false
+    for paint in scene.slab.v.decl.paints {
+        if paint.mark.fill.r > 0.9 && paint.mark.fill.g > 0.5 && paint.mark.fill.b < 0.5 && paint.mark.fill.a == 0.32 {
+            roadPainted = true
+        }
+        if paint.mark.fill.r > 0.9 && paint.mark.fill.g > 0.5 && paint.mark.fill.b < 0.5 && paint.mark.fill.a == 0.18 {
+            proposalPainted = true
+        }
+    }
+    assert roadPainted && proposalPainted
+    district_proposal(mut f.s, [])
+    district_road(mut f.s, [])
+    assert f.s.proposedDistrict.is_empty() && f.s.districtRoad.is_empty()
+    scene.close()
+}
+
+test "author gesture snapshots stay within the stroke point budget" {
+    let f = fixture()?
+    f.s.tool = .Author
+    f.s.gesture.active = true
+    for index in 0..32 {
+        f.s.gesture.points.push(maps.Point { x: index, y: index + 1 })
+    }
+    f.s.gesture.cursor = maps.Sample { x: 32.0, y: 33.0 }
+    let path = author_path(f.s) ?? fail invalid()
+    assert path.len() <= 32 && path[path.len() - 1] == maps.Point { x: 32, y: 33 }
+}
+
+test "author preview and released gesture use the same spatially sampled path" {
+    let f = fixture()?
+    f.s.tool = .Author
+    f.s.gesture.active = true
+    for index in 0..48 {
+        f.s.gesture.points.push(maps.Point { x: index, y: if index < 24 { 2 } else { 18 } })
+    }
+    f.s.gesture.cursor = maps.Sample { x: 47.0, y: 19.0 }
+    let preview = author_path(f.s) ?? fail invalid()
+    let released = f.s.gesture.points.clone()
+    trace(mut released, f.s.gesture.cursor)
+    assert preview == released && released.len() == 32
+    assert released[0] == maps.Point { x: 0, y: 2 }
+    assert released[released.len() - 1] == maps.Point { x: 47, y: 19 }
+    assert released.contains(maps.Point { x: 24, y: 18 })
+}
+
+test "road snap feedback renders explicit junction markers" {
+    let f = fixture()?
+    f.s.tool = .Author
+    snap_selection(mut f.s, [maps.Point { x: 2, y: 2 }, maps.Point { x: 5, y: 5 }])
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let markers = ui.key("panel").child("canvas").child("figures").child("road_snap_markers")
+    assert scene.rect_of(markers).is_some()
+}
+
 test "native UI routes a captured token drag to one move on release and cancels on blur" {
     let f = fixture()?
     let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
@@ -193,6 +280,21 @@ test "author stroke keeps endpoints and never submits a direct map write" {
     assert path.len() <= 32 && path[0] == maps.Point { x: 0, y: 0 }
     assert path[path.len() - 1] == maps.Point { x: 6, y: 6 }
     assert drawn(mut f.s).is_empty()
+}
+
+test "author stroke draws a connected private preview with clear handles" {
+    let f = fixture()?
+    choose(mut f.s, .Author)
+    begin(mut f.s, f.c, f.ctx, maps.Sample { x: 1.0, y: 1.0 }, false)?
+    preview(mut f.s.gesture, maps.Sample { x: 2.0, y: 2.0 }, .Author)?
+    preview(mut f.s.gesture, maps.Sample { x: 4.0, y: 3.0 }, .Author)?
+    let scene = ui.Scene.open<Msg>(512, f.s.width, f.s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let preview = ui.key("panel").child("canvas").child("figures").child("author_stroke_preview")
+    assert scene.rect_of(preview).is_some()
+    assert f.s.gesture.points.len() == 3 && f.calls.is_empty() && f.c.drafts.is_empty()
 }
 
 test "return positions keep pan, zoom and marker but never restore obsolete rows or a gesture" {

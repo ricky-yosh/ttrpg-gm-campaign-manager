@@ -1,0 +1,45 @@
+namespace lifecycle
+
+test "valley landscape seed establishes deterministic terrain and atmosphere" {
+    let seeded = valley_land()
+
+    assert seeded.map == VALLEY_MAP
+    assert seeded.atmosphere == "day"
+    assert seeded.sun == .Some(structure.Sun {
+        direction: 225, altitude: 48, ambient: 92, warmth: 10, softness: 62, visible: false,
+    })
+    assert seeded.landforms.get("meadow")?.material == "grass"
+    assert seeded.landforms.get("north-range")?.points.all { point => point.y < 150 }
+    assert seeded.landforms.get("river")?.width == 44
+    assert seeded.landforms.get("river")?.points.all { point => point.x >= 676 && point.x <= 684 }
+    assert seeded.forests.len() == 1
+    assert seeded.forests.get("chapel-wood")?.clearings.len() == 1
+    assert seeded.stamps.get("chapel")?.sprite == 259
+    assert seeded.stamps.get("chapel")?.x == 833 && seeded.stamps.get("chapel")?.y == 145
+    assert !seeded.stamps.get("chapel")?.visible
+    assert seeded.stamps.get("river-waterfall")?.sprite == 98
+    assert seeded.lights.values_view().all { light => !light.visible }
+    assert seeded.forests.values_view().all { forest => !forest.visible }
+
+    let initial = structure.initial_scene(seeded, 960, 640)?
+    assert initial.len() == 1 && initial[0].id == "scene:bellwater-valley"
+    let repeated = valley_land()
+    assert std.json.encode(seeded) == std.json.encode(repeated)
+}
+
+test "the market keeps its inn when the GM rerolls the valley" {
+    let scene = valley_land()
+    let inn = valley_town(mut scene)?
+    assert scene.frontages.len() == 3
+    assert scene.stamps.values_view().any { stamp => stamp.sprite == 49 }
+    let market = scene.frontages.get("valley-market")?.street
+    assert !market.generatedRuns.is_empty()
+    let before = scene.groups.get(inn)?
+    assert before.sprite == 131 && structure.frontage_state(scene, inn) == "pinned"
+    let _ = structure.initial_scene(scene, VALLEY_WIDTH, VALLEY_HEIGHT)?
+    market.generatedRuns.clear()
+    market.seed += 1
+    let _ = structure.district_regenerate(mut scene, market, VALLEY_WIDTH, VALLEY_HEIGHT)?
+    assert std.json.encode(scene.groups.get(inn)?) == std.json.encode(before)
+    let _ = structure.initial_scene(scene, VALLEY_WIDTH, VALLEY_HEIGHT)?
+}

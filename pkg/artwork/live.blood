@@ -9,13 +9,33 @@ pub struct Basis {
     pub style: FogStyle = FogStyle {},
     pub reveal: bool,
     pub token: str,
+    pub tokens: Vec<TokenPosition> = [],
+    pub templates: Vec<AttackTemplate> = [],
     pub x: u64 = 0,
     pub y: u64 = 0,
     pub radius: u64 = 0,
 }
 
+@derive(std.Json)
+pub struct TokenPosition {
+    pub id: str,
+    pub x: u64,
+    pub y: u64,
+    pub radius: u64,
+}
+
+@derive(std.Json)
+pub struct AttackTemplate {
+    pub id: str,
+    pub kind: str,
+    pub start: maps.Sample,
+    pub end: maps.Sample,
+}
+
 pub struct LiveSelection {
     pub token: str = "",
+    pub tokens: Vec<str> = [],
+    pub templates: Vec<AttackTemplate> = [],
     pub reveal: bool = false,
     pub bounds: Vec<Vec<u64>> = [],
     pub art: Vec<str> = [],
@@ -47,9 +67,10 @@ pub fn live_map(
     rows: Map<str, contract.Row>, id: str, selection: LiveSelection,
     read: str -> Result<Vec<u8>, contract.Problem>,
 ) -> LiveMap fails { contract.Problem } {
-    let token = selection.token
+    let tokens = selection.tokens.clone()
+    let token = selection.token.clone()
     let reveal = selection.reveal
-    if !id.starts_with("map:") || (!reveal && token.is_empty()) { fail denied() }
+    if !id.starts_with("map:") || (!reveal && tokens.is_empty() && token.is_empty() && selection.templates.is_empty()) || tokens.len() > 64 || selection.templates.len() > 64 { fail denied() }
     let .Some(map) = rows.get_view(id) else { fail denied() }
     maps.validate(rows)?
     let m = parse<maps.MapRecord>(map.body)?
@@ -67,19 +88,43 @@ pub fn live_map(
         fogId, fog, bounds: maps.bounds(m, id, selection.bounds)?, style: selection.style,
         reveal, token: token.clone(),
     }
-    if !token.is_empty() {
-        if !token.starts_with("token:") { fail denied() }
-        guard(rows, token, mut layer.dependencies, false)?
-        let .Some(row) = rows.get_view(token) else { fail denied() }
+    let templateIds: Set<str> = Set.new()
+    for template in selection.templates {
+        if template.id.is_empty() || template.id.len() > 128 || templateIds.contains(template.id) ||
+            !(template.kind == "line" || template.kind == "radius" || template.kind == "cone") ||
+            !within_map(m, template.start) || !within_map(m, template.end) {
+            fail invalid()
+        }
+        let _ = templateIds.insert(template.id.clone())
+        b.templates.push(template.clone())
+    }
+    let approved: Vec<str> = []
+    if !token.is_empty() { approved.push(token) }
+    for approvedToken in tokens {
+        if !approvedToken.starts_with("token:") || approved.contains(approvedToken) { fail denied() }
+        approved.push(approvedToken.clone())
+    }
+    if !approved.is_empty() { b.token = approved[0].clone() }
+    for approvedToken in approved {
+        guard(rows, approvedToken, mut layer.dependencies, false)?
+        let .Some(row) = rows.get_view(approvedToken) else { fail denied() }
         let t = parse<maps.Token>(row.body)?
         if t.map != id || t.hidden || !public_target(rows, t.target, mut layer.dependencies)? { fail denied() }
-        b.x = t.x
-        b.y = t.y
-        b.radius = std.num.min(m.width, m.height) / 80
-        footprint(b, maps.Point { x: t.x, y: t.y })?
+        let radius = std.num.min(m.width, m.height) / 80
+        if t.x < radius || t.y < radius || !allowed(b, t.x - radius, t.y - radius, radius * 2 + 1, radius * 2 + 1) {
+            fail denied()
+        }
+        let position = TokenPosition { id: approvedToken.clone(), x: t.x, y: t.y, radius }
+        b.tokens.push(position)
+        if approvedToken == b.token {
+            b.x = t.x
+            b.y = t.y
+            b.radius = radius
+        }
     }
     let image = layered_base(rows, id, m, selection.omitImage, selection.art, layer.parts,
         mut layer.dependencies, read)?
+    atmosphere(mut image, structure.atmosphere(rows, id)?)
     for y in 0..m.height {
         for x in 0..m.width {
             if !b.bounds.cells.is_empty() && !open_pixel(m, b.bounds, x, y) {
@@ -96,6 +141,11 @@ pub fn live_map(
 priv const COVER: u64 = 0x24282c
 priv const INK: u64 = 0x00665e
 priv const LIGHT: u64 = 0xffffff
+priv const TEMPLATE_INK: u64 = 0xf2b84b
+
+priv fn within_map(m: maps.MapRecord, p: maps.Sample) -> bool {
+    p.x >= 0.0 && p.y >= 0.0 && p.x < m.width.to_f64() && p.y < m.height.to_f64()
+}
 
 priv fn color(mut rgb: Vec<u8>, width: u64, x: u64, y: u64, value: u64) {
     let i = (y * width + x) * 3
@@ -228,30 +278,94 @@ priv fn cover(b: Basis, mut rgb: Vec<u8>) fails { contract.Problem } {
 }
 
 priv fn finish_frame(b: Basis, move rgb: Vec<u8>, origin: Option<maps.Point>) -> str fails { contract.Problem } {
-    let m = b.geometry
+    for template in b.templates { draw_template(b, mut rgb, template)? }
+    for token in b.tokens {
+        if token.id == b.token { continue }
+        draw_token(b, mut rgb, token.x, token.y, token.radius)
+    }
     if !b.token.is_empty() {
-        footprint(b, maps.Point { x: b.x, y: b.y })?
         if origin is .Some(p) { ruler(b, p, mut rgb)? }
-        let r = b.radius
-        for y in b.y - r..=b.y + r {
-            for x in b.x - r..=b.x + r {
-                let dx = gap(b.x, x)
-                let dy = gap(b.y, y)
-                let squared = dx * dx + dy * dy
-                if squared <= r * r {
-                    color(mut rgb, m.width, x, y, if squared * 4 > r * r * 3 { LIGHT } else { INK })
-                }
+        draw_token(b, mut rgb, b.x, b.y, b.radius)
+    }
+    std.text.to_hex(rgb)
+}
+
+priv fn template_pixel(b: Basis, mut rgb: Vec<u8>, x: i64, y: i64) {
+    let m = b.geometry
+    if x < 0 || y < 0 || x >= m.width.to_i64() || y >= m.height.to_i64() { return }
+    let px = x.to_u64()
+    let py = y.to_u64()
+    if allowed(b, px, py, 1, 1) { color(mut rgb, m.width, px, py, TEMPLATE_INK) }
+}
+
+priv fn template_line(b: Basis, mut rgb: Vec<u8>, from: maps.Sample, to: maps.Sample) {
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    let steps = std.num.max(1, std.f64.max(std.f64.abs(dx), std.f64.abs(dy)).to_u64())
+    for i in 0..=steps {
+        let ratio = i.to_f64() / steps.to_f64()
+        let x = (from.x + dx * ratio).to_i64()
+        let y = (from.y + dy * ratio).to_i64()
+        template_pixel(b, mut rgb, x, y)
+        template_pixel(b, mut rgb, x + 1, y)
+        template_pixel(b, mut rgb, x, y + 1)
+    }
+}
+
+priv fn template_arc(b: Basis, mut rgb: Vec<u8>, center: maps.Sample, radius: f64, start: f64, finish: f64) {
+    let steps = std.num.min(4096, std.num.max(24, (std.f64.abs(finish - start) * radius).to_u64()))
+    let previous = maps.Sample {
+        x: center.x + radius * std.f64.cos(start), y: center.y + radius * std.f64.sin(start),
+    }
+    for i in 1..=steps {
+        let angle = start + (finish - start) * i.to_f64() / steps.to_f64()
+        let next = maps.Sample { x: center.x + radius * std.f64.cos(angle), y: center.y + radius * std.f64.sin(angle) }
+        template_line(b, mut rgb, previous, next)
+        previous = next
+    }
+}
+
+priv fn draw_template(b: Basis, mut rgb: Vec<u8>, template: AttackTemplate) fails { contract.Problem } {
+    let dx = template.end.x - template.start.x
+    let dy = template.end.y - template.start.y
+    let radius = std.f64.sqrt(dx * dx + dy * dy)
+    if radius <= 0.0 { return }
+    match template.kind {
+        "line" => template_line(b, mut rgb, template.start, template.end)
+        "radius" => {
+            template_line(b, mut rgb, template.start, template.end)
+            template_arc(b, mut rgb, template.start, radius, 0.0, 2.0 * std.f64.PI)
+        }
+        "cone" => {
+            let angle = std.f64.atan2(dy, dx)
+            let half = std.f64.PI / 6.0
+            let left = maps.Sample { x: template.start.x + radius * std.f64.cos(angle - half), y: template.start.y + radius * std.f64.sin(angle - half) }
+            let right = maps.Sample { x: template.start.x + radius * std.f64.cos(angle + half), y: template.start.y + radius * std.f64.sin(angle + half) }
+            template_line(b, mut rgb, template.start, left)
+            template_line(b, mut rgb, template.start, right)
+            template_arc(b, mut rgb, template.start, radius, angle - half, angle + half)
+        }
+        _ => fail invalid()
+    }
+}
+
+priv fn draw_token(b: Basis, mut rgb: Vec<u8>, x: u64, y: u64, radius: u64) {
+    if !visible_footprint(b, maps.Point { x, y }) { return }
+    for py in y - radius..=y + radius {
+        for px in x - radius..=x + radius {
+            let dx = gap(x, px)
+            let dy = gap(y, py)
+            let squared = dx * dx + dy * dy
+            if squared <= radius * radius {
+                color(mut rgb, b.geometry.width, px, py, if squared * 4 > radius * radius * 3 { LIGHT } else { INK })
             }
         }
     }
-    std.text.to_hex(rgb)
 }
 
 priv fn live_frame(b: Basis, exposed: Vec<u8>, origin: Option<maps.Point>) -> str fails { contract.Problem } {
     let rgb = exposed.clone()
     cover(b, mut rgb)?
-    if b.reveal && origin.is_none() && !b.token.is_empty() &&
-        !visible_footprint(b, maps.Point { x: b.x, y: b.y }) { return std.text.to_hex(rgb) }
     finish_frame(b, move rgb, origin)?
 }
 

@@ -1,6 +1,9 @@
 namespace gmmap;
 
-priv const TOOL_SIZE: f32 = 32.0
+priv fn tool_side(s: State) -> f32 {
+    if s.vertical && s.height < 256.0 * s.theme.scale { 32.0 } else { 40.0 }
+}
+
 priv const ZOOM_SIZE: f32 = 32.0
 priv const GAP: f32 = 4.0
 priv const PAD: f32 = 4.0
@@ -11,9 +14,9 @@ priv const INSET: f32 = 16.0
 priv fn tool_rect(s: State) -> ui.Rect {
     let scale = s.theme.scale
     let inset = INSET * scale
-    let count = (on_bar(s) + 2).to_f32()
-    let span = (2.0 * PAD + count * (TOOL_SIZE + GAP) - GAP) * scale
-    let side = (2.0 * PAD + TOOL_SIZE) * scale
+    let count = (on_bar(s) + 3).to_f32()
+    let span = (2.0 * PAD + count * (tool_side(s) + GAP) - GAP) * scale
+    let side = (2.0 * PAD + tool_side(s)) * scale
     if s.vertical { return ui.Rect.new(inset, s.height - inset - span, side, span) }
     ui.Rect.new((s.width - span) / 2.0, s.height - inset - side, span, side)
 }
@@ -29,7 +32,7 @@ priv fn zoom_rect(s: State) -> ui.Rect {
 
 priv fn quiet_stack(s: State) -> bool {
     s.layers.pane == .Stack && (s.layers.menu is .Closed | .Quick) && s.layers.form.method.is_empty() &&
-        !s.more && s.imported.is_none() && !s.gesture.active && !s.gesture.keyboard && s.author.is_none()
+        !s.more && s.imported.is_none() && !s.gesture.active && !s.gesture.keyboard && !has_author_preview(s)
 }
 
 priv fn sheet_rect(s: State) -> ui.Rect {
@@ -61,7 +64,7 @@ priv fn sheet_rect(s: State) -> ui.Rect {
         return ui.Rect.new(right - width, pad, width, std.f32.min(height, content))
     }
     if popup(s) {
-        let anchor = tools.right() - (PAD + TOOL_SIZE * 0.5) * scale + width * 0.5
+        let anchor = tools.right() - (PAD + tool_side(s) * 0.5) * scale + width * 0.5
         right = if s.vertical { tools.right() + 16.0 * scale + width } else { std.f32.min(right, anchor) }
         let basic = on_bar(s) == 8 && zoom_pad(s) && s.tool == .Move && s.marker.is_empty() && s.ids.len() <= 1
         let short: f32 = if s.layers.layer.is_empty() { 204.0 } else { 234.0 }
@@ -73,7 +76,7 @@ priv fn sheet_rect(s: State) -> ui.Rect {
 priv fn contextual(s: State, c: client.State) -> bool {
     !s.quietCanvas && s.access == .Ready && client.ready(c) && !c.isolated && !c.shielded &&
         !s.board.id.is_empty() && !s.gesture.keyboard && !waiting_for_map(s) && s.status.is_empty() &&
-        s.author.is_none() && (s.tool is .Add | .Measure | .Reveal | .Conceal ||
+        !has_author_preview(s) && (s.tool is .Add | .Measure | .Reveal | .Conceal ||
             (s.tool == .Move && s.markerActions && !s.marker.is_empty() && !s.gesture.active))
 }
 
@@ -81,7 +84,7 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let private = s.access == .Ready && !c.isolated && !c.shielded
     if private {
         if has_inspector(s) { return ui.Rect.zero() }
-        let idle = !s.gesture.keyboard && s.author.is_none() && s.status.is_empty()
+        let idle = !s.gesture.keyboard && !has_author_preview(s) && s.status.is_empty()
         if idle && client.ready(c) && !waiting_for_map(s) && !contextual(s, c) { return ui.Rect.zero() }
     }
     let scale = s.theme.scale
@@ -90,6 +93,10 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let left = if zoom.w > 0.0 && zoom.y == pad { zoom.right() + pad } else { pad }
     let width = std.f32.min(352.0 * scale, s.width - pad - left)
     let height: f32 = if width < 224.0 * scale { 112.0 }
+        else if s.tool == .Measure && s.measurePersistent && (s.selectedTemplate != 0 || !s.templateUndo.is_empty()) { 144.0 }
+        else if contextual(s, c) && s.tool == .Move && s.marker.starts_with("token:") {
+            (2.0 * s.theme.control + 4.0 * s.theme.gap) / scale + 4.0
+        }
         else if contextual(s, c) && s.tool == .Move { 48.0 } else { 96.0 }
     let top = if s.quietCanvas { s.height - pad - height * scale } else { pad }
     ui.Rect.new(s.width - pad - width, top, width, height * scale)

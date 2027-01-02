@@ -1,0 +1,124 @@
+namespace artwork;
+
+priv fn scaled(channel: u64, factor: u64) -> u64 {
+    std.num.min(65535, (channel * factor + 50) / 100)
+}
+
+priv fn light_factor(ambient: u64, warmth: i64, channel: u64) -> u64 {
+    let warmthFactor = std.num.clamp(100.0 + warmth.to_f64() * 0.2, 70.0, 130.0)
+    let ambientFactor = std.num.clamp(ambient.to_f64(), 0.0, 150.0)
+    let tintFactor = if channel == 0 { 100.0 } else { warmthFactor }
+    std.num.clamp((ambientFactor * tintFactor / 100.0).to_u64(), 0, 195)
+}
+
+priv fn illuminate(mut plane: Plane, sun: structure.Sun) fails { contract.Problem } {
+    if sun.ambient > 150 || sun.warmth < -100 || sun.warmth > 100 || sun.altitude == 0 || sun.altitude > 90 || sun.direction > 359 || sun.softness > 100 { fail invalid() }
+    let warmth = sun.warmth
+    let ambient = sun.ambient
+    for y in 0..plane.height {
+        let start = y * plane.width * 3
+        for x in 0..plane.width {
+            let at = start + x * 3
+            plane.rgb[at] = scaled(plane.rgb[at].to_u64(), light_factor(ambient, warmth, 1)).to_u16()
+            plane.rgb[at + 1] = scaled(plane.rgb[at + 1].to_u64(), light_factor(ambient, 0, 0)).to_u16()
+            plane.rgb[at + 2] = scaled(plane.rgb[at + 2].to_u64(), light_factor(ambient, -warmth, 1)).to_u16()
+        }
+    }
+}
+
+priv fn local_light(mut plane: Plane, p: structure.Part) fails { contract.Problem } {
+    if p.intensity > 100 || p.channel == 0 || p.channel > 512 || p.points.is_empty() || p.color.len() != 6 { fail invalid() }
+    let center = p.points[0]
+    let radius = p.channel
+    let lightLeft = if center.x > radius { center.x - radius } else { 0 }
+    let lightTop = if center.y > radius { center.y - radius } else { 0 }
+    let left = std.num.max(plane.left, lightLeft)
+    let top = std.num.max(plane.top, lightTop)
+    let right = std.num.min(plane.left + plane.width, center.x + radius + 1)
+    let bottom = std.num.min(plane.top + plane.height, center.y + radius + 1)
+    if right <= left || bottom <= top { return }
+    let work = (right - left) * (bottom - top)
+    plane.visits += work
+    if plane.visits > 33554432 { fail limit() }
+    let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
+    let radiusSquared = (radius * radius).to_f64()
+    for y in top..bottom {
+        for x in left..right {
+            let dx = x.to_f64() + 0.5 - center.x.to_f64()
+            let dy = y.to_f64() + 0.5 - center.y.to_f64()
+            let distanceSquared = dx * dx + dy * dy
+            if distanceSquared >= radiusSquared { continue }
+            let falloff = (1.0 - std.f64.sqrt(distanceSquared / radiusSquared))
+            let alpha = (falloff * p.intensity.to_f64() * 257.0).to_u64()
+            let at = ((y - plane.top) * plane.width + x - plane.left)
+            blend(mut plane, at, scale(rgba(color[0], color[1], color[2], 255), alpha))
+        }
+    }
+}
+
+pub fn shadow_origin(p: structure.Part, sun: structure.Sun) -> Option<(i64, i64)> {
+    if p.kind != "tree" && p.kind != "peak" && p.kind != "building" && p.kind != "structure" &&
+        p.kind != "illustration" && p.kind != "roof" { return .None }
+    if p.width == 0 || p.height == 0 || sun.altitude == 0 || sun.altitude >= 90 { return .None }
+    let angle = sun.direction.to_f64() * 0.017453292519943295
+    let length = std.num.min(512, p.height * (90 - sun.altitude) / sun.altitude).to_f64() * 0.65
+    let dx = (-std.f64.sin(angle) * length).to_i64()
+    let dy = (std.f64.cos(angle) * length).to_i64()
+    if dx == 0 && dy == 0 { return .None }
+    .Some((p.x.to_i64() + dx, p.y.to_i64() + dy))
+}
+
+priv fn cast_shadows(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>, sun: structure.Sun) fails { contract.Problem } {
+    for p in parts {
+        let .Some((signedX, signedY)) = shadow_origin(p, sun) else { continue }
+        let signedRight = signedX + p.width.to_i64()
+        let signedBottom = signedY + p.height.to_i64()
+        if signedRight <= 0 || signedBottom <= 0 { continue }
+        let castX = std.num.max(0, signedX).to_u64()
+        let castY = std.num.max(0, signedY).to_u64()
+        if castX >= m.width || castY >= m.height { continue }
+        let castWidth = std.num.min(m.width - castX, (signedRight - castX.to_i64()).to_u64())
+        let castHeight = std.num.min(m.height - castY, (signedBottom - castY.to_i64()).to_u64())
+        let shadow = intersection(plane, castX, castY, castWidth, castHeight)?
+        let pixels = shadow.width * shadow.height
+        plane.visits += pixels
+        if plane.visits > 33554432 { fail limit() }
+        for y in shadow.y..shadow.y + shadow.height {
+            for x in shadow.x..shadow.x + shadow.width {
+                let nx = ((x.to_f64() + 0.5 - signedX.to_f64()) / p.width.to_f64() - 0.5) * 2.0
+                let ny = ((y.to_f64() + 0.5 - signedY.to_f64()) / p.height.to_f64() - 0.5) * 2.0
+                let radial = std.f64.sqrt(nx * nx + ny * ny)
+                let softness = sun.softness.to_f64() / 100.0 * 0.45
+                let coverage = if radial >= 1.0 { continue }
+                    else if softness == 0.0 { 8192 }
+                    else { (std.num.clamp((1.0 - radial) / softness, 0.0, 1.0) * 8192.0).to_u64() }
+                let at = 3 * ((y - plane.top) * plane.width + x - plane.left)
+                let rest = 65535 - coverage
+                plane.rgb[at] = scaled(plane.rgb[at].to_u64(), rest * 100 / 65535).to_u16()
+                plane.rgb[at + 1] = scaled(plane.rgb[at + 1].to_u64(), rest * 100 / 65535).to_u16()
+                plane.rgb[at + 2] = scaled(plane.rgb[at + 2].to_u64(), rest * 100 / 65535).to_u16()
+            }
+        }
+    }
+}
+
+priv fn lighting(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>) fails { contract.Problem } {
+    let sun = structure.Sun {}
+    let hasSun = false
+    for p in parts {
+        if p.kind == "sun" { sun = p.sun; hasSun = true }
+    }
+    if hasSun { illuminate(mut plane, sun)? }
+    for p in parts { if p.kind == "light" && p.intensity > 0 { local_light(mut plane, p)? } }
+}
+
+priv fn shadow_pass(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>) fails { contract.Problem } {
+    let sun = structure.Sun {}
+    let hasSun = false
+    for p in parts {
+        if p.kind == "sun" { sun = p.sun; hasSun = true }
+    }
+    if hasSun && (sun.direction > 359 || sun.altitude == 0 || sun.altitude > 90 || sun.ambient > 150 ||
+        sun.warmth < -100 || sun.warmth > 100 || sun.softness > 100) { fail invalid() }
+    if hasSun { cast_shadows(mut plane, m, parts, sun)? }
+}

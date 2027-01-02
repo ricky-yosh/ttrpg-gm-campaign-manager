@@ -1,0 +1,38 @@
+namespace gmauthor;
+
+priv const MAX_CURVE_POINTS: u64 = 32
+
+priv fn curve_invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+
+priv fn bounded_coordinate(value: i64) -> u64 {
+    let rounded = if value < 0 { 0u64 } else { value.to_u64() }
+    std.num.min(1048575, rounded)
+}
+
+priv fn midpoint(before: maps.Point, start: maps.Point, end: maps.Point, after: maps.Point) -> maps.Point {
+    let x = (-before.x.to_i64() + 9 * start.x.to_i64() + 9 * end.x.to_i64() - after.x.to_i64() + 8) / 16
+    let y = (-before.y.to_i64() + 9 * start.y.to_i64() + 9 * end.y.to_i64() - after.y.to_i64() + 8) / 16
+    maps.Point {
+        x: bounded_coordinate(x),
+        y: bounded_coordinate(y),
+    }
+}
+
+pub fn curve_points(points: Vec<maps.Point>) -> Vec<maps.Point> fails { contract.Problem } {
+    if points.len() < 2 || points.len() > MAX_CURVE_POINTS { fail curve_invalid() }
+    for point in points {
+        if point.x >= 1048576 || point.y >= 1048576 { fail curve_invalid() }
+    }
+    let result: Vec<maps.Point> = []
+    result.push(points[0])
+    for index in 0..points.len() - 1 {
+        let before = if index == 0 { points[index] } else { points[index - 1] }
+        let after = if index + 2 >= points.len() { points[index + 1] } else { points[index + 2] }
+        let next = points[index + 1]
+        let sample = midpoint(before, points[index], next, after)
+        if sample != result[result.len() - 1] && sample != next { result.push(move sample) }
+        if next != result[result.len() - 1] { result.push(next) }
+    }
+    if result.len() > 63 { fail contract.Problem { kind: "limit.exceeded" } }
+    result
+}

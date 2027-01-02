@@ -21,6 +21,8 @@ priv struct Sheet {
     camera: Camera = Camera {},
     rebuild: bool = true,
     regions: Map<u64, Region> = Map.new(),
+    transitionTextures: Map<u64, ui.ImageId> = Map.new(),
+    keepTransitionTextures: bool = false,
     todo: Vec<u64> = [],
     preview: Preview = Preview {},
     retired: Vec<ui.ImageId> = [],
@@ -45,8 +47,16 @@ priv fn discard_preview(mut sheet: Sheet) {
 
 priv fn retire_regions(mut sheet: Sheet) {
     discard_preview(mut sheet)
-    for cell in sheet.regions.values_view() {
-        if !cell.texture.is_none() { sheet.retired.push(cell.texture) }
+    for texture in sheet.transitionTextures.values_view() {
+        if !texture.is_none() { sheet.retired.push(texture) }
+    }
+    sheet.transitionTextures = Map.new()
+    for index in sheet.regions.keys_view() {
+        let .Some(cell) = sheet.regions.get_view(index) else { continue }
+        if cell.texture.is_none() { continue }
+        if sheet.keepTransitionTextures {
+            sheet.transitionTextures.insert(index, cell.texture)
+        } else { sheet.retired.push(cell.texture) }
     }
     if !sheet.swatch.is_none() { sheet.retired.push(sheet.swatch) }
     if !sheet.sample.is_none() { sheet.retired.push(sheet.sample) }
@@ -56,6 +66,7 @@ priv fn retire_regions(mut sheet: Sheet) {
     sheet.swatchId = ""
     sheet.todo = []
     sheet.rebuild = true
+    sheet.keepTransitionTextures = false
 }
 
 priv fn clear_sheet(mut s: State) {
@@ -77,6 +88,7 @@ priv fn release_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
 }
 
 priv fn visible_cell(c: Camera, m: maps.MapRecord, index: u64) -> bool {
+    if index >= 1024 { return false }
     let t = transform(c, m)
     let at = box(t, ((index % 32) * 128).to_f64(), ((index / 32) * 128).to_f64(), 128.0, 128.0)
     at.right() > 0.0 && at.bottom() > 0.0 && at.x < c.w && at.y < c.h
@@ -84,10 +96,33 @@ priv fn visible_cell(c: Camera, m: maps.MapRecord, index: u64) -> bool {
 
 priv fn cover(x: u64, y: u64, width: u64, height: u64) -> Vec<u64> {
     let result: Vec<u64> = []
-    for row in y / 128..=(y + height - 1) / 128 {
-        for col in x / 128..=(x + width - 1) / 128 { result.push(row * 32 + col) }
+    if width == 0 || height == 0 || x >= 4096 || y >= 4096 { return result }
+    let right = x + std.num.min(width, 4096 - x) - 1
+    let bottom = y + std.num.min(height, 4096 - y) - 1
+    for row in y / 128..=bottom / 128 {
+        for col in x / 128..=right / 128 { result.push(row * 32 + col) }
     }
     result
+}
+
+priv fn part_signature(part: structure.Part) -> str {
+    "${part.kind}/${part.x}/${part.y}/${part.width}/${part.height}/${part.color}/${part.sprite}/${part.turns}/${part.relief}/${part.elevation}/${part.roughness}/${part.intensity}/${part.flicker}/${part.channel}/${std.json.encode(part.sun)}/${std.json.encode(part.points)}"
+}
+
+priv fn light_cover(part: structure.Part) -> Vec<u64> {
+    if part.points.is_empty() || part.channel == 0 { return [] }
+    let center = part.points[0]
+    if center.x >= 4096 || center.y >= 4096 { return [] }
+    let left = center.x.saturating_sub(part.channel)
+    let top = center.y.saturating_sub(part.channel)
+    let right = std.num.min(4096, center.x.saturating_add(part.channel).saturating_add(1))
+    let bottom = std.num.min(4096, center.y.saturating_add(part.channel).saturating_add(1))
+    cover(left, top, right - left, bottom - top)
+}
+
+priv fn rendered_atmosphere(m: maps.MapRecord, requested: str) -> str {
+    if m.width > 4096 || m.height > 4096 { return "day" }
+    requested.clone()
 }
 
 priv fn require_cell(mut cells: Map<u64, Region>, index: u64, source: str, signature: str) {
@@ -97,7 +132,7 @@ priv fn require_cell(mut cells: Map<u64, Region>, index: u64, source: str, signa
     cells.insert(index, move cell)
 }
 
-priv fn visible_art(board: Board, camera: Camera) -> Map<u64, Region> fails { contract.Problem } {
+priv fn visible_art(board: Board, camera: Camera, atmosphere: str, parts: Vec<structure.Part>) -> Map<u64, Region> fails { contract.Problem } {
     let cells: Map<u64, Region> = Map.new()
     for id in board.art.tree.order {
         let .Some(layer) = board.art.tree.layers.get_view(id) else { fail invalid() }
@@ -116,6 +151,7 @@ priv fn visible_art(board: Board, camera: Camera) -> Map<u64, Region> fails { co
         } else if layer.kind == "terrain" {
             for tile in board.art.tiles.values_view() {
                 if tile.leaf != id { continue }
+                if tile.x >= 32 || tile.y >= 32 { continue }
                 let index = tile.y * 32 + tile.x
                 if !visible_cell(camera, board.map, index) { continue }
                 let key = maps.tile_id(id, tile.x, tile.y)
@@ -124,11 +160,46 @@ priv fn visible_art(board: Board, camera: Camera) -> Map<u64, Region> fails { co
             }
         }
     }
+    let sun: Option<structure.Sun> = .None
+    for part in parts { if part.kind == "sun" { sun = .Some(part.sun) } }
+    for part in parts {
+        let signature = part_signature(part)
+        let affected = if part.kind == "sun" { cover(0, 0, board.map.width, board.map.height) }
+            else if part.kind == "light" { light_cover(part) }
+            else { cover(part.x, part.y, part.width, part.height) }
+        if sun is .Some(daylight) && artwork.shadow_origin(part, daylight) is .Some(origin) {
+            let left = std.num.max(0, origin.0).to_u64()
+            let top = std.num.max(0, origin.1).to_u64()
+            for index in cover(left, top, part.width, part.height) {
+                if !affected.contains(index) { affected.push(index) }
+            }
+        }
+        for index in affected {
+            if !visible_cell(camera, board.map, index) { continue }
+            let cell = cells.remove(index) ?? Region {}
+            cell.signature.push(signature.clone())
+            cells.insert(index, move cell)
+        }
+    }
+    if atmosphere != "day" {
+        let columns = std.num.min(32, (board.map.width + 127) / 128)
+        let rows = std.num.min(32, (board.map.height + 127) / 128)
+        for row in 0..rows {
+            for column in 0..columns {
+                let index = row * 32 + column
+                if visible_cell(camera, board.map, index) && !cells.contains(index) {
+                    cells.insert(index, Region {})
+                }
+            }
+        }
+    }
     cells
 }
 
 priv fn plan_regions(mut s: State) fails { contract.Problem } {
-    let cells = visible_art(s.board, s.camera)?
+    let atmosphere = rendered_atmosphere(s.board.map, s.atmospherePreview ?? s.board.atmosphere)
+    let parts = author_preview(s) ?? s.board.parts.clone()
+    let cells = visible_art(s.board, s.camera, atmosphere, parts)?
     let previous = std.mem.replace(mut s.sheet.regions, Map.new())
     s.sheet.todo = []
     s.sheet.pinned = Set.new()
@@ -168,7 +239,7 @@ priv fn region_pixels(s: State, index: u64, preview: bool) -> Vec<u8> fails { co
     if preview && s.sheet.preview.isolated {
         artwork.composite_region(s.sheet.preview.rows, s.sheet.preview.tree, left, top, mut image, s.sheet.assets)?
     } else {
-        let parts = s.author ?? s.board.parts.clone()
+        let parts = author_preview(s) ?? s.board.parts.clone()
         if preview {
             artwork.private_region(s.sheet.preview.rows, s.sheet.preview.tree, left, top, mut image,
                 s.sheet.assets, s.art.canonical, parts)?
@@ -177,6 +248,8 @@ priv fn region_pixels(s: State, index: u64, preview: bool) -> Vec<u8> fails { co
                 s.sheet.assets, s.art.canonical, parts)?
         }
     }
+    let atmosphere = rendered_atmosphere(s.board.map, s.atmospherePreview ?? s.board.atmosphere)
+    artwork.atmosphere(mut image, atmosphere, left, top)
     let pixels: Vec<u8> = Vec.with_capacity(4 * image.width * image.height)
     for i in 0..image.width * image.height {
         pixels.push(image.rgb[3 * i])
@@ -270,7 +343,7 @@ pub fn pending_resources(s: State) -> bool {
             s.sheet.preview.hoverPending || !s.sheet.preview.dirty.is_empty())
 }
 
-priv fn draw_cell<M>(mut v: ui.View<M>, s: State, t: Transform, index: u64, texture: ui.ImageId) {
+priv fn draw_cell<M>(mut v: ui.View<M>, s: State, t: Transform, index: u64, texture: ui.ImageId, opacity: f32) {
     let x = (index % 32) * 128
     let y = (index / 32) * 128
     let width = std.num.min(128, s.board.map.width - x)
@@ -278,18 +351,34 @@ priv fn draw_cell<M>(mut v: ui.View<M>, s: State, t: Transform, index: u64, text
     let at = box(t, x.to_f64(), y.to_f64(), width.to_f64(), height.to_f64())
     if at.right() <= 0.0 || at.bottom() <= 0.0 || at.x >= s.camera.w || at.y >= s.camera.h { return }
     if texture.is_none() {
-        fill(mut v, at, ui.Color.srgb(67, 79, 85, 1.0))
-    } else { image(mut v, "cell-$index", at, texture) }
+        fill(mut v, at, ui.Color.srgb(67, 79, 85, opacity))
+    } else if opacity >= 0.999 {
+        image(mut v, "cell-$index", at, texture)
+    } else if opacity > 0.001 {
+        let style = v.style(ui.Style {}.with_opacity(opacity))
+        styled_image(mut v, "cell-$index", at, texture, style)
+    }
 }
 
-priv fn draw_regions<M>(mut v: ui.View<M>, s: State, t: Transform) {
+priv fn draw_regions<M>(mut v: ui.View<M>, s: State, t: Transform, opacity: f32) {
+    let transition = s.atmosphereActive && !s.sheet.preview.isolated && !has_author_preview(s)
     if !s.sheet.preview.isolated {
+        if transition {
+            for index in s.sheet.transitionTextures.keys_view() {
+                if s.sheet.transitionTextures.get_view(index) is .Some(texture) {
+                    draw_cell(mut v, s, t, index, texture, 1.0)
+                }
+            }
+        }
         for index in s.sheet.regions.keys_view() {
             if s.sheet.preview.textures.contains(index) { continue }
-            if s.sheet.regions.get_view(index) is .Some(cell) { draw_cell(mut v, s, t, index, cell.texture) }
+            if s.sheet.regions.get_view(index) is .Some(cell) {
+                if transition && cell.texture.is_none() && s.sheet.transitionTextures.contains(index) { continue }
+                draw_cell(mut v, s, t, index, cell.texture, if transition { opacity } else { 1.0 })
+            }
         }
     }
     for index in s.sheet.preview.textures.keys_view() {
-        if s.sheet.preview.textures.get_view(index) is .Some(texture) { draw_cell(mut v, s, t, index, texture) }
+        if s.sheet.preview.textures.get_view(index) is .Some(texture) { draw_cell(mut v, s, t, index, texture, 1.0) }
     }
 }

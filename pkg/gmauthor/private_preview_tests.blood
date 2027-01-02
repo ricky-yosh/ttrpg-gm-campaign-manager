@@ -1,0 +1,29 @@
+namespace gmauthor;
+
+test "preview failures explain invalid drawings" {
+    let message = preview_problem_message(contract.Problem { kind: "invalid.params" })
+    assert message.contains("Adjust the points")
+}
+
+test "preview failures explain map version conflicts" {
+    let message = preview_problem_message(contract.Problem { kind: "conflict.version" })
+    assert message.contains("Refresh the map")
+}
+
+test "rejected stroke retains a valid private draft and reports a problem" {
+    let s = open()
+    let c = town()?
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Page("Sites"))?
+    let _ = update(mut s, mut c, ctx, .Tool("Terrain"))?
+    stroke(mut s, c, ctx, [maps.Point { x: 4, y: 4 }, maps.Point { x: 32, y: 32 }])?
+    let before = canvas_preview_result(s, c)
+    assert before.parts.is_some() && before.problem.is_none()
+    let rejected = drag_preview_result(s, c, ctx, [maps.Point { x: 4, y: 4 }])
+    assert rejected.preview.problem.is_some() && rejected.preview.parts == before.parts
+    s.notice = "Saved"
+    record_preview_problem(mut s, rejected.preview.problem)
+    assert !s.previewError.is_empty()
+    record_preview_problem(mut s, .None)
+    assert s.previewError.is_empty() && s.notice == "Saved"
+}

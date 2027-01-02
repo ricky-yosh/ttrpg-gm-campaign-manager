@@ -3,6 +3,15 @@ namespace gmmap;
 priv fn choose(mut s: State, tool: Tool) {
     cancel(mut s)
     s.tool = tool
+    s.buildMode = tool == .Author || tool is .Artwork | .Paint | .Erase
+    s.status = ""
+}
+
+priv fn choose_mode(mut s: State, build: bool) {
+    if s.buildMode == build { return }
+    cancel(mut s)
+    s.buildMode = build
+    s.tool = if build { .Author } else { .Move }
     s.status = ""
 }
 
@@ -21,6 +30,9 @@ priv fn focus_marker(mut s: State, next: bool) {
 priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> gmview.Effect fails { contract.Problem } {
     if k == .Escape {
         cancel(mut s)
+        s.selecting = false
+        s.hoverPoint = .None
+        s.hoveredScenery = .None
         return .None
     }
     if !s.layers.form.method.is_empty() || (s.gesture.active && !s.gesture.keyboard) { return .None }
@@ -92,6 +104,23 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
     if !s.gesture.active && s.tool == .Move && e.kind is .Move | .Leave {
         s.hoveredMarker = hover_target(s, c, e)
         if !s.hoveredMarker.is_empty() { s.missedMarker = false }
+        return .None
+    }
+    if s.selecting && !s.gesture.active && e.kind is .Move {
+        if over_control(s, c, e) {
+            s.hoverPoint = .None
+            s.hoveredScenery = .None
+        } else {
+            let point = sample(transform(s.camera, s.board.map), e.x, e.y)
+            s.hoverPoint = if inside(s.board.map, point) {
+                .Some(maps.Point { x: point.x.to_u64(), y: point.y.to_u64() })
+            } else { .None }
+        }
+        return .None
+    }
+    if s.selecting && e.kind is .Leave | .Blur | .Cancel {
+        s.hoverPoint = .None
+        s.hoveredScenery = .None
         return .None
     }
     if over_control(s, c, e) {
@@ -267,6 +296,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
         }
         .Choose(tool) => choose(mut s, tool)
+        .Mode(build) => choose_mode(mut s, build)
         .Marker(next) => focus_marker(mut s, next)
         .EditMap if !s.board.id.is_empty() => return .Select(s.board.id.clone())
         .EditMarker if !s.marker.is_empty() => return .Select(s.marker.clone())
@@ -281,7 +311,19 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Grid => s.grid = !s.grid
         .Snap => return toggle_snap(mut s, mut c, ctx)?
         .OpenSelected if s.access == .Ready => return open_selected(s, c)
-        .Shape(shape) if s.tool == .Measure => s.measure.kind = shape
+        .Shape(shape) if s.tool == .Measure => {
+            rollback_template_drag(mut s)
+            s.measure = MeasureState { kind: shape }
+            s.measurePersistent = true
+        }
+        .Ruler if s.tool == .Measure => {
+            s.measurePersistent = false
+            rollback_template_drag(mut s)
+            s.measure = MeasureState {}
+        }
+        .TemplateRemove(id) => remove_template(mut s, id)
+        .TemplateDuplicate => duplicate_selected_template(mut s)
+        .TemplateUndo => undo_template(mut s)
         .Radius(more) => {
             cancel(mut s)
             if more && s.radius < 64 { s.radius += 1 }

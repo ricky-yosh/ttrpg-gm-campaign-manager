@@ -17,7 +17,8 @@ priv fn tour_sample() -> TourSample {
 }
 
 priv fn draw_tour_sample(s: TourSample, mut v: ui.View<TourAction>) {
-    draw_tour(s.tour, s.campaign, s.epoch, s.hidden, s.anchorVisible, ui.Size { w: s.width, h: 192.0 }, s.theme, mut v,
+    draw_tour(s.tour, s.campaign, s.epoch, s.hidden, s.anchorVisible,
+        ui.Size { w: s.width, h: if s.tour.step == .ChoosePath { 256.0 } else { 192.0 } }, s.theme, mut v,
         { move action => move action })
 }
 
@@ -45,6 +46,41 @@ test "optional demo tour stays scoped and recovers when hidden or on another cam
     assert !s.tour.active && s.tour.finished
     tour_action(mut s.tour, .Restart, "demo", "epoch-1", false)
     assert s.tour.active && !s.tour.finished && s.tour.step == .Session
+}
+
+test "Bellwater Valley tour choices select bounded explore and build routes while legacy demos retain their route" {
+    let s = tour_sample()
+    tour_action(mut s.tour, .ExploreWorld, "demo", "epoch-1", false)
+    assert !s.tour.active && s.tour.step == .Session
+    s.tour.valley = true
+    tour_action(mut s.tour, .Start, "demo", "epoch-1", false)
+    assert s.tour.active && s.tour.step == .ChoosePath
+    tour_action(mut s.tour, .ExploreWorld, "demo", "epoch-1", false)
+    assert s.tour.active && s.tour.step == .ValleyExplore
+    assert tour_anchor(s.tour) == .MapMove
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    assert s.tour.step == .ValleyChapel && tour_anchor(s.tour) == .MapMove
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    assert s.tour.step == .ValleyCrossing && tour_anchor(s.tour) == .MapMove
+    tour_action(mut s.tour, .Back, "demo", "epoch-1", false)
+    assert s.tour.step == .ValleyChapel
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    assert !s.tour.active && s.tour.finished
+    tour_action(mut s.tour, .BuildWorld, "demo", "epoch-1", false)
+    assert s.tour.step == .ValleySelect && tour_anchor(s.tour) == .MapAuthor
+    for step in [TourStep.ValleyTransform, .ValleyProtect, .ValleyReshape, .ValleyDensity, .ValleyForest, .ValleyRoad, .ValleyDusk, .ValleyPreview] {
+        tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+        assert s.tour.step == step
+    }
+    tour_action(mut s.tour, .Next, "demo", "epoch-1", false)
+    assert !s.tour.active && s.tour.finished
+    tour_action(mut s.tour, .RunSession, "demo", "epoch-1", false)
+    assert s.tour.active && s.tour.step == .Session
+    assert step_detail(DemoTour { step: .ValleyDensity, arrived: true }).contains("Density")
+    assert step_detail(DemoTour { step: .ValleyDensity, arrived: true }).contains("Regenerate with new seed")
+    assert step_detail(DemoTour { step: .ValleyProtect, arrived: true }).contains("already protected")
+    assert step_detail(DemoTour { step: .ValleyPreview, arrived: true }).contains("Nothing is staged")
 }
 
 test "tour anchors follow the session workflow and Back returns through each step" {
@@ -156,6 +192,29 @@ test "native tour controls support keyboard activation and disclose navigation r
     scene.input_with(mut s, .Focus(next), draw_tour_sample, record_tour_hit)
     scene.input_with(mut s, .Key { key: .Space }, draw_tour_sample, record_tour_hit)
     assert s.hits == [.Start, .Next]
+}
+
+test "Valley tour choices use native keyboard accessible actions only when the map is available" {
+    let s = tour_sample()
+    s.tour.valley = true
+    tour_action(mut s.tour, .Start, "demo", "epoch-1", false)
+    let scene = ui.Scene.open<TourAction>(512, 540.0, 420.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw_tour_sample)
+    let explore = ui.key("card").child("tour-choices").child("explore-world")
+    let build = ui.key("card").child("tour-choices").child("build-world")
+    let run = ui.key("card").child("tour-choices").child("run-session")
+    assert s.tour.step == .ChoosePath
+    assert scene.control(explore).is_some() && scene.a11y.speak(explore).contains("Explore the world")
+    assert scene.control(build).is_some() && scene.a11y.speak(build).contains("Build your world")
+    assert scene.control(run).is_some() && scene.a11y.speak(run).contains("Run a session")
+    for id in [explore, build, run, ui.key("card").child("tour-choices").child("skip")] {
+        let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
+        assert rect.y >= 0.0 && rect.bottom() <= 256.0
+    }
+    scene.input_with(mut s, .Activate(build), draw_tour_sample, record_tour_hit)
+    assert s.hits == [.BuildWorld]
 }
 
 test "narrow reduced-motion tour keeps stacked controls reachable and hidden tours expose nothing" {

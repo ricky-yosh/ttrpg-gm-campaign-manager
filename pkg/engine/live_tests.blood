@@ -50,6 +50,7 @@ priv fn authorize_map(mut owner: Owner) -> Table
         contract.Put { id: "map:m", body: r#"{"name":"PRIVATE","width":4,"height":4,"fogWidth":4,"fogHeight":4}"# },
         contract.Put { id: "fog:f", body: r#"{"map":"map:m","cells":"f800"}"# },
         contract.Put { id: "token:t", body: r#"{"map":"map:m","hidden":false,"x":0,"y":0,"label":"PRIVATE"}"# },
+        contract.Put { id: "token:u", body: r#"{"map":"map:m","hidden":false,"x":1,"y":0,"label":"PRIVATE U"}"# },
         contract.Put { id: "token:trap", body: r#"{"map":"map:m","hidden":true,"x":1,"y":1,"label":"PRIVATE"}"# },
     ])
     let _ = submit(mut owner, data, edit)?
@@ -88,7 +89,8 @@ priv fn press(owner: Owner, tool: str, key: str) -> presenter.Gesture {
     let status = presenter.status(owner.display, owner.state.rows)
     presenter.Gesture {
         generation: status.generation, gesture: status.sequence + 1, frame: status.frame, digest: status.live,
-        tool: tool.clone(), host: "1.1.7.0", number: 0, key: key.clone(), x: 0.5, y: if tool == "move" { 0.5 } else { 1.5 },
+        tool: tool.clone(), token: if tool == "move" { "token:t" } else { "" }, host: "1.1.7.0",
+        number: 0, key: key.clone(), x: 0.5, y: if tool == "move" { 0.5 } else { 1.5 },
     }
 }
 
@@ -143,6 +145,50 @@ test "J3-V.1 live movement saves only the final target and a duplicate cannot re
         let _ = control_call(mut owner, table.gm, "live.cancel", back)?
         assert apply_output(mut owner, mut table)? == "00000000000000000000665e000000$cover"
         assert storage.lookup(mut owner.db, "escape")?.is_none()
+    }
+}
+
+test "J3-V.2 repeated live drags move only explicitly published actors" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("live-multi-move-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let _ = review_combat_frame(mut owner, mut table, presenter.LiveScope {
+            tokens: ["token:t", "token:u"], reveal: true,
+            bounds: [[0, 0, 4], [1, 0, 3], [2, 2, 3]],
+        })?
+        for pair in [
+            ("token:u", 1.5f64, 0.5f64, 2.5f64, 0.5f64, "u1"),
+            ("token:u", 2.5f64, 0.5f64, 3.5f64, 0.5f64, "u2"),
+            ("token:t", 0.5f64, 0.5f64, 1.5f64, 0.5f64, "t1"),
+        ] {
+            let request = press(owner, "move", pair.5)
+            request.token = pair.0.clone()
+            request.x = pair.1
+            request.y = pair.2
+            let started = control_call(mut owner, table.gm, "live.begin", request)?
+            assert started.gesture == request.gesture
+            request.x = pair.3
+            request.y = pair.4
+            request.number = 1
+            let released = control_call(mut owner, table.gm, "live.release", request)?
+            assert released.pending
+            let _ = apply_output(mut owner, mut table)?
+        }
+        let ally = decode<maps.Token>(owner.state.rows.get("token:u")?.body)?
+        assert ally.x == 3 && ally.y == 0
+        let hero = decode<maps.Token>(owner.state.rows.get("token:t")?.body)?
+        assert hero.x == 1 && hero.y == 0 && revision(owner) == 4
+        let refused = press(owner, "move", "private")
+        refused.token = "token:trap"
+        assert (try control_call(mut owner, table.gm, "live.begin", refused)).is_err()
+        assert decode<maps.Token>(owner.state.rows.get("token:trap")?.body)?.x == 1
     }
 }
 
