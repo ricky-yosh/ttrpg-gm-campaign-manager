@@ -27,7 +27,9 @@ pub struct Frontage {
 }
 
 priv fn frontage_road_snapshot(scene: Scene, street: Street) -> str fails { contract.Problem } {
-    if !scene.roads.runs.contains(street.run) { fail invalid() }
+    if street.layout == "settlement" {
+        if !street.run.is_empty() || !street.runs.is_empty() { fail invalid() }
+    } else if !scene.roads.runs.contains(street.run) { fail invalid() }
     let snapshot = std.json.encode(street)
     snapshot.push(std.json.encode(scene.roads))
     snapshot.push(std.json.encode(scene.sites))
@@ -166,7 +168,8 @@ priv fn refresh_frontages(mut scene: Scene, dim: Dimensions) fails { contract.Pr
             scene.frontages.insert(id.clone(), frontage.clone())
         }
         let street = frontage.street.clone()
-        if !scene.roads.runs.contains(street.run) {
+        if street.layout != "settlement" && !scene.roads.runs.contains(street.run) ||
+            street.layout == "settlement" && (!street.run.is_empty() || street.generatedRuns.is_empty()) {
             let _ = scene.frontages.remove(id)
             removedIds.push(id.clone())
             continue
@@ -292,8 +295,13 @@ priv fn capture_generated_street_nodes(scene: Scene, street: Street) -> Map<str,
     for runId in street.generatedRuns {
         let .Some(run) = scene.roads.runs.get_view(runId) else { fail invalid() }
         for leg in run.legs {
-            let .Some(node) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
-            snapshots.insert(leg.b.clone(), network_digest(node))
+            let nodeIds: Vec<str> = [leg.b.clone()]
+            if street.layout == "settlement" && leg.a.starts_with("street-${street.id}-n") { nodeIds.push(leg.a.clone()) }
+            for nodeId in nodeIds {
+                if snapshots.contains(nodeId) { continue }
+                let .Some(node) = scene.roads.nodes.get_view(nodeId) else { fail invalid() }
+                snapshots.insert(nodeId.clone(), network_digest(node))
+            }
         }
     }
     snapshots
@@ -307,9 +315,11 @@ priv fn clear_managed_frontage_groups(mut scene: Scene, street: Street) {
 }
 
 priv fn prepare_district_preview(mut scene: Scene, street: Street, dim: Dimensions) -> (Street, bool) fails { contract.Problem } {
-    if !street.generatedRuns.is_empty() || street.runs.len() >= MAX_STREET_RUNS { fail invalid() }
+    if !street.generatedRuns.is_empty() || street.runs.len() >= MAX_STREET_RUNS ||
+        street.layout == "settlement" && !street.run.is_empty() || street.layout != "settlement" && street.run.is_empty() { fail invalid() }
     let inputs = street_run_ids(street)
-    if inputs.len() != street.runs.len() + 1 { fail invalid() }
+    let primaryRuns: u64 = if street.run.is_empty() { 0 } else { 1 }
+    if inputs.len() != street.runs.len() + primaryRuns { fail invalid() }
     for front in scene.frontages.values_view() {
         for run in inputs { if front.street.generatedRuns.contains(run) { fail invalid() } }
     }
@@ -318,8 +328,8 @@ priv fn prepare_district_preview(mut scene: Scene, street: Street, dim: Dimensio
         remove_generated_street_runs(mut scene, street.id)?
         clear_managed_frontage_groups(mut scene, street)
     }
-    if !scene.roads.runs.contains(street.run) { fail invalid() }
     if street.layout == "existing" { return (request, false) }
+    if street.layout != "settlement" && !scene.roads.runs.contains(street.run) { fail invalid() }
     let ownsBrush = !scene.roads.brushes.contains("street-${street.id}")
     plan_network(mut scene, mut request, dim)?
     (request, ownsBrush)
@@ -403,25 +413,34 @@ pub fn validate_districts(scene: Scene, dim: Dimensions) fails { contract.Proble
     if scene.frontages.len() > 32 { fail excess() }
     for id in scene.frontages.keys_view() {
         let .Some(frontage) = scene.frontages.get_view(id) else { fail invalid() }
-        if frontage.street.id != id || !street_valid_id(id) || !scene.roads.runs.contains(frontage.street.run) ||
+        let primaryRuns: u64 = if frontage.street.run.is_empty() { 0 } else { 1 }
+        if frontage.street.id != id || !street_valid_id(id) ||
+            frontage.street.layout != "settlement" && !scene.roads.runs.contains(frontage.street.run) ||
+            frontage.street.layout == "settlement" && (!frontage.street.run.is_empty() || !frontage.street.runs.is_empty()) ||
             frontage.street.spacing == 0 || frontage.street.spacing > 256 ||
             !(frontage.street.side == "left" || frontage.street.side == "right" || frontage.street.side == "both") ||
             !(frontage.street.layout == "existing" || frontage.street.layout == "linear" || frontage.street.layout == "grid" ||
-                frontage.street.layout == "organic" || frontage.street.layout == "radial") ||
+                frontage.street.layout == "organic" || frontage.street.layout == "radial" || frontage.street.layout == "settlement") ||
             frontage.street.streetDensity == 0 || frontage.street.streetDensity > 100 ||
             frontage.width == 0 || frontage.height == 0 || frontage.width > dim.width || frontage.height > dim.height ||
             frontage.slots.len() > 512 || frontage.generated.len() > 512 || frontage.street.generatedRuns.len() > 64 ||
             frontage.generatedRunSnapshots.len() != frontage.street.generatedRuns.len() ||
-            frontage.generatedNodeSnapshots.len() > frontage.street.generatedRuns.len() ||
+            frontage.generatedNodeSnapshots.len() > frontage.street.generatedRuns.len() + 1 ||
             frontage.generatedBrushOwned != !frontage.generatedBrushSnapshot.is_empty() {
             fail invalid()
         }
         let allRuns = street_run_ids(frontage.street)
-        if allRuns.len() > MAX_STREET_RUNS || allRuns.len() != 1 + frontage.street.runs.len() + frontage.street.generatedRuns.len() { fail invalid() }
+        if allRuns.len() > MAX_STREET_RUNS || allRuns.len() != primaryRuns + frontage.street.runs.len() + frontage.street.generatedRuns.len() { fail invalid() }
         for runId in allRuns { if !scene.roads.runs.contains(runId) { fail invalid() } }
         for runId in frontage.street.generatedRuns {
             let .Some(snapshot) = frontage.generatedRunSnapshots.get_view(runId) else { fail invalid() }
             if !runId.starts_with("street-$id-r") || !hex(snapshot, 64) { fail invalid() }
+            if frontage.street.layout == "settlement" {
+                let .Some(run) = scene.roads.runs.get_view(runId) else { fail invalid() }
+                for leg in run.legs {
+                    if !frontage.generatedNodeSnapshots.contains(leg.a) || !frontage.generatedNodeSnapshots.contains(leg.b) { fail invalid() }
+                }
+            }
         }
         for nodeId in frontage.generatedNodeSnapshots.keys_view() {
             let .Some(snapshot) = frontage.generatedNodeSnapshots.get_view(nodeId) else { fail invalid() }
@@ -429,7 +448,9 @@ pub fn validate_districts(scene: Scene, dim: Dimensions) fails { contract.Proble
         }
         if frontage.generatedBrushOwned && (!scene.roads.brushes.contains("street-$id") || !hex(frontage.generatedBrushSnapshot, 64)) { fail invalid() }
         if frontage.street.layout == "existing" && !frontage.street.generatedRuns.is_empty() ||
-            frontage.street.layout != "existing" && (frontage.street.points.len() < 3 || frontage.street.generatedRuns.is_empty()) {
+            frontage.street.layout != "existing" && (frontage.street.points.len() < 3 || frontage.street.generatedRuns.is_empty()) ||
+            frontage.street.layout == "settlement" && !frontage.street.run.is_empty() ||
+            frontage.street.layout != "settlement" && frontage.street.run.is_empty() {
             fail invalid()
         }
         if frontage.street.preset.is_empty() {

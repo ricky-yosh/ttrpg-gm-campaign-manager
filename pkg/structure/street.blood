@@ -319,7 +319,7 @@ priv fn lot_zone(value: str) -> bool {
 
 priv fn street_run_ids(street: Street) -> Vec<str> {
     let ids: Vec<str> = []
-    ids.push(street.run.clone())
+    if !street.run.is_empty() { ids.push(street.run.clone()) }
     for id in street.runs { if !ids.contains(id) { ids.push(id.clone()) } }
     for id in street.generatedRuns { if !ids.contains(id) { ids.push(id.clone()) } }
     ids
@@ -384,11 +384,13 @@ priv fn lot_inside(points: Vec<roads.Point>, rect: Rect, setback: u64) -> bool {
 }
 
 priv fn populate_lots(mut scene: Scene, street: Street, dim: Dimensions, skipped: Set<str>, refreshing: bool) -> LotReport fails { contract.Problem } {
-    if !street_valid_id(street.id) || !street_valid_id(street.run) || street.spacing == 0 || street.spacing > 256 ||
+    if !street_valid_id(street.id) || (!street.run.is_empty() && !street_valid_id(street.run)) || street.spacing == 0 || street.spacing > 256 ||
         !(street.side == "left" || street.side == "right" || street.side == "both") || !lot_preset(street.preset) ||
         !lot_zone(street.zone) || street.density == 0 || street.density > 100 || street.streetDensity > 100 || street.size < 8 || street.size > 32 ||
         street.variation > 100 || street.setback > 64 || street.points.len() > 64 { fail invalid() }
-    if !(street.layout == "existing" || street.layout == "linear" || street.layout == "grid" || street.layout == "organic" || street.layout == "radial") { fail invalid() }
+    if !(street.layout == "existing" || street.layout == "linear" || street.layout == "grid" || street.layout == "organic" || street.layout == "radial" || street.layout == "settlement") { fail invalid() }
+    if street.layout == "settlement" && (!street.run.is_empty() || !street.runs.is_empty() || street.generatedRuns.is_empty()) { fail invalid() }
+    if street.layout != "settlement" && street.run.is_empty() { fail invalid() }
     if !street.points.is_empty() {
         validate_landform(Landform { id: street.id.clone(), material: "grass", points: street.points.clone() }, dim)?
     }
@@ -411,7 +413,7 @@ priv fn populate_lots(mut scene: Scene, street: Street, dim: Dimensions, skipped
         let .Some(run) = scene.roads.runs.get_view(runId) else { fail invalid() }
         let routeOffset: u64 = 0
         let at: u64 = 0
-        let salt = if runId == street.run { 0 } else { detail_hash(runId) }
+        let salt = if runId == street.run && !street.run.is_empty() { 0 } else { detail_hash(runId) }
         for leg in run.legs {
             let .Some(from) = scene.roads.nodes.get_view(leg.a) else { fail invalid() }
             let .Some(to) = scene.roads.nodes.get_view(leg.b) else { fail invalid() }
@@ -429,7 +431,7 @@ priv fn populate_lots(mut scene: Scene, street: Street, dim: Dimensions, skipped
                     if candidateCount > MAX_STREET_CANDIDATES { fail excess() }
                     let side = street_side(street, sideIndex)
                     let station = routeOffset + at
-                    let slot = if runId == street.run { side.clone() } else { "$runId:$side" }
+                    let slot = if runId == street.run && !street.run.is_empty() { side.clone() } else { "$runId:$side" }
                     let groupId = frontage_candidate_id(street, station, slot)
                     if skipped.contains(groupId) { report.protected += 1; continue }
                     if scene.groups.contains(groupId) { continue }
