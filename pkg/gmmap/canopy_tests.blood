@@ -23,6 +23,46 @@ test "lamp radius follows the part radius and remains screen bounded" {
     assert lamp_radius(1000, 2.0) == LAMP_MAX_RADIUS
 }
 
+test "foliage highlights use sprite colors and stable world seeds" {
+    let oak = structure.Part { kind: "tree", sprite: 1, x: 24, y: 48, width: 12, height: 12, color: "ffffff" }
+    let autumn = structure.Part { kind: "illustration", sprite: 6, x: 24, y: 48, width: 12, height: 12, color: "ffffff" }
+    assert foliage_item(oak)
+    assert foliage_item(autumn)
+    assert foliage_rgb(oak) == [105, 122, 41]
+    assert foliage_rgb(autumn) == [162, 70, 50]
+    assert foliage_seed(oak) == foliage_seed(oak)
+    assert foliage_seed(oak) != foliage_seed_at(25, 48, 1)
+    assert foliage_diameter(ui.Rect.new(0.0, 0.0, 100.0, 100.0)) == 2.0
+    let building = autumn
+    building.sprite = 17
+    assert !foliage_item(building)
+}
+
+test "visible flickering lamps keep a quiet map scheduler awake" {
+    let light = structure.Part {
+        kind: "light", x: 48, y: 48, width: 4, height: 4, color: "e9ad58",
+        points: [roads.Point { x: 50, y: 50 }], intensity: 72, channel: 12, flicker: true,
+    }
+    let s = State {
+        board: Board { map: maps.MapRecord { name: "Test", width: 100, height: 100 }, parts: [light] },
+    }
+    assert has_visible_canopy(s)
+    let steady = s
+    steady.board.parts[0].flicker = false
+    assert !has_visible_canopy(steady)
+}
+
+test "only rendered foliage wakes the canopy scheduler" {
+    let stamp = structure.Part { kind: "illustration", sprite: 1, x: 10, y: 10, width: 12, height: 12, color: "ffffff" }
+    let state = State {
+        board: Board { map: maps.MapRecord { name: "Test", width: 100, height: 100 }, parts: [stamp] },
+    }
+    assert has_visible_canopy(state)
+    let nonFoliageTree = structure.Part { kind: "tree", sprite: 17, x: 10, y: 10, width: 12, height: 12, color: "ffffff" }
+    state.board.parts = [nonFoliageTree]
+    assert !has_visible_canopy(state)
+}
+
 test "atmosphere crossfades over a bounded interval and reduced motion ends immediately" {
     let s = State { atmosphereActive: true, atmosphereStarted: 100, atmosphereFrom: "day", atmosphereTo: "night" }
     assert atmosphere_transition_active(s, 100)
