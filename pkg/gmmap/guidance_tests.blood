@@ -1,5 +1,42 @@
 namespace gmmap;
 
+priv fn guidance_drawing(kind: gmview.Drawing) -> Fixture fails { contract.Problem } {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:m", maps.MapRecord { name: "Paper", width: 256, height: 128 })
+    refresh(mut f.s, f.c, f.ctx)
+    let _ = update(mut f.s, mut f.c, f.ctx, .Choose(.Author))?
+    drawing_mode(mut f.s, kind)
+    f
+}
+
+test "drawing hints follow each click without a notice over an editable preview" {
+    let f = guidance_drawing(.Area)?
+    assert tool_instruction(f.s).contains("rectangle")
+    sketch_click(mut f, 120.0, 48.0)?
+    assert hint(f.s, f.c).contains("add corners")
+    sketch_click(mut f, 360.0, 48.0)?
+    sketch_click(mut f, 360.0, 142.0)?
+    transient_overlay(mut f.s, .Some([]))
+    assert notice_rect(f.s, f.c).w == 0.0
+    assert tool_instruction(f.s).contains("first point") && hint(f.s, f.c).contains("Enter")
+    outline_feedback(mut f.s, true)
+    assert hint(f.s, f.c).contains("fix") && tool_instruction(f.s).contains("Delete")
+    f.s.status = "Map changed while drawing."
+    assert notice_rect(f.s, f.c).w > 0.0 && hint(f.s, f.c) == f.s.status
+    f.s.status = ""
+    f.c.shielded = true
+    assert notice_rect(f.s, f.c).w > 0.0 && hint(f.s, f.c).contains("unavailable")
+}
+
+test "the next step distinguishes a single segment from an open path" {
+    let line = guidance_drawing(.Line)?
+    sketch_click(mut line, 120.0, 48.0)?
+    assert tool_instruction(line.s).contains("end point")
+    let road = guidance_drawing(.Road)?
+    sketch_click(mut road, 120.0, 48.0)?
+    assert tool_instruction(road.s).contains("Double-click") && hint(road.s, road.c).contains("Enter")
+}
+
 test "Move identifies the private drag target without selecting it and explains misses" {
     let f = fixture()?
     let scene = ui.Scene.open<Msg>(768, f.s.width, f.s.height)

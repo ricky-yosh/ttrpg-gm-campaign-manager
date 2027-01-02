@@ -84,7 +84,7 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let private = s.access == .Ready && !c.isolated && !c.shielded
     if private {
         if has_inspector(s) { return ui.Rect.zero() }
-        let idle = !s.gesture.keyboard && !has_author_preview(s) && s.status.is_empty()
+        let idle = !s.gesture.keyboard && (s.tool == .Author || !has_author_preview(s)) && s.status.is_empty()
         if idle && client.ready(c) && !waiting_for_map(s) && !contextual(s, c) { return ui.Rect.zero() }
     }
     let scale = s.theme.scale

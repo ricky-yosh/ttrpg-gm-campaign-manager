@@ -36,6 +36,7 @@ priv fn hint(s: State, c: client.State) -> str {
     if !s.art.error.is_empty() { return "Image unavailable. ${s.art.error}" }
     if !s.art.digest.is_empty() && s.art.texture.is_none() { return "Loading map image…" }
     if s.gesture.keyboard { return "Arrow keys adjust the preview · Enter commits · Escape cancels" }
+    if s.tool == .Author && s.drawing != .None { return drawing_instruction(s) }
     if has_author_preview(s) {
         if s.tool == .Author { return "Private preview" }
         return "Private proposal · Review in Plans"
@@ -49,7 +50,7 @@ priv fn hint(s: State, c: client.State) -> str {
         .Measure => measure_guidance(s)
         .Pan => "Scroll to pan · ⌘ or Ctrl + scroll to zoom · Home fits"
         .Reveal | .Conceal => fog_guidance(s)
-        .Author => "Mark a point or draw a path to send to the authoring panel."
+        .Author => "Click the map to mark a point · Esc cancels"
         .Artwork => "Drag a drawing on the selected layer. Escape cancels."
         .Paint | .Erase => "Drag a stroke or add points. Enter finishes and Escape cancels."
     }

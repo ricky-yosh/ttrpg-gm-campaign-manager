@@ -28,6 +28,25 @@ priv fn fog_guidance(s: State) -> str {
     "$scope edits · Drag to $verb · Space starts at center · Enter applies · Escape cancels"
 }
 
+priv fn drawing_instruction(s: State) -> str {
+    if s.gesture.navigation || s.spaceHeld { return "Drag to pan · Release Space to keep drawing" }
+    if s.gesture.invalidOutline { return "Drag a point to fix the outline · Delete removes the last point" }
+    if s.gesture.sketch.phase == .Adjusting { return "Drag to adjust · Esc cancels" }
+    if s.gesture.sketch.phase == .Between {
+        if s.drawing == .Line { return "Click the end point · Esc cancels" }
+        if s.drawing == .Area {
+            if sketch_can_close(s) { return "Click the first point or press Enter to close" }
+            return "Click to add corners · Esc cancels"
+        }
+        return "Double-click or press Enter to finish · Delete undoes a point"
+    }
+    if s.gesture.active && s.gesture.sketch.phase == .Idle { return "Release to finish · Esc cancels" }
+    if has_author_preview(s) { return "Private preview" }
+    if s.drawing == .Line { return "Click the start and end points, or drag" }
+    if s.drawing == .Area { return "Click corners or drag a rectangle" }
+    "Click points or drag to draw"
+}
+
 priv fn tool_instruction(s: State) -> str {
     if s.placing && s.tool == .Author {
         if s.placement is .Some(ghost) {
@@ -37,6 +56,7 @@ priv fn tool_instruction(s: State) -> str {
         if s.gesture.active { return "Drag to size · Release to place" }
         return "Click to place · Drag to size · Esc to stop"
     }
+    if s.tool == .Author { return drawing_instruction(s) }
     if s.gesture.active && s.tool != .Pan { return "Release to apply · Esc cancels" }
     if s.tool == .Pan { return "Drag to pan the camera" }
     if s.tool == .Move {
@@ -53,9 +73,10 @@ priv fn tool_instruction(s: State) -> str {
 priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, labels: Vec<ui.Rect>,
     stamp: ui.Rect, fogLabel: ui.Rect) {
     if s.objectBrowser && s.tool == .Pan && !s.placing { return }
+    let author = s.tool == .Author && (s.placing || s.drawing != .None || has_author_preview(s))
     if s.quietCanvas || has_inspector(s) || s.gesture.keyboard || s.gesture.presenting ||
-        has_author_preview(s) || !s.status.is_empty() || !client.ready(c) || waiting_for_map(s) ||
-        !(s.tool is .Move | .Pan | .Reveal | .Conceal || s.tool == .Author && s.placing) { return }
+        !s.status.is_empty() || !client.ready(c) || waiting_for_map(s) || s.access != .Ready || c.isolated || c.shielded ||
+        !author && (has_author_preview(s) || !(s.tool is .Move | .Pan | .Reveal | .Conceal)) { return }
     let floating = over_map(s)
     let bar = if floating { tool_rect(s) } else { ui.Rect.zero() }
     let scale = s.theme.scale
@@ -72,7 +93,7 @@ priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transf
     for y in [bottom - height, gap] {
         let at = ui.Rect.new(x, y, width, height)
         if covers(at, stamp) || covers(at, fogLabel) || covers(at, zoom) { continue }
-        if s.gesture.active && s.tool == .Move {
+        if s.gesture.active && (s.tool == .Move || s.tool == .Author) {
             let pos = box(t, s.gesture.cursor.x, s.gesture.cursor.y, 0.0, 0.0)
             if covers(at, badge_box(pos, 12.0)) { continue }
         }
