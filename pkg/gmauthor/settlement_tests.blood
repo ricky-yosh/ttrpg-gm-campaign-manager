@@ -79,6 +79,42 @@ test "map picks and a reshaped grid district survive private review and apply" {
     assert structure.public_parts(c.cache.rows, "map:m")?.parts == before
 }
 
+test "district road picking ignores generated road geometry beside an authored road" {
+    let c = road_client()?
+    let s = open()
+    let _ = update(mut s, mut c, road_context(), .Page("Roads"))?
+    let _ = update(mut s, mut c, road_context(), .Tool("District"))?
+    let _ = update(mut s, mut c, road_context(), .ToggleDistrictRoadPicking)?
+    let scene = road_scene(c)?
+    scene.roads = road_apply(mut scene.roads, roads.Op {
+        kind: "node", id: "generated-start",
+        node: .Some(roads.Node { site: roads.Point { x: 30, y: 24 } }),
+    })?
+    scene.roads = road_apply(mut scene.roads, roads.Op {
+        kind: "node", id: "generated-end",
+        node: .Some(roads.Node { site: roads.Point { x: 30, y: 40 } }),
+    })?
+    scene.roads = road_apply(mut scene.roads, roads.Op {
+        kind: "draw", id: "generated", brush: "stone", line: ["generated-start", "generated-end"],
+    })?
+    scene.frontages.insert("generated-frontage", structure.Frontage {
+        street: structure.Street { id: "generated-frontage", run: "lane", generatedRuns: ["generated"], preset: "hamlet", spacing: 8, side: "both" },
+        roadSnapshot: "", width: 160, height: 90,
+    })
+    s.scene = .Some(scene)
+    pick_district_road(mut s, c, maps.Point { x: 30, y: 30 })?
+    assert district_runs(s.draft).is_empty()
+}
+
+test "district preview errors distinguish geometry ownership and limits" {
+    let geometry = district_preview_problem_message(contract.Problem { kind: "invalid.params" }, true)
+    let ownership = district_preview_problem_message(contract.Problem { kind: "conflict.version" }, true)
+    let limits = district_preview_problem_message(contract.Problem { kind: "limit.exceeded" }, false)
+    assert geometry.contains("larger area")
+    assert ownership.contains("conflicts with an existing street or ID") && ownership.contains("Undo")
+    assert limits.contains("exceeds preview capacity") && limits.contains("fewer roads")
+}
+
 test "a private settlement can start on empty ground, be reshaped, rerolled and reviewed without a road" {
     let c = road_client()?
     let s = open()
