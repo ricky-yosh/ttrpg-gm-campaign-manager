@@ -104,7 +104,7 @@ priv fn hint(tool: str) -> str {
         "Illustration" => "Click to place. Drag to size new art or move existing art."
         "Clear trees" => "Drag across the forest to clear trees. Radius is in map pixels (1–128)."
         "Forest" => "Trace a woodland boundary or drag a rectangle. Redraw an existing forest to replace its outline."
-        "River" => "Draw a curved waterway. Width is the river diameter in map pixels."
+        "River" => "Click points or drag to draw a river. Width is in map pixels."
         "Lake" => "Trace the shoreline or drag a rectangle."
         "Coast" => "Trace the shore. Water fills toward the selected map edge."
         "Terrain" => "Trace a region or drag a rectangle."
@@ -122,8 +122,8 @@ priv fn hint(tool: str) -> str {
         "Roadside homes" => "Choose a road and name the street. Each home can be edited separately."
         "Select" => "Click an object to edit it. Drag to move it."
         "District" => "Pick roads, then finish picking. For new streets, draw around a junction on the first road. Drag a corner to reshape."
-        "Curve road" => "Draw a path. Homes face the road and stay private."
-        "Draw road" => "Drag to draw. Release to finish. Esc cancels."
+        "Curve road" => "Click points or drag to draw. Homes face the road and stay private."
+        "Draw road" => "Click points, then double-click to finish. Or drag to draw."
         "Reroute" => "Draw the new route on the map or enter junctions separated by commas."
         "Sample road" => "Copy the style between two adjacent junctions."
         "New brush" => "Use six-digit RGB colors."
@@ -227,7 +227,8 @@ priv fn choice_key(i: u64) -> str {
 priv fn control(parent: ui.Id, field: str, last: bool) -> ui.Id {
     let count = options(field).len()
     let key = if count == 0 { "value" } else { choice_key(if last { count - 1 } else { 0 }) }
-    parent.child("input-$field").child(key)
+    let tile = parent.child("input-$field").child(key)
+    if picture_field(field) { tile.child("choice") } else { tile }
 }
 
 priv fn field_edges<M>(mut v: ui.View<M>, group: ui.Id, names: Vec<str>, at: u64,
@@ -286,8 +287,7 @@ priv fn input<M>(s: State, c: client.State, d: Draft, names: Vec<str>, at: u64, 
         "Light" => "Light ID"
         "Street" => "Street name"
         "District" => "District name"
-        "Preset" => "District preset"
-        "Zone" => "Primary zone"
+        "Preset" => "Town style"
         "Size" => "Building size"
         "Variation" => "Variation (%)"
         "Setback" => "Road setback"
@@ -297,6 +297,10 @@ priv fn input<M>(s: State, c: client.State, d: Draft, names: Vec<str>, at: u64, 
         "Start node" => "Start junction"
         "End node" => "End junction"
         _ => id.clone()
+    }
+    if picture_field(id) {
+        picture_choices(mut v, s, t, id, label, choices, send)
+        return
     }
     let input = v.open_col("input-$id", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
     defer v.end(move input)
@@ -562,8 +566,8 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
     if d.tool == "Edit boundary" { caption(mut v, t, "Selected boundary · ${text(d, "Boundary owner")}") }
     road_inspector(s, c, t, mut v, send)
     let info = if outline { if d.points.is_empty() { "Click corners or drag a rectangle to lay out a town." } else { "Drag a corner to reshape the town." } }
-        else if direct && d.tool == "Draw road" { "Drag to draw. Release to save privately. Esc cancels." }
-        else if direct && (d.tool == "Terrain" || d.tool == "Lake" || d.tool == "Forest") { "Drag diagonally or trace an area. Release to save privately." }
+        else if direct && d.tool == "Draw road" && text(d, "Shape") == "straight" { "Click the start and end points, or drag." }
+        else if direct && (d.tool == "Terrain" || d.tool == "Lake" || d.tool == "Forest") { "Click corners and close at the start, or drag a rectangle." }
         else { hint(d.tool) }
     if !info.is_empty() { caption(mut v, t, info) }
     if d.tool == "District" && ready && (!outline || !d.points.is_empty()) { caption(mut v, t, district_summary(s, c)) }

@@ -51,3 +51,47 @@ test "a visible object button leads to pictures, a private place tool and repeat
     assert call.method == "map.draw" && call.port == .Author && call.params.contains("\"sprite\":17")
     assert s.ordinary.is_none() && s.table.current == held
 }
+
+priv fn shelf_label(mut r: ui.app.Runner<u64, Msg>, readout: ui.Id) -> str needs { ui.WindowHost } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail mismatch()
+    let .Some(w) = r.take_slot(index) else { fail mismatch() }
+    defer r.restore_slot(index, move w)
+    w.session.scene.a11y.speak(readout)
+}
+
+test "the mounted map shows a full name for focused artwork even after scrolling the library" {
+    provide { ui.WindowHost, routing.Native } {
+        let s = focus_fixture()?
+        s.hosts.entries[0].phase = .Mounted
+        s.table.current = frame_test()
+        let held = s.table.current.clone()
+        open_object_library(mut s)
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        sibling_frame(mut s, mut r)
+        s.hosts.entries[0].handle = r.window_handle(1)
+        assert r.with_window(1) { mut w => assert w.post_event(ui.engine.EV_FOCUS, 0, 0, 0) }
+        sibling_resize(mut s, mut r, ticket(s, 1, s.active), 1120, 760)?
+        let root = layout_parent(s.active).child("workspace").child("forms").child("author-map:m")
+        let readout = root.child("illustration-ready")
+        let grid = plans_content(s).child("illustration-grid")
+        let first = grid.child("sprite-17").child("pick")
+        assert plans(s) && gmauthor.objects_open(s.author)
+        assert shelf_label(mut r, first)?.contains("Thatched cottage")
+        key_frame(mut s, mut r, .Focus(first), first)?
+        assert shelf_label(mut r, readout)?.contains("Thatched cottage")
+        let second = grid.child("sprite-29").child("pick")
+        key_frame(mut s, mut r, .Key { key: .Tab }, second)?
+        assert shelf_label(mut r, readout)?.contains("Watchtower")
+        let distant = grid.child("sprite-259").child("pick")
+        key_frame(mut s, mut r, .Key { key: .End }, distant)?
+        assert shelf_label(mut r, readout)?.contains("Ruined Chapel")
+        let top = grid.child("sprite-1").child("pick")
+        key_frame(mut s, mut r, .Key { key: .Home }, top)?
+        assert shelf_label(mut r, readout)?.contains("oak canopy")
+        key_frame(mut s, mut r, .Key { key: .Down }, first)?
+        assert shelf_label(mut r, readout)?.contains("Thatched cottage")
+        assert s.table.current == held && !gmauthor.dirty(s.author) && !gmauthor.placing(s.author)
+    }
+}

@@ -78,7 +78,7 @@ priv fn browsing(s: State) -> bool {
 pub fn object_focus(mut s: State, focus: ui.Id) -> bool {
     if focus == s.objectFocus { return false }
     s.objectFocus = focus
-    objects_open(s) || material_tool(s.draft.tool)
+    objects_open(s) || material_tool(s.draft.tool) || !picture_fields(s.draft.tool).is_empty()
 }
 
 priv fn illustration_palette_hovered_sprite(scope: ui.Id, sprites: [u64], hovered: ui.Id, fallback: u64) -> u64 {
@@ -89,19 +89,51 @@ priv fn illustration_palette_hovered_sprite(scope: ui.Id, sprites: [u64], hovere
     fallback
 }
 
-priv fn object_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, key: str, sprite: u64,
-    name: str, selected: bool, target: str, move msg: M) {
+priv fn thumbnail<M>(mut v: ui.View<M>, s: State, key: str, sprite: u64, side: f32) {
+    if s.thumbnails.get_view(sprite) is .Some(image) {
+        v.image(key, ui.Size { w: side, h: side }, image)
+    } else {
+        v.spacer("$key-placeholder", .Fixed { pt: side }, .Fixed { pt: side })
+    }
+    v.decorative()
+}
+
+priv fn open_object_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, key: str, sprites: [u64],
+    name: str, selected: bool, target: str, move msg: M) -> ui.Group {
     let image_tile = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Center })
     v.row("art", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        if s.thumbnails.get_view(sprite) is .Some(image) {
-            v.image("thumbnail", ui.Size { w: 48.0, h: 48.0 }, image)
-        } else {
-            v.spacer("thumbnail-placeholder", .Fixed { pt: 48.0 }, .Fixed { pt: 48.0 })
-        }
+        if sprites.len() == 4 {
+            v.col("mix", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                for row in 0..2 {
+                    v.row("row-$row", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                        for column in 0..2 {
+                            thumbnail(mut v, s, "sample-$column", sprites[row * 2 + column], 24.0)
+                        }
+                    }
+                }
+            }
+        } else { thumbnail(mut v, s, "thumbnail", sprites[0], 48.0) }
         v.decorative()
     }
     gmstyle.image_target(mut v, t, target, name, selected, move msg)
-    v.end(move image_tile)
+    move image_tile
+}
+
+priv fn picture_keys<M>(mut v: ui.View<M>, focus: ui.Id, index: u64, count: u64,
+    tile: |u64| -> ui.Id, send: |move Msg| -> M) {
+    if focus.is_none() || focus != tile(index) { return }
+    let previous: ui.KeyIn = if v.rtl() { .Right } else { .Left }
+    let next: ui.KeyIn = if v.rtl() { .Left } else { .Right }
+    if index > 0 {
+        v.on_key(previous, ui.Mods {}, send(.Visit { source: focus, target: tile(index - 1) }))
+        v.on_key(.Home, ui.Mods {}, send(.Visit { source: focus, target: tile(0) }))
+    }
+    if index + 1 < count {
+        v.on_key(next, ui.Mods {}, send(.Visit { source: focus, target: tile(index + 1) }))
+        v.on_key(.End, ui.Mods {}, send(.Visit { source: focus, target: tile(count - 1) }))
+    }
+    if index >= 4 { v.on_key(.Up, ui.Mods {}, send(.Visit { source: focus, target: tile(index - 4) })) }
+    if index + 4 < count { v.on_key(.Down, ui.Mods {}, send(.Visit { source: focus, target: tile(index + 4) })) }
 }
 
 priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -137,9 +169,13 @@ priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut
     let readout = if placed_target(scope, items, target) is .Some(stamp) { placed_name(stamp) } else { "On this map" }
     object_readout(mut v, t, "placed-name", readout)
     let grid = v.open_grid("placed", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
-    for stamp in items.values_view() {
-        object_tile(mut v, s, t, "stamp-${stamp.id}", stamp.sprite, placed_name(stamp), s.selectedStamp == stamp.id, "pick",
+    let ids = items.keys()
+    for i in 0..ids.len() {
+        let .Some(stamp) = items.get_view(ids[i]) else { continue }
+        let tile = open_object_tile(mut v, s, t, "stamp-${stamp.id}", [stamp.sprite], placed_name(stamp), s.selectedStamp == stamp.id, "pick",
             send(.SelectStamp(stamp.id.clone())))
+        picture_keys(mut v, s.objectFocus, i, ids.len(), { j => scope.child("stamp-${ids[j]}").child("pick") }, send)
+        v.end(move tile)
     }
     v.end(move grid)
 }
@@ -235,9 +271,13 @@ priv fn object_grid<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, mut v: ui.
         ui.kit.empty_state(mut v, "illustration-empty", "", "No objects found", "Try another name or choose All.", "", gmstyle.window_theme(), .None)
     } else {
         let grid = v.open_grid("illustration-grid", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
-        for sprite in sprites {
+        let scope = v.scope_id()
+        for i in 0..sprites.len() {
+            let sprite = sprites[i]
             let selected = s.draft.tool == "Illustration" && s.selectedStamp.is_empty() && s.selectedSprite == sprite
-            object_tile(mut v, s, t, "sprite-${sprite}", sprite, structure.sprite_name(sprite), selected, "pick", send(.Sprite(sprite)))
+            let tile = open_object_tile(mut v, s, t, "sprite-${sprite}", [sprite], structure.sprite_name(sprite), selected, "pick", send(.Sprite(sprite)))
+            picture_keys(mut v, s.objectFocus, i, sprites.len(), { j => scope.child("sprite-${sprites[j]}").child("pick") }, send)
+            v.end(move tile)
         }
         v.end(move grid)
     }

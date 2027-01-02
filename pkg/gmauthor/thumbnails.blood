@@ -54,8 +54,13 @@ pub fn thumbnail_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost
             if id > 0 { sprites.push(id) }
         }
     } else {
-        if !s.thumbnails.is_empty() { release_sprite_thumbnails(mut s, mut w) }
+        for field in picture_fields(s.draft.tool) {
+            for value in options(field) {
+                for id in picture_samples(field, value) { sprites.push(id) }
+            }
+        }
     }
+    if sprites.is_empty() && !s.thumbnails.is_empty() { release_sprite_thumbnails(mut s, mut w) }
     for id in sprites {
         if s.thumbnails.contains(id) { continue }
         let rgba = std.text.from_hex(structure.sprite_rgba(id)) ?? []

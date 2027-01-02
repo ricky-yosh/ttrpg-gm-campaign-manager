@@ -1,0 +1,87 @@
+namespace gmauthor;
+
+test "every illustrated setting has a named selectable sample from the map catalog" {
+    for tool in ["Forest", "District", "Light"] {
+        for id in picture_fields(tool) {
+            let choices = options(id)
+            assert !choices.is_empty()
+            for value in choices {
+                let samples = picture_samples(id, value)
+                assert samples.len() == 1 || samples.len() == 4
+                for sprite in samples {
+                    assert sprite > 0 && !structure.sprite_name(sprite).is_empty()
+                    assert structure.sprite_rgba(sprite).len() == 64 * 64 * 8
+                }
+                if id == "Fixture" { assert fixture_name(samples[0]) == value }
+            }
+        }
+    }
+}
+
+test "town styles and zones expose illustrated samples, hover names and private choices" {
+    let app = RoadControls { state: open(), client: town()? }
+    let ctx = road_controls_context()
+    refresh(mut app.state, app.client, ctx)
+    let _ = update(mut app.state, mut app.client, ctx, .Tool("Settlement"))?
+    let panel = road_controls_content(app.state.draft.page, app.state.draft.tool)
+    let scene = ui.Scene.open<Msg>(4096, 332.0, 900.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    for field in picture_fields("District") {
+        for value in options(field) {
+            for sprite in picture_samples(field, value) {
+                app.state.thumbnails.insert(sprite, ui.ImageId { raw: sprite.to_u32() })
+            }
+        }
+    }
+    road_controls_frame(mut scene, app, mut host)
+    let styles = panel.child("input-Preset")
+    let market = styles.child("choice-2")
+    let church = panel.child("input-Zone").child("choice-5").child("choice")
+    let cell = scene.rect_of(market.child("choice")) ?? fail road_invalid()
+    assert scene.rect_of(market.child("art").child("thumbnail")).is_some()
+    assert scene.rect_of(panel.child("input-Zone").child("pick").child("art").child("mix")).is_some()
+    assert scene.a11y.speak(market.child("choice")).contains("Town style: market")
+    assert scene.a11y.speak(church).contains("Zone: religious")
+    let before = text(app.state.draft, "Preset")
+    scene.input_with(mut app, .Move { x: cell.x + 12.0, y: cell.y + 12.0 }, road_controls_draw, road_controls_on)
+    road_controls_frame(mut scene, app, mut host)
+    assert scene.a11y.speak(panel.child("heading-Preset")).contains("market")
+    assert text(app.state.draft, "Preset") == before && app.state.pending.is_none()
+    road_controls_tap(mut scene, mut app, market.child("choice"))?
+    assert text(app.state.draft, "Preset") == "market"
+    road_controls_frame(mut scene, app, mut host)
+    scene.input_with(mut app, .Focus { id: church }, road_controls_draw, road_controls_on)
+    assert object_focus(mut app.state, scene.focused())
+    road_controls_frame(mut scene, app, mut host)
+    assert scene.a11y.speak(panel.child("heading-Zone")).contains("religious")
+    scene.input_with(mut app, .Key { key: .Enter }, road_controls_draw, road_controls_on)
+    assert text(app.state.draft, "Zone") == "religious"
+    assert app.state.pending.is_none() && app.state.draft.steps.is_empty()
+}
+
+test "tree and light illustrations change only the next drawing settings" {
+    for tool in ["Forest", "Light"] {
+        let app = RoadControls { state: open(), client: road_client()? }
+        let ctx = road_controls_context()
+        refresh(mut app.state, app.client, ctx)
+        let _ = update(mut app.state, mut app.client, ctx, .Tool(tool.clone()))?
+        let scene = ui.Scene.open<Msg>(4096, 288.0, 680.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        road_controls_frame(mut scene, app, mut host)
+        let panel = road_controls_content(app.state.draft.page, app.state.draft.tool)
+        let field = if tool == "Forest" { "Forest preset" } else { "Fixture" }
+        let grid = panel.child("input-$field")
+        let target = grid.child("choice-1").child("choice")
+        assert control(panel, field, false) == grid.child("pick").child("choice")
+        let start = scene.rect_of(grid.child("pick").child("choice")) ?? fail road_invalid()
+        let next = scene.rect_of(target) ?? fail road_invalid()
+        assert start.y == next.y && next.x - start.right() == gmstyle.space(.Related)
+        road_controls_tap(mut scene, mut app, target)?
+        assert text(app.state.draft, field) == options(field)[1]
+        assert !dirty(app.state) && app.state.pending.is_none()
+    }
+}

@@ -43,8 +43,12 @@ pub fn material_picker<M>(s: State, id: str, t: gmstyle.Theme, mut v: ui.View<M>
         let last = std.num.min(first + 4, choices.len())
         for index in first..last {
             let material = choices[index]
-            object_tile(mut v, s, t, "material-$material", material_sprite(material), "$id: $material",
+            let tile = open_object_tile(mut v, s, t, "material-$material", [material_sprite(material)], "$id: $material",
                 material == current, "choice", send(.Choose { id: id.clone(), value: material.clone() }))
+            picture_keys(mut v, s.objectFocus, index, choices.len(), { j =>
+                scope.child("material-row-${j / 4}").child("material-${choices[j]}").child("choice")
+            }, send)
+            v.end(move tile)
         }
         v.end(move grid)
     }
