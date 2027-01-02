@@ -535,10 +535,10 @@ priv fn presentation_controls(host: u64, s: State, theme: gmstyle.Theme, compact
         return
     }
     gmstyle.action(mut v, theme, "pause", pauseLabel, gmstyle.Control {
-        disabled: !pause, name: if resume { "Resume the confirmed frame" } else { "Pause at the last publication" },
+        h: .Fixed { pt: theme.control }, disabled: !pause, name: if resume { "Resume the confirmed frame" } else { "Pause at the last publication" },
     }, press(t, move pauseAction))
     gmstyle.action(mut v, theme, "blank", blackoutLabel, gmstyle.Control {
-        disabled: !(blackoutReady || clear), name: blackoutLabel.clone(),
+        h: .Fixed { pt: theme.control }, disabled: !(blackoutReady || clear), name: blackoutLabel.clone(),
     }, press(t, if clear { .Blank } else { .Blackout }))
     if emergency {
         gmstyle.action(mut v, theme, "stop", "End Show",

@@ -139,6 +139,11 @@ test "compact windows keep confirmed presentation actions and Clear Display in M
     assert s.presentationMore.open
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
+    assert !s.presentationMore.open
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Activate(more), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.presentationMore.open
     assert s.press.is_none()
     let entries = presentation_more_entries(s)
     let clearIndex: u64 = 0
