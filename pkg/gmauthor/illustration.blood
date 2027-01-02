@@ -29,7 +29,7 @@ priv fn illustration_palette_columns() -> Vec<ui.GridTrack> {
 }
 
 pub fn objects_open(s: State) -> bool {
-    s.draft.tool == "Illustration" || (s.draft.page == "Objects" && s.draft.tool.is_empty())
+    s.draft.tool == "Illustration" || (s.draft.page == "Objects" && (s.draft.tool.is_empty() || s.draft.tool == "Select"))
 }
 
 priv fn clear_hidden_object(mut s: State) {
@@ -65,6 +65,10 @@ pub fn browse_objects(mut s: State) -> bool {
     s.scenery.clear()
     s.notice = ""
     true
+}
+
+pub fn inspecting_object(s: State) -> bool {
+    s.draft.tool == "Illustration" && !s.selectedStamp.is_empty()
 }
 
 priv fn browsing(s: State) -> bool {
@@ -103,16 +107,28 @@ priv fn object_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, key: str, 
 priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let items = placed(s, c) ?? Map.new()
     if items.get_view(s.selectedStamp) is .Some(stamp) {
-        caption(mut v, t, "${structure.sprite_name(stamp.sprite)} · ${stamp.size}px · ${stamp.turns * 90}°")
-        let label = if stamp.visible { "Keep private" } else { "Allow in player view" }
-        button(mut v, t, "visibility", label, send(.StampEligibility))
-        caption(mut v, t, "Players see changes only after publication.")
+        v.row("selection", ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .Center }) { mut v =>
+            if s.thumbnails.get_view(stamp.sprite) is .Some(image) {
+                v.image("picture", ui.Size { w: 48.0, h: 48.0 }, image)
+                v.decorative()
+            }
+            v.col("details", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) }) { mut v =>
+                gmstyle.text(mut v, t, "name", structure.sprite_name(stamp.sprite), .RowTitle)
+                gmstyle.text(mut v, t, "size", "${stamp.size} px · ${stamp.turns * 90}°", .Caption)
+            }
+        }
+        if s.selectionHits.len() > 1 {
+            button(mut v, t, "selection-cycle", "Next overlapping object (${s.selectionIndex + 1} of ${s.selectionHits.len()})", send(.SelectionCycle))
+        }
         let controls = v.open_row("adjust", ui.Box { w: .Fill, gap: gmstyle.space(.Tight) })
         button(mut v, t, "turn", "Turn 90°", send(.TurnStamp))
         button(mut v, t, "smaller", "Smaller", send(.ResizeStamp(false)))
         button(mut v, t, "larger", "Larger", send(.ResizeStamp(true)))
         v.end(move controls)
-        gmstyle.action(mut v, t, "delete", "Delete illustration", gmstyle.Control { role: .Danger, w: .Fill }, send(.DeleteStamp))
+        let label = if stamp.visible { "Keep private" } else { "Allow in player view" }
+        button(mut v, t, "visibility", label, send(.StampEligibility))
+        gmstyle.text(mut v, t, "publication", "Players see changes only after publication.", .Caption)
+        gmstyle.action(mut v, t, "delete", "Delete object", gmstyle.Control { role: .Danger, w: .Fill }, send(.DeleteStamp))
     }
     button(mut v, t, "back-to-library", "Choose another object", send(.Page("Objects")))
     if items.is_empty() { return }
@@ -138,15 +154,19 @@ priv fn placed_name(stamp: structure.Stamp) -> str {
     "${structure.sprite_name(stamp.sprite)} · ${stamp.x}, ${stamp.y}"
 }
 
-priv fn object_library<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let query = std.text.lower(s.illustrationFilter.value.trim())
-    let sprites = object_choices(s.objectFilter, query)
+priv fn object_heading<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     v.row("object-tools", ui.Box { w: .Fill, gap: gmstyle.space(.Tight), align: .Center }) { mut v =>
         gmstyle.text(mut v, t, "heading", "Objects", .PanelTitle)
         v.space()
-        gmstyle.action(mut v, t, "select", "Select", gmstyle.Control { name: "Select on map" }, send(.Tool("Select")))
+        gmstyle.action(mut v, t, "select", "Select", gmstyle.Control { name: "Select on map", selected: selecting(s) }, send(.Tool("Select")))
         gmstyle.action(mut v, t, "tools", "All tools", gmstyle.Control {}, send(.Page("Parts")))
     }
+}
+
+priv fn object_library<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let query = std.text.lower(s.illustrationFilter.value.trim())
+    let sprites = object_choices(s.objectFilter, query)
+    object_heading(s, t, mut v, send)
     object_filters(s, sprites, t, mut v, send)
     v.scroll(scroll_key(s), ui.Box.fill()) { mut v =>
         object_grid(s, sprites, t, mut v, send)
@@ -186,6 +206,7 @@ priv fn object_filters<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, mut v: 
     let readoutSprite = illustration_palette_hovered_sprite(scope, sprites, target, if armed { s.selectedSprite } else { 0 })
     let readout = if !category.is_empty() { category }
         else if readoutSprite != 0 { structure.sprite_name(readoutSprite) }
+        else if selecting(s) { "Click an object on the map to edit it" }
         else if !s.objectFilter.is_empty() { s.objectFilter.clone() }
         else { "Pick a picture, then click the map" }
     object_readout(mut v, t, "illustration-ready", readout)

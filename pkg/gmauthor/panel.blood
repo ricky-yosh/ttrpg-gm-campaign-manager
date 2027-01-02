@@ -590,10 +590,6 @@ priv fn editor<M>(s: State, c: client.State, ready: bool, t: gmstyle.Theme, mut 
     if d.tool == "Edit boundary" {
         button(mut v, t, "snap-boundary", if s.snapScenery { "Snap boundary handles: 4 px" } else { "Snap boundary handles: off" }, send(.Scenery("snap")))
     }
-    if d.tool == "Illustration" {
-        illustration_palette(s, c, t, mut v, send)
-        return
-    }
     if d.tool == "Select scenery" {
         scenery_panel(s, t, mut v, send)
         return
@@ -750,13 +746,23 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     let ready = client.ready(c) && !c.isolated && s.pending.is_none()
     let scroll = scroll_key(s)
     let blocked = apply_block(s,c,ctx,ready)
-    if browsing(s) {
-        object_library(s, t, mut v, send)
+    if objects_open(s) {
+        if inspecting_object(s) {
+            object_heading(s, t, mut v, send)
+            v.scroll(scroll, ui.Box.fill()) { mut v =>
+                v.col("tools", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
+                    illustration_palette(s, c, t, mut v, send)
+                }
+            }
+        } else { object_library(s, t, mut v, send) }
         if !s.previewError.is_empty() { gmstyle.text(mut v, t, "error", s.previewError, .Error) }
         else if !s.notice.is_empty() { gmstyle.text(mut v, t, "notice", s.notice, .Status) }
         if s.pending.is_some() { return }
         if !s.draft.steps.is_empty() {
-            button(mut v, t, "drop", "Remove last step", send(.Drop))
+            v.row("draft-edits", ui.Box { w: .Fill, gap: gmstyle.space(.Related) }) { mut v =>
+                button(mut v, t, "drop", "Remove last step", send(.Drop))
+                button(mut v, t, "discard", "Discard draft", send(.Discard))
+            }
             if behind(s) { primary(mut v, t, "replan", "Replan on updated map", ready, send(.Replan)) }
             else { primary(mut v, t, "propose", "Propose draft", ready, send(.Propose)) }
         } else if !s.draft.undo.is_empty() {

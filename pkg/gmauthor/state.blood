@@ -223,6 +223,10 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         s.notice = ""
     }
     if rebound || switched || c.cache.stale || c.isolated {
+        if s.draft.tool == "Illustration" {
+            s.draft.tool = ""
+            s.draft.page = "Objects"
+        }
         s.selectedStamp = ""
         s.review = .None
         s.lifted = .None
@@ -267,5 +271,6 @@ pub fn preview_atmosphere(s: State) -> Option<str> {
 pub fn cancel_selection(mut s: State) {
     s.selectionOrigin = .None
     s.selectionHits.clear()
+    if inspecting_object(s) { s.draft.page = "Objects"; s.selectedStamp = ""; s.draft.tool = "" }
     if s.draft.tool == "Select" { s.draft.tool = "" }
 }

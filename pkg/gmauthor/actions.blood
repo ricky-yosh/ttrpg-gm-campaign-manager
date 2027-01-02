@@ -159,11 +159,12 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .ToolGroup(name) => s.toolGroup = if s.toolGroup == name { "" } else { name.clone() }
         .Tool(name) => {
+            if name == "Select" && objects_open(s) { s.draft.page = "Objects" }
             s.draft.editingExisting = false
             s.draft.tool = name.clone()
             s.pickingRoads = false
             s.scenery = []
-            if s.draft.page == "Objects" { s.draft.page = "Sites" }
+            if s.draft.page == "Objects" && name != "Select" { s.draft.page = "Sites" }
             if name == "Draw road" { s.draft.page = "Roads" }
             if name == "Illustration" || name == "Lake" || name == "Forest" { s.draft.page = "Sites" }
             if name == "Settlement" {
@@ -263,7 +264,11 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.steps.push(move step)
             s.draft.serial += 1
             s.selectedStamp = ""
-            s.notice = "Illustration removal added to private draft"
+            s.draft.tool = "Select"
+            s.draft.page = "Objects"
+            s.selectionHits.clear()
+            s.selectionOrigin = .None
+            s.notice = "Removed from the private draft"
         }
         .EditLight(id) => {
             let scene = working_scene(s, c)?

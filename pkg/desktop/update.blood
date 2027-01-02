@@ -73,7 +73,7 @@ priv fn open_object_library(mut s: State) {
 }
 
 priv fn stop_placing(mut s: State) -> bool {
-    if !plans(s) || !gmauthor.placing(s.author) || !s.table.motion.tool.is_empty() { return false }
+    if !plans(s) || !(gmauthor.placing(s.author) || gmauthor.inspecting_object(s.author)) || !s.table.motion.tool.is_empty() { return false }
     gmmap.cancel(mut s.board)
     open_object_library(mut s)
     true
@@ -343,8 +343,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 client.advance_draft(mut s.c, s.active)
                 let drawing = gmauthor.release_stroke(mut s.author, s.c, s.ctx, path)?
                 act(mut s, .Author, move drawing, mut cmds)?
-                if wasSelecting && !gmauthor.selecting(s.author) { gmmap.set_selection_mode(mut s.board, false) }
                 display_plan(mut s)
+                if wasSelecting || gmauthor.inspecting_object(s.author) {
+                    gmmap.set_selection_mode(mut s.board, gmauthor.selecting(s.author))
+                }
             }
             let effect = live_move_effect(mut s, move effect)
             act(mut s, .Map, move effect, mut cmds)?

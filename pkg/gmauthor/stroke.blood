@@ -94,6 +94,18 @@ pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<ma
             return
         }
     }
+    if inspecting_object(s) {
+        if stamp_at(placed(s, c)?, first).is_some() {
+            place_art(mut s, c, first, last)?
+            return
+        }
+        s.selectedStamp = ""
+        s.draft.page = "Objects"
+        s.draft.tool = "Select"
+        s.selectionHits.clear()
+        s.selectionOrigin = .None
+        s.notice = ""
+    }
     if s.draft.tool == "Select" {
         if first == last {
             select_at(mut s, c, first)?

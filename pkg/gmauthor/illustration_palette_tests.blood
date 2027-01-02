@@ -167,3 +167,30 @@ test "placed pictures stay visible across library filters and expose names and l
     scene.input_with(mut app, .Key { key: .Enter }, placed_objects_draw, illustration_palette_input)
     assert app.state.selectedStamp == "inn" && !dirty(app.state)
 }
+
+test "selecting or deleting a placed picture cannot arm an implicit copy" {
+    let app = open()
+    let c = town()?
+    let source = structure.Scene { map: "map:m" }
+    source.stamps.insert("oak", structure.Stamp { id: "oak", sprite: 1, x: 12, y: 18, size: 16, turns: 0 })
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: std.json.encode(source) })
+    let here = maps.Point { x: 14, y: 22 }
+    let empty = maps.Point { x: 94, y: 44 }
+    let _ = update(mut app, mut c, context(), .Page("Objects"))?
+    let _ = update(mut app, mut c, context(), .Tool("Select"))?
+    assert browsing(app) && selecting(app) && !placing(app)
+    assert release_stroke(mut app, c, context(), [here])? is .None
+    assert inspecting_object(app) && selecting(app) && !placing(app) && !dirty(app)
+    assert placement_hover(app, c, .Some(empty)).is_none()
+    assert release_stroke(mut app, c, context(), [empty])? is .None
+    assert !inspecting_object(app) && browsing(app) && !placing(app) && !dirty(app)
+    assert placed(app, c)?.len() == 1
+    let _ = update(mut app, mut c, context(), .Sprite(17))?
+    assert placing(app)
+    assert release_stroke(mut app, c, context(), [here])? is .None
+    assert inspecting_object(app) && !placing(app)
+    let _ = update(mut app, mut c, context(), .DeleteStamp)?
+    assert browsing(app) && !placing(app) && dirty(app)
+    assert release_stroke(mut app, c, context(), [empty])? is .None
+    assert placed(app, c)?.is_empty() && app.draft.steps.len() == 1 && app.pending.is_none()
+}
