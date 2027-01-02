@@ -170,6 +170,10 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         .Down { button: .Left, .. } if point_mode(s) => add_point(mut s, c, ctx, p)?
         .Down { button: .Left, .. } => {
             begin(mut s, c, ctx, p, false)?
+            if s.gesture.active && s.placing && s.tool == .Author {
+                s.gesture.startX = e.x
+                s.gesture.startY = e.y
+            }
             if s.gesture.active && s.tool == .Move {
                 s.gesture.startX = e.x
                 s.gesture.startY = e.y
@@ -189,6 +193,11 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
                 }
             } else if map_tool(s.tool) {
                 sample_art(mut s, p)?
+            } else if s.placing && s.tool == .Author {
+                if passed_drag_threshold(s.gesture, e) {
+                    s.gesture.moved = true
+                    preview(mut s.gesture, p, s.tool)?
+                }
             } else if s.tool != .Author || inside(s.board.map, p) {
                 preview(mut s.gesture, p, s.tool)?
             }
@@ -201,6 +210,10 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
             if s.gesture.navigation {
                 end_navigation(mut s)
                 return .None
+            }
+            if s.placing && s.tool == .Author && !s.gesture.moved && !passed_drag_threshold(s.gesture, e) {
+                let origin = s.gesture.origin
+                return release(mut s, c, ctx, origin)?
             }
             return release(mut s, c, ctx, p)?
         }
