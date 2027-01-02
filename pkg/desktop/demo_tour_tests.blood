@@ -136,7 +136,7 @@ test "Bellwater steps preserve map controls and teach private prep, play, and jo
     let navigation = step_detail(DemoTour { step: .MapNavigate, arrived: true })
     assert navigation.contains("Space-drag") && navigation.contains("Ctrl or Command") && navigation.contains("Snap to grid")
     let placement = step_detail(DemoTour { step: .MapPlace, arrived: true })
-    assert placement.contains("Add token") && placement.contains("Lyra Reed") && placement.contains("beside Mara")
+    assert placement.contains("Add token") && placement.contains("Orin Pike") && placement.contains("beside Mara")
     let fog = step_detail(DemoTour { step: .MapFog, arrived: true })
     assert fog.contains("Reveal") && fog.contains("private")
     let measure = step_detail(DemoTour { step: .MapMeasure, arrived: true })
