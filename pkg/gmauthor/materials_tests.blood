@@ -38,15 +38,28 @@ test "terrain tiles select a material without queuing a change or exposing gener
     for i in 0..materials.len() {
         let id = panel.child("material-row-${i / 4}").child("material-${materials[i]}").child("choice")
         let tile = panel.child("material-row-${i / 4}").child("material-${materials[i]}")
-        assert scene.rect_of(id).is_some()
+        let .Some(bounds) = scene.rect_of(id) else { fail road_invalid() }
+        let tile_size = 40.0 + 2.0 * gmstyle.space(.Related)
+        assert bounds.w == tile_size && bounds.h == tile_size
         assert scene.rect_of(tile.child("thumbnail")).is_some()
         assert scene.a11y.speak(id).contains("Material: ${materials[i]}")
-        if materials[i] == "sand" { road_controls_tap(mut scene, mut app, tile.child("thumbnail"))? }
+        if materials[i] == "sand" { road_controls_tap(mut scene, mut app, id)? }
     }
     assert text(app.state.draft, "Material") == "sand" && !dirty(app.state)
     road_controls_frame(mut scene, app, mut host)
     let sand = panel.child("material-row-0").child("material-sand").child("choice")
-    assert scene.a11y.speak(sand).contains("✓ sand")
+    assert scene.a11y.speak(sand).contains("sand")
+    let .Some(bounds) = scene.rect_of(sand) else { fail road_invalid() }
+    scene.input_with(mut app, .Move { x: bounds.x + bounds.w / 2.0, y: bounds.y + bounds.h / 2.0 }, road_controls_draw, road_controls_on)
+    road_controls_frame(mut scene, app, mut host)
+    assert scene.a11y.speak(panel.child("material-label")).contains("Material · sand")
+    let deep = panel.child("material-row-1").child("material-deep").child("choice")
+    scene.input_with(mut app, .Focus { id: deep }, road_controls_draw, road_controls_on)
+    assert object_focus(mut app.state, scene.focused())
+    road_controls_frame(mut scene, app, mut host)
+    assert scene.a11y.speak(panel.child("material-label")).contains("Material · deep")
+    scene.input_with(mut app, .Key { key: .Enter }, road_controls_draw, road_controls_on)
+    assert text(app.state.draft, "Material") == "deep"
 }
 
 test "asset preview pixels preserve the saved part colors and layout" {

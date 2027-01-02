@@ -19,12 +19,27 @@ priv fn material_sprite(material: str) -> u64 {
     structure.landscape_texture(material) catch { contract.Problem { .. } => 0 }
 }
 
+priv fn material_picker_name(scope: ui.Id, choices: Vec<str>, target: ui.Id, current: str) -> str {
+    for start in 0..(choices.len() + 3) / 4 {
+        for column in 0..4 {
+            let index = start * 4 + column
+            if index >= choices.len() { break }
+            let material = choices[index]
+            if target == scope.child("material-row-$start").child("material-$material").child("choice") { return material.clone() }
+        }
+    }
+    current.clone()
+}
+
 pub fn material_picker<M>(s: State, id: str, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) -> bool {
     if id != "Material" && id != "Boundary material" { return false }
     let boundary_kind = text(s.draft, "Boundary kind")
     let choices = material_choices(s.draft.tool, boundary_kind)
     let current = text(s.draft, id)
-    gmstyle.text(mut v, t, "material-label", id, .RowTitle)
+    let scope = v.scope_id()
+    let focus = if s.objectFocus.is_none() { v.hovered() } else { s.objectFocus }
+    let name = material_picker_name(scope, choices, focus, current)
+    gmstyle.text(mut v, t, "material-label", "$id · $name", .RowTitle)
     for start in 0..(choices.len() + 3) / 4 {
         v.row("material-row-$start", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
             for column in 0..4 {
@@ -32,17 +47,20 @@ pub fn material_picker<M>(s: State, id: str, t: gmstyle.Theme, mut v: ui.View<M>
                 if index >= choices.len() { break }
                 let material = choices[index]
                 let sprite = material_sprite(material)
-                v.col("material-$material", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
-                    if s.thumbnails.get_view(sprite) is .Some(image) {
-                        v.image("thumbnail", ui.Size { w: 40.0, h: 40.0 }, image)
-                        v.decorative()
-                        v.on_click(send(.Choose { id: id.clone(), value: material.clone() }))
-                    }
-                    gmstyle.action(mut v, t, "choice", material.clone(), gmstyle.Control {
-                        role: .Tab, w: .Fill, selected: material == current,
-                        name: "$id: $material",
-                    }, send(.Choose { id: id.clone(), value: material.clone() }))
+                let tile = v.open_stack("material-$material", ui.Box {
+                    w: .Fixed { pt: 40.0 + 2.0 * gmstyle.space(.Related) },
+                    h: .Fixed { pt: 40.0 + 2.0 * gmstyle.space(.Related) }, align: .Center,
+                })
+                if s.thumbnails.get_view(sprite) is .Some(image) {
+                    v.image("thumbnail", ui.Size { w: 40.0, h: 40.0 }, image)
+                    v.decorative()
+                } else {
+                    v.spacer("thumbnail-placeholder", .Fixed { pt: 40.0 }, .Fixed { pt: 40.0 })
+                    v.decorative()
                 }
+                gmstyle.image_target(mut v, t, "choice", "$id: $material", material == current,
+                    send(.Choose { id: id.clone(), value: material.clone() }))
+                v.end(move tile)
             }
         }
     }
