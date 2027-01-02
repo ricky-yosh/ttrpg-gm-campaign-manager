@@ -22,6 +22,7 @@ pub enum Msg {
     Ruler
     ShareToken(bool)
     TemplateRemove(str)
+    TemplateDuplicate
     TemplateUndo
     Orientation
     More

@@ -81,6 +81,28 @@ test "placed templates move resize rotate share and undo without campaign edits"
     assert s.board.revision == 0
 }
 
+test "repeated clicks cycle overlapping templates and duplicate stays private" {
+    let s = open()
+    s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260, gridSize: 4 }
+    s.templates.push(CombatTemplate { id: 1, kind: .Line, start: maps.Sample { x: 40.0, y: 50.0 }, end: maps.Sample { x: 100.0, y: 50.0 } })
+    s.templates.push(CombatTemplate { id: 2, kind: .Line, start: maps.Sample { x: 40.0, y: 50.0 }, end: maps.Sample { x: 100.0, y: 50.0 } })
+    s.templateSerial = 2
+    s.measurePersistent = true
+    s.measure = MeasureState { kind: .Line }
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 70.0, 50.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 70.0, 50.0))
+    assert s.selectedTemplate == 2
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 2 }, 70.0, 50.0))
+    assert s.selectedTemplate == 1
+    measure_input(mut s, measure_event(.Up { button: .Left }, 70.0, 50.0))
+    set_shared(mut s, [template_key(1)])
+    duplicate_selected_template(mut s)
+    let copies = templates(s)
+    assert copies.len() == 3 && copies[2].id == "combat-template:3" && !copies[2].shared
+    assert copies[2].start.x == 42.0 && copies[2].start.y == 52.0
+    assert s.board.revision == 0
+}
+
 test "keyboard shortcuts edit the selected template in Measure mode" {
     let f = fixture()?
     f.s.board.map = maps.MapRecord { name: "Test", width: 560, height: 260, gridSize: 4 }

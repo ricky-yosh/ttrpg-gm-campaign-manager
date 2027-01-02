@@ -322,6 +322,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.measure = MeasureState {}
         }
         .TemplateRemove(id) => remove_template(mut s, id)
+        .TemplateDuplicate => duplicate_selected_template(mut s)
         .TemplateUndo => undo_template(mut s)
         .Radius(more) => {
             cancel(mut s)
