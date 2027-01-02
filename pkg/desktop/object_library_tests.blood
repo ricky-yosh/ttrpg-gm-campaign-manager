@@ -109,6 +109,17 @@ test "the mounted map shows a full name for focused artwork even after scrolling
         key_frame(mut s, mut r, .Key { key: .Home }, top)?
         key_frame(mut s, mut r, .Key { key: .Down }, grid.child("sprite-34").child("pick"))?
         key_frame(mut s, mut r, .Key { key: .Up }, top)?
+        key_frame(mut s, mut r, .Key { key: .End }, distant)?
+        sibling_resize(mut s, mut r, ticket(s, 1, s.active), 1400, 880)?
+        for _ in 0..4 { feedback(mut s, mut r, 250); sibling_frame(mut s, mut r) }
+        let slot = r.find_slot(1) ?? fail mismatch()
+        let .Some(w) = r.take_slot(slot) else { fail mismatch() }
+        let area = w.session.scene.rect_of(plans_content(s)) ?? fail mismatch()
+        let chapel = w.session.scene.rect_of(distant) ?? fail mismatch()
+        assert w.session.scene.focused() == distant
+        assert w.session.scene.control(distant).is_some()
+        assert chapel.y >= area.y && chapel.bottom() <= area.bottom()
+        r.restore_slot(slot, move w)
         assert s.table.current == held && !gmauthor.dirty(s.author) && !gmauthor.placing(s.author)
     }
 }

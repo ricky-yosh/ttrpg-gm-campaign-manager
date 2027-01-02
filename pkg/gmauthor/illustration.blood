@@ -96,6 +96,19 @@ pub fn picture_target<M>(scene: ui.Scene<M>, panel: ui.Id, target: ui.Id) -> boo
     scene.rect_of(tile.child("art")).is_some() && gmstyle.in_scroll(scene, panel, target)
 }
 
+pub fn reflow_shelf<M>(mut s: State, panel: ui.Id, mut scene: ui.Scene<M>) -> bool {
+    if !browsing(s) { return false }
+    let .Some(area) = scene.rect_of(panel) else { return false }
+    if area.w == s.shelfSize.w && area.h == s.shelfSize.h { return false }
+    s.shelfSize = ui.Size.new(area.w, area.h)
+    let target = if scene.focus_visible() && picture_target(scene, panel, scene.focused()) { scene.focused() }
+        else if placing(s) { panel.child("illustration-grid").child("sprite-${s.selectedSprite}").child("pick") }
+        else { return false }
+    let .Some(row) = scene.rect_of(target) else { return false }
+    if row.y >= area.y && row.bottom() <= area.bottom() { return false }
+    gmstyle.reveal_row(mut scene, panel, target, ui.Id.none())
+}
+
 priv fn picture_readout_target<M>(s: State, mut v: ui.View<M>) -> ui.Id {
     let target = if s.objectFocus.is_none() { v.hovered() } else { s.objectFocus }
     if target == s.pictureHint { ui.Id.none() } else { target }
