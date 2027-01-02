@@ -290,18 +290,19 @@ priv fn template_hit_cycle(s: State, p: maps.Sample, scale: f64, clicks: u32) ->
         if active.kind != .Radius && rotation_ring(active.start, active.end, scale) is .Some(ring) &&
             measure_length(ring, p) * scale <= 12.0 { return .Some((i, .Rotate)) }
     }
-    let hits: Vec<(u64, TemplateHandle)> = []
+    let first: Option<(u64, TemplateHandle)> = .None
+    let advance = false
     for reverse in 0..s.templates.len() {
         let i = s.templates.len() - reverse - 1
-        if template_hit_one(s.templates[i], i, p, scale) is .Some(hit) { hits.push(hit) }
-    }
-    if hits.is_empty() { return .None }
-    if clicks > 1 && hits.len() > 1 {
-        for i in 0..hits.len() {
-            if s.templates[hits[i].0].id == s.selectedTemplate { return .Some(hits[(i + 1) % hits.len()]) }
+        let .Some(hit) = template_hit_one(s.templates[i], i, p, scale) else { continue }
+        if advance { return .Some(hit) }
+        if first.is_none() { first = .Some(hit) }
+        if s.templates[i].id == s.selectedTemplate {
+            if clicks <= 1 { return .Some(hit) }
+            advance = true
         }
     }
-    .Some(hits[0])
+    first
 }
 
 priv fn drag_template(mut s: State, p: maps.Sample) -> bool {

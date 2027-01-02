@@ -95,11 +95,14 @@ test "repeated clicks cycle overlapping templates and duplicate stays private" {
     measure_input(mut s, measure_event(.Down { button: .Left, clicks: 2 }, 70.0, 50.0))
     assert s.selectedTemplate == 1
     measure_input(mut s, measure_event(.Up { button: .Left }, 70.0, 50.0))
+    measure_input(mut s, measure_event(.Down { button: .Left, clicks: 1 }, 70.0, 50.0))
+    measure_input(mut s, measure_event(.Up { button: .Left }, 70.0, 60.0))
+    assert s.templates[0].start.y == 60.0 && s.templates[1].start.y == 50.0
     set_shared(mut s, [template_key(1)])
     duplicate_selected_template(mut s)
     let copies = templates(s)
     assert copies.len() == 3 && copies[2].id == "combat-template:3" && !copies[2].shared
-    assert copies[2].start.x == 42.0 && copies[2].start.y == 52.0
+    assert copies[2].start.x == 42.0 && copies[2].start.y == 62.0
     assert s.board.revision == 0
 }
 
