@@ -755,13 +755,13 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     let blocked = apply_block(s,c,ctx,ready)
     if objects_open(s) {
         if inspecting_object(s) {
-            object_heading(s, t, mut v, send)
+            object_heading(s, t, "", mut v, send)
             v.scroll(scroll, ui.Box.fill()) { mut v =>
                 v.col("tools", ui.Box { w: .Fill, h: .Hug, gap: t.gap }) { mut v =>
-                    illustration_palette(s, c, t, mut v, send)
+                    illustration_palette(s, c, t, shelf_columns(panelWidth, t), mut v, send)
                 }
             }
-        } else { object_library(s, t, mut v, send) }
+        } else { object_library(s, t, panelWidth, mut v, send) }
         if !s.previewError.is_empty() { gmstyle.text(mut v, t, "error", s.previewError, .Error) }
         else if !s.notice.is_empty() { gmstyle.text(mut v, t, "notice", s.notice, .Status) }
         if s.pending.is_some() { return }

@@ -48,12 +48,12 @@ priv fn picture_choices<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, id: st
         if target == grid.child(choice_key(i)).child("choice") { break choices[i].clone() }
     } else { selected.clone() }
     gmstyle.text(mut v, t, "heading-$id", "$label · $name", .RowTitle)
-    let row = v.open_grid("input-$id", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
+    let row = v.open_grid("input-$id", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns(4))
     for i in 0..choices.len() {
         let value = choices[i]
         let tile = open_object_tile(mut v, s, t, choice_key(i), picture_samples(id, value), "$label: $value", value == selected,
             "choice", send(.Choose { id: id.clone(), value: value.clone() }))
-        picture_keys(mut v, s.objectFocus, i, choices.len(), { j => grid.child(choice_key(j)).child("choice") }, send)
+        picture_keys(mut v, s.objectFocus, i, choices.len(), 4, { j => grid.child(choice_key(j)).child("choice") }, send)
         v.end(move tile)
     }
     v.end(move row)

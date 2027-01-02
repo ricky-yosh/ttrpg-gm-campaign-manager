@@ -5,7 +5,8 @@ priv fn sidebar_compact_width(t: gmstyle.Theme) -> f32 {
 }
 
 priv fn sidebar_reserve(s: State, t: gmstyle.Theme) -> f32 {
-    let reserve = 560.0 * t.scale
+    let pictures = plans(s) && gmauthor.objects_open(s.author) && gmlayout.host(s.layout, s.active) == 1
+    let reserve = if pictures { (480.0 + MAP_INSPECTOR_WIDTH) * t.scale + t.gap } else { 560.0 * t.scale }
     for space in s.layout.tree.spaces {
         if space.id == s.layout.tree.current && space.root != space.active && s.layout.maximized == 0 {
             reserve = 848.0 * t.scale

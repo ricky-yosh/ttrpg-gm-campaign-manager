@@ -1,5 +1,7 @@
 namespace desktop;
 
+priv const MAP_INSPECTOR_WIDTH: f32 = 332.0
+
 @derive(Copy)
 priv struct Body {
     w: f32,
@@ -25,7 +27,7 @@ priv fn body_size(t: gmstyle.Theme, w: f32, h: f32, tab: Pane, note: bool, autho
     if tab != .Map || (!note && !author) { return b }
     b.notes = note
     b.plans = author
-    b.side = std.num.min(332.0 * t.scale, w * 0.46)
+    b.side = std.num.min(MAP_INSPECTOR_WIDTH * t.scale, w * 0.46)
     let minimum = if note && author { 470.0 } else { 610.0 }
     if w < minimum * t.scale {
         b.below = true

@@ -105,6 +105,31 @@ test "the mounted map shows a full name for focused artwork even after scrolling
         assert shelf_label(mut r, readout)?.contains("oak canopy")
         key_frame(mut s, mut r, .Key { key: .Down }, first)?
         assert shelf_label(mut r, readout)?.contains("Thatched cottage")
+        sibling_resize(mut s, mut r, ticket(s, 1, s.active), 620, 660)?
+        key_frame(mut s, mut r, .Key { key: .Home }, top)?
+        key_frame(mut s, mut r, .Key { key: .Down }, grid.child("sprite-34").child("pick"))?
+        key_frame(mut s, mut r, .Key { key: .Up }, top)?
         assert s.table.current == held && !gmauthor.dirty(s.author) && !gmauthor.placing(s.author)
     }
+}
+
+test "opening the picture shelf gives the canvas room and keeps navigation preferences intact" {
+    let s = focus_fixture()?
+    s.width = 900.0
+    s.height = 620.0
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let tree = s.layout.tree.clone()
+    assert sidebar_visually_expanded(s, layout_theme(s))
+    let _ = object_shelf(mut s, mut scene, mut host)?
+    assert !sidebar_visually_expanded(s, layout_theme(s))
+    let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+    let area = scene.rect_of(canvas) ?? fail mismatch()
+    assert area.w >= 480.0
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Retract, mut cmds)
+    assert sidebar_visually_expanded(s, layout_theme(s)) && s.layout.tree == tree
 }

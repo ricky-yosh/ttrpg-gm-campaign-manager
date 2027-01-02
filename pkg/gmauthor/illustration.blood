@@ -22,9 +22,14 @@ priv fn queue_illustration(mut s: State, stamp: structure.Stamp) fails { contrac
     s.notice = "Illustration change added to private draft"
 }
 
-priv fn illustration_palette_columns() -> Vec<ui.GridTrack> {
+priv fn shelf_columns(panelWidth: f32, t: gmstyle.Theme) -> u64 {
+    let stride = 56.0 + gmstyle.space(.Related)
+    std.f32.clamp((panelWidth - 2.0 * t.gap) / stride, 1.0, 8.0).to_u64()
+}
+
+priv fn illustration_palette_columns(count: u64) -> Vec<ui.GridTrack> {
     let columns = Vec.new<ui.GridTrack>()
-    for _ in 0..4 { columns.push(.Fr { n: 1.0 }) }
+    for _ in 0..count { columns.push(.Fr { n: 1.0 }) }
     move columns
 }
 
@@ -134,7 +139,7 @@ priv fn open_object_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, key: 
     move image_tile
 }
 
-priv fn picture_keys<M>(mut v: ui.View<M>, focus: ui.Id, index: u64, count: u64,
+priv fn picture_keys<M>(mut v: ui.View<M>, focus: ui.Id, index: u64, count: u64, columns: u64,
     tile: |u64| -> ui.Id, send: |move Msg| -> M) {
     if focus.is_none() || focus != tile(index) { return }
     let previous: ui.KeyIn = if v.rtl() { .Right } else { .Left }
@@ -147,11 +152,11 @@ priv fn picture_keys<M>(mut v: ui.View<M>, focus: ui.Id, index: u64, count: u64,
         v.on_key(next, ui.Mods {}, send(.Visit { source: focus, target: tile(index + 1) }))
         v.on_key(.End, ui.Mods {}, send(.Visit { source: focus, target: tile(count - 1) }))
     }
-    if index >= 4 { v.on_key(.Up, ui.Mods {}, send(.Visit { source: focus, target: tile(index - 4) })) }
-    if index + 4 < count { v.on_key(.Down, ui.Mods {}, send(.Visit { source: focus, target: tile(index + 4) })) }
+    if index >= columns { v.on_key(.Up, ui.Mods {}, send(.Visit { source: focus, target: tile(index - columns) })) }
+    if index + columns < count { v.on_key(.Down, ui.Mods {}, send(.Visit { source: focus, target: tile(index + columns) })) }
 }
 
-priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, columns: u64, mut v: ui.View<M>, send: |move Msg| -> M) {
     let items = placed(s, c) ?? Map.new()
     if items.get_view(s.selectedStamp) is .Some(stamp) {
         v.row("selection", ui.Box { w: .Fill, gap: gmstyle.space(.Related), align: .Center }) { mut v =>
@@ -183,13 +188,13 @@ priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut
     let scope = v.scope_id().child("placed")
     let readout = if placed_target(scope, items, target) is .Some(stamp) { placed_name(stamp) } else { "On this map" }
     object_readout(mut v, t, "placed-name", readout)
-    let grid = v.open_grid("placed", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
+    let grid = v.open_grid("placed", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns(columns))
     let ids = items.keys()
     for i in 0..ids.len() {
         let .Some(stamp) = items.get_view(ids[i]) else { continue }
         let tile = open_object_tile(mut v, s, t, "stamp-${stamp.id}", [stamp.sprite], placed_name(stamp), s.selectedStamp == stamp.id, "pick",
             send(.SelectStamp(stamp.id.clone())))
-        picture_keys(mut v, s.objectFocus, i, ids.len(), { j => scope.child("stamp-${ids[j]}").child("pick") }, send)
+        picture_keys(mut v, s.objectFocus, i, ids.len(), columns, { j => scope.child("stamp-${ids[j]}").child("pick") }, send)
         v.end(move tile)
     }
     v.end(move grid)
@@ -216,22 +221,28 @@ priv fn placed_name(stamp: structure.Stamp) -> str {
     "${structure.sprite_name(stamp.sprite)} · ${stamp.x}, ${stamp.y}"
 }
 
-priv fn object_heading<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn object_heading<M>(s: State, t: gmstyle.Theme, summary: str, mut v: ui.View<M>, send: |move Msg| -> M) {
     v.row("object-tools", ui.Box { w: .Fill, gap: gmstyle.space(.Tight), align: .Center }) { mut v =>
-        gmstyle.text(mut v, t, "heading", "Objects", .PanelTitle)
-        v.space()
+        if summary.is_empty() {
+            gmstyle.text(mut v, t, "heading", "Objects", .PanelTitle)
+            v.space()
+        } else { object_readout(mut v, t, "illustration-ready", summary) }
         gmstyle.action(mut v, t, "select", "Select", gmstyle.Control { name: "Select on map", selected: selecting(s) }, send(.Tool("Select")))
         gmstyle.action(mut v, t, "tools", "All tools", gmstyle.Control {}, send(.Page("Parts")))
     }
 }
 
-priv fn object_library<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn object_library<M>(s: State, t: gmstyle.Theme, panelWidth: f32, mut v: ui.View<M>, send: |move Msg| -> M) {
     let query = std.text.lower(s.illustrationFilter.value.trim())
     let sprites = object_choices(s.objectFilter, query)
-    object_heading(s, t, mut v, send)
-    object_filters(s, sprites, t, mut v, send)
+    let across = panelWidth >= 480.0 * t.scale
+    let columns = shelf_columns(panelWidth, t)
+    let summary = object_summary(s, sprites, v.scope_id(), picture_readout_target(s, mut v))
+    object_heading(s, t, if across { summary.clone() } else { "" }, mut v, send)
+    object_filters(s, t, across, mut v, send)
+    if !across { object_readout(mut v, t, "illustration-ready", summary) }
     v.scroll(scroll_key(s), ui.Box.fill()) { mut v =>
-        object_grid(s, sprites, t, mut v, send)
+        object_grid(s, sprites, t, columns, mut v, send)
     }
 }
 
@@ -246,32 +257,37 @@ priv fn object_symbol(filter: str) -> str {
     }
 }
 
-priv fn object_filters<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn object_summary(s: State, sprites: Vec<u64>, scope: ui.Id, target: ui.Id) -> str {
+    let filters = scope.child("object-search").child("object-filters")
+    if target == filters.child("All objects").child("action") { return "All objects" }
+    for filter in object_categories() {
+        if target == filters.child(filter).child("action") { return filter.clone() }
+    }
+    let armed = s.draft.tool == "Illustration" && s.selectedStamp.is_empty()
+    let sprite = illustration_palette_hovered_sprite(scope.child(scroll_key(s)), sprites, target, if armed { s.selectedSprite } else { 0 })
+    if sprite != 0 { structure.sprite_name(sprite) }
+    else if selecting(s) { "Click an object on the map to edit it" }
+    else if !s.objectFilter.is_empty() { s.objectFilter.clone() }
+    else { "Pick a picture, then click the map" }
+}
+
+priv fn object_filters<M>(s: State, t: gmstyle.Theme, across: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let box = ui.Box { w: .Fill, h: .Hug, gap: t.gap, align: .Center }
+    let search = if across { v.open_row("object-search", box) } else { v.open_col("object-search", box) }
     let spec = gmstyle.field_spec(mut v, t, "filter")
     v.text_field("filter", "Search objects", s.illustrationFilter, spec) { move change =>
         send(.IllustrationFilter(move change))
     }
-    let target = picture_readout_target(s, mut v)
     let categories = object_categories()
-    let filters = v.open_row("object-filters", ui.Box { w: .Fill, gap: gmstyle.space(.Tight), justify: .Center })
-    let category = ""
+    let filters = v.open_row("object-filters", ui.Box { w: .Hug, gap: gmstyle.space(.Tight) })
     for i in 0..categories.len() + 1 {
         let filter = if i == 0 { "" } else { categories[i - 1].clone() }
         let label = if filter.is_empty() { "All objects" } else { filter.clone() }
-        if target == v.scope_id().child(label).child("action") { category = label.clone() }
         gmstyle.tool(mut v, t, label, object_symbol(filter), label,
             gmstyle.Instrument { selected: s.objectFilter == filter }, 40.0, send(.ObjectFilter(filter)))
     }
     v.end(move filters)
-    let scope = v.scope_id().child(scroll_key(s))
-    let armed = s.draft.tool == "Illustration" && s.selectedStamp.is_empty()
-    let readoutSprite = illustration_palette_hovered_sprite(scope, sprites, target, if armed { s.selectedSprite } else { 0 })
-    let readout = if !category.is_empty() { category }
-        else if readoutSprite != 0 { structure.sprite_name(readoutSprite) }
-        else if selecting(s) { "Click an object on the map to edit it" }
-        else if !s.objectFilter.is_empty() { s.objectFilter.clone() }
-        else { "Pick a picture, then click the map" }
-    object_readout(mut v, t, "illustration-ready", readout)
+    v.end(move search)
 }
 
 priv fn object_readout<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, readout: str) {
@@ -281,17 +297,17 @@ priv fn object_readout<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, readout
         .Fixed { pt: 24.0 * t.scale }, v.style(readoutStyle))
 }
 
-priv fn object_grid<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn object_grid<M>(s: State, sprites: Vec<u64>, t: gmstyle.Theme, columns: u64, mut v: ui.View<M>, send: |move Msg| -> M) {
     if sprites.is_empty() {
         ui.kit.empty_state(mut v, "illustration-empty", "", "No objects found", "Try another name or choose All.", "", gmstyle.window_theme(), .None)
     } else {
-        let grid = v.open_grid("illustration-grid", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
+        let grid = v.open_grid("illustration-grid", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns(columns))
         let scope = v.scope_id()
         for i in 0..sprites.len() {
             let sprite = sprites[i]
             let selected = s.draft.tool == "Illustration" && s.selectedStamp.is_empty() && s.selectedSprite == sprite
             let tile = open_object_tile(mut v, s, t, "sprite-${sprite}", [sprite], structure.sprite_name(sprite), selected, "pick", send(.Sprite(sprite)))
-            picture_keys(mut v, s.objectFocus, i, sprites.len(), { j => scope.child("sprite-${sprites[j]}").child("pick") }, send)
+            picture_keys(mut v, s.objectFocus, i, sprites.len(), columns, { j => scope.child("sprite-${sprites[j]}").child("pick") }, send)
             v.end(move tile)
         }
         v.end(move grid)

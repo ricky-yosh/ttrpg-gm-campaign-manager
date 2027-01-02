@@ -7,7 +7,7 @@ priv struct IllustrationPaletteUi {
 
 priv fn illustration_palette_draw(app: IllustrationPaletteUi, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-        object_library(app.state, gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move msg => move msg }
+        object_library(app.state, gmstyle.sea_glass(gmstyle.Preferences {}), v.width(), mut v) { move msg => move msg }
     })
 }
 
@@ -17,8 +17,10 @@ priv fn illustration_palette_input(mut app: IllustrationPaletteUi, move msg: Msg
     move commands
 }
 
-test "illustration palette keeps four even thumbnail columns" {
-    let columns = illustration_palette_columns()
+test "the side shelf keeps four even columns and a wide drawer fits eight" {
+    let t = gmstyle.sea_glass(gmstyle.Preferences {})
+    assert shelf_columns(280.0,t) == 4 && shelf_columns(580.0,t) == 8 && shelf_columns(36.0,t) == 1
+    let columns = illustration_palette_columns(shelf_columns(332.0, t))
     assert columns.len() == 4
     for column in columns {
         if column is .Fr { n } { assert n == 1.0 }
@@ -132,7 +134,7 @@ test "the full name of a focused picture fits on the narrow gallery without movi
 
 priv fn placed_objects_draw(app: IllustrationPaletteUi, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        illustration_palette(app.state, app.client, gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move msg => move msg }
+        illustration_palette(app.state, app.client, gmstyle.sea_glass(gmstyle.Preferences {}), 4, mut v) { move msg => move msg }
     }
 }
 
@@ -213,4 +215,27 @@ test "hovering a placed picture locates that copy on the map without moving the 
     assert s.selectedStamp == "a" && !dirty(s)
     assert object_focus(mut s, ui.Id.none())
     assert map_selection(s, c, body)[0].x == 24 && !placing(s)
+}
+
+test "an eight column drawer puts buildings beside trees and a second row in reach" {
+    let app = IllustrationPaletteUi { state: open(), client: client.open() }
+    let _ = browse_objects(mut app.state)
+    let scene = ui.Scene.open<Msg>(4096, 580.0, 228.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(app, mut host, ui.OutlineText {}, illustration_palette_draw)
+    let root = ui.Id.root().child("root")
+    let search = root.child("object-search")
+    let input = scene.rect_of(search.child("filter")) ?? fail invalid()
+    let categories = scene.rect_of(search.child("object-filters")) ?? fail invalid()
+    assert input.w >= 160.0 && input.right() <= categories.x && input.y < categories.bottom()
+    let panel = root.child(scroll_key(app.state))
+    let area = scene.rect_of(panel) ?? fail invalid()
+    let grid = panel.child("illustration-grid")
+    let tree = scene.rect_of(grid.child("sprite-1").child("pick")) ?? fail invalid()
+    let cottage = scene.rect_of(grid.child("sprite-17").child("pick")) ?? fail invalid()
+    let garden = scene.rect_of(grid.child("sprite-222").child("pick")) ?? fail invalid()
+    assert tree.y == cottage.y && tree.right() < cottage.x && cottage.w >= 56.0
+    assert garden.y > tree.y && garden.bottom() <= area.bottom() && garden.right() <= area.right()
 }
