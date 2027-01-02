@@ -159,6 +159,31 @@ test "a private settlement can start on empty ground, be reshaped, rerolled and 
     assert structure.public_parts(c.cache.rows, "map:m")?.parts.is_empty()
 }
 
+test "sequential queued Town outlines keep separate frontage identities" {
+    let c = road_client()?
+    let s = open()
+    let empty = structure.Scene { map: "map:m" }
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", body: std.json.encode(empty), version: "1" })
+    c.cache.rows.insert("map:m", contract.Row {
+        id: "map:m", body: r#"{"name":"Blank","width":1024,"height":768}"#, version: "1",
+    })
+    let _ = update(mut s, mut c, road_context(), .Tool("Settlement"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Density", value: "20" })?
+    stroke(mut s, c, road_context(), [maps.Point { x: 80, y: 80 }, maps.Point { x: 280, y: 240 }])?
+    let firstId = text(s.draft, "District")
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let _ = update(mut s, mut c, road_context(), .Tool("Settlement"))?
+    let _ = update(mut s, mut c, road_context(), .Choose { id: "Density", value: "20" })?
+    let secondId = text(s.draft, "District")
+    assert firstId != secondId
+    stroke(mut s, c, road_context(), [maps.Point { x: 600, y: 440 }, maps.Point { x: 800, y: 600 }])?
+    let _ = update(mut s, mut c, road_context(), .Queue)?
+    let staged = working_scene(s, c)?
+    assert staged.frontages.contains(firstId) && staged.frontages.contains(secondId)
+    assert staged.frontages.get(firstId)?.street.layout == "settlement"
+    assert staged.frontages.get(secondId)?.street.layout == "settlement"
+}
+
 test "the first tool screen opens a settlement on a small inspector without exposing a road picker" {
     let app = RoadControls { state: open(), client: town()? }
     refresh(mut app.state, app.client, road_controls_context())
