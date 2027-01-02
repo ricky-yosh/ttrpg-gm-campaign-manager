@@ -270,7 +270,10 @@ pub fn cancel(mut s: State) {
     release_capture(mut s)
     s.selecting = false
 }
-pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
+pub fn drawn(mut s: State) -> Vec<maps.Point> {
+    if s.gesture.sketch.phase == .Between && s.gesture.sketch.finish { return take_outline(mut s) }
+    std.mem.replace(mut s.path, [])
+}
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
     if s.author != parts {
         cancel(mut s)

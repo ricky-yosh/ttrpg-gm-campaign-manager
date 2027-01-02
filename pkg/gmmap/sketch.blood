@@ -24,6 +24,13 @@ priv fn sketch_minimum(kind: gmview.Drawing) -> u64 {
 
 priv fn sketch_points(g: Gesture, kind: gmview.Drawing) -> Vec<maps.Point> {
     let points = g.points.clone()
+    if g.sketch.phase == .Between && g.sketch.finish && g.sketch.close && kind == .Road &&
+        points.len() >= 3 && points[points.len() - 1] != points[0] {
+        if points.len() == 32 { points = maps.sample_path(points, 31) }
+        let first = points[0]
+        points.push(first)
+        return points
+    }
     if g.sketch.tip is .Some(tip) && points.len() < 32 && (points.is_empty() || points[points.len() - 1] != tip) {
         if kind != .Area || points.is_empty() || tip != points[0] { points.push(tip) }
     }
@@ -57,14 +64,21 @@ priv fn finish_sketch(mut s: State, c: client.State, ctx: gmview.Context, close:
         return
     }
     s.status = ""
-    let points = std.mem.replace(mut s.gesture.points, [])
-    if close && s.drawing == .Road && points[points.len() - 1] != points[0] {
-        if points.len() == 32 { points = maps.sample_path(points, 31) }
-        let first = points[0]
-        points.push(first)
+    s.gesture.sketch = Sketch { phase: .Between, finish: true, close }
+}
+
+pub fn outline_feedback(mut s: State, invalid: bool) {
+    s.gesture.invalidOutline = s.gesture.sketch.phase != .Idle && invalid
+}
+
+priv fn take_outline(mut s: State) -> Vec<maps.Point> {
+    if s.gesture.invalidOutline {
+        s.gesture.sketch = Sketch { phase: .Between }
+        return []
     }
+    let points = sketch_points(s.gesture, s.drawing)
     release_capture(mut s)
-    s.path = move points
+    points
 }
 
 priv fn sketch_press(mut s: State, point: maps.Point, scale: f64, clicks: u32) {

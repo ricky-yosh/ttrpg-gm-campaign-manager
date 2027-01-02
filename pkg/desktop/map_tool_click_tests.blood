@@ -120,3 +120,39 @@ test "the actual map canvas keeps click paths private until Enter or a closing c
         assert s.ordinary.is_none() && s.table.current == held
     }
 }
+
+test "a crossed lake outline stays editable until corrected without sending or publishing the mistake" {
+    let s = focus_fixture()?
+    s.authoring = true
+    s.table.current = frame_test()
+    s.table.current.mode = "paused"
+    let held = s.table.current.clone()
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "2",
+        body: std.json.encode(maps.MapRecord { name: "Paper", width: 1024, height: 768 }) })
+    refresh(mut s)
+    resize(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Plan(.Tool("Lake")), mut cmds)?
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+    let rect = scene.rect_of(canvas) ?? fail mismatch()
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    map_anchor(mut scene, mut s, x - 112.0, y - 80.0)
+    map_anchor(mut scene, mut s, x + 112.0, y + 80.0)
+    map_anchor(mut scene, mut s, x + 112.0, y - 80.0)
+    map_anchor(mut scene, mut s, x - 112.0, y + 80.0)
+    scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+    assert (gmmap.author_path(s.board) ?? []).len() == 4
+    assert s.privateCall.is_none() && !gmauthor.dirty(s.author) && s.table.current == held
+    scene.input_with(mut s, .Key { key: .Backspace }, command_view, command_input)
+    assert (gmmap.author_path(s.board) ?? []).len() == 3
+    scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+    assert gmmap.author_path(s.board).is_none()
+    assert s.privateCall is .Some(call) && call.method == "map.draw"
+    assert s.ordinary.is_none() && s.table.current == held
+}

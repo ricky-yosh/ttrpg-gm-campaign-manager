@@ -135,3 +135,25 @@ test "zoom controls and a loose Space press keep fixed corners and drop only the
     sketch_event(mut f, .Key { key: .Enter, repeat: false }, 0.0, 0.0)?
     assert drawn(mut f.s).len() == 3 && !f.s.gesture.active
 }
+
+test "a rejected outline keeps every fixed point for correction and ignores a moving cursor on Enter" {
+    let f = sketch_fixture(.Area)?
+    sketch_click(mut f, 112.0, 52.0)?
+    sketch_click(mut f, 244.0, 52.0)?
+    sketch_click(mut f, 355.0, 52.0)?
+    let original = f.s.gesture.points.clone()
+    sketch_event(mut f, .Move, 220.0, 168.0)?
+    assert (author_path(f.s) ?? []).len() == 4
+    sketch_event(mut f, .Key { key: .Enter, repeat: false }, 0.0, 0.0)?
+    assert (author_path(f.s) ?? []) == original
+    outline_feedback(mut f.s, true)
+    assert drawn(mut f.s).is_empty() && f.s.gesture.active && f.s.gesture.points == original
+    sketch_event(mut f, .Down { button: .Left, clicks: 1 }, 244.0, 52.0)?
+    sketch_event(mut f, .Move, 244.0, 136.0)?
+    sketch_event(mut f, .Up { button: .Left }, 244.0, 136.0)?
+    outline_feedback(mut f.s, false)
+    sketch_click(mut f, 112.0, 52.0)?
+    let repaired = drawn(mut f.s)
+    assert repaired.len() == 3 && repaired[0] == original[0] && repaired[1] != original[1] && repaired[2] == original[2]
+    assert !f.s.gesture.active && drawn(mut f.s).is_empty()
+}
