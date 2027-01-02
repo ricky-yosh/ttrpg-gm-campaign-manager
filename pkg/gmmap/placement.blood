@@ -22,7 +22,13 @@ pub fn browse_objects(mut s: State) {
 }
 
 pub fn object_browser(mut s: State, active: bool) {
+    if active == s.objectBrowser { return }
+    let camera = s.camera
+    let width = s.width
+    let height = s.height
     s.objectBrowser = active
+    resize(mut s, width, height)
+    keep_center(mut s, camera)
 }
 
 pub fn placement_mode(mut s: State, active: bool) {

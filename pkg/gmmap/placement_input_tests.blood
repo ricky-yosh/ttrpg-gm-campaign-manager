@@ -1,5 +1,22 @@
 namespace gmmap;
 
+test "a narrow map gives the picture shelf a full canvas without a second marker inspector" {
+    let f = fixture()?
+    let theme = f.s.theme.clone()
+    configure_shell(mut f.s, theme, 366.0, 472.0, .Some(false))
+    let height = f.s.camera.h
+    assert height < f.s.height
+    browse_objects(mut f.s)
+    object_browser(mut f.s, true)
+    assert over_map(f.s) && f.s.camera.h == f.s.height && f.s.camera.w == f.s.width
+    let bar = tool_rect(f.s)
+    assert bar.x >= 0.0 && bar.right() <= f.s.width && bar.bottom() <= f.s.height
+    assert !covers(zoom_rect(f.s), bar)
+    close_design(mut f.s)
+    object_browser(mut f.s, false)
+    assert !over_map(f.s) && f.s.camera.h == height
+}
+
 priv fn placement_fixture() -> Fixture fails { contract.Problem } {
     let f = fixture()?
     f.s.board.map.width = 160

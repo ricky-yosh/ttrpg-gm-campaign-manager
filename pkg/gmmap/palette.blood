@@ -3,6 +3,7 @@ namespace gmmap;
 priv fn over_map(s: State) -> bool {
     let step = s.theme.control
     if s.quietCanvas { return true }
+    if s.objectBrowser && std.f32.min(s.width, s.height) >= 240.0 * s.theme.scale { return true }
     if s.primaryStrip.is_some() && s.width >= 490.0 * s.theme.scale &&
         s.height >= 240.0 * s.theme.scale { return true }
     return s.width >= 240.0 * s.theme.scale &&
