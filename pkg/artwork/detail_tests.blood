@@ -136,22 +136,51 @@ test "zoom dirt path rendering is identical across clipped region seams" {
     }
 }
 
-test "zoom dirt path edges preserve partial shared coverage without scans at render time" {
+test "dirt edge coverage aligns between normal and zoom samples and keeps a soft fringe" {
+    let edge = 12345u64
+    let normalOuter = dirt_edge_coverage(4, edge)
+    let zoomOuter = (dirt_edge_coverage(1, edge) + dirt_edge_coverage(3, edge) +
+        dirt_edge_coverage(5, edge) + dirt_edge_coverage(7, edge)) / 4
+    let normalInner = dirt_edge_coverage(12, edge)
+    let zoomInner = (dirt_edge_coverage(9, edge) + dirt_edge_coverage(11, edge) +
+        dirt_edge_coverage(13, edge) + dirt_edge_coverage(15, edge)) / 4
+    assert normalOuter > 0 && normalOuter < normalInner && normalInner < 65535
+    assert dirt_distance(normalOuter, zoomOuter) <= 1 && dirt_distance(normalInner, zoomInner) <= 1
+    assert dirt_edge_coverage(4, 31) == 0
+}
+
+test "joined dirt pieces keep partial verges continuous across clipped renders" {
     let map = detail_map(24, 16)
     let mainRoad = structure.Part { kind: "dirt-paving-h", x: 4, y: 4, width: 8, height: 8, color: "c69e67" }
-    let shortJoin = structure.Part { kind: "dirt-paving-v", x: 12, y: 4, width: 3, height: 3, color: "bd955f" }
+    let shortJoin = structure.Part { kind: "dirt-paving-h", x: 12, y: 4, width: 8, height: 8, color: "bd955f" }
     let joined = detail_scene(24, 16)
-    let alone = detail_scene(24, 16)
-    draw_parts_zoom(mut joined, map, [mainRoad.clone(), shortJoin], 4)?
-    draw_parts_zoom(mut alone, map, [mainRoad], 4)?
-    let shared = 3 * (20 * joined.width + 47)
-    let unshared = 3 * (36 * joined.width + 47)
-    let aloneShared = 3 * (20 * alone.width + 47)
-    let aloneUnshared = 3 * (36 * alone.width + 47)
-    assert joined.rgb[shared] > alone.rgb[aloneShared]
-    assert joined.rgb[unshared] == alone.rgb[aloneUnshared] &&
-        joined.rgb[unshared + 1] == alone.rgb[aloneUnshared + 1] &&
-        joined.rgb[unshared + 2] == alone.rgb[aloneUnshared + 2]
+    draw_parts_zoom(mut joined, map, [mainRoad.clone(), shortJoin.clone()], 4)?
+    let left = Plane { width: 12, height: 16, rgb: Vec.filled(12 * 16 * 3, 0x24), left: 0 }
+    let right = Plane { width: 12, height: 16, rgb: Vec.filled(12 * 16 * 3, 0x24), left: 12 }
+    draw_parts_zoom(mut left, map, [mainRoad.clone(), shortJoin.clone()], 4)?
+    draw_parts_zoom(mut right, map, [mainRoad, shortJoin], 4)?
+    let verge: Set<u8> = Set.new()
+    for y in 16..24 {
+        for x in 40..80 {
+            let at = 3 * (y * joined.width + x)
+            verge.insert(joined.rgb[at].to_u8())
+        }
+    }
+    assert verge.len() > 2
+    for y in 0..joined.height {
+        for x in 0..left.width {
+            let fullAt = 3 * (y * joined.width + x)
+            let clipAt = 3 * (y * left.width + x)
+            assert joined.rgb[fullAt] == left.rgb[clipAt] && joined.rgb[fullAt + 1] == left.rgb[clipAt + 1] &&
+                joined.rgb[fullAt + 2] == left.rgb[clipAt + 2]
+        }
+        for x in 0..right.width {
+            let fullAt = 3 * (y * joined.width + x + left.width)
+            let clipAt = 3 * (y * right.width + x)
+            assert joined.rgb[fullAt] == right.rgb[clipAt] && joined.rgb[fullAt + 1] == right.rgb[clipAt + 1] &&
+                joined.rgb[fullAt + 2] == right.rgb[clipAt + 2]
+        }
+    }
 }
 
 test "zoom detail falls back when art layers could change composition order" {
@@ -206,4 +235,21 @@ test "zoom detail falls back to the ordinary raster when the output budget is ex
     let part = structure.Part { kind: "tree", x: 4, y: 4, width: 8, height: 8, color: "ffffff", sprite: 1 }
     let used = private_region_zoom(rows, stack, 0, 0, mut image, Map.new(), [], [part], 4)?
     assert !used && image.width == 512 && image.height == 512 && image.rgb.len() == 512 * 512 * 3
+}
+
+test "narrow settlement lanes keep a painted core beside a perpendicular approach" {
+    let lane = structure.Part { kind: "dirt-paving-h", x: 2, y: 8, width: 14, height: 2, color: "a78961" }
+    let approach = structure.Part { kind: "dirt-paving-v", x: 16, y: 5, width: 2, height: 5, color: "a78961" }
+    let paper = detail_scene(24, 16)
+    let map = detail_map(24, 16)
+    draw_parts_zoom(mut paper, map, [lane.clone(), approach], 4)?
+    let color: Vec<u8> = [167,137,97]
+    for x in 2..16 {
+        let pigment = dirt_surface(lane, color.view_of(), x, 8)
+        assert pigment.a >= 32767
+    }
+    for x in 14 * 4..17 * 4 {
+        assert paper.rgb[3 * (35 * paper.width + x)] > 0x24
+    }
+    assert paper.rgb[3 * (25 * paper.width + 15 * 4)] == 0x24
 }

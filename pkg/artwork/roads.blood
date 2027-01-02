@@ -1,5 +1,7 @@
 namespace artwork;
 
+priv const TRACK_SUBPIXELS: u64 = 8
+
 priv fn dirt_shade(channel: u8, percent: u64) -> u8 {
     std.num.min(255, channel.to_u64() * percent / 100).to_u8()
 }
@@ -17,40 +19,57 @@ priv fn dirt_distance(a: u64, b: u64) -> u64 {
 }
 
 priv fn dirt_surface(p: structure.Part, color: [u8], x: u64, y: u64) -> Linear {
-    dirt_surface_sample(p, color, x, y, 1, 1)
+    dirt_surface_sample(p, color, x * TRACK_SUBPIXELS + 4, y * TRACK_SUBPIXELS + 4, TRACK_SUBPIXELS)
 }
 
-priv fn dirt_surface_sample(p: structure.Part, color: [u8], x: u64, y: u64, scale: u64, grainStep: u64) -> Linear {
+priv fn dirt_surface_sample(p: structure.Part, color: [u8], x: u64, y: u64, grainStep: u64) -> Linear {
     let vertical = p.kind.ends_with("-v")
-    let lateral = if vertical { x - p.x * scale } else { y - p.y * scale }
-    let span = (if vertical { p.width } else { p.height }) * scale
+    let lateral = if vertical { x - p.x * TRACK_SUBPIXELS } else { y - p.y * TRACK_SUBPIXELS }
+    let span = (if vertical { p.width } else { p.height }) * TRACK_SUBPIXELS
     let hash = dirt_hash(x / grainStep, y / grainStep, 0x6a09e667)
-    let cellX = if vertical { x / (3 * scale) } else { x / (8 * scale) }
-    let cellY = if vertical { y / (8 * scale) } else { y / (3 * scale) }
+    let along = if vertical { y } else { x }
+    let edge = along / (4 * TRACK_SUBPIXELS)
+    let near = dirt_hash(edge, 0, if vertical { 0x3c6ef372 } else { 0xa54ff53a })
+    let far = dirt_hash(edge, 0, if vertical { 0xa54ff53a } else { 0x3c6ef372 })
+    let cellX = if vertical { x / (3 * TRACK_SUBPIXELS) } else { x / (8 * TRACK_SUBPIXELS) }
+    let cellY = if vertical { y / (8 * TRACK_SUBPIXELS) } else { y / (3 * TRACK_SUBPIXELS) }
     let coarse = dirt_hash(cellX, cellY, 0xbb67ae85)
-    let edge = lateral < scale || lateral + scale >= span
-    if edge && hash % 7 == 0 { return rgba(0, 0, 0, 0) }
+    let feather = std.num.min(16, std.num.max(4, span / 3))
+    let leftCoverage = dirt_edge_coverage(lateral * 16 / feather, near)
+    let rightCoverage = dirt_edge_coverage((span - lateral) * 16 / feather, far)
+    let coverage = std.num.min(leftCoverage, rightCoverage)
     let shade = if coarse % 5 == 0 { 94u64 } else if coarse % 7 == 0 { 106u64 } else { 100u64 }
     let shade = if hash % 29 == 0 { std.num.max(78, shade - 14) }
         else if hash % 31 == 0 { std.num.min(122, shade + 14) } else { shade }
     let firstWheel = span / 3
     let secondWheel = span * 2 / 3
-    let firstWear = dirt_distance(lateral, firstWheel) <= scale
-    let secondWear = dirt_distance(lateral, secondWheel) <= scale
-    let worn = span >= 8 * scale && (firstWear || secondWear) && hash % 4 != 0
-    dirt_color(color, if worn { std.num.min(shade, 88) } else { shade })
+    let firstWear = dirt_distance(lateral, firstWheel) <= TRACK_SUBPIXELS
+    let secondWear = dirt_distance(lateral, secondWheel) <= TRACK_SUBPIXELS
+    let worn = span >= 8 * TRACK_SUBPIXELS && (firstWear || secondWear) && hash % 4 != 0
+    scale(dirt_color(color, if worn { std.num.min(shade, 88) } else { shade }), coverage)
 }
 
 priv fn dirt_margin(p: structure.Part, color: [u8], x: u64, y: u64) -> Linear {
-    dirt_margin_sample(p, color, x, y, 1)
+    dirt_margin_sample(p, color, x * TRACK_SUBPIXELS + 4, y * TRACK_SUBPIXELS + 4, TRACK_SUBPIXELS)
 }
 
 priv fn dirt_margin_sample(p: structure.Part, color: [u8], x: u64, y: u64, grainStep: u64) -> Linear {
-    let hash = dirt_hash(x / grainStep, y / grainStep,
+    let vertical = p.kind.ends_with("-v")
+    let along = if vertical { y } else { x }
+    let hash = dirt_hash(along / (4 * TRACK_SUBPIXELS), 0,
         if p.kind.starts_with("dirt-left") { 0x3c6ef372 } else { 0xa54ff53a })
-    if hash % 6 == 0 { return rgba(0, 0, 0, 0) }
+    let coverage = if hash % 31 == 0 { 0 } else { 64 + hash % 128 }
+    let texture = dirt_hash(x / grainStep, y / grainStep, hash)
     let shade = if hash % 5 == 0 { 112u64 } else if hash % 4 == 0 { 84u64 } else { 100u64 }
-    dirt_color(color, shade)
+    let shade = if texture % 7 == 0 { std.num.max(72, shade - 10) } else { shade }
+    scale(dirt_color(color, shade), coverage * 257)
+}
+
+priv fn dirt_edge_coverage(distance: u64, edge: u64) -> u64 {
+    let target = if edge % 31 == 0 { 0 } else { 12000 + edge % 40000 }
+    if distance < 8 { target * distance / 8 }
+    else if distance < 16 { target + (65535 - target) * (distance - 8) / 8 }
+    else { 65535 }
 }
 
 priv fn dirt_pixel(p: structure.Part, color: [u8], x: u64, y: u64) -> Linear {
@@ -60,7 +79,7 @@ priv fn dirt_pixel(p: structure.Part, color: [u8], x: u64, y: u64) -> Linear {
 
 priv fn dirt_fine_pixel(p: structure.Part, color: [u8], x8: u64, y8: u64) -> Linear {
     if p.kind.starts_with("dirt-paving-") {
-        return dirt_surface_sample(p, color, x8, y8, 8, 4)
+        return dirt_surface_sample(p, color, x8, y8, 4)
     }
     dirt_margin_sample(p, color, x8, y8, 4)
 }
