@@ -5,6 +5,7 @@ priv struct StreetSketch {
     priv edges: Vec<(u64, u64)> = [],
 }
 
+@derive(Copy)
 priv struct SettlementBounds {
     priv left: u64,
     priv right: u64,

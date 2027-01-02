@@ -118,10 +118,9 @@ priv fn pick_district_road(mut s: State, c: client.State, point: maps.Point) fai
         if !authored_road(scene, id) { continue }
         let .Some(run) = scene.roads.runs.get_view(id) else { continue }
         let renderedParts = district_run_parts(scene, id, run.to_owned())?
-        let hit = false
-        for part in renderedParts {
-            if district_part_contains(part, point) { hit = true; break }
-        }
+        let hit = for part in renderedParts {
+            if district_part_contains(part, point) { break true }
+        } else { false }
         if !hit { continue }
         for leg in run.legs {
             let .Some(a) = scene.roads.nodes.get_view(leg.a) else { continue }
