@@ -1,25 +1,16 @@
 namespace lifecycle
 
-test "Bellwater map art is an opaque 30 by 20 square RGBA raster" {
-    let image = bellwater_map_art()
-    let source = artwork.inspect(image)?
-    assert source.width == 960 && source.height == 640
-    assert source.width % BELLWATER_GRID_PIXELS == 0 && source.height % BELLWATER_GRID_PIXELS == 0
-    assert source.width / BELLWATER_GRID_PIXELS == 30 && source.height / BELLWATER_GRID_PIXELS == 20
-    assert BELLWATER_FEET_PER_GRID_SQUARE == 5
-    assert source.channels == 4
-    assert image.len() == 16 + 4 * 960 * 640
-    for pixel in 0..BELLWATER_WIDTH * BELLWATER_HEIGHT {
-        assert image[16 + pixel * 4 + 3] == 255
-    }
-}
-
-test "Bellwater map art includes the eastern well and southern waystone ring" {
-    let image = bellwater_map_art()
-    let well_center = 16 + 4 * (222 * BELLWATER_WIDTH + 824)
-    let waystone_top = 16 + 4 * (466 * BELLWATER_WIDTH + 722)
-    assert image[well_center] == 49
-    assert image[well_center + 1] == 85
-    assert image[well_center + 2] == 91
-    assert image[waystone_top] == 125 || image[waystone_top] == 157
+test "Bellwater Ford installs a structured private scene with its river crossing and approach roads" {
+    let scene = bellwater_ford_scene()?
+    assert scene.map == "map:bellwater-ford"
+    assert scene.landforms.get("river-meadows")?.material == "grass"
+    assert scene.landforms.get("bellwater-channel")?.width == 108
+    assert scene.landforms.get("ford-stonebed")?.width == 22
+    assert scene.forests.contains("westwood") && scene.forests.contains("chapel-wood")
+    assert scene.roads.nodes.contains("west-bridge") && scene.roads.nodes.contains("tollhouse")
+    assert scene.roads.runs.get("west-approach")?.legs.len() == 3
+    let rows = structure.initial_scene(scene, BELLWATER_WIDTH, BELLWATER_HEIGHT)?
+    assert rows.len() == 1 && rows[0].id == "scene:bellwater-ford"
+    let restored = std.json.decode<structure.Scene>(rows[0].body)?
+    assert restored.map == "map:bellwater-ford" && restored.landforms.contains("bellwater-channel")
 }
