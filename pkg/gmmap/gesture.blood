@@ -74,7 +74,9 @@ priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample
 
 priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample,
     keyboard: bool, approvedCells: Option<maps.Fog>) fails { contract.Problem } {
-    cancel(mut s)
+    release_capture(mut s)
+    s.hoverPoint = .None
+    s.hoveredScenery = .None
     if !current(s, c, ctx) { return }
     if !inside(s.board.map, p) {
         s.missedMarker = s.tool == .Move
