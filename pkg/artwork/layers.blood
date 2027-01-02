@@ -316,7 +316,7 @@ pub fn private_region_zoom(rows: Map<str, contract.Row>, stack: maps.Tree, left:
     }
     let underBudget = image.height > 0 && image.width <= DETAIL_PIXEL_LIMIT / factor / factor / image.height
     if !underBudget || image.width > contract.MEDIA_SIDE / factor || image.height > contract.MEDIA_SIDE / factor ||
-        !has_detail_sprite(parts, left, top, image.width, image.height) {
+        !detail_region_eligible(parts, left, top, image.width, image.height) {
         private_region(rows, stack, left, top, mut image, assets, underlay, parts)?
         return false
     }

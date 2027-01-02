@@ -8,14 +8,88 @@ priv fn detail_sprite(part: structure.Part) -> bool {
         ((part.kind == "tree" || part.kind == "roof") && part.sprite != 0)
 }
 
-priv fn has_detail_sprite(parts: Vec<structure.Part>, left: u64, top: u64, width: u64, height: u64) -> bool {
+priv fn detail_dirt_path(part: structure.Part) -> bool {
+    part.kind.starts_with("dirt-paving-")
+}
+
+priv fn detail_region_eligible(parts: Vec<structure.Part>, left: u64, top: u64, width: u64, height: u64) -> bool {
     let right = left + width
     let bottom = top + height
     for part in parts {
-        if detail_sprite(part) && part.x < right && part.width > left.saturating_sub(part.x) &&
+        let hasDetail = detail_sprite(part) || detail_dirt_path(part)
+        if hasDetail && part.x < right && part.width > left.saturating_sub(part.x) &&
             part.y < bottom && part.height > top.saturating_sub(part.y) { return true }
     }
     false
+}
+
+priv fn detail_dirt_pixel(part: structure.Part, color: [u8], x8: u64, y8: u64,
+    exposed: [bool; 4]) -> Linear {
+    let sample = dirt_fine_pixel(part, color, x8, y8)
+    if !detail_dirt_path(part) { return sample }
+    let coverage = 65535u64
+    if exposed[0] { coverage = std.num.min(coverage, detail_dirt_edge_coverage(x8 - part.x * 8)) }
+    if exposed[1] { coverage = std.num.min(coverage, detail_dirt_edge_coverage((part.x + part.width) * 8 - x8)) }
+    if exposed[2] { coverage = std.num.min(coverage, detail_dirt_edge_coverage(y8 - part.y * 8)) }
+    if exposed[3] { coverage = std.num.min(coverage, detail_dirt_edge_coverage((part.y + part.height) * 8 - y8)) }
+    scale(sample, coverage)
+}
+
+priv fn dirt_occupied(occupancy: Vec<bool>, left: u64, top: u64, width: u64, height: u64,
+    x: u64, y: u64) -> bool {
+    if x < left || y < top || x - left >= width || y - top >= height { return false }
+    occupancy[(y - top) * width + x - left]
+}
+
+priv fn dirt_region_occupancy(plane: Plane, parts: Vec<structure.Part>, factor: u64)
+    -> (Vec<bool>, u64, u64, u64, u64) fails { contract.Problem } {
+    let mapWidth = plane.width / factor
+    let mapHeight = plane.height / factor
+    let left = plane.left.saturating_sub(1)
+    let top = plane.top.saturating_sub(1)
+    let width = mapWidth + 2
+    let height = mapHeight + 2
+    let hasDirt = for part in parts { if detail_dirt_path(part) { break true } } else { false }
+    if !hasDirt { return ([], left, top, width, height) }
+    let cells: Vec<bool> = Vec.filled(width * height, false)
+    let work: u64 = 0
+    for part in parts {
+        if !detail_dirt_path(part) { continue }
+        let clipLeft = std.num.max(left, part.x)
+        let clipTop = std.num.max(top, part.y)
+        let clipRight = std.num.min(left + width, part.x + part.width)
+        let clipBottom = std.num.min(top + height, part.y + part.height)
+        if clipRight <= clipLeft || clipBottom <= clipTop { continue }
+        work += (clipRight - clipLeft) * (clipBottom - clipTop)
+        if work > DETAIL_WORK_LIMIT / factor / factor { fail limit() }
+        for y in clipTop..clipBottom {
+            let start = (y - top) * width + clipLeft - left
+            for x in 0..clipRight - clipLeft { cells[start + x] = true }
+        }
+    }
+    (cells, left, top, width, height)
+}
+
+priv fn detail_dirt_exposed(part: structure.Part, x: u64, y: u64, occupancy: Vec<bool>,
+    occupancyLeft: u64, occupancyTop: u64, occupancyWidth: u64, occupancyHeight: u64) -> [bool; 4] {
+    [
+        part.x == 0 || !dirt_occupied(occupancy, occupancyLeft, occupancyTop, occupancyWidth,
+            occupancyHeight, part.x - 1, y),
+        !dirt_occupied(occupancy, occupancyLeft, occupancyTop, occupancyWidth,
+            occupancyHeight, part.x + part.width, y),
+        part.y == 0 || !dirt_occupied(occupancy, occupancyLeft, occupancyTop, occupancyWidth,
+            occupancyHeight, x, part.y - 1),
+        !dirt_occupied(occupancy, occupancyLeft, occupancyTop, occupancyWidth,
+            occupancyHeight, x, part.y + part.height),
+    ]
+}
+
+priv fn detail_dirt_edge_coverage(distance8: u64) -> u64 {
+    std.num.min(65535, distance8 * 65535 / 6)
+}
+
+priv fn detail_subpixel8(pixel: u64, subpixel: u64, factor: u64) -> u64 {
+    pixel * 8 + (subpixel * 8 + 4) / factor
 }
 
 priv fn detail_plane(plane: Plane, factor: u64) -> Plane {
@@ -165,6 +239,8 @@ priv fn draw_parts_zoom(mut plane: Plane, m: maps.MapRecord, parts: Vec<structur
     }
     shadow_pass(mut plane, m, parts)?
     plane = detail_plane(plane, factor)
+    let (dirtOccupancy, occupancyLeft, occupancyTop, occupancyWidth, occupancyHeight) =
+        dirt_region_occupancy(plane, parts, factor)?
     let sprites = SpriteCache {}
     for part in parts {
         if part.kind == "landform" || part.kind == "sun" || part.kind == "light" { continue }
@@ -185,6 +261,10 @@ priv fn draw_parts_zoom(mut plane: Plane, m: maps.MapRecord, parts: Vec<structur
                 let localX = clip.x + mapX - part.x
                 let localY = clip.y + mapY - part.y
                 let base = (startY + mapY * factor) * plane.width + startX + mapX * factor
+                let exposed = if detail_dirt_path(part) {
+                    detail_dirt_exposed(part, clip.x + mapX, clip.y + mapY, dirtOccupancy,
+                        occupancyLeft, occupancyTop, occupancyWidth, occupancyHeight)
+                } else { [false, false, false, false] }
                 for subY in 0..factor {
                     for subX in 0..factor {
                         let at = base + subY * plane.width + subX
@@ -193,7 +273,9 @@ priv fn draw_parts_zoom(mut plane: Plane, m: maps.MapRecord, parts: Vec<structur
                             blend(mut plane, at, detail_grounded_sprite(sprite.levels[0].view_of(), part, factor,
                                 localX * factor + subX, localY * factor + subY))
                         } else if part.kind.starts_with("dirt-") {
-                            blend(mut plane, at, dirt_pixel(part, color.view_of(), clip.x + mapX, clip.y + mapY))
+                            blend(mut plane, at, detail_dirt_pixel(part, color.view_of(),
+                                detail_subpixel8(clip.x + mapX, subX, factor),
+                                detail_subpixel8(clip.y + mapY, subY, factor), exposed))
                         } else if part.kind == "tree" || part.kind == "roof" {
                             let art = if part.kind == "tree" {
                                 tree_pixel(color.view_of(), localX, localY, part.width, part.height)

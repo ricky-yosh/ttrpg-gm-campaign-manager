@@ -72,6 +72,88 @@ test "zoom detail renders matching pixels on either side of a region seam" {
     }
 }
 
+test "zoom detail samples dirt paths at subpixels and softens exposed gravel edges" {
+    let rows: Map<str, contract.Row> = Map.new()
+    let map = detail_map(24, 16)
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: std.json.encode(map) })
+    let stack = maps.Tree { root: maps.Stack { map: "map:m", children: [] } }
+    let road = structure.Part { kind: "dirt-paving-h", x: 3, y: 6, width: 18, height: 5, color: "c69e67" }
+    let image = Raster { width: 24, height: 16, rgb: Vec.filled(24 * 16 * 3, 0x24) }
+    let used = private_region_zoom(rows, stack, 0, 0, mut image, Map.new(), [], [road], 4)?
+    assert used && image.width == 96 && image.height == 64
+    let edge = 3 * (24 * image.width + 10 * 4 + 2)
+    let inner = 3 * (28 * image.width + 10 * 4 + 2)
+    assert image.rgb[edge] > 0x24 && image.rgb[edge] < image.rgb[inner]
+    let shades: Set<u8> = Set.new()
+    for y in 24..44 {
+        for x in 12..72 {
+            let at = 3 * (y * image.width + x)
+            shades.insert(image.rgb[at])
+        }
+    }
+    assert shades.len() > 4
+}
+
+test "zoom detail uses the dirt path raster at two times when no sprite is nearby" {
+    let rows: Map<str, contract.Row> = Map.new()
+    let map = detail_map(24, 16)
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: std.json.encode(map) })
+    let stack = maps.Tree { root: maps.Stack { map: "map:m", children: [] } }
+    let road = structure.Part { kind: "dirt-paving-v", x: 8, y: 2, width: 5, height: 12, color: "c69e67" }
+    let image = Raster { width: 24, height: 16, rgb: Vec.filled(24 * 16 * 3, 0x24) }
+    let used = private_region_zoom(rows, stack, 0, 0, mut image, Map.new(), [], [road], 2)?
+    assert used && image.width == 48 && image.height == 32
+    let edge = 3 * (8 * image.width + 16)
+    let inner = 3 * (8 * image.width + 20)
+    assert image.rgb[edge] > 0x24 && image.rgb[edge] < image.rgb[inner]
+}
+
+test "zoom dirt path rendering is identical across clipped region seams" {
+    let map = detail_map(24, 16)
+    let parts = [
+        structure.Part { kind: "dirt-paving-h", x: 2, y: 6, width: 10, height: 5, color: "c69e67" },
+        structure.Part { kind: "dirt-paving-h", x: 12, y: 6, width: 10, height: 5, color: "bd955f" },
+    ]
+    let full = detail_scene(24, 16)
+    draw_parts_zoom(mut full, map, parts.to_vec(), 4)?
+    let left = Plane { width: 12, height: 16, rgb: Vec.filled(12 * 16 * 3, 0x24), left: 0 }
+    let right = Plane { width: 12, height: 16, rgb: Vec.filled(12 * 16 * 3, 0x24), left: 12 }
+    draw_parts_zoom(mut left, map, parts.to_vec(), 4)?
+    draw_parts_zoom(mut right, map, parts.to_vec(), 4)?
+    for y in 0..full.height {
+        for x in 0..left.width {
+            let fullAt = 3 * (y * full.width + x)
+            let clipAt = 3 * (y * left.width + x)
+            assert full.rgb[fullAt] == left.rgb[clipAt] && full.rgb[fullAt + 1] == left.rgb[clipAt + 1] &&
+                full.rgb[fullAt + 2] == left.rgb[clipAt + 2]
+        }
+        for x in 0..right.width {
+            let fullAt = 3 * (y * full.width + x + left.width)
+            let clipAt = 3 * (y * right.width + x)
+            assert full.rgb[fullAt] == right.rgb[clipAt] && full.rgb[fullAt + 1] == right.rgb[clipAt + 1] &&
+                full.rgb[fullAt + 2] == right.rgb[clipAt + 2]
+        }
+    }
+}
+
+test "zoom dirt path edges preserve partial shared coverage without scans at render time" {
+    let map = detail_map(24, 16)
+    let mainRoad = structure.Part { kind: "dirt-paving-h", x: 4, y: 4, width: 8, height: 8, color: "c69e67" }
+    let shortJoin = structure.Part { kind: "dirt-paving-v", x: 12, y: 4, width: 3, height: 3, color: "bd955f" }
+    let joined = detail_scene(24, 16)
+    let alone = detail_scene(24, 16)
+    draw_parts_zoom(mut joined, map, [mainRoad.clone(), shortJoin], 4)?
+    draw_parts_zoom(mut alone, map, [mainRoad], 4)?
+    let shared = 3 * (20 * joined.width + 47)
+    let unshared = 3 * (36 * joined.width + 47)
+    let aloneShared = 3 * (20 * alone.width + 47)
+    let aloneUnshared = 3 * (36 * alone.width + 47)
+    assert joined.rgb[shared] > alone.rgb[aloneShared]
+    assert joined.rgb[unshared] == alone.rgb[aloneUnshared] &&
+        joined.rgb[unshared + 1] == alone.rgb[aloneUnshared + 1] &&
+        joined.rgb[unshared + 2] == alone.rgb[aloneUnshared + 2]
+}
+
 test "zoom detail falls back when art layers could change composition order" {
     let rows: Map<str, contract.Row> = Map.new()
     let map = detail_map(16, 16)
