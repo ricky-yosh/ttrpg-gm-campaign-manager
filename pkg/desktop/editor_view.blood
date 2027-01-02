@@ -207,7 +207,10 @@ priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Con
                 else { ui.Box.fill().with_w(.Fixed { pt: bounds.side }) }
             v.col("forms", side.with_gap(t.gap)) { mut view =>
                 if bounds.notes { gmforms.draw_notes(forms, s.c, mut view) { move m => .Form(move m) } }
-                if bounds.plans { gmauthor.draw(author, s.c, ctx, t, mut view) { move m => .Plan(move m) } }
+                if bounds.plans {
+                    let width = if bounds.below { bounds.w } else { bounds.side }
+                    gmauthor.draw(author, s.c, ctx, t, width, mut view) { move m => .Plan(move m) }
+                }
             }
         }
         .Puzzle => v.col("puzzles", ui.Box.fill()) { mut view =>

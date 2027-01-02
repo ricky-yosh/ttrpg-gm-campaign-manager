@@ -22,7 +22,7 @@ priv fn town() -> client.State fails { contract.Problem } {
 priv fn paint(s: State, c: client.State) {
     let v = ui.View.empty<Msg>(320.0, 480.0)
     v.begin()
-    draw(s, c, context(), gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move event => move event }
+    draw(s, c, context(), gmstyle.sea_glass(gmstyle.Preferences {}), v.width(), mut v) { move event => move event }
     v.finish_build()
 }
 
@@ -263,7 +263,7 @@ test "Plans keeps later offers reachable and enables Apply only on the reviewed 
         for before in [false, true] {
             let v = ui.View.empty<Msg>(332.0, 620.0)
             v.begin()
-            draw(s, c, context(), t, mut v) { move event => move event }
+            draw(s, c, context(), t, v.width(), mut v) { move event => move event }
             v.finish_build()
             let reviews: Vec<str> = []
             let rejects: Vec<str> = []

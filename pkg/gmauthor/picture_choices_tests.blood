@@ -85,3 +85,30 @@ test "tree and light illustrations change only the next drawing settings" {
         assert !dirty(app.state) && app.state.pending.is_none()
     }
 }
+
+test "light controls fit their inspector and flipping eligibility does not publish anything" {
+    let app = RoadControls { state: open(), client: road_client()? }
+    let ctx = road_controls_context()
+    refresh(mut app.state, app.client, ctx)
+    let _ = update(mut app.state, mut app.client, ctx, .Tool("Light"))?
+    let scene = ui.Scene.open<Msg>(4096, 288.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    road_controls_frame(mut scene, app, mut host)
+    let panel = road_controls_content(app.state.draft.page, app.state.draft.tool)
+    let track = scene.rect_of(panel.child("slider-Radius").child("track")) ?? fail road_invalid()
+    let value = scene.rect_of(panel.child("input-Color").child("value")) ?? fail road_invalid()
+    assert track.x == value.x && track.right() == value.right()
+    let eligibility = panel.child("input-Public").child("pick")
+    assert !yes(app.state.draft, "Public") && scene.a11y.speak(eligibility).contains("Allow in player view")
+    assert scene.control(panel.child("input-Public").child("choice-1")).is_none()
+    road_controls_tap(mut scene, mut app, eligibility)?
+    assert yes(app.state.draft, "Public") && !yes(app.state.draft, "Flicker")
+    road_controls_frame(mut scene, app, mut host)
+    road_controls_queue(mut scene, mut app, panel.child("input-Flicker").child("pick"))
+    assert yes(app.state.draft, "Flicker")
+    road_controls_frame(mut scene, app, mut host)
+    road_controls_queue(mut scene, mut app, eligibility)
+    assert !yes(app.state.draft, "Public") && app.state.pending.is_none() && !dirty(app.state)
+}
