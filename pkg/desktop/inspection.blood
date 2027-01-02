@@ -133,6 +133,10 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, art
         gmstyle.text(mut v, theme, "coverage", coverage, .Status)
     }
     let placed = gmmap.templates(s.board)
+    let ready = gmmap.can_reveal(s.board)
+    if !ready && (!placed.is_empty() || !selected.is_empty()) {
+        gmstyle.text(mut v, theme, "fog-required", "Use Reveal to add fog and uncover the play area before sharing.", .Status)
+    }
     for i in 0..placed.len() {
         let template = placed[i].clone()
         let current = scope_template(live, template.id)
@@ -146,7 +150,7 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, art
         let change = choice.clone()
         change.scope = template_scope(live, gmmap.selected(s.board), template, update || !included)
         gmstyle.action(mut v, theme, "template-${template.id}", label,
-            gmstyle.Control { w: .Fill }, inspect_choice(t, move change))
+            gmstyle.Control { w: .Fill, disabled: !ready && (update || !included) }, inspect_choice(t, move change))
         if update {
             let hide = choice.clone()
             hide.scope = template_scope(live, map, template, false)

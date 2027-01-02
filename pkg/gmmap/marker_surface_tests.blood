@@ -29,6 +29,8 @@ test "private visibility controls distinguish fog and unpublished NPCs from GM-o
     assert visibility_reason(f.s, f.c, a) == "Private record"
     put(mut f.c.cache.rows, "npc:ash", model.Prep { name: "Ash", publicLabel: "Guard" })
     assert visibility_reason(f.s, f.c, a) == "Eligible for player view"
+    f.s.board.fog = ""
+    assert visibility_reason(f.s, f.c, a) == "Set up fog in Reveal"
 }
 
 test "the selected token player action follows confirmed scope and fits the contextual notice at high scale" {

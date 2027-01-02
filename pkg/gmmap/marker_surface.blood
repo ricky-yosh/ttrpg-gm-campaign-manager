@@ -23,6 +23,7 @@ priv fn marker_visibility(a: Marker) -> str {
 
 priv fn visibility_reason(s: State, c: client.State, a: Marker) -> str {
     if a.hidden { return marker_visibility(a) }
+    if a.id.starts_with("token:") && !can_reveal(s) { return "Set up fog in Reveal" }
     let radius = std.num.min(s.board.map.width, s.board.map.height) / 80
     if !artwork.marker_footprint_uncovered(s.board.map, s.board.cells, a.point, radius) { return "Hidden by fog" }
     if !artwork.target_publishable(c.cache.rows, selected_target(s, c)) { return "Private record" }
