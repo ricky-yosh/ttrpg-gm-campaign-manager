@@ -44,7 +44,7 @@ pub fn release_thumbnails(mut s: State, mut w: ui.Window) needs { ui.WindowHost 
 
 pub fn thumbnail_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
     let sprites: Vec<u64> = []
-    if s.draft.tool == "Illustration" {
+    if objects_open(s) {
         for id in 1..structure.LAST_ILLUSTRATION + 1 {
             if structure.illustration_id(id) { sprites.push(id) }
         }

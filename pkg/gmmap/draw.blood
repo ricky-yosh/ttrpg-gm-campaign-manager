@@ -24,6 +24,7 @@ priv fn hint(s: State, c: client.State) -> str {
         if !reason.is_empty() { return reason }
     }
     if !s.status.is_empty() { return s.status.clone() }
+    if s.placing && s.tool == .Author { return tool_instruction(s) }
     if s.selecting { return "Select scenery · Hover to highlight · Escape returns to Author" }
     if !s.pending.method.is_empty() { return "Waiting for the saved artwork." }
     if !s.sheet.error.is_empty() { return "Artwork unavailable. Open Layers to retry." }
@@ -116,6 +117,7 @@ priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, s
         gmstyle.action(mut v, t, "in", "Zoom +", item, send(.Zoom(true)))
     }
     if overflow {
+        if can_browse_objects(s) { option(s, mut v, "objects", "Add objects", send(.Objects)) }
         gmstyle.action(mut v, t, "snap", "Snap to grid", gmstyle.Control {
             w: width, selected: s.board.map.snap, disabled: !ready || s.board.id.is_empty(),
         }, send(.Snap))

@@ -181,7 +181,7 @@ priv fn tool_menu<M>(s: State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move 
     let quick = gmstyle.Control { w: .Fill }
     v.row("quick-tools", ui.Box.row(gmstyle.space(.Tight))) { mut v =>
         gmstyle.action(mut v, t, "quick-select", "Select", quick, send(.Tool("Select")))
-        gmstyle.action(mut v, t, "quick-objects", "Objects", quick, send(.Tool("Illustration")))
+        gmstyle.action(mut v, t, "quick-objects", "Objects", quick, send(.Page("Objects")))
         gmstyle.action(mut v, t, "quick-draw-road", "Road", quick, send(.Tool("Draw road")))
     }
     v.row("quick-areas", ui.Box.row(gmstyle.space(.Tight))) { mut v =>
@@ -733,6 +733,7 @@ priv fn review<M>(s: State, ctx: gmview.Context, blocked: str, t: gmstyle.Theme,
 }
 
 priv fn scroll_key(s: State) -> str {
+    if browsing(s) { return "objects-${s.objectFilter}-${s.illustrationFilter.value}" }
     let key = "content-${s.draft.page}-${s.draft.tool}"
     if s.draft.page == "Review" && s.review is .Some(r) { key.push("-${r.offer.id}-${r.page}") }
     key
@@ -749,6 +750,22 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     let ready = client.ready(c) && !c.isolated && s.pending.is_none()
     let scroll = scroll_key(s)
     let blocked = apply_block(s,c,ctx,ready)
+    if browsing(s) {
+        object_library(s, t, mut v, send)
+        if !s.previewError.is_empty() { gmstyle.text(mut v, t, "error", s.previewError, .Error) }
+        else if !s.notice.is_empty() { gmstyle.text(mut v, t, "notice", s.notice, .Status) }
+        if s.pending.is_some() { return }
+        if !s.draft.steps.is_empty() {
+            button(mut v, t, "drop", "Remove last step", send(.Drop))
+            if behind(s) { primary(mut v, t, "replan", "Replan on updated map", ready, send(.Replan)) }
+            else { primary(mut v, t, "propose", "Propose draft", ready, send(.Propose)) }
+        } else if !s.draft.undo.is_empty() {
+            button(mut v, t, "undo", "Undo map change", send(.Undo(s.draft.undo.clone())))
+        } else if !s.draft.redo.is_empty() {
+            button(mut v, t, "redo", "Redo map change", send(.Redo(s.draft.redo.clone())))
+        }
+        return
+    }
     let body = v.scope_id().child(scroll).child("tools")
     v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Tight) }) { mut v =>
         let count: u64 = 0

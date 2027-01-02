@@ -210,10 +210,14 @@ priv fn map_panel_owner(s: State, editor: u64) -> bool {
         !s.unavailable && !s.closeAsked && s.askEditor == 0 && s.reverse.is_none()
 }
 
+priv fn object_button_space(s: State, t: gmstyle.Theme) -> f32 {
+    if gmmap.selected(s.board).is_empty() { 0.0 } else { 104.0 * t.scale + gmstyle.space(.Tight) }
+}
+
 priv fn map_panel_space(s: State, t: gmstyle.Theme, editor: u64, width: f32) -> f32 {
     if !map_panel_owner(s, editor) { return 0.0 }
     let gap = gmstyle.space(.Tight)
-    let panels = 2.0 * (64.0 * t.scale + gap)
+    let panels = 2.0 * (64.0 * t.scale + gap) + object_button_space(s, t)
     let minimum = 128.0 * t.scale + 3.0 * (t.control + gap) + 3.0 * gap
     if width >= minimum + panels { panels } else { 0.0 }
 }
@@ -335,9 +339,17 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
     v.space()
     if panels > 0.0 {
         let origin = ticket(s, 1, active)
-        let option = gmstyle.Control { role: .Tab, w: .Fixed(panels * 0.5 - gap), h: .Fixed(t.control) }
+        let objects = object_button_space(s, t)
+        if objects > 0.0 {
+            gmstyle.action(mut v, t, "objects", "Add objects", gmstyle.Control {
+                role: .Tab, w: .Fixed(objects - gap), h: .Fixed(t.control),
+                selected: plans(s) && gmauthor.objects_open(s.author),
+                disabled: !gmmap.can_browse_objects(s.board) || !s.table.motion.tool.is_empty() || !client.ready(s.c),
+            }, .Native(origin, .Board(.Objects)))
+        }
+        let option = gmstyle.Control { role: .Tab, w: .Fixed((panels - objects) * 0.5 - gap), h: .Fixed(t.control) }
         gmstyle.action(mut v, t, "plans", "Design", gmstyle.Control {
-            name: "Map design", selected: plans(s), ..option
+            name: "Map design", selected: plans(s) && !gmauthor.objects_open(s.author), ..option
         }, .Native(origin, .Authoring))
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control {
             name: "Map notes", selected: notes(s), ..option

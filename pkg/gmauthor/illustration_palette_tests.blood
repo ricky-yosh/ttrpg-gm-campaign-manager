@@ -7,7 +7,7 @@ priv struct IllustrationPaletteUi {
 
 priv fn illustration_palette_draw(app: IllustrationPaletteUi, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-        illustration_palette(app.state, app.client, gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move msg => move msg }
+        object_library(app.state, gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move msg => move msg }
     })
 }
 
@@ -26,23 +26,23 @@ test "illustration palette keeps four even thumbnail columns" {
 }
 
 test "illustration palette filters real sprite names and preserves an empty state" {
-    let all = illustration_palette_sprites("")
+    let all = object_choices("", "")
     assert all.len() > 0
     let first_name = std.text.lower(structure.sprite_name(all[0]))
     let token = first_name[0..1]
-    let matching = illustration_palette_sprites(token)
+    let matching = object_choices("", token)
     assert matching.len() > 0
     for sprite in matching {
         assert structure.illustration_id(sprite)
         assert illustration_matches_filter(structure.sprite_name(sprite), token)
     }
-    assert illustration_palette_sprites("no matching illustration name").is_empty()
+    assert object_choices("", "no matching illustration name").is_empty()
 }
 
 test "thumbnail tile selection dispatches the existing sprite action" {
     let s = open()
     let c = client.open()
-    let sprite = illustration_palette_sprites("")[0]
+    let sprite = object_choices("", "")[0]
     let _ = update(mut s, mut c, gmview.Context { map: "map:m", campaign: "town", epoch: "e", generation: 1, nowMs: 100, key: "admit" }, .Sprite(sprite))?
     assert s.selectedSprite == sprite
     assert s.selectedStamp.is_empty()
@@ -51,19 +51,24 @@ test "thumbnail tile selection dispatches the existing sprite action" {
 test "compact picture targets keep images visible, name on hover and activate by keyboard and click" {
     let app = IllustrationPaletteUi { state: open(), client: client.open() }
     app.state.thumbnails.insert(1, ui.ImageId { raw: 1 })
+    app.state.draft.page = "Sites"
+    app.state.draft.tool = "Illustration"
     app.state.selectedSprite = 2
     let scene = ui.Scene.open<Msg>(4096, 280.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let _ = scene.step_with(app, mut host, ui.OutlineText {}, illustration_palette_draw)
-    let grid = ui.Id.root().child("root").child("illustration-grid")
+    let grid = ui.Id.root().child("root").child(scroll_key(app.state)).child("illustration-grid")
     let tile = grid.child("sprite-1").child("pick")
     let .Some(rect) = scene.rect_of(tile) else { fail invalid() }
-    assert rect.w == 48.0 && rect.h == 48.0 && rect.right() <= 280.0 && scene.control(tile).is_some()
+    assert rect.w >= 48.0 && rect.h >= 48.0 && rect.right() <= 280.0 && scene.control(tile).is_some()
     let .Some(lastFirstRow) = scene.rect_of(grid.child("sprite-4").child("pick")) else { fail invalid() }
     assert lastFirstRow.y == rect.y && lastFirstRow.x >= rect.right() && lastFirstRow.right() <= 280.0
-    assert scene.rect_of(grid.child("sprite-1").child("thumbnail")).is_some()
+    let image = scene.rect_of(grid.child("sprite-1").child("art").child("thumbnail")) ?? fail invalid()
+    assert image.w == 48.0 && image.h == 48.0
+    assert std.f32.abs((rect.x + rect.w * 0.5) - (image.x + image.w * 0.5)) <= 1.0
+    assert std.f32.abs((rect.y + rect.h * 0.5) - (image.y + image.h * 0.5)) <= 1.0
     assert scene.a11y.speak(tile).contains("oak canopy")
     scene.input_with(mut app, .Move { x: rect.x + rect.w / 2.0, y: rect.y + rect.h / 2.0 }, illustration_palette_draw, illustration_palette_input)
     assert scene.hovered() == tile
@@ -74,11 +79,52 @@ test "compact picture targets keep images visible, name on hover and activate by
     scene.input_with(mut app, .Key { key: .Enter }, illustration_palette_draw, illustration_palette_input)
     assert app.state.selectedSprite == 1
     let _ = scene.step_with(app, mut host, ui.OutlineText {}, illustration_palette_draw)
-    assert scene.a11y.speak(readout).contains("Selected · oak canopy")
+    assert scene.a11y.speak(readout).contains("oak canopy")
     assert scene.a11y.node(tile) is .Some(node) && (node.flags & ui.SELECTED) != 0
     app.state.selectedSprite = 2
     let _ = scene.step_with(app, mut host, ui.OutlineText {}, illustration_palette_draw)
     scene.input_with(mut app, .Down { x: rect.x + rect.w / 2.0, y: rect.y + rect.h / 2.0 }, illustration_palette_draw, illustration_palette_input)
     scene.input_with(mut app, .Up { x: rect.x + rect.w / 2.0, y: rect.y + rect.h / 2.0 }, illustration_palette_draw, illustration_palette_input)
     assert app.state.selectedSprite == 1
+}
+
+test "browsing the gallery never arms the default picture or an object hidden by a filter" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Page("Objects"))?
+    assert objects_open(s) && !placing(s) && !dirty(s)
+    let _ = update(mut s, mut c, ctx, .Sprite(17))?
+    assert placing(s) && !dirty(s)
+    let _ = update(mut s, mut c, ctx, .ObjectFilter("Trees"))?
+    assert objects_open(s) && !placing(s) && !dirty(s)
+    let _ = update(mut s, mut c, ctx, .Sprite(1))?
+    let _ = update(mut s, mut c, ctx, .ObjectFilter(""))?
+    assert placing(s)
+    let _ = update(mut s, mut c, ctx, .Page("Objects"))?
+    assert !placing(s) && !dirty(s) && s.pending.is_none()
+}
+
+test "the full name of a focused picture fits on the narrow gallery without moving its row" {
+    let app = IllustrationPaletteUi { state: open(), client: client.open() }
+    assert browse_objects(mut app.state)
+    app.state.illustrationFilter.set("compass guildhall")
+    let scene = ui.Scene.open<Msg>(2048, 280.0, 420.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(app, mut host, ui.OutlineText {}, illustration_palette_draw)
+    let root = ui.Id.root().child("root")
+    let ready = root.child("illustration-ready")
+    let tile = root.child(scroll_key(app.state)).child("illustration-grid").child("sprite-144").child("pick")
+    let bounds = scene.rect_of(tile) ?? fail invalid()
+    assert scene.control(tile).is_some() && scene.a11y.speak(ready).contains("Pick a picture")
+    scene.input_with(mut app, .Focus { id: tile }, illustration_palette_draw, illustration_palette_input)
+    assert scene.focused() == tile && scene.focus_visible()
+    assert object_focus(mut app.state, scene.focused())
+    scene.invalidate()
+    let _ = scene.step_with(app, mut host, ui.OutlineText {}, illustration_palette_draw)
+    assert scene.a11y.speak(ready).contains("Crown and Compass Guildhall")
+    assert scene.rect_of(tile) == .Some(bounds)
+    assert !placing(app.state) && !dirty(app.state)
 }

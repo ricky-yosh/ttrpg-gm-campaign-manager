@@ -1,0 +1,53 @@
+namespace desktop;
+
+priv fn object_shelf(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell) -> ui.Id fails { contract.Problem } {
+    let tabs = ui.key("root").child("arrangement").child("heading").index(gmlayout.pane(s.layout, s.active)).child("tabs")
+    let objects = tabs.child("objects")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(objects).contains("Add objects")
+    activity_click(mut s, mut scene, objects)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert plans(s) && gmauthor.objects_open(s.author) && !gmauthor.placing(s.author)
+    assert !gmauthor.dirty(s.author) && s.privateCall.is_none()
+    layout_parent(s.active).child("workspace").child("forms").child("author-map:m")
+}
+
+test "a visible object button leads to pictures, a private place tool and repeated use of Escape" {
+    let s = focus_fixture()?
+    s.table.current = frame_test()
+    let held = s.table.current.clone()
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = object_shelf(mut s, mut scene, mut host)?
+    let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+    let rect = scene.rect_of(canvas) ?? fail mismatch()
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    map_anchor(mut scene, mut s, x, y)
+    assert s.privateCall.is_none() && !gmauthor.placing(s.author)
+    let tile = plans_content(s).child("illustration-grid").child("sprite-17").child("pick")
+    let area = scene.rect_of(tile) ?? fail mismatch()
+    assert area.y > rect.y && area.bottom() <= rect.bottom()
+    scene.input_with(mut s, .Move { x: area.x + 16.0, y: area.y + 16.0 }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(root.child("illustration-ready")).contains("Thatched cottage")
+    assert !gmauthor.placing(s.author)
+    activity_click(mut s, mut scene, tile)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert gmauthor.placing(s.author) && !gmauthor.dirty(s.author)
+    scene.input_with(mut s, .Move { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert plans(s) && !gmauthor.placing(s.author) && s.privateCall.is_none()
+    map_anchor(mut scene, mut s, x, y)
+    assert s.privateCall.is_none() && s.table.current == held
+    activity_click(mut s, mut scene, tile)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert gmauthor.placing(s.author)
+    map_anchor(mut scene, mut s, x, y)
+    let .Some(call) = s.privateCall else { fail mismatch() }
+    assert call.method == "map.draw" && call.port == .Author && call.params.contains("\"sprite\":17")
+    assert s.ordinary.is_none() && s.table.current == held
+}

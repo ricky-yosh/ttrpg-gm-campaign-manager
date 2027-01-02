@@ -29,6 +29,14 @@ priv fn fog_guidance(s: State) -> str {
 }
 
 priv fn tool_instruction(s: State) -> str {
+    if s.placing && s.tool == .Author {
+        if s.placement is .Some(ghost) {
+            if ghost.feedback == .Invalid { return "Move the whole object inside the map" }
+            if ghost.feedback == .Existing { return "Click to select · Drag to move" }
+        }
+        if s.gesture.active { return "Drag to size · Release to place" }
+        return "Click to place · Drag to size · Esc to stop"
+    }
     if s.gesture.active && s.tool != .Pan { return "Release to apply · Esc cancels" }
     if s.tool == .Pan { return "Drag to pan the camera" }
     if s.tool == .Move {
@@ -44,9 +52,10 @@ priv fn tool_instruction(s: State) -> str {
 
 priv fn tool_guidance<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, labels: Vec<ui.Rect>,
     stamp: ui.Rect, fogLabel: ui.Rect) {
+    if s.objectBrowser && s.tool == .Pan && !s.placing { return }
     if s.quietCanvas || has_inspector(s) || s.gesture.keyboard || s.gesture.presenting ||
         has_author_preview(s) || !s.status.is_empty() || !client.ready(c) || waiting_for_map(s) ||
-        !(s.tool is .Move | .Pan | .Reveal | .Conceal) { return }
+        !(s.tool is .Move | .Pan | .Reveal | .Conceal || s.tool == .Author && s.placing) { return }
     let floating = over_map(s)
     let bar = if floating { tool_rect(s) } else { ui.Rect.zero() }
     let scale = s.theme.scale

@@ -131,6 +131,10 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             }
             let scene = w.session.scene
             if capture_fields(mut s, host, scene, now) { update = true }
+            if plans(s) && host.id == gmlayout.host(s.layout, s.active) {
+                let target = if host.info.focused && scene.focus_visible() { scene.focused() } else { ui.Id.none() }
+                if gmauthor.object_focus(mut s.author, target) { w.session.invalidate() }
+            }
             if host.id == command_host(s) { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
             if host.id == 1 && hint_feedback(mut s, scene, host.info.focused, now) { w.session.invalidate() }
         }

@@ -50,6 +50,9 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 layout_action(mut v, rows, "max", if max { "Restore Layout" } else { "Maximize" }, .Maximize(!max))
                 layout_action(mut v, rows, "focus", if s.layout.focus { "Exit Focus mode" } else { "Focus mode" }, .Focus)
                 if map_panels_in_menu(s, t, editor) {
+                    if gmmap.can_browse_objects(s.board) {
+                        layout_action(mut v, rows, "objects", "Add objects", .MapPanel(.Objects))
+                    }
                     layout_action(mut v, rows, "plans", if plans(s) { "Hide map design" } else { "Show map design" }, .MapPanel(.Plans))
                     layout_action(mut v, rows, "notes", if notes(s) { "Hide map notes" } else { "Show map notes" }, .MapPanel(.Notes))
                 }

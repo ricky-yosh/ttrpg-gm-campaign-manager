@@ -146,6 +146,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.changed = true
         }
         .Page(name) => {
+            if name == "Objects" {
+                let _ = browse_objects(mut s)
+                return .None
+            }
             if name != "Review" { s.review = .None }
             s.draft.page = name.clone()
             s.toolGroup = ""
@@ -159,6 +163,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.draft.tool = name.clone()
             s.pickingRoads = false
             s.scenery = []
+            if s.draft.page == "Objects" { s.draft.page = "Sites" }
             if name == "Draw road" { s.draft.page = "Roads" }
             if name == "Illustration" || name == "Lake" || name == "Forest" { s.draft.page = "Sites" }
             if name == "Settlement" {
@@ -197,9 +202,15 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             if id == "Nodes" { s.draft.points.clear() }
             if s.draft.changed { record_base(mut s) }
         }
+        .ObjectFilter(category) => {
+            if !category.is_empty() && !object_categories().contains(category) { fail invalid() }
+            s.objectFilter = category.clone()
+            clear_hidden_object(mut s)
+        }
         .IllustrationFilter(change) => {
-            if s.illustrationFilter.apply_change(change) is .Changed && s.illustrationFilter.value.len() > 256 {
-                fail limit()
+            if s.illustrationFilter.apply_change(change) is .Changed {
+                if s.illustrationFilter.value.len() > 256 { fail limit() }
+                clear_hidden_object(mut s)
             }
         }
         .Sprite(sprite) => {

@@ -1,5 +1,30 @@
 namespace gmmap;
 
+pub fn can_browse_objects(s: State) -> bool {
+    s.access == .Ready && !s.board.id.is_empty() && s.layers.form.method.is_empty() &&
+        s.imported.is_none() && !s.gesture.active && !s.sheet.preview.isolated
+}
+
+pub fn blank_canvas(s: State) -> bool {
+    !s.board.id.is_empty() && !has_base(s) && s.board.art.tree.layers.is_empty() &&
+        s.board.parts.is_empty() && s.board.markers.is_empty() && s.board.fog.is_empty()
+}
+
+pub fn close_design(mut s: State) {
+    choose(mut s, .Move)
+    s.more = false
+}
+
+pub fn browse_objects(mut s: State) {
+    choose(mut s, .Pan)
+    s.buildMode = true
+    s.more = false
+}
+
+pub fn object_browser(mut s: State, active: bool) {
+    s.objectBrowser = active
+}
+
 pub fn placement_mode(mut s: State, active: bool) {
     if s.placing == active { return }
     s.placing = active

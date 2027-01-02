@@ -62,10 +62,27 @@ priv fn share_selected_token(mut s: State, show: bool, mut cmds: ui.Cmds<Msg>) f
     s.notice = "Review the private player preview, then choose Show to Players to confirm."
 }
 
+priv fn open_object_library(mut s: State) {
+    if s.tab != .Map || !s.table.motion.tool.is_empty() || !s.safe || !s.ctrl.trusted ||
+        !client.ready(s.c) || s.c.isolated || s.c.shielded || !gmmap.can_browse_objects(s.board) { return }
+    let _ = cancel_reversal(mut s)
+    s.authoring = true
+    s.offersAt = 0
+    if gmauthor.browse_objects(mut s.author) { gmmap.browse_objects(mut s.board) }
+    display_plan(mut s)
+}
+
+priv fn stop_placing(mut s: State) -> bool {
+    if !plans(s) || !gmauthor.placing(s.author) || !s.table.motion.tool.is_empty() { return false }
+    gmmap.cancel(mut s.board)
+    open_object_library(mut s)
+    true
+}
+
 priv fn cancel(mut s: State) {
     if s.closeAsked { s.closeAsked = false; return }
     if layout_composing(s) || dismiss_link(mut s) { return }
-    if cancel_reversal(mut s) { return }
+    if cancel_reversal(mut s) || stop_placing(mut s) { return }
     if s.tab == .Import {
         let pane = if s.importPort is .Some(.Records) { Pane.Records } else { Pane.Map }
         navigate(mut s, pane)
@@ -141,8 +158,23 @@ priv fn toggle_map_panel(mut s: State, panel: MapPanel) {
             gmmap.cancel(mut s.board)
             s.notes = !s.notes
         }
+        .Objects => {
+            if plans(s) && gmauthor.objects_open(s.author) {
+                if !gmmap.can_browse_objects(s.board) { return }
+                gmauthor.all_tools(mut s.author)
+                s.authoring = false
+                gmmap.close_design(mut s.board)
+                display_plan(mut s)
+            } else { open_object_library(mut s) }
+        }
         .Plans => {
             let _ = cancel_reversal(mut s)
+            if s.authoring && gmauthor.objects_open(s.author) {
+                gmmap.browse_objects(mut s.board)
+                gmauthor.all_tools(mut s.author)
+                display_plan(mut s)
+                return
+            }
             s.authoring = !s.authoring
             if s.authoring { s.offersAt = 0 }
             display_plan(mut s)
@@ -276,8 +308,13 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 if !gmmap.focus_idle(s.board) { gmmap.cancel(mut s.board) }
                 return
             }
+            if m is .Objects { toggle_map_panel(mut s, .Objects); return }
             if live_input(mut s, m)? { return }
-            if m is .Mode(build) && s.authoring != build { toggle_map_panel(mut s, .Plans) }
+            if m is .Input(e) && e.kind is .Key { key: .Escape, .. } && stop_placing(mut s) { return }
+            if m is .Mode(build) && s.authoring != build {
+                if !build && gmauthor.objects_open(s.author) { toggle_map_panel(mut s, .Objects) }
+                else { toggle_map_panel(mut s, .Plans) }
+            }
             if m is .Choose(.Author) { s.authoring = true; display_plan(mut s) }
             let displayChange = m is .FogOpacity(_) | .PlayerOpacity(_) | .FogColor(_)
             let wasSelecting = gmmap.selection_mode(s.board)
@@ -324,7 +361,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 drawing = name == "Illustration" || name == "Draw road" || name == "Curve road" || name == "New junction" || name == "Select" || name == "Settlement" || name == "District" || gmauthor.relief_tool(name) || name == "Light" || name == "Select scenery" ||
                     name == "Forest" || name == "Terrain" || name == "River" || name == "Lake" || name == "Coast"
             }
+            let fromObjects = gmauthor.objects_open(s.author)
+            let browsing = m is .Page("Objects") || fromObjects && m is .Page(_) | .ObjectFilter(_) | .IllustrationFilter(_)
             plan_action(mut s, move m, mut cmds)?
+            if browsing && !gmauthor.placing(s.author) && (fromObjects || gmauthor.objects_open(s.author)) {
+                gmmap.browse_objects(mut s.board)
+            }
             if drawing && plans(s) && s.table.motion.tool.is_empty() {
                 let effect = gmmap.update(mut s.board, mut s.c, s.ctx, .Choose(.Author))?
                 gmmap.set_selection_mode(mut s.board, gmauthor.selecting(s.author))

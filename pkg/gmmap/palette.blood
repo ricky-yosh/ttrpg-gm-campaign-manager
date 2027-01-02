@@ -82,6 +82,7 @@ priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>,
         }
     }
     if overflow {
+        if can_browse_objects(s) { option(s, mut v, "objects", "Add objects", send(.Objects)) }
         if count < 8 {
             gmstyle.action(mut v, t, "snap", "Snap to grid", gmstyle.Control { role: .List, w: .Fill, selected: s.board.map.snap, disabled: !ready }, send(.Snap))
         }

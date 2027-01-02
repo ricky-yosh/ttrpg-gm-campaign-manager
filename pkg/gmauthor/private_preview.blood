@@ -79,7 +79,7 @@ pub fn record_preview_problem(mut s: State, problem: Option<contract.Problem>) {
 }
 
 pub fn canvas_preview_result(s: State, c: client.State) -> PreviewOutcome {
-    if s.draft.page != "Sites" && s.draft.page != "Roads" {
+    if s.draft.page != "Objects" && s.draft.page != "Sites" && s.draft.page != "Roads" {
         return PreviewOutcome { parts: preview(s), problem: .None }
     }
     if (s.pending is .Some(p) && p.method != "map.draw") || behind(s) || !client.ready(c) ||

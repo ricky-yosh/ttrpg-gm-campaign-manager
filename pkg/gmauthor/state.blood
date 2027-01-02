@@ -69,6 +69,8 @@ pub struct State {
     priv notice: str = "",
     pub thumbnails: Map<u64, ui.ImageId> = Map.new(),
     pub assetThumbnails: Map<str, ui.ImageId> = Map.new(),
+    priv objectFilter: str = "",
+    priv objectFocus: ui.Id = ui.Id.none(),
     priv illustrationFilter: ui.TextField = ui.TextField {},
     priv selectedSprite: u64 = 1,
     priv selectedStamp: str = "",
@@ -118,6 +120,7 @@ pub enum Msg {
     Site
     Search
     IllustrationFilter(ui.FieldChange)
+    ObjectFilter(str)
     Sprite(u64)
     SelectStamp(str)
     TurnStamp

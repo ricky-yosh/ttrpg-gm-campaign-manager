@@ -72,7 +72,7 @@ priv fn menu_gap(s: State, t: gmstyle.Theme) -> f32 {
 priv fn tools_height(s: State, t: gmstyle.Theme, editor: u64, row: f32) -> f32 {
     let split = s.layout.maximized == 0
     let actions: f32 = if editor == 0 { 3.0 } else if split { 11.0 } else { 7.0 }
-    if map_panels_in_menu(s, t, editor) { actions += 2.0 }
+    if map_panels_in_menu(s, t, editor) { actions += if gmmap.can_browse_objects(s.board) { 3.0 } else { 2.0 } }
     let rules: f32 = if editor == 0 { 1.0 } else if split { 3.0 } else { 2.0 }
     let gap = menu_gap(s, t)
     2.0 * t.control + 5.0 * t.gap + actions * (row + gap) + rules * (1.0 + gap)

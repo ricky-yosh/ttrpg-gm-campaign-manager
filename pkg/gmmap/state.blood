@@ -9,6 +9,7 @@ pub enum Msg {
     Map(bool)
     Choose(Tool)
     Mode(bool)
+    Objects
     Marker(bool)
     EditMap
     EditMarker
@@ -96,6 +97,7 @@ pub struct State {
     selecting: bool = false,
     drawing: gmview.Drawing = .None,
     placing: bool = false,
+    objectBrowser: bool = false,
     placement: Option<gmview.PlacementPreview> = .None,
     hoverPoint: Option<maps.Point> = .None,
     hoveredScenery: Option<structure.Part> = .None,
