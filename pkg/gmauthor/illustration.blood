@@ -22,6 +22,49 @@ priv fn queue_illustration(mut s: State, stamp: structure.Stamp) fails { contrac
     s.notice = "Illustration change added to private draft"
 }
 
+priv fn illustration_palette_columns() -> Vec<ui.GridTrack> {
+    let columns = Vec.new<ui.GridTrack>()
+    for _ in 0..4 { columns.push(.Fr { n: 1.0 }) }
+    move columns
+}
+
+priv fn illustration_matches_filter(name: str, query: str) -> bool {
+    query.is_empty() || std.text.lower(name).contains(query)
+}
+
+priv fn illustration_palette_sprites(query: str) -> Vec<u64> {
+    let sprites = Vec.new<u64>()
+    for sprite in 1..structure.LAST_ILLUSTRATION + 1 {
+        if structure.illustration_id(sprite) && illustration_matches_filter(structure.sprite_name(sprite), query) {
+            sprites.push(sprite)
+        }
+    }
+    sprites
+}
+
+priv fn illustration_palette_hovered_sprite(scope: ui.Id, sprites: [u64], hovered: ui.Id, fallback: u64) -> u64 {
+    for sprite in sprites {
+        let target = scope.child("illustration-grid").child("sprite-${sprite}").child("pick")
+        if target == hovered { return sprite }
+    }
+    fallback
+}
+
+priv fn illustration_palette_tile<M>(mut v: ui.View<M>, s: State, t: gmstyle.Theme, sprite: u64, send: |move Msg| -> M) {
+    let name = structure.sprite_name(sprite)
+    let selected = s.selectedStamp.is_empty() && s.selectedSprite == sprite
+    let image_tile = v.open_stack("sprite-${sprite}", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center })
+    if s.thumbnails.get_view(sprite) is .Some(image) {
+        v.image("thumbnail", ui.Size { w: 48.0, h: 48.0 }, image)
+        v.decorative()
+    } else {
+        v.spacer("thumbnail-placeholder", .Fixed { pt: 48.0 }, .Fixed { pt: 48.0 })
+        v.decorative()
+    }
+    gmstyle.image_target(mut v, t, "pick", name, selected, send(.Sprite(sprite)))
+    v.end(move image_tile)
+}
+
 priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
     let items = placed(s, c) ?? Map.new()
     if items.get_view(s.selectedStamp) is .Some(stamp) {
@@ -41,30 +84,31 @@ priv fn illustration_palette<M>(s: State, c: client.State, t: gmstyle.Theme, mut
         send(.IllustrationFilter(move change))
     }
     let query = std.text.lower(s.illustrationFilter.value.trim())
+    let sprites = illustration_palette_sprites(query)
+    let scope = v.scope_id()
+    let readoutSprite = illustration_palette_hovered_sprite(scope, sprites, v.hovered(), s.selectedSprite)
+    let readoutName = structure.sprite_name(readoutSprite)
+    let readout = if s.selectedStamp.is_empty() && readoutSprite == s.selectedSprite { "Selected · $readoutName" } else { readoutName.clone() }
+    let readoutStyle = gmstyle.appearance(t, .Caption)
+    readoutStyle.text_trim = .Cap
+    v.text_box("illustration-ready", readout, .Fill,
+        .Fixed { pt: 20.0 }, v.style(readoutStyle))
+    if sprites.is_empty() {
+        ui.kit.empty_state(mut v, "illustration-empty", "", "No illustrations found", "Try a different name.", "", gmstyle.window_theme(), .None)
+    } else {
+        let grid = v.open_grid("illustration-grid", ui.Box { w: .Fill, h: .Hug, gap: gmstyle.space(.Related) }, illustration_palette_columns())
+        for sprite in sprites { illustration_palette_tile(mut v, s, t, sprite, send) }
+        v.end(move grid)
+    }
     if !items.is_empty() {
         caption(mut v, t, "On this map")
         for stamp in items.values_view() {
             let name = structure.sprite_name(stamp.sprite)
-            if !std.text.lower(name).contains(query) { continue }
+            if !illustration_matches_filter(name, query) { continue }
             gmstyle.action(mut v, t, "stamp-${stamp.id}", "$name · ${stamp.x}, ${stamp.y}",
                 gmstyle.Control { role: .List, w: .Fill, selected: s.selectedStamp == stamp.id },
                 send(.SelectStamp(stamp.id.clone())))
         }
-    }
-    caption(mut v, t, "Choose art, then place it on the map")
-    for sprite in 1..structure.LAST_ILLUSTRATION + 1 {
-        if !structure.illustration_id(sprite) { continue }
-        let name = structure.sprite_name(sprite)
-        if !std.text.lower(name).contains(query) { continue }
-        let row = v.open_row("sprite-$sprite", ui.Box { w: .Fill, align: .Center, gap: gmstyle.space(.Tight) })
-        if s.thumbnails.get_view(sprite) is .Some(image) {
-            v.image("thumbnail", ui.Size { w: 48.0, h: 48.0 }, image)
-            v.decorative()
-        }
-        gmstyle.action(mut v, t, "choose", name,
-            gmstyle.Control { role: .List, w: .Fill, selected: s.selectedStamp.is_empty() && s.selectedSprite == sprite },
-            send(.Sprite(sprite)))
-        v.end(move row)
     }
 }
 
