@@ -86,8 +86,8 @@ priv fn draw_boundary<M>(mut v: ui.View<M>, s: State, t: Transform) {
 priv fn draw_snap_markers<M>(mut v: ui.View<M>, s: State, t: Transform) {
     if s.tool != .Author || s.snapMarkers.is_empty() { return }
     let size = ui.Size { w: s.camera.w, h: s.camera.h }
-    let ink = ui.Color.srgb(255, 211, 79, 1.0)
-    let edge = ui.Color.srgb(28, 31, 40, 1.0)
+    let ink = gmstyle.map_ink(s.theme, .Snap)
+    let (edge, _) = gmstyle.map_outline(s.theme)
     v.canvas_static("road_snap_markers", size) { mut brush =>
         brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
         for point in s.snapMarkers {
@@ -125,15 +125,20 @@ priv fn draw_district_proposal<M>(mut v: ui.View<M>, s: State, t: Transform) {
     for road in s.districtRoad {
         let at = box(t, road.x.to_f64(), road.y.to_f64(), road.width.to_f64(), road.height.to_f64())
         let _ = v.paint_rect(ui.PaintRect {
-            at, border_w: 2.0, border_color: dark.with_alpha(0.98), fill: gmstyle.district_ink(s.theme, "road").with_alpha(0.32),
+            at, border_w: 2.0, border_color: dark.with_alpha(0.98), fill: gmstyle.map_ink(s.theme, .Road).with_alpha(0.32),
         })
     }
     for part in s.proposedDistrict {
         if part.width == 0 || part.height == 0 { continue }
         let at = box(t, part.x.to_f64(), part.y.to_f64(), part.width.to_f64(), part.height.to_f64())
-        let color = gmstyle.district_ink(s.theme, part.kind)
+        let color = gmstyle.map_ink(s.theme, if part.kind == "blocked" { .Blocked } else if part.kind == "protected" { .Protected } else { .Proposed })
         if part.kind == "blocked" {
-            let _ = v.paint_rect(ui.PaintRect { at, border_w: 1.0, border_color: color, fill: color.with_alpha(0.12) })
+            let _ = v.paint_rect(ui.PaintRect { at, border_w: 2.0, border_color: color, fill: color.with_alpha(0.12) })
+            if at.w >= 12.0 && at.h >= 12.0 {
+                let y = at.y + at.h * 0.5
+                fill(mut v, ui.Rect.new(at.x + at.w * 0.5 - 5.0, y - 2.0, 10.0, 4.0), light)
+                fill(mut v, ui.Rect.new(at.x + at.w * 0.5 - 4.0, y - 1.0, 8.0, 2.0), color)
+            }
             continue
         }
         let _ = v.paint_rect(ui.PaintRect {
@@ -197,7 +202,7 @@ priv fn draw_hover_part<M>(mut v: ui.View<M>, s: State, t: Transform, part: stru
     if part.width == 0 || part.height == 0 { return }
     let at = box(t, part.x.to_f64(), part.y.to_f64(), part.width.to_f64(), part.height.to_f64())
     let _ = v.paint_rect(ui.PaintRect {
-        at, border_w: 4.0, border_color: dark.with_alpha(0.96), fill: ui.Color.srgb(252, 239, 128, 0.14),
+        at, border_w: 4.0, border_color: dark.with_alpha(0.96), fill: gmstyle.map_ink(s.theme, .Selected).with_alpha(0.14),
     })
     if at.w > 4.0 && at.h > 4.0 {
         let inner = ui.Rect.new(at.x + 2.0, at.y + 2.0, at.w - 4.0, at.h - 4.0)
@@ -245,27 +250,27 @@ priv fn badge<M>(mut v: ui.View<M>, t: Transform, p: maps.Sample, token: bool, i
 }
 
 priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
-    let selection = ui.Color.srgb(252, 239, 128, 1.0)
+    let selection = gmstyle.map_ink(s.theme, .Selected)
     for a in s.board.markers {
         let token = a.id.starts_with("token:")
         let p = center(s.board.map, token, a.point)
-        let color = if token { ui.Color.srgb(30, 102, 187, 1.0) } else { ui.Color.srgb(174, 73, 18, 1.0) }
+        let color = gmstyle.map_ink(s.theme, if token { .Token } else { .Pin })
         if a.id == s.hoveredMarker && s.tool == .Move {
             let (dark, light) = gmstyle.map_outline(s.theme)
             badge(mut v, t, p, token, ui.Color.clear(), dark, 16.0)
             badge(mut v, t, p, token, ui.Color.clear(), light, 14.0)
         }
         if a.id == s.marker { badge(mut v, t, p, token, ui.Color.clear(), selection, 12.0) }
-        let ink = if a.hidden { ui.Color.srgb(34, 40, 55, 1.0) } else { color }
+        let ink = if a.hidden { gmstyle.map_ink(s.theme, .Concealed) } else { color }
         let edge = if a.hidden { color } else { ui.Color.srgb(255, 255, 255, 1.0) }
         badge(mut v, t, p, token, ink, edge, 9.0)
     }
     for i in 0..s.board.markers.len() {
         let a = s.board.markers[i]
-        if a.hidden { private_marker_icon(mut v, a.id, marker_position(s.board, t, i), s.camera) }
+        if a.hidden { private_marker_icon(mut v, s.theme, a.id, marker_position(s.board, t, i), s.camera) }
     }
     if !s.gesture.active { return }
-    let ink = ui.Color.srgb(26, 183, 148, 0.75)
+    let ink = gmstyle.map_ink(s.theme, .Preview).with_alpha(0.75)
     if s.tool == .Move {
         if s.gesture.drag is .Some(d) {
             if d.ghost() is .Some(p) { badge(mut v, t, center(s.board.map, true, p), true, ink, selection, 11.0) }
@@ -306,13 +311,13 @@ priv fn author_stroke<M>(mut v: ui.View<M>, s: State, t: Transform, ink: ui.Colo
     v.decorative()
 }
 
-priv fn private_marker_icon<M>(mut v: ui.View<M>, id: str, at: ui.Rect, c: Camera) {
+priv fn private_marker_icon<M>(mut v: ui.View<M>, theme: gmstyle.Theme, id: str, at: ui.Rect, c: Camera) {
     let bounds = private_marker_bounds(at, c)
     if bounds.w == 0.0 { return }
     let badge = v.open_col("private-marker/$id", ui.Box {
         w: .Fixed { pt: bounds.right() }, h: .Fixed { pt: bounds.bottom() }, align: .End, justify: .End,
     })
-    gmstyle.symbol(mut v, "icon", "eye.slash", bounds.w, ui.Color.srgb(34, 40, 55, 1.0))
+    gmstyle.symbol(mut v, "icon", "eye.slash", bounds.w, gmstyle.map_ink(theme, .Concealed))
     v.describe(0, "GM only")
     v.end(move badge)
 }

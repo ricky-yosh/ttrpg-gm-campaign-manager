@@ -143,12 +143,22 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
     }
 }
 
-pub fn district_ink(t: Theme, kind: str) -> ui.Color {
-    match kind {
-        "blocked" => t.colors.danger
-        "protected" => t.colors.primary
-        "road" => ink(0xffd649)
-        _ => ink(0xf8d65b)
+@derive(Copy, std.Eq)
+pub enum MapInk { Proposed, Road, Protected, Blocked, Snap, Selected, Preview, Concealed, Token, Pin }
+
+pub fn map_ink(t: Theme, role: MapInk) -> ui.Color {
+    let contrast = t.prefs.contrast
+    match role {
+        .Blocked => t.colors.danger
+        .Protected => t.colors.primary
+        .Road => ink(if contrast { 0xffa200 } else { 0xffd649 })
+        .Proposed => ink(if contrast { 0xffed66 } else { 0xf8d65b })
+        .Snap => ink(if contrast { 0x00ffff } else { 0xffd34f })
+        .Selected => ink(if contrast { 0xffff00 } else { 0xfcef80 })
+        .Preview => ink(if contrast { 0x00ffd5 } else { 0x1ab794 })
+        .Concealed => ink(if contrast { 0x000000 } else { 0x222837 })
+        .Token => ink(if contrast { 0x004ec4 } else { 0x1e66bb })
+        .Pin => ink(if contrast { 0x933000 } else { 0xae4912 })
     }
 }
 

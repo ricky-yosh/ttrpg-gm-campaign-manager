@@ -559,3 +559,20 @@ test "Floating surfaces share a shadow hierarchy and use solid edges in high con
         }
     }
 }
+
+test "Map editing cues adapt to contrast and preserve distinct proposal states" {
+    let normal = sea_glass(Preferences {})
+    let strong = sea_glass(Preferences { contrast: true })
+    for role in [MapInk.Proposed, .Road, .Protected, .Blocked, .Snap, .Selected, .Preview, .Concealed, .Token, .Pin] {
+        assert map_ink(normal, role) != map_ink(strong, role)
+    }
+    for t in [normal, strong] {
+        let (dark, light) = map_outline(t)
+        for role in [MapInk.Proposed, .Road, .Snap, .Selected] {
+            assert_contrast(.Some(map_ink(t, role)), .Some(dark))
+        }
+        for role in [MapInk.Blocked, .Protected, .Token, .Pin] {
+            require_ratio(.Some(map_ink(t, role)), .Some(light), 3.0)
+        }
+    }
+}
