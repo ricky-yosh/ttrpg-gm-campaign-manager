@@ -18,7 +18,10 @@ priv fn portrait_effect(mut s: State) -> gmview.Effect {
 priv fn portrait_reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     if s.portraitRequest.is_empty() { return }
     let requested = std.mem.replace(mut s.portraitRequest, "")
-    if !result.error.is_empty() { return }
+    if !result.error.is_empty() {
+        s.portraits.insert(requested, Portrait {})
+        return
+    }
     if result.method != "image.thumbnail" { fail invalid() }
     let preview = decode<PortraitReply>(result.value)?
     if preview.digest != requested || preview.width == 0 || preview.height == 0 || preview.width > 256 ||

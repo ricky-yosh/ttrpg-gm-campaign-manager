@@ -18,6 +18,17 @@ test "private linked NPC tokens request and cache the current portrait thumbnail
     assert media(mut f.s, f.c) is .None
 }
 
+test "failed private token portrait reads stop retrying until their source digest changes" {
+    let f = fixture()?
+    let digest = std.text.repeat("b", 64)
+    put(mut f.c.cache.rows, "token:t", maps.Token { map:"map:m", x:1, y:1, target:"npc:ash" })
+    put(mut f.c.cache.rows, "npc:ash", model.Prep { name:"Ash", portrait:digest.clone() })
+    refresh(mut f.s, f.c, f.ctx)
+    assert media(mut f.s, f.c) is .Thumbnail(_)
+    reply(mut f.s, gmview.Reply { method:"image.thumbnail", error:"media.missing" })?
+    assert media(mut f.s, f.c) is .None
+}
+
 test "linked NPC portrait image is rendered inside the private map token" {
     let f = fixture()?
     let digest = std.text.repeat("a", 64)
