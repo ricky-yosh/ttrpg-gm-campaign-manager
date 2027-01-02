@@ -1,0 +1,166 @@
+namespace lifecycle
+
+priv const BELLWATER_SCENE_WIDTH: u64 = 960
+priv const BELLWATER_SCENE_HEIGHT: u64 = 640
+
+priv fn bellwater_scene_point(x: u64, y: u64) -> roads.Point {
+    roads.Point { x, y }
+}
+
+priv fn bellwater_scene_leg(a: str, b: str, brush: str) -> roads.Leg {
+    roads.Leg { a: a.clone(), b: b.clone(), brush: brush.clone() }
+}
+
+priv fn bellwater_scene_node(mut network: roads.Network, id: str, x: u64, y: u64) {
+    network.nodes.insert(id.clone(), roads.Node { site: bellwater_scene_point(x, y) })
+}
+
+priv fn bellwater_scene_run(legs: Vec<roads.Leg>, order: u64) -> roads.Run {
+    roads.Run { legs, access: roads.Pass { mode: "foot", supported: true }, order, visible: false }
+}
+
+priv fn bellwater_scene_roads() -> roads.Network {
+    let network = roads.Network {}
+    network.brushes.insert("river-road", roads.Brush {
+        width: 9, paving: 34, left: 1, right: 1, end: 2,
+        stones: ["a9916e", "b29d79", "c1ab86"], curb: "73624a",
+    })
+    for (id, x, y) in [
+        ("west-village", 235u64, 150u64), ("west-bridge", 360, 207),
+        ("ford-west", 355, 270), ("east-bridge", 470, 207),
+        ("east-ford", 440, 270), ("east-track", 530, 180),
+        ("tollhouse", 520, 112), ("south-bank", 460, 460),
+        ("ferry-landing", 500, 500), ("chapel-track", 760, 166),
+        ("chapel", 850, 165), ("market", 300, 340),
+    ] { bellwater_scene_node(mut network, id, x, y) }
+    network.runs.insert("west-approach", bellwater_scene_run([
+        bellwater_scene_leg("west-village", "west-bridge", "river-road"),
+        bellwater_scene_leg("west-bridge", "ford-west", "river-road"),
+        bellwater_scene_leg("ford-west", "market", "river-road"),
+    ], 0))
+    network.runs.insert("east-bank", bellwater_scene_run([
+        bellwater_scene_leg("east-bridge", "east-ford", "river-road"),
+        bellwater_scene_leg("east-ford", "east-track", "river-road"),
+        bellwater_scene_leg("east-track", "tollhouse", "river-road"),
+        bellwater_scene_leg("east-track", "chapel-track", "river-road"),
+        bellwater_scene_leg("chapel-track", "chapel", "river-road"),
+    ], 1))
+    network.runs.insert("south-track", bellwater_scene_run([
+        bellwater_scene_leg("market", "south-bank", "river-road"),
+        bellwater_scene_leg("south-bank", "ferry-landing", "river-road"),
+    ], 2))
+    network
+}
+
+priv fn bellwater_scene_woods(mut scene: structure.Scene) {
+    let west = structure.Forest {
+        id: "westwood", seed: 3189, density: 72, preset: "mixed", treeSize: 19, variation: 38,
+        points: [
+            bellwater_scene_point(20, 24), bellwater_scene_point(142, 18),
+            bellwater_scene_point(185, 62), bellwater_scene_point(178, 125),
+            bellwater_scene_point(132, 154), bellwater_scene_point(22, 136),
+        ],
+        clearings: [structure.Clearing { forest: "westwood", radius: 28, points: [bellwater_scene_point(113, 106)] }],
+    }
+    let east = structure.Forest {
+        id: "chapel-wood", seed: 6841, density: 76, preset: "mixed", treeSize: 20, variation: 42,
+        points: [
+            bellwater_scene_point(760, 36), bellwater_scene_point(905, 42),
+            bellwater_scene_point(950, 117), bellwater_scene_point(931, 219),
+            bellwater_scene_point(883, 285), bellwater_scene_point(802, 256),
+            bellwater_scene_point(752, 206),
+        ],
+        clearings: [structure.Clearing { forest: "chapel-wood", radius: 30, points: [bellwater_scene_point(850, 165)] }],
+    }
+    let south = structure.Forest {
+        id: "south-copse", seed: 9217, density: 61, preset: "deciduous", treeSize: 17, variation: 48,
+        points: [
+            bellwater_scene_point(765, 364), bellwater_scene_point(925, 360),
+            bellwater_scene_point(950, 470), bellwater_scene_point(925, 590),
+            bellwater_scene_point(800, 615), bellwater_scene_point(754, 523),
+        ],
+        clearings: [structure.Clearing { forest: "south-copse", radius: 35, points: [bellwater_scene_point(850, 500)] }],
+    }
+    for forest in [west, east, south] {
+        scene.landforms.insert(forest.id.clone(), structure.Landform {
+            id: forest.id.clone(), material: "woodland", points: forest.points.clone(),
+        })
+        scene.forests.insert(forest.id.clone(), move forest)
+    }
+}
+
+pub fn bellwater_ford_scene() -> structure.Scene fails { contract.Problem } {
+    let scene = structure.Scene { map: "map:bellwater-ford" }
+    scene.sun = .Some(structure.Sun {
+        direction: 225, altitude: 39, ambient: 87, warmth: 8, softness: 72, visible: false,
+    })
+    scene.landforms.insert("river-meadows", structure.Landform {
+        id: "river-meadows", material: "grass",
+        points: [
+            bellwater_scene_point(0, 0), bellwater_scene_point(BELLWATER_SCENE_WIDTH, 0),
+            bellwater_scene_point(BELLWATER_SCENE_WIDTH, BELLWATER_SCENE_HEIGHT),
+            bellwater_scene_point(0, BELLWATER_SCENE_HEIGHT),
+        ],
+    })
+    scene.landforms.insert("west-bank", structure.Landform {
+        id: "west-bank", material: "bank", width: 16,
+        points: [
+            bellwater_scene_point(428, 0), bellwater_scene_point(390, 125),
+            bellwater_scene_point(350, 265), bellwater_scene_point(279, 395),
+            bellwater_scene_point(220, 520), bellwater_scene_point(183, 640),
+        ],
+    })
+    scene.landforms.insert("east-bank", structure.Landform {
+        id: "east-bank", material: "bank", width: 16,
+        points: [
+            bellwater_scene_point(536, 0), bellwater_scene_point(498, 125),
+            bellwater_scene_point(458, 265), bellwater_scene_point(387, 395),
+            bellwater_scene_point(328, 520), bellwater_scene_point(291, 640),
+        ],
+    })
+    scene.landforms.insert("bellwater-channel", structure.Landform {
+        id: "bellwater-channel", material: "shallow", width: 108,
+        points: [
+            bellwater_scene_point(482, 0), bellwater_scene_point(444, 125),
+            bellwater_scene_point(404, 265), bellwater_scene_point(333, 395),
+            bellwater_scene_point(274, 520), bellwater_scene_point(237, 640),
+        ],
+    })
+    scene.landforms.insert("ford-stonebed", structure.Landform {
+        id: "ford-stonebed", material: "stone", width: 22,
+        points: [
+            bellwater_scene_point(359, 270), bellwater_scene_point(388, 275),
+            bellwater_scene_point(414, 276), bellwater_scene_point(441, 270),
+        ],
+    })
+    scene.landforms.insert("north-bluffs", structure.Landform {
+        id: "north-bluffs", material: "stone", relief: "slope", elevation: 3, density: 44, roughness: 60,
+        points: [
+            bellwater_scene_point(28, 0), bellwater_scene_point(238, 0),
+            bellwater_scene_point(195, 64), bellwater_scene_point(145, 102),
+            bellwater_scene_point(49, 91),
+        ],
+    })
+    bellwater_scene_woods(mut scene)
+    scene.roads = roads.refit(bellwater_scene_roads(), BELLWATER_SCENE_WIDTH, BELLWATER_SCENE_HEIGHT, Map.new())?
+    for (id, sprite, x, y, size) in [
+        ("old-bridge", 51u64, 371u64, 191u64, 32u64),
+        ("ford-reeds-west", 53, 332, 295, 18), ("ford-reeds-east", 58, 456, 288, 20),
+        ("river-stones", 54, 397, 280, 22), ("fallen-log", 55, 624, 407, 24),
+        ("waystone", 100, 722, 505, 26), ("well", 38, 824, 222, 27),
+        ("chapel", 25, 833, 145, 34), ("tollhouse-lantern", 91, 602, 91, 18),
+    ] {
+        scene.stamps.insert(id.clone(), structure.Stamp {
+            id: id.clone(), sprite, x, y, size, turns: 0,
+        })
+    }
+    scene.lights.insert("tollhouse-lantern", structure.Light {
+        id: "tollhouse-lantern", x: 602, y: 91, radius: 64, intensity: 62,
+        color: "ffd18a", sprite: 91, flicker: true,
+    })
+    scene.lights.insert("old-waystone", structure.Light {
+        id: "old-waystone", x: 722, y: 505, radius: 44, intensity: 31,
+        color: "8fc6d0", sprite: 96, flicker: false,
+    })
+    scene
+}
